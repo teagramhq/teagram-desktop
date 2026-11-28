@@ -994,8 +994,10 @@ bool SamePublicDiscoveryOrigin(const QString &expectedOrigin,
 	const auto expected = QUrl(expectedOrigin);
 	const auto pinned = QUrl(pinnedOrigin);
 	return expected.isValid() && pinned.isValid()
-		   && !expected.origin().isEmpty()
-		   && expected.origin() == pinned.origin();
+		   && expected.scheme().compare(u"https"_q, Qt::CaseInsensitive) == 0
+		   && pinned.scheme().compare(u"https"_q, Qt::CaseInsensitive) == 0
+		   && expected.host().compare(pinned.host(), Qt::CaseInsensitive) == 0
+		   && expected.port(443) == pinned.port(443);
 }
 
 QString DefaultTeagramServerDiscoveryOrigin() {
