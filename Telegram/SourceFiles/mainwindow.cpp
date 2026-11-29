@@ -322,6 +322,8 @@ bool MainWindow::setSignupInviteSecret(const QString &secret,
 	return true;
 }
 
+bool MainWindow::hasIntro() const { return _intro != nullptr; }
+
 void MainWindow::setupMain(
 		MsgId singlePeerShowAtMsgId,
 		QPixmap oldContentCache) {

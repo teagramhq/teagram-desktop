@@ -62,3 +62,22 @@ TEST_CASE(SignupInviteMayBeRetainedOnlyBeforeEnrollmentOrOnDefaultOrigin) {
 	CHECK(!CanReceiveDefaultServerSignupInvite(true, false, false));
 	CHECK(!CanReceiveDefaultServerSignupInvite(false, false, true));
 }
+
+TEST_CASE(SignupInviteSlotReuseAppliesToAnOpenIntro) {
+	using Main::details::SelectSignupInviteSlot;
+	using Main::details::ShouldApplySignupInviteToOpenIntro;
+	using Main::details::SignupInviteSlot;
+
+	const auto slots = std::vector<SignupInviteSlot>{
+		{.hasSession = true, .sameEnvironment = true, .defaultServer = true},
+		{.sameEnvironment = true, .defaultServer = true},
+	};
+	const auto selected = SelectSignupInviteSlot(slots);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(*selected == 1U);
+		CHECK(ShouldApplySignupInviteToOpenIntro(false, true));
+	}
+	CHECK(!ShouldApplySignupInviteToOpenIntro(true, true));
+	CHECK(!ShouldApplySignupInviteToOpenIntro(false, false));
+}

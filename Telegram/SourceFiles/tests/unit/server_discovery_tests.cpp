@@ -1716,18 +1716,30 @@ TEST_CASE(FragmentLinkV1DefaultOriginProfileClickDispatchSmoke) {
 		u"https://web.teagram.io/#~QQHDpNc"_q);
 	CHECK(decoded.status == Core::FragmentLinkV1::UrlStatus::Valid);
 	if (decoded.status == Core::FragmentLinkV1::UrlStatus::Valid) {
-		const auto dispatch
-			= Core::FragmentLinkV1::AccountDispatchForClick(decoded.link, pin);
-		CHECK(dispatch.has_value());
-		if (dispatch) {
-			CHECK(*dispatch == Core::FragmentLinkV1::Type::Profile);
-		}
-		CHECK_EQ(decoded.link.username, u"alice"_q);
+		auto called = false;
+		auto receivedProfile = false;
+		auto receivedUsername = QString();
+		const auto routed = Core::FragmentLinkV1::RouteClick(
+			decoded.link, pin,
+			[&](Core::FragmentLinkV1::Type type,
+				const Core::FragmentLinkV1::Link &link) {
+				called = true;
+				receivedProfile = type == Core::FragmentLinkV1::Type::Profile;
+				receivedUsername = link.username;
+			});
+		CHECK(routed);
+		CHECK(called);
+		CHECK(receivedProfile);
+		CHECK_EQ(receivedUsername, u"alice"_q);
 		const auto other = CheckServerSelection(u"other.example.com"_q);
 		pin.serverSelection = other.normalizedSelection.toStdString();
 		pin.discoveryOrigin = PublicDiscoveryUrl(other).toStdString();
-		CHECK(!Core::FragmentLinkV1::AccountDispatchForClick(decoded.link, pin)
-				   .has_value());
+		called = false;
+		CHECK(!Core::FragmentLinkV1::RouteClick(
+			decoded.link, pin,
+			[&](Core::FragmentLinkV1::Type,
+				const Core::FragmentLinkV1::Link &) { called = true; }));
+		CHECK(!called);
 	}
 }
 

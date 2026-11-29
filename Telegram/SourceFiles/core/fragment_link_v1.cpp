@@ -681,8 +681,9 @@ std::optional<Type> AccountDispatchForClick(const Link &link,
 	return std::nullopt;
 }
 
-QString LinkForPath(const QString &path, const QString &internalLinksDomain) {
-	if (internalLinksDomain != kDefaultLinkDomain) {
+QString LinkForPath(const QString &path, const QString &internalLinksDomain,
+					bool allowHostlessV1) {
+	if (!allowHostlessV1 || internalLinksDomain != kDefaultLinkDomain) {
 		return internalLinksDomain + path;
 	}
 	if (const auto fragment = EncodeInternalPath(path)) {

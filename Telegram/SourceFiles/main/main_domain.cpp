@@ -330,16 +330,27 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 						  QString signupInviteSecret,
 						  QString signupInviteOrigin) {
 	const auto added = [&](not_null<Main::Account *> account) {
-		if (!signupInviteSecret.isEmpty()) {
+		const auto queueSignupInvite = [&] {
 			account->setPendingSignupInvite({
 				.secret = signupInviteSecret,
 				.discoveryOrigin = signupInviteOrigin,
 			});
+		};
+		const auto window
+			= newWindow ? nullptr : Core::App().separateWindowFor(account);
+		if (!signupInviteSecret.isEmpty()) {
+			const auto hasOpenIntro = window && window->widget()->hasIntro();
+			const auto delivered = details::ShouldApplySignupInviteToOpenIntro(
+									   newWindow, hasOpenIntro)
+								   && window->widget()->setSignupInviteSecret(
+									   signupInviteSecret, signupInviteOrigin);
+			if (!delivered) {
+				queueSignupInvite();
+			}
 		}
 		if (newWindow) {
 			Core::App().ensureSeparateWindowFor(account);
-		} else if (const auto window = Core::App().separateWindowFor(
-				account)) {
+		} else if (window) {
 			window->activate();
 		} else {
 			activate(account);

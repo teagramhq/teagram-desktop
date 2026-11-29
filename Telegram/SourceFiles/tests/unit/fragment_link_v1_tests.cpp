@@ -149,19 +149,30 @@ TEST_CASE(FragmentLinkV1BuildsSupportedInternalPathsSmoke) {
 		{u"addemoji/emoji_pack"_q, u"https://web.teagram.io/#~Rw6FK8h0mt0"_q},
 	};
 	for (const auto &[path, expected] : links) {
-		CHECK_EQ(LinkForPath(path, domain), expected);
+		CHECK_EQ(LinkForPath(path, domain, true), expected);
 	}
 }
 
+TEST_CASE(FragmentLinkV1RequiresDefaultOriginForHostlessLinks) {
+	const auto domain = u"https://web.teagram.io/"_q;
+	CHECK_EQ(LinkForPath(u"alice"_q, domain, true),
+			 u"https://web.teagram.io/#~QQHDpNc"_q);
+	CHECK_EQ(LinkForPath(u"alice"_q, domain, false),
+			 u"https://web.teagram.io/alice"_q);
+}
+
 TEST_CASE(FragmentLinkV1LeavesUnmappedAndNonDefaultPathsUnchanged) {
-	CHECK_EQ(LinkForPath(u"addtheme/slug"_q, u"https://web.teagram.io/"_q),
-			 u"https://web.teagram.io/addtheme/slug"_q);
-	CHECK_EQ(LinkForPath(u"alice?game=chess"_q, u"https://web.teagram.io/"_q),
-			 u"https://web.teagram.io/alice?game=chess"_q);
-	CHECK_EQ(LinkForPath(u"+1234567890"_q, u"https://web.teagram.io/"_q),
+	CHECK_EQ(
+		LinkForPath(u"addtheme/slug"_q, u"https://web.teagram.io/"_q, true),
+		u"https://web.teagram.io/addtheme/slug"_q);
+	CHECK_EQ(
+		LinkForPath(u"alice?game=chess"_q, u"https://web.teagram.io/"_q, true),
+		u"https://web.teagram.io/alice?game=chess"_q);
+	CHECK_EQ(LinkForPath(u"+1234567890"_q, u"https://web.teagram.io/"_q, true),
 			 u"https://web.teagram.io/+1234567890"_q);
-	CHECK_EQ(LinkForPath(u"addlist/some_group"_q, u"https://web.teagram.io/"_q),
+	CHECK_EQ(LinkForPath(u"addlist/some_group"_q, u"https://web.teagram.io/"_q,
+						 true),
 			 u"https://web.teagram.io/addlist/some_group"_q);
-	CHECK_EQ(LinkForPath(u"alice"_q, u"https://chat.example.org/"_q),
+	CHECK_EQ(LinkForPath(u"alice"_q, u"https://chat.example.org/"_q, true),
 			 u"https://chat.example.org/alice"_q);
 }

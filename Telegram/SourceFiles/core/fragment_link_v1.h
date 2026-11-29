@@ -59,7 +59,18 @@ struct UrlResult {
 [[nodiscard]] bool CanOpenOnDefaultServer(const Link &link);
 [[nodiscard]] std::optional<Type>
 AccountDispatchForClick(const Link &link, const MTP::CustomServer &server);
+template <typename Callback>
+[[nodiscard]] bool RouteClick(const Link &link, const MTP::CustomServer &server,
+							  Callback &&dispatch) {
+	const auto type = AccountDispatchForClick(link, server);
+	if (!type) {
+		return false;
+	}
+	dispatch(*type, link);
+	return true;
+}
 [[nodiscard]] QString LinkForPath(const QString &path,
-								  const QString &internalLinksDomain);
+								  const QString &internalLinksDomain,
+								  bool allowHostlessV1);
 
 } // namespace Core::FragmentLinkV1

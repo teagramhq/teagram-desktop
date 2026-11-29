@@ -1823,56 +1823,57 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	if (!controller) {
 		return true;
 	}
-	const auto dispatch = FragmentLinkV1::AccountDispatchForClick(
-		*decoded, controller->session().mtp().config().customServer());
-	if (!dispatch) {
-		controller->showFeatureUnavailableOnServerToast();
-		return true;
-	}
-	const auto messageId = MsgId(static_cast<qint64>(decoded->messageId));
 	const auto clickFromMessageId = click.itemId;
-	switch (*dispatch) {
-	case FragmentLinkV1::Type::Profile:
-	case FragmentLinkV1::Type::PublicMessage:
-		controller->showPeerByLink(Window::PeerByLinkInfo{
-			.usernameOrId = decoded->username,
-			.messageId = (*dispatch == FragmentLinkV1::Type::Profile)
-							 ? ShowAtUnreadMsgId
-							 : messageId,
-			.clickFromMessageId = clickFromMessageId,
-			.clickFromBotWebviewContext = click.botWebviewContext,
+	const auto routed = FragmentLinkV1::RouteClick(
+		*decoded, controller->session().mtp().config().customServer(),
+		[&](FragmentLinkV1::Type dispatch, const FragmentLinkV1::Link &link) {
+			const auto messageId = MsgId(static_cast<qint64>(link.messageId));
+			switch (dispatch) {
+			case FragmentLinkV1::Type::Profile:
+			case FragmentLinkV1::Type::PublicMessage:
+				controller->showPeerByLink(Window::PeerByLinkInfo{
+					.usernameOrId = link.username,
+					.messageId = (dispatch == FragmentLinkV1::Type::Profile)
+									 ? ShowAtUnreadMsgId
+									 : messageId,
+					.clickFromMessageId = clickFromMessageId,
+					.clickFromBotWebviewContext = click.botWebviewContext,
+				});
+				controller->window().activate();
+				break;
+			case FragmentLinkV1::Type::PrivateChannelMessage:
+				controller->showPeerByLink(Window::PeerByLinkInfo{
+					.usernameOrId = ChannelId(BareId(link.channelId)),
+					.messageId = messageId,
+					.clickFromMessageId = clickFromMessageId,
+					.clickFromBotWebviewContext = click.botWebviewContext,
+				});
+				controller->window().activate();
+				break;
+			case FragmentLinkV1::Type::JoinChat:
+				Api::CheckChatInvite(controller,
+									 QString::fromLatin1(link.hash.toBase64(
+										 QByteArray::Base64UrlEncoding
+										 | QByteArray::OmitTrailingEquals)));
+				controller->window().activate();
+				break;
+			case FragmentLinkV1::Type::StickerSet:
+			case FragmentLinkV1::Type::EmojiSet:
+				Core::App().hideMediaView();
+				controller->show(Box<StickerSetBox>(
+					controller->uiShow(),
+					StickerSetIdentifier{.shortName = link.shortName},
+					dispatch == FragmentLinkV1::Type::EmojiSet
+						? Data::StickersType::Emoji
+						: Data::StickersType::Stickers));
+				controller->window().activate();
+				break;
+			case FragmentLinkV1::Type::SignUpInvite:
+				break;
+			}
 		});
-		controller->window().activate();
-		return true;
-	case FragmentLinkV1::Type::PrivateChannelMessage:
-		controller->showPeerByLink(Window::PeerByLinkInfo{
-			.usernameOrId = ChannelId(BareId(decoded->channelId)),
-			.messageId = messageId,
-			.clickFromMessageId = clickFromMessageId,
-			.clickFromBotWebviewContext = click.botWebviewContext,
-		});
-		controller->window().activate();
-		return true;
-	case FragmentLinkV1::Type::JoinChat:
-		Api::CheckChatInvite(controller,
-							 QString::fromLatin1(decoded->hash.toBase64(
-								 QByteArray::Base64UrlEncoding
-								 | QByteArray::OmitTrailingEquals)));
-		controller->window().activate();
-		return true;
-	case FragmentLinkV1::Type::StickerSet:
-	case FragmentLinkV1::Type::EmojiSet:
-		Core::App().hideMediaView();
-		controller->show(Box<StickerSetBox>(
-			controller->uiShow(),
-			StickerSetIdentifier{.shortName = decoded->shortName},
-			(*dispatch == FragmentLinkV1::Type::EmojiSet)
-				? Data::StickersType::Emoji
-				: Data::StickersType::Stickers));
-		controller->window().activate();
-		return true;
-	case FragmentLinkV1::Type::SignUpInvite:
-		break;
+	if (!routed) {
+		controller->showFeatureUnavailableOnServerToast();
 	}
 	return true;
 }

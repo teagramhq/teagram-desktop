@@ -21,6 +21,11 @@ struct SignupInviteSlot {
 };
 
 [[nodiscard]] constexpr bool
+ShouldApplySignupInviteToOpenIntro(bool newWindow, bool hasOpenIntro) {
+	return !newWindow && hasOpenIntro;
+}
+
+[[nodiscard]] constexpr bool
 CanReceiveDefaultServerSignupInvite(bool hasCustomServer, bool defaultServer,
 									bool blocked) {
 	return !blocked && (!hasCustomServer || defaultServer);
