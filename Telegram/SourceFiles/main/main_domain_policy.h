@@ -20,9 +20,13 @@ struct SignupInviteSlot {
 	bool blocked = false;
 };
 
-[[nodiscard]] constexpr bool
-ShouldApplySignupInviteToOpenIntro(bool newWindow, bool hasOpenIntro) {
-	return !newWindow && hasOpenIntro;
+template <typename ApplyToOpenIntro, typename QueueForIntro>
+void DeliverSignupInviteToIntro(bool newWindow, bool hasOpenIntro,
+								ApplyToOpenIntro &&applyToOpenIntro,
+								QueueForIntro &&queueForIntro) {
+	if (newWindow || !hasOpenIntro || !applyToOpenIntro()) {
+		queueForIntro();
+	}
 }
 
 [[nodiscard]] constexpr bool

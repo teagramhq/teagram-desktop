@@ -340,13 +340,14 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			= newWindow ? nullptr : Core::App().separateWindowFor(account);
 		if (!signupInviteSecret.isEmpty()) {
 			const auto hasOpenIntro = window && window->widget()->hasIntro();
-			const auto delivered = details::ShouldApplySignupInviteToOpenIntro(
-									   newWindow, hasOpenIntro)
-								   && window->widget()->setSignupInviteSecret(
-									   signupInviteSecret, signupInviteOrigin);
-			if (!delivered) {
-				queueSignupInvite();
-			}
+			details::DeliverSignupInviteToIntro(
+				newWindow, hasOpenIntro,
+				[&] {
+					return window
+						   && window->widget()->setSignupInviteSecret(
+							   signupInviteSecret, signupInviteOrigin);
+				},
+				queueSignupInvite);
 		}
 		if (newWindow) {
 			Core::App().ensureSeparateWindowFor(account);

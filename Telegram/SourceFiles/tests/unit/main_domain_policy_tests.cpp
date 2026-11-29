@@ -63,10 +63,23 @@ TEST_CASE(SignupInviteMayBeRetainedOnlyBeforeEnrollmentOrOnDefaultOrigin) {
 	CHECK(!CanReceiveDefaultServerSignupInvite(false, false, true));
 }
 
-TEST_CASE(SignupInviteSlotReuseAppliesToAnOpenIntro) {
+TEST_CASE(SignupInviteSlotReuseDeliversSecretToAnOpenIntro) {
+	using Main::details::DeliverSignupInviteToIntro;
 	using Main::details::SelectSignupInviteSlot;
-	using Main::details::ShouldApplySignupInviteToOpenIntro;
 	using Main::details::SignupInviteSlot;
+	struct IntroStub {
+		QString secret;
+		bool setSignupInviteSecret(const QString &value) {
+			secret = value;
+			return true;
+		}
+	};
+	struct AccountStub {
+		QString pendingInvite;
+		void setPendingSignupInvite(const QString &value) {
+			pendingInvite = value;
+		}
+	};
 
 	const auto slots = std::vector<SignupInviteSlot>{
 		{.hasSession = true, .sameEnvironment = true, .defaultServer = true},
@@ -74,10 +87,31 @@ TEST_CASE(SignupInviteSlotReuseAppliesToAnOpenIntro) {
 	};
 	const auto selected = SelectSignupInviteSlot(slots);
 	CHECK(selected.has_value());
+	const auto secret = u"signup-secret"_q;
+	auto intro = IntroStub();
+	auto account = AccountStub();
 	if (selected) {
 		CHECK(*selected == 1U);
-		CHECK(ShouldApplySignupInviteToOpenIntro(false, true));
+		DeliverSignupInviteToIntro(
+			false, true, [&] { return intro.setSignupInviteSecret(secret); },
+			[&] { account.setPendingSignupInvite(secret); });
 	}
-	CHECK(!ShouldApplySignupInviteToOpenIntro(true, true));
-	CHECK(!ShouldApplySignupInviteToOpenIntro(false, false));
+	CHECK_EQ(intro.secret, secret);
+	CHECK(account.pendingInvite.isEmpty());
+}
+
+TEST_CASE(SignupInviteQueuesWhenNoIntroIsOpen) {
+	using Main::details::DeliverSignupInviteToIntro;
+
+	auto liveIntroCalled = false;
+	auto pendingInvite = QString();
+	DeliverSignupInviteToIntro(
+		false, false,
+		[&] {
+			liveIntroCalled = true;
+			return false;
+		},
+		[&] { pendingInvite = u"signup-secret"_q; });
+	CHECK(!liveIntroCalled);
+	CHECK_EQ(pendingInvite, u"signup-secret"_q);
 }
