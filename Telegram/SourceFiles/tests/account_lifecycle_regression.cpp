@@ -160,6 +160,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/userpic_button.h"
 #include "ui/effects/animations.h"
 #include "ui/image/image_location.h"
+#include "ui/layers/box_content.h"
 #include "ui/layers/box_layer_widget.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text.h"
@@ -9884,7 +9885,7 @@ AddTranslationRegressionMessage(not_null<Main::Session *> session,
 	});
 	const auto target = LanguageId::FromName(Lang::DefaultLanguageId());
 	const auto offered = LanguageId::FromName(u"French"_q);
-	if (!target.known() || !offered.known()) {
+	if (!target.known() || !offered.known() || (target == offered)) {
 		std::fprintf(stderr, "Translation controls regression failed: language "
 							 "fixtures are unavailable.\n");
 		return false;
@@ -10391,6 +10392,42 @@ AddTranslationRegressionMessage(not_null<Main::Session *> session,
 				plainHistoryBoundAndHidden, translatedHistoryRestored,
 				switchingBar.translateToCallsForRegressionTest(),
 				translateCallsBeforePlain);
+			return false;
+		}
+		plainHistory->translateOfferFrom(offered);
+		plainHistory->translateTo(target);
+		HistoryView::TranslateBar chooserBar(stockController->widget().get(),
+											 stockController, stockHistory);
+		chooserBar.finishAnimating();
+		chooserBar.openTranslateToChooserForRegressionTest();
+		const auto chooser = chooserBar.translateToBoxForRegressionTest();
+		const auto chooserOpened = bool(chooser) && chooser->isBoxShown();
+		const auto chooserTranslateCallsBeforeRebind
+			= chooserBar.translateToCallsForRegressionTest();
+		chooserBar.setHistory(plainHistory);
+		chooserBar.finishAnimating();
+		const auto staleChooserSelectionTriggered
+			= chooserBar.chooseTranslateToForRegressionTest(offered);
+		const auto staleChooserSelectionIgnored
+			= (chooserBar.historyForRegressionTest() == plainHistory)
+			  && (chooserBar.overridenToForRegressionTest() == target)
+			  && (plainHistory->translatedTo() == target)
+			  && (chooserBar.translateToCallsForRegressionTest()
+				  == chooserTranslateCallsBeforeRebind);
+		const auto chooserClosed
+			= WaitForRegressionCondition([&] { return !chooser; }, 1000);
+		if (!chooserOpened || !chooserClosed || !staleChooserSelectionTriggered
+			|| !staleChooserSelectionIgnored) {
+			std::fprintf(
+				stderr,
+				"Translation controls regression failed: chooser survived a "
+				"history rebind or changed the new history. opened=%d "
+				"closed=%d "
+				"stale_callback=%d ignored=%d calls=%d/%d.\n",
+				chooserOpened, chooserClosed, staleChooserSelectionTriggered,
+				staleChooserSelectionIgnored,
+				chooserBar.translateToCallsForRegressionTest(),
+				chooserTranslateCallsBeforeRebind);
 			return false;
 		}
 	}

@@ -274,6 +274,19 @@ void TranslateBar::clickForRegressionTest() {
 	static_cast<Ui::AbstractButton *>(_wrap.entity())
 		->clicked(Qt::NoModifier, Qt::LeftButton);
 }
+
+void TranslateBar::openTranslateToChooserForRegressionTest() {
+	const auto now = _history->translatedTo();
+	showTranslateToChooser(now ? now : Ui::ChooseTranslateTo(_history));
+}
+
+bool TranslateBar::chooseTranslateToForRegressionTest(LanguageId id) {
+	if (!_translateToChooserCallbackForRegressionTest) {
+		return false;
+	}
+	_translateToChooserCallbackForRegressionTest(id);
+	return true;
+}
 #endif
 
 void TranslateBar::setShadowGeometryPostprocess(
@@ -297,6 +310,13 @@ void TranslateBar::setHistory(not_null<History *> history) {
 	if (_history == history) {
 		show();
 		return;
+	}
+	++_historyGeneration;
+	if (const auto box = _translateToBox.get()) {
+		if (box->isBoxShown()) {
+			box->closeBox();
+		}
+		_translateToBox = nullptr;
 	}
 	_menu = nullptr;
 	_history = history;
@@ -505,19 +525,9 @@ void TranslateBar::showMenu(base::unique_qptr<Ui::PopupMenu> menu) {
 	_menu = std::move(menu);
 	_menu->setForcedOrigin(Ui::PanelAnimation::Origin::TopRight);
 
-	const auto guard = base::make_weak(&_wrap);
 	const auto now = _history->translatedTo();
 	const auto to = now ? now : Ui::ChooseTranslateTo(_history);
-	const auto weak = base::make_weak(_controller);
-	const auto chooseCallback = [=] {
-		if (const auto strong = weak.get()) {
-			strong->show(Ui::ChooseTranslateToBox(
-				to, crl::guard(guard, [=](LanguageId id) {
-					_overridenTo = id;
-					refreshTo();
-				})));
-		}
-	};
+	const auto chooseCallback = [=] { showTranslateToChooser(to); };
 	_menu->addAction(MakeTranslateToItem(
 		_menu->menu(),
 		Ui::LanguageName(to ? to : Ui::ChooseTranslateTo(_history)),
@@ -584,6 +594,27 @@ void TranslateBar::showMenu(base::unique_qptr<Ui::PopupMenu> menu) {
 
 	_menu->popup(_wrap.mapToGlobal(
 		QPoint(_wrap.width(), 0) + st::historyTranslateMenuPosition));
+}
+
+void TranslateBar::showTranslateToChooser(LanguageId to) {
+	const auto weak = base::make_weak(_controller);
+	const auto strong = weak.get();
+	if (!strong) {
+		return;
+	}
+	const auto generation = _historyGeneration;
+	const auto guard = base::make_weak(&_wrap);
+	const auto callback = crl::guard(guard, [=](LanguageId id) {
+		if (generation != _historyGeneration) {
+			return;
+		}
+		_overridenTo = id;
+		refreshTo();
+	});
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	_translateToChooserCallbackForRegressionTest = callback;
+#endif
+	_translateToBox = strong->show(Ui::ChooseTranslateToBox(to, callback));
 }
 
 void TranslateBar::showSettingsToast(
