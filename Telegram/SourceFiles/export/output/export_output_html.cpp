@@ -248,10 +248,11 @@ QByteArray FormatCustomEmoji(
 		+ "</a>";
 }
 
-QByteArray FormatText(const std::vector<Data::TextPart> &data,
-					  const QString &internalLinksDomain,
-					  const QString &relativeLinkBase,
-					  bool allowHostlessFragmentLinks) {
+QByteArray FormatText(
+		const std::vector<Data::TextPart> &data,
+		const QString &internalLinksDomain,
+		const QString &relativeLinkBase,
+		bool allowHostlessFragmentLinks) {
 	return JoinList(QByteArray(), ranges::views::all(
 		data
 	) | ranges::views::transform([&](const Data::TextPart &part) {
@@ -263,8 +264,9 @@ QByteArray FormatText(const std::vector<Data::TextPart> &data,
 		case Type::Mention:
 			return "<a href=\""
 				   + Core::FragmentLinkV1::LinkForPath(
-						 QString::fromUtf8(text.mid(1)), internalLinksDomain,
-						 allowHostlessFragmentLinks)
+							 QString::fromUtf8(text.mid(1)),
+							 internalLinksDomain,
+							 allowHostlessFragmentLinks)
 						 .toUtf8()
 				   + "\">" + text + "</a>";
 		case Type::Hashtag: return "<a href=\"\" "
@@ -547,13 +549,16 @@ constexpr auto kRichUsernameMaxLength = 32;
 
 class RichHtmlRenderer {
 public:
-  RichHtmlRenderer(Context &context, const Data::RichMessage &message,
-				   int messageId, const QString &internalLinksDomain,
-				   bool allowHostlessFragmentLinks,
-				   const QByteArray &relativeBase,
-				   const RichMediaCallbacks &media);
+	RichHtmlRenderer(
+		Context &context,
+		const Data::RichMessage &message,
+		int messageId,
+		const QString &internalLinksDomain,
+		bool allowHostlessFragmentLinks,
+		const QByteArray &relativeBase,
+		const RichMediaCallbacks &media);
 
-  [[nodiscard]] QByteArray renderMessage();
+	[[nodiscard]] QByteArray renderMessage();
 
 private:
 	[[nodiscard]] const Data::Photo *findPhoto(uint64 id) const;
@@ -850,9 +855,10 @@ std::optional<QByteArray> SafePhoneHref(const QByteArray &phone) {
 		: std::nullopt;
 }
 
-std::optional<QByteArray> SafeMentionHref(const QByteArray &mention,
-										  const QString &internalLinksDomain,
-										  bool allowHostlessFragmentLinks) {
+std::optional<QByteArray> SafeMentionHref(
+		const QByteArray &mention,
+		const QString &internalLinksDomain,
+		bool allowHostlessFragmentLinks) {
 	if (!IsStrictTarget(mention)
 		|| mention.size() < 2
 		|| mention.front() != '@') {
@@ -868,7 +874,8 @@ std::optional<QByteArray> SafeMentionHref(const QByteArray &mention,
 		}
 	}
 	return SafeHttpHref(Core::FragmentLinkV1::LinkForPath(
-							QString::fromLatin1(username), internalLinksDomain,
+							QString::fromLatin1(username),
+							internalLinksDomain,
 							allowHostlessFragmentLinks)
 							.toUtf8());
 }
@@ -1196,13 +1203,21 @@ QByteArray AnchorToken(const QByteArray &name) {
 }
 
 RichHtmlRenderer::RichHtmlRenderer(
-	Context &context, const Data::RichMessage &message, int messageId,
-	const QString &internalLinksDomain, bool allowHostlessFragmentLinks,
-	const QByteArray &relativeBase, const RichMediaCallbacks &media)
-	: _context(context), _message(message), _messageId(messageId),
-	  _internalLinksDomain(internalLinksDomain),
-	  _allowHostlessFragmentLinks(allowHostlessFragmentLinks),
-	  _relativeBase(relativeBase), _media(media) {}
+	Context &context,
+	const Data::RichMessage &message,
+	int messageId,
+	const QString &internalLinksDomain,
+	bool allowHostlessFragmentLinks,
+	const QByteArray &relativeBase,
+	const RichMediaCallbacks &media)
+: _context(context)
+, _message(message)
+, _messageId(messageId)
+, _internalLinksDomain(internalLinksDomain)
+, _allowHostlessFragmentLinks(allowHostlessFragmentLinks)
+, _relativeBase(relativeBase)
+, _media(media) {
+}
 
 const Data::Photo *RichHtmlRenderer::findPhoto(uint64 id) const {
 	if (!id) {
@@ -1652,7 +1667,8 @@ QByteArray RichHtmlRenderer::renderChannel(
 			kRichUsernameMaxLength)) {
 		const auto target
 			= Core::FragmentLinkV1::LinkForPath(
-				  QString::fromLatin1(*channel.username), _internalLinksDomain,
+				  QString::fromLatin1(*channel.username),
+				  _internalLinksDomain,
 				  _allowHostlessFragmentLinks)
 				  .toUtf8();
 		if (const auto href = SafeHttpHref(target)) {
@@ -2208,9 +2224,11 @@ QByteArray RichHtmlRenderer::renderText(const Data::RichText &text) {
 	case Type::Mention: {
 		const auto target = PlainTarget(text);
 		const auto href = target
-							  ? SafeMentionHref(*target, _internalLinksDomain,
-												_allowHostlessFragmentLinks)
-							  : std::optional<QByteArray>();
+			? SafeMentionHref(
+				*target,
+				_internalLinksDomain,
+				_allowHostlessFragmentLinks)
+			: std::optional<QByteArray>();
 		return renderTextLink(text, href, {});
 	}
 	case Type::Hashtag:
@@ -2782,12 +2800,21 @@ QByteArray RichHtmlRenderer::renderBlock(const Data::RichBlock &block) {
 }
 
 [[nodiscard]] QByteArray RenderRichMessage(
-	Context &context, const Data::RichMessage &message, int messageId,
-	const QString &internalLinksDomain, bool allowHostlessFragmentLinks,
-	const QByteArray &relativeBase, const RichMediaCallbacks &media) {
-	return RichHtmlRenderer(context, message, messageId, internalLinksDomain,
-							allowHostlessFragmentLinks, relativeBase, media)
-		.renderMessage();
+		Context &context,
+		const Data::RichMessage &message,
+		int messageId,
+		const QString &internalLinksDomain,
+		bool allowHostlessFragmentLinks,
+		const QByteArray &relativeBase,
+		const RichMediaCallbacks &media) {
+	return RichHtmlRenderer(
+		context,
+		message,
+		messageId,
+		internalLinksDomain,
+		allowHostlessFragmentLinks,
+		relativeBase,
+		media).renderMessage();
 }
 
 } // namespace
@@ -2811,68 +2838,86 @@ struct HtmlWriter::MessageInfo {
 
 class HtmlWriter::Wrap {
 public:
-  Wrap(const QString &path, const QString &base, Stats *stats,
-	   bool allowHostlessFragmentLinks);
+	Wrap(
+		const QString &path,
+		const QString &base,
+		Stats *stats,
+		bool allowHostlessFragmentLinks);
 
-  [[nodiscard]] bool empty() const;
+	[[nodiscard]] bool empty() const;
 
-  [[nodiscard]] QByteArray pushTag(const QByteArray &tag,
-								   std::map<QByteArray, QByteArray> &&attributes
-								   = {});
-  [[nodiscard]] QByteArray popTag();
-  [[nodiscard]] QByteArray indent() const;
+	[[nodiscard]] QByteArray pushTag(
+		const QByteArray &tag,
+		std::map<QByteArray, QByteArray> &&attributes = {});
+	[[nodiscard]] QByteArray popTag();
+	[[nodiscard]] QByteArray indent() const;
 
-  [[nodiscard]] QByteArray pushDiv(const QByteArray &className,
-								   const QByteArray &style = {});
+	[[nodiscard]] QByteArray pushDiv(
+		const QByteArray &className,
+		const QByteArray &style = {});
 
-  [[nodiscard]] QByteArray pushUserpic(const UserpicData &userpic);
-  [[nodiscard]] QByteArray pushListEntry(const UserpicData &userpic,
-										 const QByteArray &name,
-										 const QByteArray &details,
-										 const QByteArray &info,
-										 const QString &link = QString());
-  [[nodiscard]] QByteArray
-  pushStoriesListEntry(const StoryData &story, const QByteArray &name,
-					   const QByteArrayList &details, const QByteArray &info,
-					   const std::vector<Data::TextPart> &caption,
-					   const QString &internalLinksDomain,
-					   const QString &link = QString());
-  [[nodiscard]] QByteArray pushAudioEntry(const QByteArray &name,
-										  const QByteArray &info,
-										  const QByteArrayList &details,
-										  const QByteArray &duration,
-										  const QString &link = QString());
-  [[nodiscard]] QByteArray
-  pushSessionListEntry(int apiId, const QByteArray &name,
-					   const QByteArray &subname,
-					   std::initializer_list<QByteArray> details,
-					   const QByteArray &info = QByteArray());
+	[[nodiscard]] QByteArray pushUserpic(const UserpicData &userpic);
+	[[nodiscard]] QByteArray pushListEntry(
+		const UserpicData &userpic,
+		const QByteArray &name,
+		const QByteArray &details,
+		const QByteArray &info,
+		const QString &link = QString());
+	[[nodiscard]] QByteArray pushStoriesListEntry(
+		const StoryData &story,
+		const QByteArray &name,
+		const QByteArrayList &details,
+		const QByteArray &info,
+		const std::vector<Data::TextPart> &caption,
+		const QString &internalLinksDomain,
+		const QString &link = QString());
+	[[nodiscard]] QByteArray pushAudioEntry(
+		const QByteArray &name,
+		const QByteArray &info,
+		const QByteArrayList &details,
+		const QByteArray &duration,
+		const QString &link = QString());
+	[[nodiscard]] QByteArray pushSessionListEntry(
+		int apiId,
+		const QByteArray &name,
+		const QByteArray &subname,
+		std::initializer_list<QByteArray> details,
+		const QByteArray &info = QByteArray());
 
-  [[nodiscard]] QByteArray pushHeader(const QByteArray &header,
-									  const QString &path = QString());
-  [[nodiscard]] QByteArray pushSection(const QByteArray &label,
-									   const QByteArray &type, int count,
-									   const QString &path);
-  [[nodiscard]] QByteArray pushAbout(const QByteArray &text,
-									 bool withDivider = false);
-  [[nodiscard]] QByteArray
-  pushServiceMessage(int messageId, const Data::DialogInfo &dialog,
-					 const QString &basePath, const QByteArray &text,
-					 const Data::Photo *photo = nullptr);
-  [[nodiscard]] std::pair<MessageInfo, QByteArray>
-  pushMessage(const Data::Message &message, const MessageInfo *previous,
-			  const Data::DialogInfo &dialog, const QString &basePath,
-			  const PeersMap &peers, const QString &internalLinksDomain,
-			  Fn<QByteArray(int messageId, QByteArray text)> wrapMessageLink);
+	[[nodiscard]] QByteArray pushHeader(
+		const QByteArray &header,
+		const QString &path = QString());
+	[[nodiscard]] QByteArray pushSection(
+		const QByteArray &label,
+		const QByteArray &type,
+		int count,
+		const QString &path);
+	[[nodiscard]] QByteArray pushAbout(
+		const QByteArray &text,
+		bool withDivider = false);
+	[[nodiscard]] QByteArray pushServiceMessage(
+		int messageId,
+		const Data::DialogInfo &dialog,
+		const QString &basePath,
+		const QByteArray &text,
+		const Data::Photo *photo = nullptr);
+	[[nodiscard]] std::pair<MessageInfo, QByteArray> pushMessage(
+		const Data::Message &message,
+		const MessageInfo *previous,
+		const Data::DialogInfo &dialog,
+		const QString &basePath,
+		const PeersMap &peers,
+		const QString &internalLinksDomain,
+		Fn<QByteArray(int messageId, QByteArray text)> wrapMessageLink);
 
-  [[nodiscard]] Result writeBlock(const QByteArray &block);
+	[[nodiscard]] Result writeBlock(const QByteArray &block);
 
-  [[nodiscard]] Result close();
+	[[nodiscard]] Result close();
 
-  [[nodiscard]] QString relativePath(const QString &path) const;
-  [[nodiscard]] QString relativePath(const Data::File &file) const;
+	[[nodiscard]] QString relativePath(const QString &path) const;
+	[[nodiscard]] QString relativePath(const Data::File &file) const;
 
-  ~Wrap();
+	~Wrap();
 
 private:
 	[[nodiscard]] QByteArray composeStart();
@@ -3002,10 +3047,13 @@ QString WriteUserpicThumb(
 		postfix);
 }
 
-HtmlWriter::Wrap::Wrap(const QString &path, const QString &base, Stats *stats,
-					   bool allowHostlessFragmentLinks)
-	: _file(path, stats),
-	  _allowHostlessFragmentLinks(allowHostlessFragmentLinks) {
+HtmlWriter::Wrap::Wrap(
+	const QString &path,
+	const QString &base,
+	Stats *stats,
+	bool allowHostlessFragmentLinks)
+: _file(path, stats)
+, _allowHostlessFragmentLinks(allowHostlessFragmentLinks) {
 	Expects(base.endsWith('/'));
 	Expects(path.startsWith(base));
 
@@ -3166,9 +3214,12 @@ QByteArray HtmlWriter::Wrap::pushStoriesListEntry(
 		}
 	}
 	const auto text = caption.empty()
-						  ? QByteArray()
-						  : FormatText(caption, internalLinksDomain, _base,
-									   _allowHostlessFragmentLinks);
+		? QByteArray()
+		: FormatText(
+			caption,
+			internalLinksDomain,
+			_base,
+			_allowHostlessFragmentLinks);
 	if (!text.isEmpty()) {
 		result.append(pushDiv("text"));
 		result.append(text);
@@ -3797,9 +3848,12 @@ auto HtmlWriter::Wrap::pushMessage(
 		auto tasks = QByteArrayList();
 		for (const auto &task : data.items) {
 			tasks.push_back("&quot;"
-							+ FormatText(task.text, internalLinksDomain, _base,
-										 _allowHostlessFragmentLinks)
-							+ "&quot;");
+				+ FormatText(
+					task.text,
+					internalLinksDomain,
+					_base,
+					_allowHostlessFragmentLinks)
+				+ "&quot;");
 		}
 		return serviceFrom + " added tasks: " + tasks.join(", ");
 	}, [&](const ActionPollAppendAnswer &data) {
@@ -4033,11 +4087,19 @@ auto HtmlWriter::Wrap::pushMessage(
 			},
 		};
 		block.append(RenderRichMessage(
-			_context, *message.richMessage, message.id, internalLinksDomain,
-			_allowHostlessFragmentLinks, _base, callbacks));
+			_context,
+			*message.richMessage,
+			message.id,
+			internalLinksDomain,
+			_allowHostlessFragmentLinks,
+			_base,
+			callbacks));
 	} else {
-		const auto text = FormatText(message.text, internalLinksDomain, _base,
-									 _allowHostlessFragmentLinks);
+		const auto text = FormatText(
+			message.text,
+			internalLinksDomain,
+			_base,
+			_allowHostlessFragmentLinks);
 		if (!text.isEmpty()) {
 			block.append(pushDiv("text"));
 			block.append(text);
@@ -4574,8 +4636,11 @@ QByteArray HtmlWriter::Wrap::pushPoll(
 	auto result = pushDiv("media_wrap clearfix");
 	result.append(pushDiv("media_poll"));
 	result.append(pushDiv("question bold"));
-	result.append(FormatText(data.question, internalLinksDomain,
-							 relativeLinkBase, _allowHostlessFragmentLinks));
+	result.append(FormatText(
+		data.question,
+		internalLinksDomain,
+		relativeLinkBase,
+		_allowHostlessFragmentLinks));
 	result.append(popTag());
 	result.append(pushDiv("details"));
 	if (data.closed) {
@@ -4607,10 +4672,12 @@ QByteArray HtmlWriter::Wrap::pushPoll(
 	for (const auto &answer : data.answers) {
 		result.append(pushDiv("answer"));
 		result.append("- "
-					  + FormatText(answer.text, internalLinksDomain,
-								   relativeLinkBase,
-								   _allowHostlessFragmentLinks)
-					  + details(answer));
+			+ FormatText(
+				answer.text,
+				internalLinksDomain,
+				relativeLinkBase,
+				_allowHostlessFragmentLinks)
+			+ details(answer));
 		result.append(popTag());
 	}
 	result.append(pushDiv("total details	"));
@@ -4630,8 +4697,11 @@ QByteArray HtmlWriter::Wrap::pushTodoList(
 	auto result = pushDiv("media_wrap clearfix");
 	result.append(pushDiv("media_poll"));
 	result.append(pushDiv("question bold"));
-	result.append(FormatText(data.title, internalLinksDomain, relativeLinkBase,
-							 _allowHostlessFragmentLinks));
+	result.append(FormatText(
+		data.title,
+		internalLinksDomain,
+		relativeLinkBase,
+		_allowHostlessFragmentLinks));
 	result.append(popTag());
 	result.append(pushDiv("details"));
 	result.append(SerializeString("To-do List"));
@@ -4642,10 +4712,12 @@ QByteArray HtmlWriter::Wrap::pushTodoList(
 	for (const auto &item : data.items) {
 		result.append(pushDiv("answer"));
 		result.append("- "
-					  + FormatText(item.text, internalLinksDomain,
-								   relativeLinkBase,
-								   _allowHostlessFragmentLinks)
-					  + details(item));
+			+ FormatText(
+				item.text,
+				internalLinksDomain,
+				relativeLinkBase,
+				_allowHostlessFragmentLinks)
+			+ details(item));
 		result.append(popTag());
 	}
 	result.append(popTag());
@@ -6232,9 +6304,11 @@ QString HtmlWriter::messagesFile(int index) const {
 
 std::unique_ptr<HtmlWriter::Wrap> HtmlWriter::fileWithRelativePath(
 		const QString &path) const {
-	return std::make_unique<Wrap>(pathWithRelativePath(path), _settings.path,
-								  _stats,
-								  _environment.allowHostlessFragmentLinks);
+	return std::make_unique<Wrap>(
+		pathWithRelativePath(path),
+		_settings.path,
+		_stats,
+		_environment.allowHostlessFragmentLinks);
 }
 
 HtmlWriter::~HtmlWriter() = default;
