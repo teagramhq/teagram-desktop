@@ -795,7 +795,17 @@ require_step_script "$mac_workflow" build-macos "$cache_watchdog_step" \
   'trap cleanup_cache_watchdog_state EXIT' \
   'if [ "$status" -eq 0 ]; then rm -rf "$state"; fi' \
   'TDESKTOP_MAC_PROFILE_EVIDENCE_LOG="$diagnostics/authenticated-app.log"' \
+  'TDESKTOP_MAC_PROFILE_PROCESS_STATE_LOG="$diagnostics/authenticated-app-process-state.log"' \
   'tee "$evidence/cache-watchdog-regression.log" "$diagnostics/harness.log"'
+for cache_diagnostic in \
+  'tail -n +1 -f "$AUTH_LOG"' \
+  'TDESKTOP_MAC_PROFILE_PROCESS_STATE_LOG' \
+  'sleep 120' \
+  'ps -p "$auth_pid"' \
+  'sample "$auth_pid" 5 1'; do
+  grep -Fq "$cache_diagnostic" Telegram/build/test_mac_profile_guard.sh \
+    || contract_fail "The authenticated cache regression must capture $cache_diagnostic."
+done
 
 launch_smoke_step='Launch app smoke test.'
 require_step_field "$mac_workflow" build-macos "$launch_smoke_step" '.timeout-minutes' '2'

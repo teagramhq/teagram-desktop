@@ -1494,8 +1494,14 @@ run_authenticated_cache_regression() {
 local AUTH_HOME="$TEST_HOME/authenticated-cache-regression"
 local AUTH_LOG="$TEST_HOME/authenticated-cache-regression.log"
 local AUTH_EVIDENCE_LOG="${TDESKTOP_MAC_PROFILE_EVIDENCE_LOG:-}"
+local AUTH_PROCESS_STATE_LOG="${TDESKTOP_MAC_PROFILE_PROCESS_STATE_LOG:-}"
 local STORAGE_FIXTURE_ROOT="$AUTH_HOME/Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram/SyntheticStorageFixtures"
 local PROFILE_LOG="$AUTH_HOME/Library/Application Support/Teagram/log.txt"
+local auth_pid
+local auth_status=0
+local auth_log_tail_pid
+local auth_evidence_tail_pid=""
+local auth_process_capture_pid=""
 mkdir -p "$AUTH_HOME"
 prepare_authenticated_storage_fixtures "$STORAGE_FIXTURE_ROOT"
 verify_protected_storage_fixtures "$STORAGE_FIXTURE_ROOT"
@@ -1505,20 +1511,122 @@ append_ui_stall_diagnostics() {
 	fi
 }
 
-if ! env HOME="$AUTH_HOME" TMPDIR="$TEST_TMP_BASE" \
+
+: > "$AUTH_LOG"
+if [[ -n "$AUTH_EVIDENCE_LOG" ]]; then
+	mkdir -p "$(dirname "$AUTH_EVIDENCE_LOG")"
+	: > "$AUTH_EVIDENCE_LOG"
+	tail -n +1 -f "$AUTH_LOG" >> "$AUTH_EVIDENCE_LOG" &
+	auth_evidence_tail_pid=$!
+fi
+tail -n +1 -f "$AUTH_LOG" &
+auth_log_tail_pid=$!
+env HOME="$AUTH_HOME" TMPDIR="$TEST_TMP_BASE" \
 	TDESKTOP_MAC_PROFILE_TEST_HOME="$AUTH_HOME" \
 	TDESKTOP_MAC_PROTECTED_PATH_INTEGRATION_TEST=1 \
 	TDESKTOP_AUTH_LIFECYCLE_REGRESSION=1 \
 	TDESKTOP_AUTH_LIFECYCLE_REGRESSION_CACHE_ONLY=1 \
 	TDESKTOP_UI_STALL_WATCHDOG_CACHE_REGRESSION=1 \
-	"$APP" -noupdate -debug >"$AUTH_LOG" 2>&1; then
-	append_ui_stall_diagnostics
+	"$APP" -noupdate -debug >"$AUTH_LOG" 2>&1 &
+auth_pid=$!
+printf 'authenticated_app_started pid=%s\n' "$auth_pid"
+if [[ -n "$AUTH_PROCESS_STATE_LOG" ]]; then
+	mkdir -p "$(dirname "$AUTH_PROCESS_STATE_LOG")"
+	: > "$AUTH_PROCESS_STATE_LOG"
+	printf 'authenticated_app_process_started pid=%s captured_at=%s\n' \
+		"$auth_pid" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+		>> "$AUTH_PROCESS_STATE_LOG"
+	if ps -p "$auth_pid" \
+		-o pid=,ppid=,state=,etime=,pcpu=,pmem=,command= \
+		>> "$AUTH_PROCESS_STATE_LOG" 2>&1; then
+		:
+	else
+		local ps_status=$?
+		printf 'authenticated_app_initial_process_state=FAILED status=%s\n' \
+			"$ps_status" >> "$AUTH_PROCESS_STATE_LOG"
+	fi
+	(
+		capture_delay_pid=""
+		sample_pid=""
+		trap 'if [[ -n "$capture_delay_pid" ]]; then kill "$capture_delay_pid" 2>/dev/null || true; fi; if [[ -n "$sample_pid" ]]; then kill "$sample_pid" 2>/dev/null || true; fi' TERM INT
+		sleep 120 &
+		capture_delay_pid=$!
+		if ! wait "$capture_delay_pid"; then
+			exit 0
+		fi
+		capture_delay_pid=""
+		if process_alive "$auth_pid"; then
+			printf 'authenticated_app_process_snapshot=RUNNING pid=%s captured_at=%s\n' \
+				"$auth_pid" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+				>> "$AUTH_PROCESS_STATE_LOG"
+			if ps -p "$auth_pid" \
+				-o pid=,ppid=,state=,etime=,pcpu=,pmem=,command= \
+				>> "$AUTH_PROCESS_STATE_LOG" 2>&1; then
+				:
+			else
+				ps_status=$?
+				printf 'authenticated_app_process_state=FAILED status=%s\n' \
+					"$ps_status" >> "$AUTH_PROCESS_STATE_LOG"
+			fi
+			if command -v sample >/dev/null 2>&1; then
+				sample "$auth_pid" 5 1 \
+					>> "$AUTH_PROCESS_STATE_LOG" 2>&1 &
+				sample_pid=$!
+				if wait "$sample_pid"; then
+					printf 'authenticated_app_stack_sample=CAPTURED pid=%s\n' \
+						"$auth_pid" >> "$AUTH_PROCESS_STATE_LOG"
+				else
+					sample_status=$?
+					printf 'authenticated_app_stack_sample=FAILED pid=%s status=%s\n' \
+						"$auth_pid" "$sample_status" \
+						>> "$AUTH_PROCESS_STATE_LOG"
+				fi
+				sample_pid=""
+			else
+				printf 'authenticated_app_stack_sample=UNAVAILABLE command=sample\n' \
+					>> "$AUTH_PROCESS_STATE_LOG"
+			fi
+		else
+			printf 'authenticated_app_process_snapshot=EXITED pid=%s captured_at=%s\n' \
+				"$auth_pid" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+				>> "$AUTH_PROCESS_STATE_LOG"
+		fi
+	) &
+	auth_process_capture_pid=$!
+fi
+if wait "$auth_pid"; then
+	auth_status=0
+else
+	auth_status=$?
+fi
+append_ui_stall_diagnostics
+if [[ -n "$AUTH_PROCESS_STATE_LOG" ]]; then
+	printf 'authenticated_app_process_exit_status=%s captured_at=%s\n' \
+		"$auth_status" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+		>> "$AUTH_PROCESS_STATE_LOG"
+fi
+if [[ -n "$auth_process_capture_pid" ]]; then
+	if ! grep -F -q 'authenticated_app_process_snapshot=' \
+		"$AUTH_PROCESS_STATE_LOG"; then
+		kill -TERM "$auth_process_capture_pid" 2>/dev/null || true
+	fi
+	wait "$auth_process_capture_pid" 2>/dev/null || true
+fi
+kill -TERM "$auth_log_tail_pid" 2>/dev/null || true
+wait "$auth_log_tail_pid" 2>/dev/null || true
+if [[ -n "$auth_evidence_tail_pid" ]]; then
+	kill -TERM "$auth_evidence_tail_pid" 2>/dev/null || true
+	wait "$auth_evidence_tail_pid" 2>/dev/null || true
+fi
+if [[ -n "$AUTH_EVIDENCE_LOG" ]]; then
+	cp "$AUTH_LOG" "$AUTH_EVIDENCE_LOG"
+fi
+if (( auth_status != 0 )); then
 	verify_protected_storage_fixtures "$STORAGE_FIXTURE_ROOT" || true
 	cat "$AUTH_LOG" >&2
 	echo "authenticated cache and cleanup regression failed." >&2
 	exit 1
 fi
-append_ui_stall_diagnostics
 verify_protected_storage_fixtures "$STORAGE_FIXTURE_ROOT"
 for native_evidence in \
 	'native_lifecycle_case=account-lifecycle-prerequisites result=PASS' \
@@ -1859,8 +1967,6 @@ if ! grep -F -q "Authenticated cache regression cases passed." "$AUTH_LOG"; then
 	exit 1
 fi
 if [[ -n "$AUTH_EVIDENCE_LOG" ]]; then
-	mkdir -p "$(dirname "$AUTH_EVIDENCE_LOG")"
-	cp "$AUTH_LOG" "$AUTH_EVIDENCE_LOG"
 	if ! grep -F -q "Authenticated cache regression cases passed." "$AUTH_EVIDENCE_LOG"; then
 		echo "authenticated app log evidence missed the cache regression assertion." >&2
 		exit 1

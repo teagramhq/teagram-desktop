@@ -550,6 +550,7 @@ jobs:
           env HOME="$state/home" TMPDIR="$state/tmp" \
             TDESKTOP_MAC_PROFILE_TEST_TMP_BASE="$state/tmp" \
             TDESKTOP_MAC_PROFILE_EVIDENCE_LOG="$diagnostics/authenticated-app.log" \
+            TDESKTOP_MAC_PROFILE_PROCESS_STATE_LOG="$diagnostics/authenticated-app-process-state.log" \
             bash "$REPO_NAME/Telegram/build/test_mac_profile_guard.sh" \
               "$executable" authenticated-cache \
             2>&1 | tee "$evidence/cache-watchdog-regression.log" \
