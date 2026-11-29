@@ -11947,6 +11947,10 @@ MakeStartupHeartbeatInterval(QDateTime startedAt, qint64 durationNanoseconds,
 							 qint64 processWorkNanoseconds, QString label,
 							 qint64 startedAtSteadyNanoseconds,
 							 MainThreadCpuReadings mainThreadCpuReadings) {
+	const auto mainThreadCpuStartNanoseconds
+		= mainThreadCpuReadings.previous.value_or(-1);
+	const auto mainThreadCpuEndNanoseconds
+		= mainThreadCpuReadings.current.value_or(-1);
 	return {
 		.startedAt = std::move(startedAt),
 		.durationNanoseconds = durationNanoseconds,
@@ -11954,10 +11958,8 @@ MakeStartupHeartbeatInterval(QDateTime startedAt, qint64 durationNanoseconds,
 		.processWorkNanoseconds = processWorkNanoseconds,
 		.label = std::move(label),
 		.startedAtSteadyNanoseconds = startedAtSteadyNanoseconds,
-		.mainThreadCpuStartNanoseconds
-		= mainThreadCpuReadings.previous.value_or(-1),
-		.mainThreadCpuEndNanoseconds
-		= mainThreadCpuReadings.current.value_or(-1),
+		.mainThreadCpuStartNanoseconds = mainThreadCpuStartNanoseconds,
+		.mainThreadCpuEndNanoseconds = mainThreadCpuEndNanoseconds,
 	};
 }
 
