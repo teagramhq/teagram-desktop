@@ -12389,6 +12389,27 @@ MarkSchedulerTraceCapturePending(SchedulerTraceWindow samples) {
 	return SchedulerTraceForInterval(interval, samples);
 }
 
+constexpr auto kMaxChatSwitchSchedulerSampleAnchorAgeNanoseconds
+	= qint64(5'000'000);
+
+[[nodiscard]] bool HasRecentRunnableSchedulerSample(
+	const std::vector<Core::UiStallWatchdog::SchedulerSampleEvidence> &samples,
+	qint64 nowSteadyNanoseconds, qint64 maximumAgeNanoseconds) {
+	if (samples.empty() || (nowSteadyNanoseconds <= 0)
+		|| (maximumAgeNanoseconds < 0)) {
+		return false;
+	}
+	const auto latest = std::max_element(
+		begin(samples), end(samples), [](const auto &a, const auto &b) {
+			return a.sampledAtSteadyNanoseconds < b.sampledAtSteadyNanoseconds;
+		});
+	return (latest->state == 'R') && (latest->mainThreadCpuNanoseconds >= 0)
+		   && (latest->sampledAtSteadyNanoseconds > 0)
+		   && (latest->sampledAtSteadyNanoseconds <= nowSteadyNanoseconds)
+		   && (nowSteadyNanoseconds - latest->sampledAtSteadyNanoseconds
+			   <= maximumAgeNanoseconds);
+}
+
 [[nodiscard]] bool AllMainThreadWorkIntervalsHaveSchedulerProof(
 	const std::vector<MainThreadWorkInterval> &intervals,
 	const std::vector<std::optional<Core::UiStallWatchdog::StallEvidence>>
@@ -13407,6 +13428,88 @@ struct FixtureChecks {
 	const auto gap26 = EstimateMainThreadWork(
 		0, 104'000'000, u"RRRRR"_q,
 		{0, 26'000'000, 52'000'000, 78'000'000, 104'000'000});
+	constexpr auto startupHistoryStartedAtSteadyNanoseconds
+		= qint64(3'202'021'059'708);
+	const auto startupHistoryWindow = MainThreadWorkInterval{
+		.startedAt = QDateTime::fromString(u"2026-11-29T04:13:25.497Z"_q,
+										   Qt::ISODateWithMs),
+		.durationNanoseconds = 54'034'042,
+		.mainThreadWorkNanoseconds = 33'105'000,
+		.startedAtSteadyNanoseconds = startupHistoryStartedAtSteadyNanoseconds,
+		.mainThreadCpuStartNanoseconds = 1'000'000'000,
+		.mainThreadCpuEndNanoseconds = 1'033'105'000,
+	};
+	const auto startupHistorySamples
+		= std::vector<Core::UiStallWatchdog::SchedulerSampleEvidence>{
+			{startupHistoryStartedAtSteadyNanoseconds - 7'871'208, 'U',
+			 1'000'000'000},
+			{startupHistoryStartedAtSteadyNanoseconds + 18'497'167, 'R',
+			 1'010'000'000},
+			{startupHistoryStartedAtSteadyNanoseconds + 21'824'750, 'R',
+			 1'012'000'000},
+			{startupHistoryStartedAtSteadyNanoseconds + 33'263'708, 'R',
+			 1'020'000'000},
+			{startupHistoryStartedAtSteadyNanoseconds + 41'535'375, 'R',
+			 1'026'000'000},
+			{startupHistoryStartedAtSteadyNanoseconds + 46'639'792, 'R',
+			 1'030'000'000},
+			{startupHistoryStartedAtSteadyNanoseconds + 54'034'042 + 46'958,
+			 'R', 1'033'105'000},
+	};
+	const auto startupHistoryUnanchoredTrace = SchedulerTraceForInterval(
+		startupHistoryWindow, startupHistorySamples);
+	const auto startupHistoryUnanchoredEstimate
+		= EstimateMainThreadWork(startupHistoryWindow.mainThreadWorkNanoseconds,
+								 startupHistoryWindow.durationNanoseconds,
+								 startupHistoryUnanchoredTrace);
+	const auto startupHistoryUnanchoredAssessment = AssessMainThreadWorkBudget(
+		startupHistoryUnanchoredEstimate,
+		startupHistoryWindow.mainThreadWorkNanoseconds,
+		kMaxChatSwitchNanoseconds);
+	auto startupHistoryUnanchoredRun = MainThreadWorkBudgetRun();
+	const auto startupHistoryUnanchoredWithinBudget
+		= startupHistoryUnanchoredRun.Observe(
+			startupHistoryUnanchoredAssessment,
+			startupHistoryWindow.durationNanoseconds,
+			kMaxChatSwitchNanoseconds);
+	auto startupHistoryAnchoredSamples = startupHistorySamples;
+	startupHistoryAnchoredSamples.insert(
+		startupHistoryAnchoredSamples.begin(),
+		Core::UiStallWatchdog::SchedulerSampleEvidence{
+			startupHistoryStartedAtSteadyNanoseconds - 1'000'000,
+			'R',
+			1'000'000'000,
+		});
+	const auto startupHistoryAnchoredTrace = SchedulerTraceForInterval(
+		startupHistoryWindow, startupHistoryAnchoredSamples);
+	const auto startupHistoryAnchoredEstimate = EstimateMainThreadWork(
+		startupHistoryWindow.mainThreadWorkNanoseconds,
+		startupHistoryWindow.durationNanoseconds, startupHistoryAnchoredTrace);
+	const auto startupHistoryAnchoredAssessment = AssessMainThreadWorkBudget(
+		startupHistoryAnchoredEstimate,
+		startupHistoryWindow.mainThreadWorkNanoseconds,
+		kMaxChatSwitchNanoseconds);
+	auto startupHistoryAnchoredRun = MainThreadWorkBudgetRun();
+	const auto startupHistoryAnchoredWithinBudget
+		= startupHistoryAnchoredRun.Observe(
+			startupHistoryAnchoredAssessment,
+			startupHistoryWindow.durationNanoseconds,
+			kMaxChatSwitchNanoseconds);
+	const auto freshRunnableSchedulerAnchor = HasRecentRunnableSchedulerSample(
+		std::vector<Core::UiStallWatchdog::SchedulerSampleEvidence>{
+			{4'000'000'000, 'R', 1'000'000},
+		},
+		4'004'000'000, kMaxChatSwitchSchedulerSampleAnchorAgeNanoseconds);
+	const auto staleRunnableSchedulerAnchor = HasRecentRunnableSchedulerSample(
+		std::vector<Core::UiStallWatchdog::SchedulerSampleEvidence>{
+			{4'000'000'000, 'R', 1'000'000},
+		},
+		4'006'000'000, kMaxChatSwitchSchedulerSampleAnchorAgeNanoseconds);
+	const auto blockedSchedulerAnchor = HasRecentRunnableSchedulerSample(
+		std::vector<Core::UiStallWatchdog::SchedulerSampleEvidence>{
+			{4'000'000'000, 'U', 1'000'000},
+		},
+		4'004'000'000, kMaxChatSwitchSchedulerSampleAnchorAgeNanoseconds);
 	const auto waitingEnd = EstimateMainThreadWork(
 		0, 100'000'000, u"RRRRW"_q,
 		{0, 25'000'000, 50'000'000, 75'000'000, 100'000'000});
@@ -14603,6 +14706,28 @@ struct FixtureChecks {
             checks && (gap25.estimatedWorkNanoseconds == 0) &&
             (gap26.blockedNanoseconds == -1) &&
             (gap26.estimatedWorkNanoseconds == 104'000'000) &&
+            (startupHistoryUnanchoredTrace.before &&
+             (startupHistoryUnanchoredTrace.before->state == 'U') &&
+             (startupHistoryUnanchoredTrace.before->distanceNanoseconds ==
+              7'871'208)) &&
+            (startupHistoryUnanchoredTrace.after &&
+             (startupHistoryUnanchoredTrace.after->state == 'R') &&
+             (startupHistoryUnanchoredTrace.after->distanceNanoseconds ==
+              46'958)) &&
+            (startupHistoryUnanchoredEstimate.blockedNanoseconds == -1) &&
+            !startupHistoryUnanchoredAssessment.schedulerEvidenceAvailable &&
+            !startupHistoryUnanchoredWithinBudget &&
+            !startupHistoryUnanchoredRun.WithinBudget() &&
+            freshRunnableSchedulerAnchor && !staleRunnableSchedulerAnchor &&
+            !blockedSchedulerAnchor &&
+            (startupHistoryAnchoredTrace.before &&
+             (startupHistoryAnchoredTrace.before->state == 'R') &&
+             (startupHistoryAnchoredTrace.before->distanceNanoseconds ==
+              1'000'000)) &&
+            (startupHistoryAnchoredEstimate.blockedNanoseconds == 0) &&
+            startupHistoryAnchoredAssessment.schedulerEvidenceAvailable &&
+            startupHistoryAnchoredWithinBudget &&
+            startupHistoryAnchoredRun.WithinBudget() &&
             (waitingEnd.blockedNanoseconds == 25'000'000) &&
             (waitingEnd.estimatedWorkNanoseconds == 25'000'000) &&
             (uninterruptibleMiddle.blockedNanoseconds == 50'000'000) &&
@@ -15723,6 +15848,7 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 		return settled;
 	};
 	auto chatSwitchWindows = std::vector<MainThreadWorkInterval>();
+	auto chatSwitchSchedulerStartAnchorsReady = std::vector<int>();
 	auto startupHistoryWindows = std::vector<MainThreadWorkInterval>();
 	auto startupTimingBudgetRun = MainThreadWorkBudgetRun();
 	auto chatSwitchCpuClockAvailable = true;
@@ -15751,6 +15877,29 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 		if ((index > 0) && !result.chatSwitchWindowsActivated) {
 			controller->showPeerHistory(history);
 			return qint64(-1);
+		}
+		const auto schedulerStartAnchorReady = WaitForRegressionCondition(
+			[&] {
+				const auto nowSteadyNanoseconds
+					= std::chrono::duration_cast<std::chrono::nanoseconds>(
+						  std::chrono::steady_clock::now().time_since_epoch())
+						  .count();
+				return HasRecentRunnableSchedulerSample(
+					Core::UiStallWatchdog::RecentSchedulerSamplesForTesting(),
+					nowSteadyNanoseconds,
+					kMaxChatSwitchSchedulerSampleAnchorAgeNanoseconds);
+			},
+			1000, 1);
+		chatSwitchSchedulerStartAnchorsReady.push_back(
+			schedulerStartAnchorReady ? 1 : 0);
+		if (!schedulerStartAnchorReady) {
+			std::fprintf(
+				stderr,
+				"Chat switch scheduler start anchor unavailable: "
+				"index=%d max_age_ns=%lld.\n",
+				index,
+				static_cast<long long>(
+					kMaxChatSwitchSchedulerSampleAnchorAgeNanoseconds));
 		}
 		const auto peerId = qint64(history->peer->id.value);
 		const auto startedAt = QDateTime::currentDateTime();
@@ -16986,6 +17135,7 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 			stderr,
 			"Cache chat switch work window: index=%zu peer_id=%lld "
 			"wall_ns=%lld attributed_wall_ns=%lld "
+			"scheduler_start_anchor=%d "
 			"main_thread_cpu_ns=%lld "
 			"blocked_estimate_ns=%lld estimated_work_ns=%lld "
 			"budget_ns=%lld capture_pending=%d trace=%s "
@@ -16999,6 +17149,7 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 				chatSwitchWindows[i].label.section(u'=', -1).toLongLong()),
 			static_cast<long long>(chatSwitchWindows[i].durationNanoseconds),
 			static_cast<long long>(attributedWallNanoseconds),
+			chatSwitchSchedulerStartAnchorsReady[i],
 			static_cast<long long>(
 				chatSwitchWindows[i].mainThreadWorkNanoseconds),
 			static_cast<long long>(estimate.blockedNanoseconds),
