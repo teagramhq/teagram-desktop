@@ -313,9 +313,7 @@ void TranslateBar::setHistory(not_null<History *> history) {
 	}
 	++_historyGeneration;
 	if (const auto box = _translateToBox.get()) {
-		if (box->isBoxShown()) {
-			box->closeBox();
-		}
+		box->closeBox();
 		_translateToBox = nullptr;
 	}
 	_menu = nullptr;

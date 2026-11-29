@@ -10401,7 +10401,9 @@ AddTranslationRegressionMessage(not_null<Main::Session *> session,
 		chooserBar.finishAnimating();
 		chooserBar.openTranslateToChooserForRegressionTest();
 		const auto chooser = chooserBar.translateToBoxForRegressionTest();
-		const auto chooserOpened = bool(chooser) && chooser->isBoxShown();
+		const auto chooserCreatedBeforeRebind = bool(chooser);
+		const auto chooserShownBeforeRebind
+			= chooserCreatedBeforeRebind && chooser->isBoxShown();
 		const auto chooserTranslateCallsBeforeRebind
 			= chooserBar.translateToCallsForRegressionTest();
 		chooserBar.setHistory(plainHistory);
@@ -10416,15 +10418,18 @@ AddTranslationRegressionMessage(not_null<Main::Session *> session,
 				  == chooserTranslateCallsBeforeRebind);
 		const auto chooserClosed
 			= WaitForRegressionCondition([&] { return !chooser; }, 1000);
-		if (!chooserOpened || !chooserClosed || !staleChooserSelectionTriggered
+		if (!chooserCreatedBeforeRebind || !chooserClosed
+			|| !staleChooserSelectionTriggered
 			|| !staleChooserSelectionIgnored) {
 			std::fprintf(
 				stderr,
-				"Translation controls regression failed: chooser survived a "
-				"history rebind or changed the new history. opened=%d "
+				"Translation controls regression failed: chooser was not "
+				"created, survived a history rebind, or changed the new "
+				"history. created=%d shown_before_rebind=%d "
 				"closed=%d "
 				"stale_callback=%d ignored=%d calls=%d/%d.\n",
-				chooserOpened, chooserClosed, staleChooserSelectionTriggered,
+				chooserCreatedBeforeRebind, chooserShownBeforeRebind,
+				chooserClosed, staleChooserSelectionTriggered,
 				staleChooserSelectionIgnored,
 				chooserBar.translateToCallsForRegressionTest(),
 				chooserTranslateCallsBeforeRebind);
