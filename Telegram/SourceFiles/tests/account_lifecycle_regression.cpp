@@ -12859,15 +12859,16 @@ StartupWatchdogStallEvidenceRegressionPasses() {
 				.watchdogId = 1,
 			},
 	};
+	const auto delayedGapDurationMilliseconds = qint64(116);
 	const auto delayedButObservedGap = std::vector<MainThreadWorkInterval>{
-		{firstStart, 116'000'000, 25'000'000, 50'000'000, {}, 3'000'000'000},
+		{firstStart, delayedGapDurationMilliseconds * 1'000'000, 25'000'000,
+		 50'000'000, {}, 3'000'000'000},
 	};
 	auto delayedButObservedAcknowledgements
 		= std::vector<Core::UiStallWatchdog::PingAcknowledgementEvidence>();
 	auto delayedSequence = std::uint64_t(1);
 	for (auto offset = qint64(-10);
-		 offset
-		 <= delayedButObservedGap.front().durationNanoseconds + 10'000'000;
+		 offset <= delayedGapDurationMilliseconds + 10;
 		 offset += 2) {
 		const auto acknowledgedAtNanoseconds
 			= delayedButObservedGap.front().startedAtSteadyNanoseconds
