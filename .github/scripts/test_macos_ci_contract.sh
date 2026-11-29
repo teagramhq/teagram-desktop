@@ -2300,6 +2300,7 @@ grep -Fq 'schedulerTraceComplete = true' Telegram/SourceFiles/core/ui_stall_watc
 grep -Fq 'processWorkNanoseconds' "$native_harness" \
   && grep -Fq 'kMaxStartupHeartbeatProcessWorkNanoseconds' "$native_harness" \
   && grep -Fq 'mainThreadWorkNanoseconds' "$native_harness" \
+  && grep -Fq '.previous = lastMainThreadCpuNanoseconds' "$native_harness" \
   && grep -Fq '.mainThreadCpuStartNanoseconds = mainThreadCpuStartNanoseconds' "$native_harness" \
   && grep -Fq '.mainThreadCpuEndNanoseconds = mainThreadCpuEndNanoseconds' "$native_harness" \
   && grep -Fq 'startupHeartbeatEstimate.blockedNanoseconds == 20' "$native_harness" \
