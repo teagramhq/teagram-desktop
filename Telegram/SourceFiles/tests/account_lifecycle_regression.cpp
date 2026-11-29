@@ -11936,6 +11936,23 @@ struct MainThreadWorkInterval final {
 	qint64 mainThreadCpuEndNanoseconds = -1;
 };
 
+[[nodiscard]] MainThreadWorkInterval MakeStartupHeartbeatInterval(
+	QDateTime startedAt, qint64 durationNanoseconds,
+	qint64 mainThreadWorkNanoseconds, qint64 processWorkNanoseconds,
+	QString label, qint64 startedAtSteadyNanoseconds,
+	qint64 mainThreadCpuStartNanoseconds, qint64 mainThreadCpuEndNanoseconds) {
+	return {
+		.startedAt = std::move(startedAt),
+		.durationNanoseconds = durationNanoseconds,
+		.mainThreadWorkNanoseconds = mainThreadWorkNanoseconds,
+		.processWorkNanoseconds = processWorkNanoseconds,
+		.label = std::move(label),
+		.startedAtSteadyNanoseconds = startedAtSteadyNanoseconds,
+		.mainThreadCpuStartNanoseconds = mainThreadCpuStartNanoseconds,
+		.mainThreadCpuEndNanoseconds = mainThreadCpuEndNanoseconds,
+	};
+}
+
 struct CorroboratedStartupStall final {
 	MainThreadWorkInterval interval;
 	QDateTime heartbeatGapStartedAt;
@@ -13428,6 +13445,23 @@ struct FixtureChecks {
 	const auto gap26 = EstimateMainThreadWork(
 		0, 104'000'000, u"RRRRR"_q,
 		{0, 26'000'000, 52'000'000, 78'000'000, 104'000'000});
+	constexpr auto startupHeartbeatStartedAtSteadyNanoseconds
+		= qint64(10'000'000'000);
+	const auto startupHeartbeatInterval = MakeStartupHeartbeatInterval(
+		QDateTime::fromString(u"2026-11-29T10:00:00.000Z"_q, Qt::ISODateWithMs),
+		100, 80, 90, u"session-create"_q,
+		startupHeartbeatStartedAtSteadyNanoseconds, 1'000, 1'080);
+	const auto startupHeartbeatSamples
+		= std::vector<Core::UiStallWatchdog::SchedulerSampleEvidence>{
+			{startupHeartbeatStartedAtSteadyNanoseconds - 50, 'W', 1'000},
+			{startupHeartbeatStartedAtSteadyNanoseconds + 50, 'W', 1'050},
+			{startupHeartbeatStartedAtSteadyNanoseconds + 150, 'W', 1'080},
+	};
+	const auto startupHeartbeatTrace = SchedulerTraceForInterval(
+		startupHeartbeatInterval, startupHeartbeatSamples);
+	const auto startupHeartbeatEstimate = EstimateMainThreadWork(
+		startupHeartbeatInterval.mainThreadWorkNanoseconds,
+		startupHeartbeatInterval.durationNanoseconds, startupHeartbeatTrace);
 	constexpr auto startupHistoryStartedAtSteadyNanoseconds
 		= qint64(3'202'021'059'708);
 	const auto startupHistoryWindow = MainThreadWorkInterval{
@@ -14706,6 +14740,13 @@ struct FixtureChecks {
             checks && (gap25.estimatedWorkNanoseconds == 0) &&
             (gap26.blockedNanoseconds == -1) &&
             (gap26.estimatedWorkNanoseconds == 104'000'000) &&
+            (startupHeartbeatInterval.mainThreadCpuStartNanoseconds ==
+             1'000) &&
+            (startupHeartbeatInterval.mainThreadCpuEndNanoseconds == 1'080) &&
+            (startupHeartbeatInterval.processWorkNanoseconds == 90) &&
+            (startupHeartbeatInterval.label == u"session-create"_q) &&
+            !startupHeartbeatTrace.capturePending &&
+            (startupHeartbeatEstimate.blockedNanoseconds == 20) &&
             (startupHistoryUnanchoredTrace.before &&
              (startupHistoryUnanchoredTrace.before->state == 'U') &&
              (startupHistoryUnanchoredTrace.before->distanceNanoseconds ==
@@ -18273,11 +18314,11 @@ void RunAuthenticatedCacheSymlinkCases(
 		};
 		const auto authenticatedCacheOnly = qEnvironmentVariableIsSet(
 			"TDESKTOP_AUTH_LIFECYCLE_REGRESSION_CACHE_ONLY");
-		auto timingBudgetRun = MainThreadWorkBudgetRun();
 		for (const auto mediaCache : {false, true}) {
 			const auto caseName = mediaCache ? "media-cache-access-no-walk"
 											 : "cache-access-no-walk";
 			nativeLifecycleResults->StartCase(caseName);
+			auto timingBudgetRun = MainThreadWorkBudgetRun();
 			if (!authenticatedCacheOnly) {
 				nativeLifecycleResults->Skip(caseName,
 											 "dedicated-cache-regression");
@@ -18373,6 +18414,8 @@ void RunAuthenticatedCacheSymlinkCases(
 					  .count();
 			auto maxHeartbeatGapStartedAt = QDateTime();
 			auto startupHeartbeatGaps = std::vector<MainThreadWorkInterval>();
+			auto startupPhase = u"create-session"_q;
+			auto lastMainThreadHeartbeatPhase = startupPhase;
 			auto lastMainThreadCpuNanoseconds = MainThreadCpuTimeNanoseconds();
 			auto mainThreadCpuClockAvailable
 				= lastMainThreadCpuNanoseconds.has_value();
@@ -18414,15 +18457,33 @@ void RunAuthenticatedCacheSymlinkCases(
 						  .count();
 				if (wallGapNanoseconds
 					>= kStartupHeartbeatGapThresholdNanoseconds) {
-					startupHeartbeatGaps.push_back({
-						lastMainThreadHeartbeatAt,
-						wallGapNanoseconds,
-						workNanoseconds,
-						processWorkNanoseconds,
-						{},
+					const auto label
+						= (lastMainThreadHeartbeatPhase == startupPhase)
+							  ? startupPhase
+							  : (lastMainThreadHeartbeatPhase + u"->"_q
+								 + startupPhase);
+					const auto interval = MakeStartupHeartbeatInterval(
+						lastMainThreadHeartbeatAt, wallGapNanoseconds,
+						workNanoseconds, processWorkNanoseconds, label,
 						lastMainThreadHeartbeatSteadyNanoseconds,
-						currentMainThreadCpuNanoseconds.value_or(-1),
-					});
+						lastMainThreadCpuNanoseconds.value_or(-1),
+						currentMainThreadCpuNanoseconds.value_or(-1));
+					startupHeartbeatGaps.push_back(interval);
+					const auto phaseUtf8 = interval.label.toUtf8();
+					std::fprintf(
+						stderr,
+						"Cache startup heartbeat gap: phase=%s "
+						"wall_ns=%lld main_thread_cpu_ns=%lld "
+						"process_work_ns=%lld main_thread_cpu_start_ns=%lld "
+						"main_thread_cpu_end_ns=%lld.\n",
+						phaseUtf8.constData(),
+						static_cast<long long>(wallGapNanoseconds),
+						static_cast<long long>(workNanoseconds),
+						static_cast<long long>(processWorkNanoseconds),
+						static_cast<long long>(
+							lastMainThreadCpuNanoseconds.value_or(-1)),
+						static_cast<long long>(
+							currentMainThreadCpuNanoseconds.value_or(-1)));
 				}
 				if (wallGapNanoseconds > maxHeartbeatGapNanoseconds) {
 					maxHeartbeatGapNanoseconds = wallGapNanoseconds;
@@ -18437,6 +18498,7 @@ void RunAuthenticatedCacheSymlinkCases(
 					= currentMainThreadHeartbeatSteadyNanoseconds;
 				lastMainThreadCpuNanoseconds = currentMainThreadCpuNanoseconds;
 				lastProcessCpuNanoseconds = currentProcessCpuNanoseconds;
+				lastMainThreadHeartbeatPhase = startupPhase;
 			};
 			auto mainThreadHeartbeat = QTimer();
 			mainThreadHeartbeat.setInterval(10);
@@ -18445,6 +18507,7 @@ void RunAuthenticatedCacheSymlinkCases(
 							 &mainThreadHeartbeat,
 							 [&] { recordMainThreadHeartbeat(); });
 			mainThreadHeartbeat.start();
+			startupPhase = u"create-session"_q;
 			if (!guarded->createSession(
 					RegressionUser(selfId, true, QString()),
 					std::make_unique<Main::SessionSettings>())) {
@@ -18452,6 +18515,7 @@ void RunAuthenticatedCacheSymlinkCases(
 				continue;
 			}
 			auto &data = guarded->session().data();
+			startupPhase = u"queue-cache-operations"_q;
 			const auto getAllowedCache = [&] {
 				if (mediaCache) {
 					return data.cacheBigFileIfAllowed();
@@ -18513,6 +18577,7 @@ void RunAuthenticatedCacheSymlinkCases(
 			auto firstAccessInterval = MainThreadWorkInterval();
 			auto firstAccessSchedulerTimeline
 				= std::vector<Core::UiStallWatchdog::SchedulerSampleEvidence>();
+			startupPhase = u"cache-init-and-first-access"_q;
 			const auto startupScansCompleted = WaitForRegressionCondition([&] {
 				if (Core::MacProtectedPath::CachePathWalkCountForTesting()
 					!= 2) {
@@ -18570,6 +18635,7 @@ void RunAuthenticatedCacheSymlinkCases(
 					= cacheUsableNanoseconds < kMaxCacheUsableNanoseconds;
 				return true;
 			});
+			startupPhase = u"startup-watchdog-evidence"_q;
 			mainThreadHeartbeat.stop();
 			recordMainThreadHeartbeat();
 			auto firstAccessSchedulerSamples = SchedulerTraceWindow();
