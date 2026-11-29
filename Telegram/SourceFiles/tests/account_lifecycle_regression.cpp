@@ -11936,11 +11936,17 @@ struct MainThreadWorkInterval final {
 	qint64 mainThreadCpuEndNanoseconds = -1;
 };
 
-[[nodiscard]] MainThreadWorkInterval MakeStartupHeartbeatInterval(
-	QDateTime startedAt, qint64 durationNanoseconds,
-	qint64 mainThreadWorkNanoseconds, qint64 processWorkNanoseconds,
-	QString label, qint64 startedAtSteadyNanoseconds,
-	qint64 mainThreadCpuStartNanoseconds, qint64 mainThreadCpuEndNanoseconds) {
+struct MainThreadCpuReadings final {
+	std::optional<qint64> previous;
+	std::optional<qint64> current;
+};
+
+[[nodiscard]] MainThreadWorkInterval
+MakeStartupHeartbeatInterval(QDateTime startedAt, qint64 durationNanoseconds,
+							 qint64 mainThreadWorkNanoseconds,
+							 qint64 processWorkNanoseconds, QString label,
+							 qint64 startedAtSteadyNanoseconds,
+							 MainThreadCpuReadings mainThreadCpuReadings) {
 	return {
 		.startedAt = std::move(startedAt),
 		.durationNanoseconds = durationNanoseconds,
@@ -11948,8 +11954,10 @@ struct MainThreadWorkInterval final {
 		.processWorkNanoseconds = processWorkNanoseconds,
 		.label = std::move(label),
 		.startedAtSteadyNanoseconds = startedAtSteadyNanoseconds,
-		.mainThreadCpuStartNanoseconds = mainThreadCpuStartNanoseconds,
-		.mainThreadCpuEndNanoseconds = mainThreadCpuEndNanoseconds,
+		.mainThreadCpuStartNanoseconds
+		= mainThreadCpuReadings.previous.value_or(-1),
+		.mainThreadCpuEndNanoseconds
+		= mainThreadCpuReadings.current.value_or(-1),
 	};
 }
 
@@ -13447,10 +13455,17 @@ struct FixtureChecks {
 		{0, 26'000'000, 52'000'000, 78'000'000, 104'000'000});
 	constexpr auto startupHeartbeatStartedAtSteadyNanoseconds
 		= qint64(10'000'000'000);
+	constexpr auto startupHeartbeatPreviousCpuNanoseconds = qint64(1'000);
+	constexpr auto startupHeartbeatCurrentCpuNanoseconds = qint64(1'080);
+	const auto startupHeartbeatCpuReadings = MainThreadCpuReadings{
+		.previous = startupHeartbeatPreviousCpuNanoseconds,
+		.current = startupHeartbeatCurrentCpuNanoseconds,
+	};
 	const auto startupHeartbeatInterval = MakeStartupHeartbeatInterval(
 		QDateTime::fromString(u"2026-11-29T10:00:00.000Z"_q, Qt::ISODateWithMs),
 		100, 80, 90, u"session-create"_q,
-		startupHeartbeatStartedAtSteadyNanoseconds, 1'000, 1'080);
+		startupHeartbeatStartedAtSteadyNanoseconds,
+		startupHeartbeatCpuReadings);
 	const auto startupHeartbeatSamples
 		= std::vector<Core::UiStallWatchdog::SchedulerSampleEvidence>{
 			{startupHeartbeatStartedAtSteadyNanoseconds - 50, 'W', 1'000},
@@ -14741,8 +14756,9 @@ struct FixtureChecks {
             (gap26.blockedNanoseconds == -1) &&
             (gap26.estimatedWorkNanoseconds == 104'000'000) &&
             (startupHeartbeatInterval.mainThreadCpuStartNanoseconds ==
-             1'000) &&
-            (startupHeartbeatInterval.mainThreadCpuEndNanoseconds == 1'080) &&
+             startupHeartbeatPreviousCpuNanoseconds) &&
+            (startupHeartbeatInterval.mainThreadCpuEndNanoseconds ==
+             startupHeartbeatCurrentCpuNanoseconds) &&
             (startupHeartbeatInterval.processWorkNanoseconds == 90) &&
             (startupHeartbeatInterval.label == u"session-create"_q) &&
             !startupHeartbeatTrace.capturePending &&
@@ -18466,8 +18482,10 @@ void RunAuthenticatedCacheSymlinkCases(
 						lastMainThreadHeartbeatAt, wallGapNanoseconds,
 						workNanoseconds, processWorkNanoseconds, label,
 						lastMainThreadHeartbeatSteadyNanoseconds,
-						lastMainThreadCpuNanoseconds.value_or(-1),
-						currentMainThreadCpuNanoseconds.value_or(-1));
+						MainThreadCpuReadings{
+							.previous = lastMainThreadCpuNanoseconds,
+							.current = currentMainThreadCpuNanoseconds,
+						});
 					startupHeartbeatGaps.push_back(interval);
 					const auto phaseUtf8 = interval.label.toUtf8();
 					std::fprintf(
