@@ -63,6 +63,8 @@ for trigger in push pull_request; do
     .github/scripts/test_macos_timeout_capture.py \
     .github/scripts/macos_process_activation.py \
     .github/scripts/test_macos_process_activation.py \
+    Telegram/build/mac_profile_guard_processes.sh \
+    Telegram/build/test_mac_profile_guard_processes.sh \
     .github/scripts/extract_dwarf_subprogram_address.py \
     .github/scripts/symbolicate_macos_minidump.py; do
     grep -Fxq -- "$script_path" <<< "$paths" \
@@ -806,6 +808,14 @@ for cache_diagnostic in \
   grep -Fq "$cache_diagnostic" Telegram/build/test_mac_profile_guard.sh \
     || contract_fail "The authenticated cache regression must capture $cache_diagnostic."
 done
+if grep -Fq 'const auto schedulerStartAnchorReady = WaitForRegressionCondition' \
+  Telegram/SourceFiles/tests/account_lifecycle_regression.cpp; then
+  contract_fail 'A chat-switch scheduler start anchor must not add a one-second wait outside the measured window.'
+fi
+grep -Fq 'HasRecentRunnableSchedulerSample(' \
+  Telegram/SourceFiles/tests/account_lifecycle_regression.cpp \
+  || contract_fail 'The chat-switch scheduler start anchor must still be sampled.'
+bash Telegram/build/test_mac_profile_guard_processes.sh
 
 launch_smoke_step='Launch app smoke test.'
 require_step_field "$mac_workflow" build-macos "$launch_smoke_step" '.timeout-minutes' '2'

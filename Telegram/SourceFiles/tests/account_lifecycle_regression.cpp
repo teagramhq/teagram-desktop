@@ -15878,18 +15878,14 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 			controller->showPeerHistory(history);
 			return qint64(-1);
 		}
-		const auto schedulerStartAnchorReady = WaitForRegressionCondition(
-			[&] {
-				const auto nowSteadyNanoseconds
-					= std::chrono::duration_cast<std::chrono::nanoseconds>(
-						  std::chrono::steady_clock::now().time_since_epoch())
-						  .count();
-				return HasRecentRunnableSchedulerSample(
-					Core::UiStallWatchdog::RecentSchedulerSamplesForTesting(),
-					nowSteadyNanoseconds,
-					kMaxChatSwitchSchedulerSampleAnchorAgeNanoseconds);
-			},
-			1000, 1);
+		const auto nowSteadyNanoseconds
+			= std::chrono::duration_cast<std::chrono::nanoseconds>(
+				  std::chrono::steady_clock::now().time_since_epoch())
+				  .count();
+		const auto schedulerStartAnchorReady = HasRecentRunnableSchedulerSample(
+			Core::UiStallWatchdog::RecentSchedulerSamplesForTesting(),
+			nowSteadyNanoseconds,
+			kMaxChatSwitchSchedulerSampleAnchorAgeNanoseconds);
 		chatSwitchSchedulerStartAnchorsReady.push_back(
 			schedulerStartAnchorReady ? 1 : 0);
 		if (!schedulerStartAnchorReady) {
