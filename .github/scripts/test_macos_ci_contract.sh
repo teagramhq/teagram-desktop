@@ -2280,6 +2280,20 @@ grep -Fq 'bash "$PROFILE_GUARD" "$FAKE_APP"' \
 native_harness='Telegram/SourceFiles/tests/account_lifecycle_regression.cpp'
 history_widget='Telegram/SourceFiles/history/history_widget.cpp'
 attach_menu_builder='Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp'
+python3 - "$native_harness" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text()
+start = source.index('const auto authenticatedCacheOnly =')
+timer = source.index('cacheInitializationTimer.start();', start)
+drain = source.rfind('Storage::details::Sync();', start, timer)
+marker = source.index(
+    'Cache startup preflight: storage_write_queue_drained=1.', start, timer)
+if not start <= drain < marker < timer:
+    raise SystemExit(
+        'cache startup timing must drain and report queued writes before starting')
+PY
 awk '
   /RunCacheChatSwitchLatencyRegression\(/ { copy = 1 }
   copy && /^struct FirstDialogsHandlerRegressionResult/ { exit }

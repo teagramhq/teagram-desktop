@@ -18457,6 +18457,10 @@ void RunAuthenticatedCacheSymlinkCases(
 					"Startup watchdog did not acknowledge a recent ping "
 					"before cache initialization.\n");
 			}
+			Storage::details::Sync();
+			std::fprintf(
+				stderr,
+				"Cache startup preflight: storage_write_queue_drained=1.\n");
 			auto cacheInitializationTimer = QElapsedTimer();
 			cacheInitializationTimer.start();
 			auto mainThreadHeartbeatClock = QElapsedTimer();
