@@ -63,12 +63,14 @@ TEST_CASE(SignupInviteMayBeRetainedOnlyBeforeEnrollmentOrOnDefaultOrigin) {
 	CHECK(!CanReceiveDefaultServerSignupInvite(false, false, true));
 }
 
-TEST_CASE(SignupInviteSlotReuseDeliversSecretToAnOpenIntro) {
+TEST_CASE(SignupInviteSlotReuseDeliversSecretToOpenPrimaryIntro) {
 	using Main::details::DeliverSignupInviteToIntro;
 	using Main::details::SelectSignupInviteSlot;
+	using Main::details::SelectSignupInviteWindow;
 	using Main::details::SignupInviteSlot;
 	struct IntroStub {
 		QString secret;
+		bool hasIntro() const { return true; }
 		bool setSignupInviteSecret(const QString &value) {
 			secret = value;
 			return true;
@@ -87,16 +89,25 @@ TEST_CASE(SignupInviteSlotReuseDeliversSecretToAnOpenIntro) {
 	};
 	const auto selected = SelectSignupInviteSlot(slots);
 	CHECK(selected.has_value());
+	auto primaryWindow = IntroStub();
+	auto primaryWindowLookups = 0;
+	const auto window = SelectSignupInviteWindow(
+		static_cast<IntroStub *>(nullptr), true, [&] {
+			++primaryWindowLookups;
+			return &primaryWindow;
+		});
+	CHECK(window == &primaryWindow);
+	CHECK_EQ(primaryWindowLookups, 1);
 	const auto secret = u"signup-secret"_q;
-	auto intro = IntroStub();
 	auto account = AccountStub();
-	if (selected) {
+	if (selected && window) {
 		CHECK(*selected == 1U);
 		DeliverSignupInviteToIntro(
-			false, true, [&] { return intro.setSignupInviteSecret(secret); },
+			false, window->hasIntro(),
+			[&] { return window->setSignupInviteSecret(secret); },
 			[&] { account.setPendingSignupInvite(secret); });
 	}
-	CHECK_EQ(intro.secret, secret);
+	CHECK_EQ(primaryWindow.secret, secret);
 	CHECK(account.pendingInvite.isEmpty());
 }
 

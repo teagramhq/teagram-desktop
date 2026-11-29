@@ -29,6 +29,16 @@ void DeliverSignupInviteToIntro(bool newWindow, bool hasOpenIntro,
 	}
 }
 
+template <typename Window, typename ActivePrimaryWindow>
+[[nodiscard]] Window *
+SelectSignupInviteWindow(Window *separateWindow, bool isActiveAccount,
+						 ActivePrimaryWindow &&activePrimaryWindow) {
+	if (separateWindow) {
+		return separateWindow;
+	}
+	return isActiveAccount ? activePrimaryWindow() : nullptr;
+}
+
 [[nodiscard]] constexpr bool
 CanReceiveDefaultServerSignupInvite(bool hasCustomServer, bool defaultServer,
 									bool blocked) {

@@ -336,8 +336,13 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 				.discoveryOrigin = signupInviteOrigin,
 			});
 		};
-		const auto window
-			= newWindow ? nullptr : Core::App().separateWindowFor(account);
+		Window::Controller *window = nullptr;
+		if (!newWindow) {
+			window = details::SelectSignupInviteWindow(
+				Core::App().separateWindowFor(account),
+				account.get() == _active.current(),
+				[] { return Core::App().activePrimaryWindow(); });
+		}
 		if (!signupInviteSecret.isEmpty()) {
 			const auto hasOpenIntro = window && window->widget()->hasIntro();
 			details::DeliverSignupInviteToIntro(
