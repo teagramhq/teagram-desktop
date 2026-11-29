@@ -12860,22 +12860,36 @@ StartupWatchdogStallEvidenceRegressionPasses() {
 			},
 	};
 	const auto delayedGapDurationMilliseconds = qint64(116);
+	const auto delayedAcknowledgementFirstOffsetMilliseconds = qint64(-10);
+	const auto delayedAcknowledgementStepMilliseconds = qint64(2);
+	const auto delayedAcknowledgementLastOffsetMilliseconds
+		= delayedGapDurationMilliseconds + 10;
+	const auto expectedDelayedAcknowledgementCount = static_cast<std::size_t>(
+		(delayedAcknowledgementLastOffsetMilliseconds
+		 - delayedAcknowledgementFirstOffsetMilliseconds)
+			/ delayedAcknowledgementStepMilliseconds
+		+ 1);
 	const auto delayedButObservedGap = std::vector<MainThreadWorkInterval>{
-		{firstStart, delayedGapDurationMilliseconds * 1'000'000, 25'000'000,
-		 50'000'000, {}, 3'000'000'000},
+		{firstStart,
+		 delayedGapDurationMilliseconds * 1'000'000,
+		 25'000'000,
+		 50'000'000,
+		 {},
+		 3'000'000'000},
 	};
 	auto delayedButObservedAcknowledgements
 		= std::vector<Core::UiStallWatchdog::PingAcknowledgementEvidence>();
 	auto delayedSequence = std::uint64_t(1);
-	for (auto offset = qint64(-10);
-		 offset <= delayedGapDurationMilliseconds + 10;
-		 offset += 2) {
+	for (auto offsetMilliseconds
+		 = delayedAcknowledgementFirstOffsetMilliseconds;
+		 offsetMilliseconds <= delayedAcknowledgementLastOffsetMilliseconds;
+		 offsetMilliseconds += delayedAcknowledgementStepMilliseconds) {
 		const auto acknowledgedAtNanoseconds
 			= delayedButObservedGap.front().startedAtSteadyNanoseconds
-			  + offset * 1'000'000;
+			  + offsetMilliseconds * 1'000'000;
 		delayedButObservedAcknowledgements.push_back({
-			.acknowledgedAt
-			= firstStart.addMSecs(offset).toString(Qt::ISODateWithMs),
+			.acknowledgedAt = firstStart.addMSecs(offsetMilliseconds)
+								  .toString(Qt::ISODateWithMs),
 			.acknowledgedAtNanoseconds = acknowledgedAtNanoseconds,
 			.responseNanoseconds = 1'000'000,
 			.pingIntervalNanoseconds = 2'000'000,
@@ -12883,6 +12897,10 @@ StartupWatchdogStallEvidenceRegressionPasses() {
 			.postedAtSteadyNanoseconds = acknowledgedAtNanoseconds - 1'000'000,
 			.watchdogId = 1,
 		});
+	}
+	if (delayedButObservedAcknowledgements.size()
+		!= expectedDelayedAcknowledgementCount) {
+		return false;
 	}
 	const auto freshStartupAcknowledgement
 		= Core::UiStallWatchdog::PingAcknowledgementEvidence{
