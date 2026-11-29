@@ -989,6 +989,21 @@ bool IsPublicDiscoveryOrigin(const ServerSelectionCheck &selection,
 	return origin == PublicDiscoveryUrl(selection) || origin == legacy;
 }
 
+bool SamePublicDiscoveryOrigin(const QString &expectedOrigin,
+							   const QString &pinnedOrigin) {
+	const auto expected = QUrl(expectedOrigin);
+	const auto pinned = QUrl(pinnedOrigin);
+	return expected.isValid() && pinned.isValid()
+		   && expected.scheme().compare(u"https"_q, Qt::CaseInsensitive) == 0
+		   && pinned.scheme().compare(u"https"_q, Qt::CaseInsensitive) == 0
+		   && expected.host().compare(pinned.host(), Qt::CaseInsensitive) == 0
+		   && expected.port(443) == pinned.port(443);
+}
+
+QString DefaultTeagramServerDiscoveryOrigin() {
+	return PublicDiscoveryUrl(CheckServerSelection(u"server.teagram.io"_q));
+}
+
 void ConfigurePublicDiscoveryRequest(QNetworkRequest &request) {
 	request.setRawHeader("User-Agent", QByteArrayLiteral("-"));
 	request.setRawHeader("Accept-Encoding", QByteArrayLiteral("identity"));

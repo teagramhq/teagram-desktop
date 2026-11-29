@@ -1,0 +1,60 @@
+/*
+This file is part of Telegram Desktop,
+the official desktop application for the Telegram messaging service.
+
+For license and copyright information please follow this link:
+https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+*/
+#pragma once
+
+#include <cstddef>
+#include <optional>
+#include <vector>
+
+namespace Main::details {
+
+struct SignupInviteSlot {
+	bool hasSession = false;
+	bool sameEnvironment = false;
+	bool defaultServer = false;
+	bool blocked = false;
+};
+
+template <typename ApplyToOpenIntro, typename QueueForIntro>
+void DeliverSignupInviteToIntro(bool newWindow, bool hasOpenIntro,
+								ApplyToOpenIntro &&applyToOpenIntro,
+								QueueForIntro &&queueForIntro) {
+	if (newWindow || !hasOpenIntro || !applyToOpenIntro()) {
+		queueForIntro();
+	}
+}
+
+template <typename Window, typename ActivePrimaryWindow>
+[[nodiscard]] Window *
+SelectSignupInviteWindow(Window *separateWindow, bool isActiveAccount,
+						 ActivePrimaryWindow &&activePrimaryWindow) {
+	if (separateWindow) {
+		return separateWindow;
+	}
+	return isActiveAccount ? activePrimaryWindow() : nullptr;
+}
+
+[[nodiscard]] constexpr bool
+CanReceiveDefaultServerSignupInvite(bool hasCustomServer, bool defaultServer,
+									bool blocked) {
+	return !blocked && (!hasCustomServer || defaultServer);
+}
+
+[[nodiscard]] inline std::optional<std::size_t>
+SelectSignupInviteSlot(const std::vector<SignupInviteSlot> &slots) {
+	for (auto i = std::size_t(0); i != slots.size(); ++i) {
+		const auto &slot = slots[i];
+		if (!slot.hasSession && slot.sameEnvironment && slot.defaultServer
+			&& !slot.blocked) {
+			return i;
+		}
+	}
+	return std::nullopt;
+}
+
+} // namespace Main::details
