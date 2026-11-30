@@ -14176,8 +14176,7 @@ struct FixtureChecks {
 		= injectedStartupOverBudgetRun.Observe(
 			injectedStartupOverBudgetAssessment, 101'000'000,
 			startupOnlyBudgets.startupNanoseconds);
-	const auto injectedColdDisplayOffsets
-		= SchedulerSampleOffsetsForDuration(265'000'000);
+	const auto injectedColdDisplayOffsets = coveredOffsets(265'000'000);
 	const auto injectedColdDisplayTrace
 		= QString(int(injectedColdDisplayOffsets.size()), QChar(u'R'));
 	const auto injectedColdDisplayEstimate = EstimateMainThreadWork(
