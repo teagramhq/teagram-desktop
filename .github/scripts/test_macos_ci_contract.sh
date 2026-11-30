@@ -2470,15 +2470,18 @@ grep -Fq 'showPeerHistoryMeasured(emptyFirstHistory)' "$temp_dir/cache-first-sel
 	&& grep -Fq 'showPeerHistoryMeasured(target)' "$temp_dir/cache-first-selection.cpp" \
 	|| contract_fail 'The cold selection, measured startup priming, and all eight measured warm-up switches must remain in the fixture.'
 grep -Fq 'CacheHistoryWorkBudgetsForRegression' "$native_harness" \
-	&& grep -Fq '.chatSwitchNanoseconds = startupOnly ? 0 : kMaxChatSwitchNanoseconds' "$native_harness" \
+	&& grep -Fq '.chatSwitchNanoseconds = kMaxChatSwitchNanoseconds' "$native_harness" \
 	&& grep -Fq 'startupOnly ? kMaxStartupHeartbeatThreadWorkNanoseconds : 0' "$native_harness" \
 	&& grep -Fq 'chatSwitchBudgets.chatSwitchNanoseconds ==' "$native_harness" \
+	&& grep -Fq 'startupOnlyBudgets.chatSwitchNanoseconds ==' "$native_harness" \
 	&& grep -Fq 'startupOnlyBudgets.startupNanoseconds ==' "$native_harness" \
 	&& grep -Fq 'injectedStartupWorkWithinBudget' "$native_harness" \
 	&& grep -Fq '!injectedStartupWorkOverBudget' "$native_harness" \
 	&& grep -Fq 'injectedColdDisplayWithinStartupBudget' "$native_harness" \
 	&& grep -Fq '!injectedColdDisplayWithinChatSwitchBudget' "$native_harness" \
 	&& grep -Fq '!injectedRecurringSwitchOverBudget' "$native_harness" \
+	&& grep -Fq 'const auto chatSwitchWithinBudget' "$native_harness" \
+	&& grep -Fq 'const auto startupWithinBudget' "$native_harness" \
 	&& grep -Fq 'startupTimingBudgetRun.Observe(' "$native_harness" \
 	&& grep -Fq 'startupTimingBudgetRun.WithinBudget()' "$native_harness" \
 	&& grep -Fq 'result.initialHistorySelectionWithinBudget' "$native_harness" \

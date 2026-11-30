@@ -11945,7 +11945,7 @@ struct CacheHistoryWorkBudgets final {
 [[nodiscard]] CacheHistoryWorkBudgets
 CacheHistoryWorkBudgetsForRegression(bool startupOnly) {
 	return {
-		.chatSwitchNanoseconds = startupOnly ? 0 : kMaxChatSwitchNanoseconds,
+		.chatSwitchNanoseconds = kMaxChatSwitchNanoseconds,
 		.startupNanoseconds
 		= startupOnly ? kMaxStartupHeartbeatThreadWorkNanoseconds : 0,
 	};
@@ -14193,7 +14193,7 @@ struct FixtureChecks {
 										 startupOnlyBudgets.startupNanoseconds);
 	const auto injectedColdDisplayChatSwitchAssessment
 		= AssessMainThreadWorkBudget(injectedColdDisplayEstimate, 79'000'000,
-									 chatSwitchBudgets.chatSwitchNanoseconds);
+									 startupOnlyBudgets.chatSwitchNanoseconds);
 	auto injectedColdDisplayChatSwitchRun = MainThreadWorkBudgetRun();
 	const auto injectedColdDisplayWithinChatSwitchBudget
 		= injectedColdDisplayChatSwitchRun.Observe(
@@ -15188,7 +15188,8 @@ struct FixtureChecks {
             (chatSwitchBudgets.chatSwitchNanoseconds ==
              kMaxChatSwitchNanoseconds) &&
             (chatSwitchBudgets.startupNanoseconds == 0) &&
-            (startupOnlyBudgets.chatSwitchNanoseconds == 0) &&
+            (startupOnlyBudgets.chatSwitchNanoseconds ==
+             kMaxChatSwitchNanoseconds) &&
             (startupOnlyBudgets.startupNanoseconds ==
              kMaxStartupHeartbeatThreadWorkNanoseconds) &&
             injectedStartupWorkWithinBudget &&
@@ -16065,7 +16066,7 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 			= chatSwitchCpuClockAvailable && (mainThreadWorkNanoseconds >= 0);
 		chatSwitchProcessCpuClockAvailable = chatSwitchProcessCpuClockAvailable
 											 && (processWorkNanoseconds >= 0);
-		if ((index > 0) && !startupOnly
+		if ((index > 0)
 			&& (mainThreadWorkNanoseconds
 				> result.maxChatSwitchMainThreadWorkNanoseconds)) {
 			result.maxChatSwitchMainThreadWorkNanoseconds
@@ -16083,7 +16084,7 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 				result.maxRecurringChatSwitchMainThreadWorkNanoseconds,
 				mainThreadWorkNanoseconds);
 		}
-		if ((index > 0) && !startupOnly) {
+		if (index > 0) {
 			result.maxChatSwitchNanoseconds = std::max(
 				result.maxChatSwitchNanoseconds, wallDurationNanoseconds);
 		}
@@ -17075,10 +17076,11 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 			const auto &window = chatSwitchWindows[i];
 			const auto budgets
 				= CacheHistoryWorkBudgetsForRegression(window.startupOnly);
-			const auto windowBudgetNanoseconds
-				= window.startupOnly ? budgets.startupNanoseconds
-									 : budgets.chatSwitchNanoseconds;
-			if (window.durationNanoseconds < windowBudgetNanoseconds) {
+			const auto chatSwitchBudgetNanoseconds
+				= budgets.chatSwitchNanoseconds;
+			if ((window.durationNanoseconds < chatSwitchBudgetNanoseconds)
+				&& (window.mainThreadWorkNanoseconds
+					< chatSwitchBudgetNanoseconds)) {
 				continue;
 			}
 			const auto schedulerSamples = SchedulerTraceForInterval(
@@ -17133,41 +17135,55 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 			chatSwitchWindows[i], chatSwitchAcknowledgements);
 		const auto startupOnly = chatSwitchWindows[i].startupOnly;
 		const auto budgets = CacheHistoryWorkBudgetsForRegression(startupOnly);
-		const auto windowBudgetNanoseconds
-			= startupOnly ? budgets.startupNanoseconds
-						  : budgets.chatSwitchNanoseconds;
+		const auto chatSwitchBudgetNanoseconds = budgets.chatSwitchNanoseconds;
+		const auto startupBudgetNanoseconds = budgets.startupNanoseconds;
 		const auto windowEvidenceFinalized
-			= (chatSwitchWindows[i].durationNanoseconds
-			   < windowBudgetNanoseconds)
+			= ((chatSwitchWindows[i].durationNanoseconds
+				< chatSwitchBudgetNanoseconds)
+			   && (estimate.estimatedWorkNanoseconds
+				   < chatSwitchBudgetNanoseconds))
 			  || MacOSChatSwitchEvidenceFinalizedForInterval(schedulerSamples);
 		const auto attributedWallNanoseconds
 			= chatSwitchWindows[i].durationNanoseconds;
-		const auto budgetAssessment
+		const auto chatSwitchBudgetAssessment
 			= AssessWorkBudgetWithWatchdogResponsiveness(
 				chatSwitchWindows[i], estimate, watchdogCoverage,
-				windowBudgetNanoseconds);
-		const auto withinBudget
+				chatSwitchBudgetNanoseconds);
+		const auto chatSwitchWithinBudget
 			= windowEvidenceFinalized
-			  && (startupOnly
-					  ? startupTimingBudgetRun.Observe(
-							budgetAssessment, attributedWallNanoseconds,
-							windowBudgetNanoseconds,
-							chatSwitchWindows[i].startedAtSteadyNanoseconds)
-					  : timingBudgetRun.Observe(
-							budgetAssessment, attributedWallNanoseconds,
-							windowBudgetNanoseconds,
-							chatSwitchWindows[i].startedAtSteadyNanoseconds));
-		const auto runnerNoiseEligible
+			  && timingBudgetRun.Observe(
+				  chatSwitchBudgetAssessment, attributedWallNanoseconds,
+				  chatSwitchBudgetNanoseconds,
+				  chatSwitchWindows[i].startedAtSteadyNanoseconds);
+		const auto chatSwitchRunnerNoiseEligible
 			= windowEvidenceFinalized
 			  && MainThreadWorkBudgetIsUntracedWallOverrun(
-				  budgetAssessment, attributedWallNanoseconds,
-				  windowBudgetNanoseconds);
-		const auto withinBudgetWithNoiseAllowance
-			= withinBudget || runnerNoiseEligible;
-		if (!startupOnly
-			&& (chatSwitchWindows[i].durationNanoseconds
-				>= windowBudgetNanoseconds)
-			&& !budgetAssessment.schedulerEvidenceAvailable
+				  chatSwitchBudgetAssessment, attributedWallNanoseconds,
+				  chatSwitchBudgetNanoseconds);
+		const auto chatSwitchWithinBudgetWithNoiseAllowance
+			= chatSwitchWithinBudget || chatSwitchRunnerNoiseEligible;
+		const auto startupBudgetAssessment
+			= startupOnly ? AssessWorkBudgetWithWatchdogResponsiveness(
+								chatSwitchWindows[i], estimate,
+								watchdogCoverage, startupBudgetNanoseconds)
+						  : MainThreadWorkBudgetAssessment();
+		const auto startupWithinBudget
+			= !startupOnly
+			  || (windowEvidenceFinalized
+				  && startupTimingBudgetRun.Observe(
+					  startupBudgetAssessment, attributedWallNanoseconds,
+					  startupBudgetNanoseconds,
+					  chatSwitchWindows[i].startedAtSteadyNanoseconds));
+		const auto startupRunnerNoiseEligible
+			= startupOnly && windowEvidenceFinalized
+			  && MainThreadWorkBudgetIsUntracedWallOverrun(
+				  startupBudgetAssessment, attributedWallNanoseconds,
+				  startupBudgetNanoseconds);
+		const auto startupWithinBudgetWithNoiseAllowance
+			= startupWithinBudget || startupRunnerNoiseEligible;
+		if ((chatSwitchWindows[i].durationNanoseconds
+			 >= chatSwitchBudgetNanoseconds)
+			&& !chatSwitchBudgetAssessment.schedulerEvidenceAvailable
 			&& !watchdogCoverage.proven) {
 			const auto label = chatSwitchWindows[i].label.toUtf8();
 			std::fprintf(
@@ -17184,14 +17200,14 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 					chatSwitchWindows[i].durationNanoseconds),
 				static_cast<long long>(
 					chatSwitchWindows[i].mainThreadWorkNanoseconds),
-				static_cast<long long>(windowBudgetNanoseconds),
-				runnerNoiseEligible,
+				static_cast<long long>(chatSwitchBudgetNanoseconds),
+				chatSwitchRunnerNoiseEligible,
 				static_cast<long long>(
 					kMaxUntracedRunnerNoiseMainThreadCpuNanoseconds));
 		}
-		if ((estimate.estimatedWorkNanoseconds >= windowBudgetNanoseconds)
+		if ((estimate.estimatedWorkNanoseconds >= chatSwitchBudgetNanoseconds)
 			|| (chatSwitchWindows[i].durationNanoseconds
-				>= windowBudgetNanoseconds)) {
+				>= chatSwitchBudgetNanoseconds)) {
 			auto offsets = QStringList();
 			for (const auto offset : schedulerSampleOffsetsNanoseconds) {
 				offsets.push_back(QString::number(offset));
@@ -17202,16 +17218,9 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 			const auto offsetsText = offsets.join(u',').toLatin1();
 			std::fprintf(
 				stderr,
-				startupOnly ? "Cache startup sample context: "
-							  "index=%zu started_at=%s "
-							  "offsets_ns=%s before=%c "
-							  "before_distance_ns=%lld "
-							  "after=%c after_distance_ns=%lld.\n"
-							: "Chat switch sample context: "
-							  "index=%zu started_at=%s "
-							  "offsets_ns=%s before=%c "
-							  "before_distance_ns=%lld "
-							  "after=%c after_distance_ns=%lld.\n",
+				"Chat switch sample context: index=%zu started_at=%s "
+				"offsets_ns=%s before=%c before_distance_ns=%lld "
+				"after=%c after_distance_ns=%lld.\n",
 				static_cast<std::size_t>(i), startedAt.constData(),
 				offsetsText.constData(),
 				schedulerSamples.before ? schedulerSamples.before->state : '-',
@@ -17227,7 +17236,7 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 		}
 		if ((estimate.blockedNanoseconds < 0)
 			&& (chatSwitchWindows[i].durationNanoseconds
-				>= windowBudgetNanoseconds)) {
+				>= chatSwitchBudgetNanoseconds)) {
 			auto maxGap = qint64(0);
 			for (auto j = std::size_t(1);
 				 j < schedulerSampleOffsetsNanoseconds.size(); ++j) {
@@ -17236,12 +17245,8 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 								- schedulerSampleOffsetsNanoseconds[j - 1]);
 			}
 			std::fprintf(stderr,
-						 startupOnly ? "Cache startup coverage: index=%zu "
-									   "samples=%zu first_ns=%lld "
-									   "last_ns=%lld max_gap_ns=%lld.\n"
-									 : "Chat switch coverage: index=%zu "
-									   "samples=%zu first_ns=%lld "
-									   "last_ns=%lld max_gap_ns=%lld.\n",
+						 "Chat switch coverage: index=%zu samples=%zu "
+						 "first_ns=%lld last_ns=%lld max_gap_ns=%lld.\n",
 						 static_cast<std::size_t>(i),
 						 schedulerSampleOffsetsNanoseconds.size(),
 						 static_cast<long long>(
@@ -17254,33 +17259,72 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 								 : schedulerSampleOffsetsNanoseconds.back()),
 						 static_cast<long long>(maxGap));
 		}
-		if (!startupOnly && (i > 0)) {
+		if (i > 0) {
 			result.maxChatSwitchEstimatedWorkNanoseconds
 				= std::max(result.maxChatSwitchEstimatedWorkNanoseconds,
-						   budgetAssessment.workNanoseconds);
+						   chatSwitchBudgetAssessment.workNanoseconds);
 		}
 		if (i == 0) {
-			result.initialHistorySelectionWithinBudget = withinBudget;
+			result.initialHistorySelectionWithinBudget
+				= chatSwitchWithinBudgetWithNoiseAllowance
+				  && startupWithinBudgetWithNoiseAllowance;
 			result.initialHistorySelectionBlockedNanoseconds
 				= estimate.blockedNanoseconds;
 			result.initialHistorySelectionEstimatedWorkNanoseconds
-				= budgetAssessment.workNanoseconds;
+				= chatSwitchBudgetAssessment.workNanoseconds;
 			result.initialHistorySelectionSchedulerTrace = schedulerTrace;
 			result.initialHistorySelectionSchedulerSampleOffsetsNanoseconds
 				= schedulerSampleOffsetsNanoseconds;
 		} else if (!startupOnly) {
 			result.maxRecurringChatSwitchEstimatedWorkNanoseconds = std::max(
 				result.maxRecurringChatSwitchEstimatedWorkNanoseconds,
-				budgetAssessment.workNanoseconds);
+				chatSwitchBudgetAssessment.workNanoseconds);
 		}
-		if (!startupOnly && (i > 0)) {
+		if (i > 0) {
 			result.chatSwitchWorkWithinBudget
 				= result.chatSwitchWorkWithinBudget
-				  && withinBudgetWithNoiseAllowance;
+				  && chatSwitchWithinBudgetWithNoiseAllowance;
 		}
 		const auto traceLatin1 = schedulerTrace.isEmpty()
 									 ? QByteArray("none")
 									 : schedulerTrace.toLatin1();
+		std::fprintf(
+			stderr,
+			"Cache chat switch work window: index=%zu peer_id=%lld "
+			"wall_ns=%lld attributed_wall_ns=%lld "
+			"scheduler_start_anchor=%d "
+			"main_thread_cpu_ns=%lld "
+			"blocked_estimate_ns=%lld estimated_work_ns=%lld "
+			"budget_ns=%lld capture_pending=%d trace=%s "
+			"within_budget=%d "
+			"cpu_only_within_budget=%d "
+			"scheduler_evidence_available=%d "
+			"watchdog_responsiveness_proven=%d watchdog_id=%llu "
+			"watchdog_ack_count=%d watchdog_max_ack_gap_ns=%lld "
+			"watchdog_max_response_ns=%lld.\n",
+			static_cast<std::size_t>(i),
+			static_cast<long long>(
+				chatSwitchWindows[i].label.section(u'=', -1).toLongLong()),
+			static_cast<long long>(chatSwitchWindows[i].durationNanoseconds),
+			static_cast<long long>(attributedWallNanoseconds),
+			chatSwitchSchedulerStartAnchorsReady[i],
+			static_cast<long long>(
+				chatSwitchWindows[i].mainThreadWorkNanoseconds),
+			static_cast<long long>(estimate.blockedNanoseconds),
+			static_cast<long long>(chatSwitchBudgetAssessment.workNanoseconds),
+			static_cast<long long>(chatSwitchBudgetNanoseconds),
+			schedulerSamples.capturePending, traceLatin1.constData(),
+			chatSwitchWithinBudget,
+			MainThreadCpuWorkWithinBudget(
+				chatSwitchWindows[i].mainThreadWorkNanoseconds,
+				chatSwitchBudgetNanoseconds),
+			chatSwitchBudgetAssessment.schedulerEvidenceAvailable,
+			watchdogCoverage.proven,
+			static_cast<unsigned long long>(watchdogCoverage.watchdogId),
+			watchdogCoverage.acknowledgementCount,
+			static_cast<long long>(
+				watchdogCoverage.maxAcknowledgementGapNanoseconds),
+			static_cast<long long>(watchdogCoverage.maxResponseNanoseconds));
 		if (startupOnly) {
 			const auto label = chatSwitchWindows[i].label.toUtf8();
 			std::fprintf(
@@ -17288,55 +17332,17 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 				"Cache startup history work: label=%s wall_ns=%lld "
 				"main_thread_work_ns=%lld estimated_work_ns=%lld "
 				"budget_ns=%lld trace=%s within_budget=%d "
+				"chat_switch_within_budget=%d "
 				"scheduler_evidence_available=%d.\n",
 				label.constData(),
 				static_cast<long long>(attributedWallNanoseconds),
 				static_cast<long long>(
 					chatSwitchWindows[i].mainThreadWorkNanoseconds),
-				static_cast<long long>(budgetAssessment.workNanoseconds),
-				static_cast<long long>(windowBudgetNanoseconds),
-				traceLatin1.constData(), withinBudget,
-				budgetAssessment.schedulerEvidenceAvailable);
-		} else {
-			std::fprintf(
-				stderr,
-				"Cache chat switch work window: index=%zu peer_id=%lld "
-				"wall_ns=%lld attributed_wall_ns=%lld "
-				"scheduler_start_anchor=%d "
-				"main_thread_cpu_ns=%lld "
-				"blocked_estimate_ns=%lld estimated_work_ns=%lld "
-				"budget_ns=%lld capture_pending=%d trace=%s "
-				"within_budget=%d "
-				"cpu_only_within_budget=%d "
-				"scheduler_evidence_available=%d "
-				"watchdog_responsiveness_proven=%d watchdog_id=%llu "
-				"watchdog_ack_count=%d watchdog_max_ack_gap_ns=%lld "
-				"watchdog_max_response_ns=%lld.\n",
-				static_cast<std::size_t>(i),
-				static_cast<long long>(
-					chatSwitchWindows[i].label.section(u'=', -1).toLongLong()),
-				static_cast<long long>(
-					chatSwitchWindows[i].durationNanoseconds),
-				static_cast<long long>(attributedWallNanoseconds),
-				chatSwitchSchedulerStartAnchorsReady[i],
-				static_cast<long long>(
-					chatSwitchWindows[i].mainThreadWorkNanoseconds),
-				static_cast<long long>(estimate.blockedNanoseconds),
-				static_cast<long long>(budgetAssessment.workNanoseconds),
-				static_cast<long long>(windowBudgetNanoseconds),
-				schedulerSamples.capturePending, traceLatin1.constData(),
-				withinBudget,
-				MainThreadCpuWorkWithinBudget(
-					chatSwitchWindows[i].mainThreadWorkNanoseconds,
-					windowBudgetNanoseconds),
-				budgetAssessment.schedulerEvidenceAvailable,
-				watchdogCoverage.proven,
-				static_cast<unsigned long long>(watchdogCoverage.watchdogId),
-				watchdogCoverage.acknowledgementCount,
-				static_cast<long long>(
-					watchdogCoverage.maxAcknowledgementGapNanoseconds),
-				static_cast<long long>(
-					watchdogCoverage.maxResponseNanoseconds));
+				static_cast<long long>(startupBudgetAssessment.workNanoseconds),
+				static_cast<long long>(startupBudgetNanoseconds),
+				traceLatin1.constData(), startupWithinBudget,
+				chatSwitchWithinBudget,
+				startupBudgetAssessment.schedulerEvidenceAvailable);
 		}
 	}
 	result.chatSwitchWorkWithinBudget
@@ -17345,25 +17351,23 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 		= chatSwitchCpuClockAvailable && chatSwitchProcessCpuClockAvailable
 		  && hasRecurringChatSwitch;
 	for (auto i = 0U; i != chatSwitchWindows.size(); ++i) {
-		const auto startupOnly = chatSwitchWindows[i].startupOnly;
-		const auto budgets = CacheHistoryWorkBudgetsForRegression(startupOnly);
-		const auto windowBudgetNanoseconds
-			= startupOnly ? budgets.startupNanoseconds
-						  : budgets.chatSwitchNanoseconds;
-		if (chatSwitchWindows[i].durationNanoseconds
-			< windowBudgetNanoseconds) {
+		const auto budgets = CacheHistoryWorkBudgetsForRegression(
+			chatSwitchWindows[i].startupOnly);
+		const auto chatSwitchBudgetNanoseconds = budgets.chatSwitchNanoseconds;
+		if ((chatSwitchWindows[i].durationNanoseconds
+			 < chatSwitchBudgetNanoseconds)
+			&& (chatSwitchWindows[i].mainThreadWorkNanoseconds
+				< chatSwitchBudgetNanoseconds)) {
 			continue;
 		}
 		const auto proof = MainThreadWorkIntervalHasSchedulerProof(
 			chatSwitchWindows[i], chatSwitchSchedulerSamples[i].trace,
 			chatSwitchSchedulerSamples[i].sampleOffsetsNanoseconds,
-			chatSwitchProcessCpuClockAvailable, windowBudgetNanoseconds,
-			windowBudgetNanoseconds,
+			chatSwitchProcessCpuClockAvailable, chatSwitchBudgetNanoseconds,
+			chatSwitchBudgetNanoseconds,
 			kMaxSchedulerProofOtherThreadWorkNanoseconds);
-		if (startupOnly) {
-			if (i == 0) {
-				result.initialHistorySelectionSchedulerPreemptionProven = proof;
-			}
+		if (i == 0) {
+			result.initialHistorySelectionSchedulerPreemptionProven = proof;
 		} else {
 			result.chatSwitchSchedulerPreemptionProven
 				= result.chatSwitchSchedulerPreemptionProven && proof;
