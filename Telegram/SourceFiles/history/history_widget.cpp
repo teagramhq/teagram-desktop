@@ -2979,8 +2979,9 @@ void HistoryWidget::showHistory(
 
 	_cornerButtons.clearReplyReturns();
 	if (_history) {
-		if (Ui::InFocusChain(_list)) {
-			// Removing focus from list clears selected and updates top bar.
+		if (Ui::InFocusChain(this) && !Ui::InFocusChain(_field.data())) {
+			// Leave focus on the compose field, but move it from child bars
+			// before they are destroyed below.
 			setFocus();
 		}
 		controller()->session().api().saveCurrentDraftToCloud();
@@ -6989,6 +6990,24 @@ void HistoryWidget::finishGroupCallBarForRegressionTest() {
 
 void HistoryWidget::setupGroupCallBarForRegressionTest() {
 	setupGroupCallBar();
+}
+
+bool HistoryWidget::focusMembersDropdownForRegressionTest() {
+	showMembersDropdown();
+	if (!_membersDropdown) {
+		return false;
+	}
+	_membersDropdown->setFocusPolicy(Qt::StrongFocus);
+	_membersDropdown->setFocus();
+	return _membersDropdown->hasFocus();
+}
+
+bool HistoryWidget::membersDropdownExistsForRegressionTest() const {
+	return _membersDropdown != nullptr;
+}
+
+bool HistoryWidget::historyWidgetFocusedForRegressionTest() const {
+	return hasFocus();
 }
 
 PeerData *HistoryWidget::fieldAutocompletePeerForRegressionTest() const {

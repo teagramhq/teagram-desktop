@@ -2529,11 +2529,14 @@ awk '
   copy && /void HistoryWidget::setHistory\(/ { exit }
   copy { print }
 ' "$history_widget" > "$temp_dir/show-history.cpp"
-grep -Fq 'if (Ui::InFocusChain(_list))' "$temp_dir/show-history.cpp" \
-	|| contract_fail 'A history switch must not blur the compose field when only the history list needs selection clearing.'
+grep -Fq 'if (Ui::InFocusChain(this) && !Ui::InFocusChain(_field.data()))' "$temp_dir/show-history.cpp" \
+	|| contract_fail 'A history switch must move focus off child bars being destroyed without blurring the compose field.'
 grep -Fq 'firstDisplayPreservedComposeFocus' "$native_harness" \
 	&& grep -Fq 'firstDisplayComposeFocusLost' "$native_harness" \
 	|| contract_fail 'The first populated-history display must assert that it retains compose-field focus.'
+grep -Fq 'DestroyedMembersDropdownFocusRegressionPasses' "$native_harness" \
+	&& grep -Fq 'destroyedMembersDropdownFocusCleared' "$native_harness" \
+	|| contract_fail 'A focused members dropdown must be cleared before a history switch destroys it.'
 awk '
   /void Sandbox::startFontDatabaseWarmup\(\)/ { copy = 1 }
   copy && /_fontDatabaseWarmupThread = std::thread/ { print; exit }

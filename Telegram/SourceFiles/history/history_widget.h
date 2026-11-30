@@ -375,6 +375,9 @@ public:
 	void setupGroupCallBarForRegressionTest();
 	void clearFieldFocusForRegressionTest();
 	void focusFieldForRegressionTest();
+	[[nodiscard]] bool focusMembersDropdownForRegressionTest();
+	[[nodiscard]] bool membersDropdownExistsForRegressionTest() const;
+	[[nodiscard]] bool historyWidgetFocusedForRegressionTest() const;
 	[[nodiscard]] bool
 	updateControlsGeometryStartsPendingRevealForRegressionTest(
 		not_null<HistoryItem *> item);

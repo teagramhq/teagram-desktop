@@ -15453,6 +15453,7 @@ struct CacheChatSwitchRegressionResult final {
 	bool chatSwitchTransitionsSettled = true;
 	bool initialHistorySelectionWithinBudget = false;
 	bool firstDisplayPreservedComposeFocus = false;
+	bool destroyedMembersDropdownFocusCleared = false;
 	bool initialHistorySelectionSchedulerPreemptionProven = false;
 	bool dialogHistoriesReady = false;
 	bool syntheticHistoriesReady = false;
@@ -15758,6 +15759,41 @@ GroupCallBarDeferredCreationRegressionPasses(not_null<HistoryWidget *> widget,
 		hiddenAfterUpdate);
 	return deferred && previousIgnored && shownAfterUpdate && shownOnSetup
 		   && hiddenAfterUpdate;
+}
+
+[[nodiscard]] bool DestroyedMembersDropdownFocusRegressionPasses(
+	not_null<Window::SessionController *> controller,
+	not_null<HistoryWidget *> widget, not_null<History *> history,
+	not_null<History *> next) {
+	if ((widget->history() != history.get()) || (history.get() == next.get())) {
+		return false;
+	}
+	widget->clearFieldFocusForRegressionTest();
+	const auto dropdownFocused
+		= widget->focusMembersDropdownForRegressionTest();
+	const auto dropdownCreated
+		= widget->membersDropdownExistsForRegressionTest();
+	controller->showPeerHistory(next);
+	const auto dropdownDestroyed
+		= !widget->membersDropdownExistsForRegressionTest();
+	const auto historyFocusRestored
+		= widget->historyWidgetFocusedForRegressionTest();
+	QCoreApplication::processEvents();
+	controller->showPeerHistory(history);
+	const auto historyRestored = WaitForRegressionCondition(
+		[&] {
+			return (widget->history() == history.get())
+				   && widget->historyTransitionFinishedForRegressionTest();
+		},
+		1500);
+	std::fprintf(stderr,
+				 "History close focus cleanup: dropdown_focused=%d "
+				 "dropdown_created=%d dropdown_destroyed=%d "
+				 "history_focus_restored=%d history_restored=%d.\n",
+				 dropdownFocused, dropdownCreated, dropdownDestroyed,
+				 historyFocusRestored, historyRestored);
+	return dropdownFocused && dropdownCreated && dropdownDestroyed
+		   && historyFocusRestored && historyRestored;
 }
 
 [[nodiscard]] bool GroupCallBarDeferredButtonRegressionPasses() {
@@ -16326,6 +16362,9 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 	const auto groupCallBarCreationPassed
 		= GroupCallBarDeferredCreationRegressionPasses(
 			historyWidget, firstUiHistory, secondUiHistory);
+	result.destroyedMembersDropdownFocusCleared
+		= DestroyedMembersDropdownFocusRegressionPasses(
+			controller, historyWidget, firstUiHistory, secondUiHistory);
 	const auto commandBotId = UserId(1081);
 	const auto commandBot = data.processUsers(MTP_vector<MTPUser>({
 		RegressionBotUser(commandBotId),
@@ -17941,6 +17980,9 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 		result.translateBarReused, result.translateBarClosedReopened);
 	std::fprintf(stderr, "Group call bar deferred button: passed=%d.\n",
 				 groupCallBarDeferred);
+	std::fprintf(stderr,
+				 "Destroyed members dropdown focus cleanup: passed=%d.\n",
+				 result.destroyedMembersDropdownFocusCleared);
 	std::fprintf(stderr, "Contact status deferred request text: passed=%d.\n",
 				 contactStatusRequestText);
 	const auto blockedWorkBudgetRegressionPassed
@@ -17987,7 +18029,9 @@ RunCacheChatSwitchLatencyRegression(not_null<Main::Account *> account,
 			  == (kReactionCount / 2 + 1) * kDocumentsPerReaction)
 		  && result.historyScaleInvalidationRebuilt
 		  && result.historyChatModeInvalidationRebuilt && groupCallBarDeferred
-		  && groupCallBarCreationPassed && contactStatusRequestText
+		  && groupCallBarCreationPassed
+		  && result.destroyedMembersDropdownFocusCleared
+		  && contactStatusRequestText
 		  && MainThreadCpuWorkWithinBudget(
 			  result.attachMenuFirstHoverCallbackCpuNanoseconds,
 			  kMaxChatSwitchNanoseconds)
