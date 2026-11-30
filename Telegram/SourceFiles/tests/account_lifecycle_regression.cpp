@@ -15778,7 +15778,8 @@ GroupCallBarDeferredCreationRegressionPasses(not_null<HistoryWidget *> widget,
 	const auto focusChangedConnection = QObject::connect(
 		qApp, &QApplication::focusChanged,
 		[&](QWidget *oldFocus, QWidget *newFocus) {
-			if (oldFocus == focusedDropdown.data() && newFocus
+			if (focusedDropdown && widget->isAncestorOf(focusedDropdown.data())
+				&& oldFocus == focusedDropdown.data() && newFocus
 				&& (newFocus == widget.get()
 					|| widget->isAncestorOf(newFocus))) {
 				focusTransferredBeforeDropdownDestroyed = true;
@@ -15798,6 +15799,7 @@ GroupCallBarDeferredCreationRegressionPasses(not_null<HistoryWidget *> widget,
 				   && (focus == widget.get() || widget->isAncestorOf(focus));
 		},
 		1500);
+	QObject::disconnect(focusChangedConnection);
 	controller->showPeerHistory(history);
 	const auto historyRestored = WaitForRegressionCondition(
 		[&] {
