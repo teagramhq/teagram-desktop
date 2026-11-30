@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "core/fragment_link_v1.h"
 #include "intro/intro_server_discovery.h"
 #include "lang/lang_keys.h"
 #include "mtproto/mtproto_dc_options.h"
@@ -40,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <unistd.h>
 #endif
 
+#include <memory>
 #include <utility>
 
 namespace Lang::details {
@@ -1667,6 +1669,78 @@ TEST_CASE(PublicDiscoveryUsesTeagramdClientPath) {
 	const auto selection = CheckServerSelection(u"server.example.com"_q);
 	CHECK_EQ(PublicDiscoveryUrl(selection),
 			 u"https://server.example.com/.well-known/teagramd/client"_q);
+}
+
+TEST_CASE(SignupInviteBindingRejectsEnrollmentAtAnotherOrigin) {
+	auto pin = CustomServer();
+	pin.key = std::make_shared<details::RSAPublicKey>(TestKey());
+	pin.discoveryPolicy = ServerDiscoveryPolicy::PublicHttps;
+	pin.serverSelection = "server.teagram.io";
+	pin.discoveryOrigin
+		= "https://server.teagram.io/.well-known/teagramd/client";
+	const auto expected = DefaultTeagramServerDiscoveryOrigin();
+	CHECK(IsDefaultTeagramServer(pin));
+	CHECK(IsDefaultTeagramServerForOrigin(expected, pin));
+	pin.discoveryOrigin
+		= "https://server.teagram.io/.well-known/telegramd/client";
+	CHECK(IsDefaultTeagramServerForOrigin(expected, pin));
+	const auto other = CheckServerSelection(u"other.example.com"_q);
+	const auto otherOrigin = PublicDiscoveryUrl(other);
+	CHECK(!IsDefaultTeagramServerForOrigin(otherOrigin, pin));
+	pin.discoveryOrigin = "https://server.teagram.io/.well-known/other";
+	CHECK(!IsDefaultTeagramServerForOrigin(expected, pin));
+
+	pin.serverSelection = other.normalizedSelection.toStdString();
+	pin.discoveryOrigin = PublicDiscoveryUrl(other).toStdString();
+	CHECK(!IsDefaultTeagramServer(pin));
+	CHECK(!IsDefaultTeagramServerForOrigin(expected, pin));
+}
+
+TEST_CASE(PublicDiscoveryOriginBindingComparesExpectedAndPinnedOrigins) {
+	const auto selection = CheckServerSelection(u"server.teagram.io"_q);
+	const auto expected = PublicDiscoveryUrl(selection);
+	const auto legacy = u"https://server.teagram.io/"
+						u".well-known/telegramd/client"_q;
+	CHECK(SamePublicDiscoveryOrigin(expected, legacy));
+	const auto other = CheckServerSelection(u"other.example.com"_q);
+	CHECK(!SamePublicDiscoveryOrigin(expected, PublicDiscoveryUrl(other)));
+}
+
+TEST_CASE(FragmentLinkV1DefaultOriginProfileClickDispatchSmoke) {
+	auto pin = CustomServer();
+	pin.key = std::make_shared<details::RSAPublicKey>(TestKey());
+	pin.discoveryPolicy = ServerDiscoveryPolicy::PublicHttps;
+	pin.serverSelection = "server.teagram.io";
+	pin.discoveryOrigin = DefaultTeagramServerDiscoveryOrigin().toStdString();
+	const auto decoded = Core::FragmentLinkV1::DecodeUrl(
+		u"https://web.teagram.io/#~QQHDpNc"_q);
+	CHECK(decoded.status == Core::FragmentLinkV1::UrlStatus::Valid);
+	if (decoded.status == Core::FragmentLinkV1::UrlStatus::Valid) {
+		auto called = false;
+		auto receivedProfile = false;
+		auto receivedUsername = QString();
+		const auto routed = Core::FragmentLinkV1::RouteClick(
+			decoded.link, pin,
+			[&](Core::FragmentLinkV1::Type type,
+				const Core::FragmentLinkV1::Link &link) {
+				called = true;
+				receivedProfile = type == Core::FragmentLinkV1::Type::Profile;
+				receivedUsername = link.username;
+			});
+		CHECK(routed);
+		CHECK(called);
+		CHECK(receivedProfile);
+		CHECK_EQ(receivedUsername, u"alice"_q);
+		const auto other = CheckServerSelection(u"other.example.com"_q);
+		pin.serverSelection = other.normalizedSelection.toStdString();
+		pin.discoveryOrigin = PublicDiscoveryUrl(other).toStdString();
+		called = false;
+		CHECK(!Core::FragmentLinkV1::RouteClick(
+			decoded.link, pin,
+			[&](Core::FragmentLinkV1::Type,
+				const Core::FragmentLinkV1::Link &) { called = true; }));
+		CHECK(!called);
+	}
 }
 
 TEST_CASE(PublicDiscoveryRefreshRetainsTheStoredOriginPath) {
