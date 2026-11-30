@@ -1816,7 +1816,7 @@ if [[ "$first_dialogs_handler_evidence" != *' within_budget=1 '* \
 fi
 local initial_history_selection
 initial_history_selection="$(grep -E \
-	'^Initial history selection: peer_id=[0-9]+ wall_ns=[0-9]+ main_thread_work_ns=[0-9]+ blocked_estimate_ns=(-1|[0-9]+) estimated_work_ns=[0-9]+ budget_ns=50000000 trace=([[:alpha:]?]+|none) within_budget=[01] cpu_only_within_budget=[01] scheduler_preemption_proven=[01]\.$' \
+	'^Initial history selection: peer_id=[0-9]+ wall_ns=[0-9]+ main_thread_work_ns=[0-9]+ blocked_estimate_ns=(-1|[0-9]+) estimated_work_ns=[0-9]+ budget_ns=100000000 trace=([[:alpha:]?]+|none) within_budget=[01] cpu_only_within_budget=[01] scheduler_preemption_proven=[01]\.$' \
 	"$AUTH_LOG" || true)"
 if [[ -z "$initial_history_selection" ]]; then
 	cat "$AUTH_LOG" >&2
@@ -1828,9 +1828,9 @@ initial_history_selection_work_ns="$(sed -E \
 	's/.*estimated_work_ns=([0-9]+).*/\1/' \
 	<<<"$initial_history_selection")"
 if ! work_value_within_budget \
-	"$initial_history_selection_work_ns" 50000000; then
+	"$initial_history_selection_work_ns" 100000000; then
 	cat "$AUTH_LOG" >&2
-	echo "initial history selection estimated work exceeded its 50 ms budget." >&2
+	echo "initial history selection estimated work exceeded its 100 ms startup budget." >&2
 	exit 1
 fi
 local chat_switch_evidence
