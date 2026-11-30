@@ -3191,6 +3191,7 @@ void HistoryWidget::showHistory(
 			update();
 		}, _list->lifetime());
 
+		updateCanSendMessage();
 		if (_chooseForReport && _chooseForReport->active) {
 			_list->setChooseReportReason(_chooseForReport->reportInput);
 		}
@@ -7004,10 +7005,6 @@ bool HistoryWidget::focusMembersDropdownForRegressionTest() {
 
 bool HistoryWidget::membersDropdownExistsForRegressionTest() const {
 	return _membersDropdown != nullptr;
-}
-
-bool HistoryWidget::historyWidgetFocusedForRegressionTest() const {
-	return hasFocus();
 }
 
 PeerData *HistoryWidget::fieldAutocompletePeerForRegressionTest() const {

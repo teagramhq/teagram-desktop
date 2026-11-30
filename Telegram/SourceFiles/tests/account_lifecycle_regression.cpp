@@ -15773,12 +15773,31 @@ GroupCallBarDeferredCreationRegressionPasses(not_null<HistoryWidget *> widget,
 		= widget->focusMembersDropdownForRegressionTest();
 	const auto dropdownCreated
 		= widget->membersDropdownExistsForRegressionTest();
+	const auto focusedDropdown = QPointer<QWidget>(QApplication::focusWidget());
+	auto focusTransferredBeforeDropdownDestroyed = false;
+	const auto focusChangedConnection = QObject::connect(
+		qApp, &QApplication::focusChanged,
+		[&](QWidget *oldFocus, QWidget *newFocus) {
+			if (oldFocus == focusedDropdown.data() && newFocus
+				&& (newFocus == widget.get()
+					|| widget->isAncestorOf(newFocus))) {
+				focusTransferredBeforeDropdownDestroyed = true;
+			}
+		});
+	const auto disconnectFocusChanged
+		= gsl::finally([&] { QObject::disconnect(focusChangedConnection); });
 	controller->showPeerHistory(next);
 	const auto dropdownDestroyed
 		= !widget->membersDropdownExistsForRegressionTest();
-	const auto historyFocusRestored
-		= widget->historyWidgetFocusedForRegressionTest();
-	QCoreApplication::processEvents();
+	const auto focusSettledInDestinationHistory = WaitForRegressionCondition(
+		[&] {
+			const auto focus = QApplication::focusWidget();
+			return (widget->history() == next.get())
+				   && widget->historyTransitionFinishedForRegressionTest()
+				   && focus
+				   && (focus == widget.get() || widget->isAncestorOf(focus));
+		},
+		1500);
 	controller->showPeerHistory(history);
 	const auto historyRestored = WaitForRegressionCondition(
 		[&] {
@@ -15789,11 +15808,14 @@ GroupCallBarDeferredCreationRegressionPasses(not_null<HistoryWidget *> widget,
 	std::fprintf(stderr,
 				 "History close focus cleanup: dropdown_focused=%d "
 				 "dropdown_created=%d dropdown_destroyed=%d "
-				 "history_focus_restored=%d history_restored=%d.\n",
+				 "focus_transferred_before_destroy=%d "
+				 "focus_settled_in_destination=%d history_restored=%d.\n",
 				 dropdownFocused, dropdownCreated, dropdownDestroyed,
-				 historyFocusRestored, historyRestored);
+				 focusTransferredBeforeDropdownDestroyed,
+				 focusSettledInDestinationHistory, historyRestored);
 	return dropdownFocused && dropdownCreated && dropdownDestroyed
-		   && historyFocusRestored && historyRestored;
+		   && focusTransferredBeforeDropdownDestroyed
+		   && focusSettledInDestinationHistory && historyRestored;
 }
 
 [[nodiscard]] bool GroupCallBarDeferredButtonRegressionPasses() {

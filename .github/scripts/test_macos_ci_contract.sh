@@ -2534,9 +2534,28 @@ grep -Fq 'if (Ui::InFocusChain(this) && !Ui::InFocusChain(_field.data()))' "$tem
 grep -Fq 'firstDisplayPreservedComposeFocus' "$native_harness" \
 	&& grep -Fq 'firstDisplayComposeFocusLost' "$native_harness" \
 	|| contract_fail 'The first populated-history display must assert that it retains compose-field focus.'
+python3 - "$temp_dir/show-history.cpp" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+source = Path(sys.argv[1]).read_text()
+list_shown = source.index('_list->show();')
+selection = source.find('if (_chooseForReport && _chooseForReport->active)', list_shown)
+if not (list_shown < selection) or not re.search(
+    r'updateCanSendMessage\(\);\s*if\s*\(_chooseForReport\s*&&\s*'
+    r'_chooseForReport->active\)',
+    source[list_shown:selection + 100],
+):
+    raise SystemExit(
+        'Incoming send permissions must be initialized before selection and '
+        'compose visibility updates on a history switch.')
+PY
 grep -Fq 'DestroyedMembersDropdownFocusRegressionPasses' "$native_harness" \
 	&& grep -Fq 'destroyedMembersDropdownFocusCleared' "$native_harness" \
-	|| contract_fail 'A focused members dropdown must be cleared before a history switch destroys it.'
+	&& grep -Fq 'focusTransferredBeforeDropdownDestroyed' "$native_harness" \
+	&& grep -Fq 'focusSettledInDestinationHistory' "$native_harness" \
+	|| contract_fail 'A focused members dropdown must transfer focus before destruction and settle within the destination history.'
 awk '
   /void Sandbox::startFontDatabaseWarmup\(\)/ { copy = 1 }
   copy && /_fontDatabaseWarmupThread = std::thread/ { print; exit }
