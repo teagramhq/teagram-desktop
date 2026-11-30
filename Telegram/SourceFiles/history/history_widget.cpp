@@ -386,6 +386,9 @@ HistoryWidget::HistoryWidget(
 		return _list && _list->itemTop(view) >= 0;
 	}))
 , _topShadow(this) {
+	// Decode the send glyphs before the first history paints the send button.
+	(void)st::historySendIcon.width();
+	(void)st::historySendIconOver.width();
 	setAcceptDrops(true);
 
 	session().downloaderTaskFinished() | rpl::on_next([=] {
@@ -2976,7 +2979,7 @@ void HistoryWidget::showHistory(
 
 	_cornerButtons.clearReplyReturns();
 	if (_history) {
-		if (Ui::InFocusChain(this)) {
+		if (Ui::InFocusChain(_list)) {
 			// Removing focus from list clears selected and updates top bar.
 			setFocus();
 		}

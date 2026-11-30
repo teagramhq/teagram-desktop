@@ -1556,7 +1556,7 @@ Cache access latency regression: cache=cache seeded_directories=125 seeded_files
 Cache startup watchdog stall: cache=cache started_at=2026-11-06T00:47:53.000Z duration_ms=230 heartbeat_gap_started_at=2026-11-06T00:47:53.000Z scheduler_trace=WWWW stack_captured=1 stack=worker wait regression
 Cache access latency regression: cache=media_cache seeded_directories=125 seeded_files=169 closed_clear_missing_active=1 cache_initialization_ns=120678959 initialization_allowed=1 queued_ops_before_ready=1 queued_ops_passed=1 cache_usable_ns=120763125 under_10s=1 max_main_thread_work_ns=48247625 max_startup_estimated_work_ns=48247625 max_heartbeat_gap_ns=48247625 max_heartbeat_gap_work_ns=48247625 heartbeat_gap_process_work_ns=25000000 heartbeat_gap_started_at=2026-11-06T00:47:53.000Z startup_heartbeat_gap_count=0 startup_uncovered_heartbeat_gaps=0 startup_heartbeat_gap_coverage_proven=1 startup_watchdog_id=0 startup_watchdog_acknowledgement_count=0 startup_max_watchdog_ack_gap_ns=-1 startup_max_watchdog_response_ns=-1 startup_stall_count=0 max_startup_stall_ns=0 startup_stall_main_thread_work_ns=0 startup_stall_process_work_ns=0 startup_stall_started_at=none startup_stall_heartbeat_gap_started_at=none startup_stall_scheduler_samples=0 startup_stall_scheduler_running=0 startup_stall_scheduler_waiting=0 startup_stall_scheduler_uninterruptible=0 startup_stall_scheduler_other=0 startup_stall_scheduler_trace=none startup_stall_stack_captured=0 startup_stall_evidence_matched=0 startup_stall_scheduler_preemption_proven=0 startup_within_budget=1 first_access_ns=83292 under_50ms=1 root_swap_refused=1 direct_fallback_closed=1 root_restored=1 startup_walks=2 main_thread_walks=0.
 First messages.getDialogs handler latency regression: seeded_directories=125 seeded_files=169 requests=1 parsed=1 chats=2 dialogs=1 messages=73 documents=73 cache_walks=2 max_handler_ns=9893666 main_thread_cpu_ns=9893666 blocked_estimate_ns=0 estimated_work_ns=9893666 trace=R within_budget=1 cpu_only_within_budget=1 cpu_interval_counters_captured=1 runner_noise_eligible=0 under_50ms=1.
-Initial history selection: peer_id=281474977760707 wall_ns=135344750 main_thread_work_ns=40000000 blocked_estimate_ns=0 estimated_work_ns=40000000 budget_ns=100000000 trace=R within_budget=1 cpu_only_within_budget=1 scheduler_preemption_proven=0.
+Initial history selection: peer_id=281474977760707 wall_ns=135344750 main_thread_work_ns=40000000 blocked_estimate_ns=0 estimated_work_ns=40000000 budget_ns=50000000 trace=R within_budget=1 cpu_only_within_budget=1 scheduler_preemption_proven=0.
 Cache chat switch latency regression: seeded_directories=125 seeded_files=169 reactions=73 hydrated_documents=292 chat_switches=73 attach_menu_bot_count=20 minimized_restore=1 initial_history_window_activated=1 all_chat_switch_windows_activated=1 minimized_switch_ns=45000000 minimized_restore_budget_ns=50000000 max_hydration_ns=5210625 max_hydration_work_ns=4000000 hydration_scheduler_preemption_proven=0 max_switch_ns=45000000 max_switch_work_ns=40000000 max_recurring_switch_work_ns=40000000 max_switch_estimated_work_ns=40000000 max_recurring_switch_estimated_work_ns=40000000 max_switch_index=3 max_switch_peer_id=281474976711707 switch_scheduler_preemption_proven=0 attach_menu_first_hover_ns=12000000 attach_menu_hover_ns=92000000 attach_menu_update_hover_ns=11000000 attach_menu_uncached_peer_ns=20000000 attach_menu_first_hover_callback_cpu_ns=12000000 attach_menu_update_hover_callback_cpu_ns=1000000 attach_menu_uncached_peer_callback_cpu_ns=20000000 attach_menu_first_hover_callback_wall_ns=92000000 attach_menu_update_hover_callback_wall_ns=92000000 attach_menu_uncached_peer_callback_wall_ns=92000000 attach_menu_scheduler_preemption_proven=0 attach_menu_cached=1 attach_menu_invalidated=1 attach_menu_build_deferred=1 attach_menu_uncached_ready=1 attach_menu_uncached_deferred_failures=0 attach_menu_uncached_missing_bot_failures=0 attach_menu_uncached_build_count_failures=0 attach_menu_cache_bound=1 pending_reveal_after_controls_geometry=1 chat_switch_compose_ui_reused=1 translate_bar_reused=1 translate_bar_tracks_history=1 field_autocomplete_suggestions_ready=1 menu_commands_unfocused=1 bot_commands_unfocused=1 history_chat_mode_invalidation_rebuilt=1 dialog_histories_ready=1 synthetic_histories_ready=1 peer_scoped_update_routing=1 max_stall_ns=40000000 within_budgets=1.
 Attach-menu callback work: cached_hover_wall_ns=92000000 cached_hover_estimated_work_ns=12000000 first_hover_estimated_work_ns=12000000 invalidation_estimated_work_ns=1000000 uncached_peer_estimated_work_ns=20000000 budget_ns=50000000.
 EOF
@@ -1695,7 +1695,7 @@ fi
 cp "$temp_dir/cache-latency-attempt-1.log" \
   "$temp_dir/cache-latency-two-untraced-overruns.log"
 printf '%s\n' \
-  'HARNESS ERROR: startup scheduler trace unavailable: index=0 label=initial-history-selection window_start_steady_ns=1300000000 wall_ns=135000000 main_thread_cpu_ns=1138000 budget_ns=100000000 runner_noise_eligible=1 runner_noise_cpu_limit_ns=5000000.' \
+  'HARNESS ERROR: chat-switch scheduler trace unavailable: index=0 label=initial-history-selection window_start_steady_ns=1300000000 wall_ns=135000000 main_thread_cpu_ns=1138000 budget_ns=50000000 runner_noise_eligible=1 runner_noise_cpu_limit_ns=5000000.' \
   >> "$temp_dir/cache-latency-two-untraced-overruns.log"
 if check_cache_latency_evidence \
   "$temp_dir/cache-latency-two-untraced-overruns.log" \
@@ -1761,16 +1761,10 @@ printf '%s\n' \
 if check_cache_latency_evidence "$temp_dir/cache-latency-long-wall-switch-untraced-cpu-stall.log" >/dev/null 2>&1; then
 	contract_fail 'A 227 ms chat switch with 45.5 ms untraced CPU must fail.'
 fi
-sed '/^Initial history selection:/s/estimated_work_ns=40000000/estimated_work_ns=52000000/' \
-  "$temp_dir/cache-latency-responsive.log" > "$temp_dir/cache-latency-initial-selection-52ms.log"
-if ! check_cache_latency_evidence \
-  "$temp_dir/cache-latency-initial-selection-52ms.log" >/dev/null 2>&1; then
-  contract_fail 'A 52 ms first history display must use the 100 ms startup budget, not the 50 ms switch budget.'
-fi
-sed '/^Initial history selection:/s/estimated_work_ns=40000000/estimated_work_ns=101000000/' \
+sed '/^Initial history selection:/s/estimated_work_ns=40000000/estimated_work_ns=52107000/' \
   "$temp_dir/cache-latency-responsive.log" > "$temp_dir/cache-latency-initial-selection-over-budget.log"
 if check_cache_latency_evidence "$temp_dir/cache-latency-initial-selection-over-budget.log" >/dev/null 2>&1; then
-	contract_fail 'The initial history selection must reject 101 ms of main-thread work against the startup budget.'
+	contract_fail 'The initial history selection must reject 52 ms of main-thread work even with scheduler proof.'
 fi
 sed '/^Initial history selection:/ { s/blocked_estimate_ns=0/blocked_estimate_ns=-1/; s/trace=R/trace=none/; s/within_budget=1/within_budget=0/; }' \
   "$temp_dir/cache-latency-responsive.log" > "$temp_dir/cache-latency-initial-selection-cpu-only.log"
@@ -1779,7 +1773,7 @@ if ! grep -Fq 'within_budget=0 cpu_only_within_budget=1' \
   contract_fail 'The initial-selection gate must reject an untraced 135 ms window with 40 ms CPU.'
 fi
 printf '%s\n' \
-  'HARNESS ERROR: startup scheduler trace unavailable: index=0 label=initial-history-selection wall_ns=135344750 main_thread_cpu_ns=40000000 budget_ns=100000000 runner_noise_eligible=0 runner_noise_cpu_limit_ns=5000000.' \
+  'HARNESS ERROR: chat-switch scheduler trace unavailable: index=0 label=initial-history-selection wall_ns=135344750 main_thread_cpu_ns=40000000 budget_ns=50000000 runner_noise_eligible=0 runner_noise_cpu_limit_ns=5000000.' \
   >> "$temp_dir/cache-latency-initial-selection-cpu-only.log"
 sed '/^Cache chat switch latency regression:/s/within_budgets=1/within_budgets=0/' \
   "$temp_dir/cache-latency-initial-selection-cpu-only.log" > "$temp_dir/cache-latency-initial-selection-high-cpu.log"
@@ -1789,7 +1783,7 @@ fi
 sed '/^Initial history selection:/ { s/main_thread_work_ns=40000000/main_thread_work_ns=1138000/; s/blocked_estimate_ns=0/blocked_estimate_ns=-1/; s/estimated_work_ns=40000000/estimated_work_ns=1138000/; s/trace=R/trace=none/; s/within_budget=1/within_budget=0/; }' \
   "$temp_dir/cache-latency-responsive.log" > "$temp_dir/cache-latency-initial-selection-negligible-cpu.log"
 printf '%s\n' \
-  'HARNESS ERROR: startup scheduler trace unavailable: index=0 label=initial-history-selection wall_ns=135344750 main_thread_cpu_ns=1138000 budget_ns=100000000 runner_noise_eligible=1 runner_noise_cpu_limit_ns=5000000.' \
+  'HARNESS ERROR: chat-switch scheduler trace unavailable: index=0 label=initial-history-selection wall_ns=135344750 main_thread_cpu_ns=1138000 budget_ns=50000000 runner_noise_eligible=1 runner_noise_cpu_limit_ns=5000000.' \
   >> "$temp_dir/cache-latency-initial-selection-negligible-cpu.log"
 if ! check_cache_latency_evidence \
   "$temp_dir/cache-latency-initial-selection-negligible-cpu.log" \
@@ -1800,14 +1794,14 @@ if ! grep -Fq 'untraced_wall_overrun_count=1' \
   "$temp_dir/cache-latency-initial-selection-negligible-cpu-output.log"; then
 	contract_fail 'The profile step must report the single untraced overrun count.'
 fi
-if ! grep -Fq '::warning:: HARNESS ERROR: startup scheduler trace unavailable' \
+if ! grep -Fq '::warning:: HARNESS ERROR: chat-switch scheduler trace unavailable' \
   "$temp_dir/cache-latency-initial-selection-negligible-cpu-output.log"; then
 	contract_fail 'An initial-selection sample without a scheduler trace must be reported as a warning.'
 fi
-sed '/^Initial history selection:/ { s/main_thread_work_ns=40000000/main_thread_work_ns=101000000/; s/estimated_work_ns=40000000/estimated_work_ns=101000000/; s/cpu_only_within_budget=1/cpu_only_within_budget=0/; }' \
+sed '/^Initial history selection:/ { s/main_thread_work_ns=40000000/main_thread_work_ns=52107000/; s/estimated_work_ns=40000000/estimated_work_ns=52107000/; s/cpu_only_within_budget=1/cpu_only_within_budget=0/; }' \
   "$temp_dir/cache-latency-initial-selection-high-cpu.log" > "$temp_dir/cache-latency-initial-selection-cpu-over-budget.log"
 if check_cache_latency_evidence "$temp_dir/cache-latency-initial-selection-cpu-over-budget.log" >/dev/null 2>&1; then
-	contract_fail 'A 101 ms initial selection CPU stall must fail without scheduler evidence.'
+	contract_fail 'A 52 ms initial selection CPU stall must fail without scheduler evidence.'
 fi
 sed 's/max_hydration_ns=5210625/max_hydration_ns=92000000/' \
   "$temp_dir/cache-latency-responsive.log" > "$temp_dir/cache-latency-long-wall-hydration.log"
@@ -2476,25 +2470,19 @@ grep -Fq 'showPeerHistoryMeasured(emptyFirstHistory)' "$temp_dir/cache-first-sel
 	&& grep -Fq 'showPeerHistoryMeasured(target)' "$temp_dir/cache-first-selection.cpp" \
 	|| contract_fail 'The cold selection, measured startup priming, and all eight measured warm-up switches must remain in the fixture.'
 grep -Fq 'CacheHistoryWorkBudgetsForRegression' "$native_harness" \
-	&& grep -Fq '.chatSwitchNanoseconds' "$native_harness" \
-	&& grep -Fq 'startupOnly ? 0 : kMaxChatSwitchNanoseconds' "$native_harness" \
+	&& grep -Fq '.chatSwitchNanoseconds = kMaxChatSwitchNanoseconds' "$native_harness" \
 	&& grep -Fq 'startupOnly ? kMaxStartupHeartbeatThreadWorkNanoseconds : 0' "$native_harness" \
 	&& grep -Fq 'chatSwitchBudgets.chatSwitchNanoseconds ==' "$native_harness" \
 	&& grep -Fq 'startupOnlyBudgets.chatSwitchNanoseconds ==' "$native_harness" \
 	&& grep -Fq 'startupOnlyBudgets.startupNanoseconds ==' "$native_harness" \
-	&& grep -Fq 'ObserveCacheHistoryWindowBudget(' "$native_harness" \
-	&& grep -Fq 'startupOnly, timingBudgetRun, startupTimingBudgetRun' "$native_harness" \
-	&& grep -Fq '? startupBudgetRun.Observe(' "$native_harness" \
-	&& grep -Fq ': chatSwitchBudgetRun.Observe(' "$native_harness" \
 	&& grep -Fq 'injectedStartupWorkWithinBudget' "$native_harness" \
 	&& grep -Fq '!injectedStartupWorkOverBudget' "$native_harness" \
 	&& grep -Fq 'injectedColdDisplayWithinStartupBudget' "$native_harness" \
-	&& grep -Fq 'injectedRecurringBeforeColdDisplayWithinBudget' "$native_harness" \
-	&& grep -Fq 'injectedColdDisplayChatSwitchRun.WithinBudget()' "$native_harness" \
-	&& grep -Fq 'injectedColdDisplayStartupRun.WithinBudget()' "$native_harness" \
+	&& grep -Fq '!injectedColdDisplayWithinChatSwitchBudget' "$native_harness" \
 	&& grep -Fq '!injectedRecurringSwitchOverBudget' "$native_harness" \
 	&& grep -Fq 'const auto chatSwitchWithinBudget' "$native_harness" \
 	&& grep -Fq 'const auto startupWithinBudget' "$native_harness" \
+	&& grep -Fq 'startupTimingBudgetRun.Observe(' "$native_harness" \
 	&& grep -Fq 'startupTimingBudgetRun.WithinBudget()' "$native_harness" \
 	&& grep -Fq 'result.initialHistorySelectionWithinBudget' "$native_harness" \
 	|| contract_fail 'The cold-selection mapping and measured startup budget must be covered by the native self-test.'
@@ -2505,6 +2493,47 @@ grep -Fq 'injectedChatSwitchStallAssessment' "$native_harness" \
 	&& grep -Fq '!injectedChatSwitchStallWithinBudget' "$native_harness" \
 	&& grep -Fq '!injectedChatSwitchStallRun.WithinBudget()' "$native_harness" \
 	|| contract_fail 'An injected main-thread stall above the 50 ms chat-switch budget must still fail.'
+python3 - "$native_harness" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+source = Path(sys.argv[1]).read_text()
+if not re.search(
+    r'const auto chatSwitchBudgetNanoseconds\s*=\s*budgets\.chatSwitchNanoseconds;'
+    r'(?s:.{0,2500}?)'
+    r'const auto chatSwitchWithinBudget\s*=\s*windowEvidenceFinalized\s*&&\s*'
+    r'timingBudgetRun\.Observe\(',
+    source,
+):
+    raise SystemExit(
+        'First history displays must remain in the 50 ms chat-switch run '
+        'when they also count as startup work.')
+PY
+python3 - "$history_widget" <<'PY'
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1]).read_text()
+constructor_start = source.index('HistoryWidget::HistoryWidget(')
+constructor_first_operation = source.index('setAcceptDrops(true);', constructor_start)
+constructor_setup = source[constructor_start:constructor_first_operation]
+if ('(void)st::historySendIcon.width();' not in constructor_setup
+    or '(void)st::historySendIconOver.width();' not in constructor_setup):
+    raise SystemExit(
+        'The send icon masks must be decoded before first history selection '
+        'paints the send button.')
+PY
+awk '
+  /void HistoryWidget::showHistory\(/ { copy = 1 }
+  copy && /void HistoryWidget::setHistory\(/ { exit }
+  copy { print }
+' "$history_widget" > "$temp_dir/show-history.cpp"
+grep -Fq 'if (Ui::InFocusChain(_list))' "$temp_dir/show-history.cpp" \
+	|| contract_fail 'A history switch must not blur the compose field when only the history list needs selection clearing.'
+grep -Fq 'firstDisplayPreservedComposeFocus' "$native_harness" \
+	&& grep -Fq 'firstDisplayComposeFocusLost' "$native_harness" \
+	|| contract_fail 'The first populated-history display must assert that it retains compose-field focus.'
 awk '
   /void Sandbox::startFontDatabaseWarmup\(\)/ { copy = 1 }
   copy && /_fontDatabaseWarmupThread = std::thread/ { print; exit }
