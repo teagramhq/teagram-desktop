@@ -3126,10 +3126,6 @@ void HistoryWidget::showHistory(
 			&& !hasSavedScroll()) {
 			_showAtMsgId = ShowAtTheEndMsgId;
 		}
-		// Teardown clears these flags. Restore the incoming peer's send
-		// permissions before selection and visibility updates choose a focus
-		// target for the new history.
-		updateCanSendMessage();
 		refreshTopBarActiveChat();
 		updateTopBarSelection();
 
@@ -3195,7 +3191,6 @@ void HistoryWidget::showHistory(
 			update();
 		}, _list->lifetime());
 
-		updateCanSendMessage();
 		if (_chooseForReport && _chooseForReport->active) {
 			_list->setChooseReportReason(_chooseForReport->reportInput);
 		}
@@ -3369,6 +3364,7 @@ void HistoryWidget::setHistory(History *history) {
 		}
 		_history = history;
 		_migrated = _history ? _history->migrateFrom() : nullptr;
+		updateCanSendMessage();
 		registerDraftSource();
 		if (_history) {
 			setupPreview();

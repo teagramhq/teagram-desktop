@@ -2534,22 +2534,33 @@ grep -Fq 'if (Ui::InFocusChain(this) && !Ui::InFocusChain(_field.data()))' "$tem
 grep -Fq 'firstDisplayPreservedComposeFocus' "$native_harness" \
 	&& grep -Fq 'firstDisplayComposeFocusLost' "$native_harness" \
 	|| contract_fail 'The first populated-history display must assert that it retains compose-field focus.'
-python3 - "$temp_dir/show-history.cpp" <<'PY'
+awk '
+  /void HistoryWidget::setHistory\(History \*history\)/ { copy = 1 }
+  copy && /^void HistoryWidget::subscribePeerUpdates\(/ { exit }
+  copy { print }
+' "$history_widget" > "$temp_dir/set-history.cpp"
+python3 - "$temp_dir/set-history.cpp" <<'PY'
 from pathlib import Path
 import re
 import sys
 
 source = Path(sys.argv[1]).read_text()
-list_shown = source.index('_list->show();')
-selection = source.find('if (_chooseForReport && _chooseForReport->active)', list_shown)
-if not (list_shown < selection) or not re.search(
-    r'updateCanSendMessage\(\);\s*if\s*\(_chooseForReport\s*&&\s*'
-    r'_chooseForReport->active\)',
-    source[list_shown:selection + 100],
-):
+history_bound = source.find('_history = history;')
+if history_bound < 0:
+    raise SystemExit('setHistory must bind the incoming history.')
+after_binding = source[history_bound + len('_history = history;'):]
+permissions = re.search(
+    r'(?m)^[ \t]*updateCanSendMessage\(\);',
+    after_binding,
+)
+visibility = re.search(
+    r'(?m)^[ \t]*trackThreadFieldVisibility\(\);',
+    after_binding,
+)
+if not permissions or not visibility or permissions.start() >= visibility.start():
     raise SystemExit(
-        'Incoming send permissions must be initialized before selection and '
-        'compose visibility updates on a history switch.')
+        'Incoming send permissions must be initialized after binding and '
+        'before starting field-visibility subscriptions.')
 PY
 grep -Fq 'DestroyedMembersDropdownFocusRegressionPasses' "$native_harness" \
 	&& grep -Fq 'destroyedMembersDropdownFocusCleared' "$native_harness" \
