@@ -175,13 +175,13 @@ public:
 	}
 
 private:
-	struct PendingSessionCreation;
+  struct PendingSessionCreation;
 
-	static constexpr auto kDefaultSaveDelay = crl::time(1000);
-	enum class DestroyReason {
-		Quitting,
-		LoggedOut,
-	};
+  static constexpr auto kDefaultSaveDelay = crl::time(1000);
+  enum class DestroyReason {
+	  Quitting,
+	  LoggedOut,
+  };
 
 #ifdef TDESKTOP_UNIT_TESTS
 	template <typename Type>
@@ -231,8 +231,7 @@ private:
 	void loggedOut();
 	void destroySession(DestroyReason reason);
 	void finishPendingSessionCreation(
-		const std::shared_ptr<PendingSessionCreation> &pending,
-		bool committed);
+		const std::shared_ptr<PendingSessionCreation> &pending, bool committed);
 
 	const not_null<Domain*> _domain;
 	const std::unique_ptr<Storage::Account> _local;

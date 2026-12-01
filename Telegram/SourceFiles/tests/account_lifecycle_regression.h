@@ -135,12 +135,14 @@ void RecordSettingsDeepLinkRequestForRegressionTest(
 
 enum class LifecycleWriteForRegressionTest {
 	AuthorizationSnapshot,
+	AuthorizationFailureFixtureConfig,
 	AuthorizationFailureMarker,
 	CustomServerBlockMarker,
 };
 
 struct LifecycleWriteCountsForRegressionTest {
 	int authorizationSnapshot = 0;
+	int authorizationFailureFixtureConfig = 0;
 	int authorizationFailureMarker = 0;
 	int customServerBlockMarker = 0;
 };

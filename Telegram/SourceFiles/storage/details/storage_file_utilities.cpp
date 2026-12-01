@@ -65,7 +65,7 @@ public:
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	[[nodiscard]] bool writeSyncAll();
 
-private:
+  private:
 	void scheduleWrite();
 	void writeScheduled();
 	bool writeOneScheduledNow();
@@ -108,11 +108,10 @@ void WriteManager::write(WriteEntry &&entry) {
 		scheduleWrite();
 		return;
 	}
-	const auto i = ranges::find_if(
-		_scheduled,
-		[&](const WriteEntry &scheduled) {
-			return !scheduled.batch && scheduled.base == entry.base;
-		});
+	const auto i
+		= ranges::find_if(_scheduled, [&](const WriteEntry &scheduled) {
+			  return !scheduled.batch && scheduled.base == entry.base;
+		  });
 	if (i == end(_scheduled)) {
 		_scheduled.push_back(std::move(entry));
 	} else {
@@ -143,8 +142,8 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 			if (!CheckPath(Operation::Stat, path)) {
 				result = false;
 			} else if (QFileInfo::exists(path)
-				&& (!CheckPath(Operation::Unlink, path)
-					|| !QFile::remove(path))) {
+					   && (!CheckPath(Operation::Unlink, path)
+						   || !QFile::remove(path))) {
 				result = false;
 			}
 		}
@@ -358,9 +357,8 @@ void WriteBatch::complete(bool success) {
 		}
 	}
 	if (done) {
-		crl::on_main([done = std::move(done), result]() mutable {
-			done(result);
-		});
+		crl::on_main(
+			[done = std::move(done), result]() mutable { done(result); });
 	}
 }
 
@@ -388,11 +386,11 @@ void WriteBatch::finish(bool accepted, Fn<void(bool)> done) {
 }
 
 WriteBatchScope::WriteBatchScope(
-		std::shared_ptr<WriteBatch> batch,
-		std::shared_ptr<WriteCancellation> cancellation)
-	: _previousBatch(std::exchange(ActiveWriteBatch, std::move(batch)))
-	, _previousCancellation(
-		std::exchange(ActiveWriteCancellation, std::move(cancellation))) {
+	std::shared_ptr<WriteBatch> batch,
+	std::shared_ptr<WriteCancellation> cancellation)
+	: _previousBatch(std::exchange(ActiveWriteBatch, std::move(batch))),
+	  _previousCancellation(
+		  std::exchange(ActiveWriteCancellation, std::move(cancellation))) {
 	Expects(ActiveWriteBatch != nullptr);
 }
 
@@ -412,9 +410,7 @@ void QueueFileRemovals(QStringList paths) {
 	Manager.write(std::move(entry));
 }
 
-bool HasActiveWriteBatch() {
-	return bool(ActiveWriteBatch);
-}
+bool HasActiveWriteBatch() { return bool(ActiveWriteBatch); }
 
 QString ToFilePart(FileKey val) {
 	QString result;

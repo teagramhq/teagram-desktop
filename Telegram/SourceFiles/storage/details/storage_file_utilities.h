@@ -21,25 +21,23 @@ namespace Storage {
 namespace details {
 
 class WriteCancellation final {
-public:
-	void cancel() {
-		_cancelled.store(true, std::memory_order_release);
-	}
+  public:
+	void cancel() { _cancelled.store(true, std::memory_order_release); }
 	[[nodiscard]] bool cancelled() const {
 		return _cancelled.load(std::memory_order_acquire);
 	}
 
-private:
+  private:
 	std::atomic_bool _cancelled = false;
 };
 
 class WriteBatch final {
-public:
+  public:
 	void add();
 	void complete(bool success);
 	void finish(bool accepted, Fn<void(bool)> done);
 
-private:
+  private:
 	std::mutex _mutex;
 	int _pending = 0;
 	bool _sealed = false;
@@ -48,16 +46,15 @@ private:
 };
 
 class WriteBatchScope final {
-public:
-	WriteBatchScope(
-		std::shared_ptr<WriteBatch> batch,
-		std::shared_ptr<WriteCancellation> cancellation);
+  public:
+	WriteBatchScope(std::shared_ptr<WriteBatch> batch,
+					std::shared_ptr<WriteCancellation> cancellation);
 	~WriteBatchScope();
 
-	WriteBatchScope(const WriteBatchScope&) = delete;
-	WriteBatchScope &operator=(const WriteBatchScope&) = delete;
+	WriteBatchScope(const WriteBatchScope &) = delete;
+	WriteBatchScope &operator=(const WriteBatchScope &) = delete;
 
-private:
+  private:
 	std::shared_ptr<WriteBatch> _previousBatch;
 	std::shared_ptr<WriteCancellation> _previousCancellation;
 };

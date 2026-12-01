@@ -149,11 +149,9 @@ enum class PinFailure {
 	return result;
 }
 
-[[nodiscard]] bool SameAuthorizationPin(
-		const MTP::CustomServer &left,
-		const MTP::CustomServer &right) {
-	return (!left.key && !right.key)
-		|| MTP::SameCustomServerPin(left, right);
+[[nodiscard]] bool SameAuthorizationPin(const MTP::CustomServer &left,
+										const MTP::CustomServer &right) {
+	return (!left.key && !right.key) || MTP::SameCustomServerPin(left, right);
 }
 
 } // namespace
@@ -198,9 +196,7 @@ Account::~Account() {
 	// shutdown the event loop can finish before that callback runs, so take a
 	// final durable authorization snapshot while the MTP instance still owns
 	// the current key and pin.
-	if (!pendingSessionCreation
-		&& _mtp
-		&& !_mtp->dcOptions().blocked()
+	if (!pendingSessionCreation && _mtp && !_mtp->dcOptions().blocked()
 		&& !_mtp->dcOptions().unenrolled()
 		&& _mtp->isServerEnrollmentNetworkAllowed()
 		&& !_local->mtpAuthorizationWriteFailed()
@@ -549,10 +545,7 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 							int streamVersion,
 							std::unique_ptr<SessionSettings> settings,
 							Fn<void(bool)> done) {
-	if (!_mtp
-		|| _loggingOut
-		|| _pendingSessionCreation
-		|| _session
+	if (!_mtp || _loggingOut || _pendingSessionCreation || _session
 		|| _sessionValue.current()) {
 		return false;
 	}
@@ -575,9 +568,9 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		_serverCacheBindingMismatch.fire({});
 		return false;
 	}
-	const auto needsCacheBinding =
-		cacheBinding == Storage::ServerCacheBindingStatus::None
-		&& bool(customServer.key);
+	const auto needsCacheBinding
+		= cacheBinding == Storage::ServerCacheBindingStatus::None
+		  && bool(customServer.key);
 	const auto cacheBindingToWrite = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,
 		.fingerprint = fingerprint,
@@ -605,29 +598,23 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		pending->markedAuthorized = markedAuthorized;
 		pending->done = std::move(done);
 		_pendingSessionCreation = pending;
-		const auto beginAuthorizationWrite = crl::guard(
-			this,
-			[=] {
-				if (_pendingSessionCreation != pending
-					|| _loggingOut
-					|| _mtp.get() != pending->mtp
-					|| !SameAuthorizationPin(
-						pending->pin,
-						pending->mtp->dcOptions().customServer())) {
-					finishPendingSessionCreation(pending, false);
-					return;
-				}
-				pending->authorizationWriteStarted = true;
-				_local->writeMtpAuthorizationAsync(
-					pending->cancellation,
-					crl::guard(this, [=](bool committed) {
-						finishPendingSessionCreation(pending, committed);
-					}));
-			});
+		const auto beginAuthorizationWrite = crl::guard(this, [=] {
+			if (_pendingSessionCreation != pending || _loggingOut
+				|| _mtp.get() != pending->mtp
+				|| !SameAuthorizationPin(
+					pending->pin, pending->mtp->dcOptions().customServer())) {
+				finishPendingSessionCreation(pending, false);
+				return;
+			}
+			pending->authorizationWriteStarted = true;
+			_local->writeMtpAuthorizationAsync(
+				pending->cancellation, crl::guard(this, [=](bool committed) {
+					finishPendingSessionCreation(pending, committed);
+				}));
+		});
 		if (needsCacheBinding) {
 			_local->ensureServerCacheBindingAsync(
-				cacheBindingToWrite,
-				pending->cancellation,
+				cacheBindingToWrite, pending->cancellation,
 				crl::guard(this, [=](bool written) {
 					if (written) {
 						beginAuthorizationWrite();
@@ -694,9 +681,8 @@ void Account::cancelPendingSessionCreation() {
 	}
 	pending->cancellation->cancel();
 	if (_mtp.get() == pending->mtp
-		&& SameAuthorizationPin(
-			pending->pin,
-			pending->mtp->dcOptions().customServer())
+		&& SameAuthorizationPin(pending->pin,
+								pending->mtp->dcOptions().customServer())
 		&& pending->markedAuthorized
 		&& !pending->mtp->dcOptions().constructFromSerialized(
 			pending->previousOptions)) {
@@ -718,20 +704,17 @@ void Account::cancelPendingSessionCreation() {
 }
 
 void Account::finishPendingSessionCreation(
-		const std::shared_ptr<PendingSessionCreation> &pending,
-		bool committed) {
+	const std::shared_ptr<PendingSessionCreation> &pending, bool committed) {
 	if (!pending || pending->completed) {
 		return;
 	}
-	const auto valid = _pendingSessionCreation == pending
-		&& !_loggingOut
-		&& _mtp.get() == pending->mtp
-		&& SameAuthorizationPin(
-			pending->pin,
-			pending->mtp->dcOptions().customServer())
-		&& !pending->cancellation->cancelled()
-		&& _session
-		&& !_sessionValue.current();
+	const auto valid
+		= _pendingSessionCreation == pending && !_loggingOut
+		  && _mtp.get() == pending->mtp
+		  && SameAuthorizationPin(pending->pin,
+								  pending->mtp->dcOptions().customServer())
+		  && !pending->cancellation->cancelled() && _session
+		  && !_sessionValue.current();
 	if (committed && valid) {
 		_pendingSessionCreation = nullptr;
 		pending->completed = true;
@@ -743,14 +726,11 @@ void Account::finishPendingSessionCreation(
 		const auto weak = base::make_weak(this);
 		_sessionValue = _session.get();
 		const auto strong = weak.get();
-		if (!strong
-			|| !strong->_session
+		if (!strong || !strong->_session
 			|| strong->_sessionValue.current() != strong->_session.get()
-			|| strong->_loggingOut
-			|| strong->_mtp.get() != pending->mtp
+			|| strong->_loggingOut || strong->_mtp.get() != pending->mtp
 			|| !SameAuthorizationPin(
-				pending->pin,
-				pending->mtp->dcOptions().customServer())) {
+				pending->pin, pending->mtp->dcOptions().customServer())) {
 			if (auto done = base::take(pending->done)) {
 				done(false);
 			}
@@ -760,7 +740,8 @@ void Account::finishPendingSessionCreation(
 		strong->_local->clearMtpAuthorizationFailureAsync(
 			crl::guard(strong, [=](bool cleared) {
 				if (!cleared) {
-					LOG(("MTP Error: could not clear the completed authorization "
+					LOG(("MTP Error: could not clear the completed "
+						 "authorization "
 						 "failure marker; restart will stay blocked."));
 				}
 			}));
@@ -774,9 +755,8 @@ void Account::finishPendingSessionCreation(
 	}
 	pending->cancellation->cancel();
 	if (_mtp.get() == pending->mtp
-		&& SameAuthorizationPin(
-			pending->pin,
-			pending->mtp->dcOptions().customServer())) {
+		&& SameAuthorizationPin(pending->pin,
+								pending->mtp->dcOptions().customServer())) {
 		if (pending->markedAuthorized) {
 			if (!pending->mtp->dcOptions().constructFromSerialized(
 					pending->previousOptions)) {

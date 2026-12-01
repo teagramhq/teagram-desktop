@@ -760,6 +760,9 @@ void RecordLifecycleWriteForRegressionTest(
 	case LifecycleWriteForRegressionTest::AuthorizationSnapshot:
 		++gLifecycleWriteCounts.authorizationSnapshot;
 		break;
+	case LifecycleWriteForRegressionTest::AuthorizationFailureFixtureConfig:
+		++gLifecycleWriteCounts.authorizationFailureFixtureConfig;
+		break;
 	case LifecycleWriteForRegressionTest::AuthorizationFailureMarker:
 		++gLifecycleWriteCounts.authorizationFailureMarker;
 		break;
@@ -20793,17 +20796,14 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	auto cancelledCompletion = false;
 	auto cancelledResult = true;
-	account->createSessionAsync(
-		RegressionUser(UserId(4242), true, QString()),
-		std::make_unique<Main::SessionSettings>(),
-		[&](bool created) {
-			cancelledResult = created;
-			cancelledCompletion = true;
-		});
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool created) {
+									cancelledResult = created;
+									cancelledCompletion = true;
+								});
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
-	if (!cancelledCompletion
-		|| cancelledResult
-		|| account->sessionExists()) {
+	if (!cancelledCompletion || cancelledResult || account->sessionExists()) {
 		return failAccountLifecycle(
 			"authorization-key reset did not cancel pending session creation");
 	}
@@ -20825,8 +20825,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	auto removalResult = true;
 	pendingRemoval->createSessionAsync(
 		RegressionUser(UserId(4243), true, QString()),
-		std::make_unique<Main::SessionSettings>(),
-		[&](bool created) {
+		std::make_unique<Main::SessionSettings>(), [&](bool created) {
 			removalResult = created;
 			removalCompleted = true;
 		});
@@ -20839,13 +20838,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	domain.removeRedundantAccounts();
 	const auto snapshotsAfterRemoval
 		= GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot;
-	if (!removalCompleted
-		|| removalResult
-		|| !pendingRemovalLifetime.empty()
+	if (!removalCompleted || removalResult || !pendingRemovalLifetime.empty()
 		|| snapshotsAfterRemoval != snapshotsBeforeRemoval) {
-		return failAccountLifecycle(
-			"account removal did not cancel pending creation without a snapshot "
-			"write");
+		return failAccountLifecycle("account removal did not cancel pending "
+									"creation without a snapshot "
+									"write");
 	}
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
@@ -20853,13 +20850,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	qputenv(failureVariable.constData(), "1");
 	auto authorizationCompleted = false;
 	auto published = true;
-	account->createSessionAsync(
-		RegressionUser(UserId(4242), true, QString()),
-		std::make_unique<Main::SessionSettings>(),
-		[&](bool created) {
-			published = created;
-			authorizationCompleted = true;
-		});
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool created) {
+									published = created;
+									authorizationCompleted = true;
+								});
 	if (!WaitForRegressionCondition([&] { return authorizationCompleted; })) {
 		qunsetenv(failureVariable.constData());
 		return failAccountLifecycle(

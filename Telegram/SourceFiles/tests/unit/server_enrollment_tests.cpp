@@ -1761,29 +1761,22 @@ TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
 	auto intentWasDurableBeforeSnapshot = false;
-	auto account = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		nullptr,
-		nullptr,
-		[&] {
-			Storage::details::FileReadDescriptor marker;
-			intentWasDurableBeforeSnapshot =
-				account->mtpAuthorizationWriteFailed()
-				&& Storage::details::ReadEncryptedFile(
-					marker,
-					u"mtp_authorization_write_failed"_q,
-					basePath,
-					key);
-			return true;
-		});
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
+			  Storage::details::FileReadDescriptor marker;
+			  intentWasDurableBeforeSnapshot
+				  = account->mtpAuthorizationWriteFailed()
+					&& Storage::details::ReadEncryptedFile(
+						marker, u"mtp_authorization_write_failed"_q, basePath,
+						key);
+			  return true;
+		  });
 	auto result = false;
 	auto completed = false;
 	auto loop = QEventLoop();
@@ -1806,10 +1799,7 @@ TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
 	CHECK(account->mtpAuthorizationWriteFailed());
 	Storage::details::FileReadDescriptor marker;
 	CHECK(Storage::details::ReadEncryptedFile(
-		marker,
-		u"mtp_authorization_write_failed"_q,
-		basePath,
-		key));
+		marker, u"mtp_authorization_write_failed"_q, basePath, key));
 	CHECK(ReadEnrollmentPrefsKey(basePath, key).has_value());
 	auto cleared = false;
 	auto clearCompleted = false;
@@ -1825,10 +1815,7 @@ TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
 	CHECK(!account->mtpAuthorizationWriteFailed());
 	CHECK(!ReadEnrollmentPrefsKey(basePath, key).has_value());
 	CHECK(!Storage::details::ReadEncryptedFile(
-		marker,
-		u"mtp_authorization_write_failed"_q,
-		basePath,
-		key));
+		marker, u"mtp_authorization_write_failed"_q, basePath, key));
 	account.reset();
 	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
 	restarted->readMtpAuthorizationFailureMarkerForTest();
@@ -1841,18 +1828,13 @@ TEST_CASE(PostAuthAuthorizationAsyncFailureBlocksRestart) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
-	auto account = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		nullptr,
-		nullptr,
-		[] { return false; });
+	auto account = MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr,
+												[] { return false; });
 	auto result = true;
 	auto completed = false;
 	auto loop = QEventLoop();
@@ -1885,17 +1867,13 @@ TEST_CASE(PostAuthAuthorizationCancellationStopsSnapshot) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	auto snapshotWrites = 0;
 	auto account = MakeEnrollmentStorageAccount(
-		directory.path() + u"account/"_q,
-		MakeEnrollmentStorageKey(),
-		nullptr,
-		nullptr,
-		[&] {
+		directory.path() + u"account/"_q, MakeEnrollmentStorageKey(), nullptr,
+		nullptr, [&] {
 			++snapshotWrites;
 			return true;
 		});
@@ -1927,25 +1905,20 @@ TEST_CASE(PostAuthAuthorizationCancellationKeepsRestartBlocked) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
 	const auto cancellation
 		= std::make_shared<Storage::details::WriteCancellation>();
 	auto snapshotWrites = 0;
-	auto account = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		nullptr,
-		nullptr,
-		[&] {
-			++snapshotWrites;
-			cancellation->cancel();
-			return true;
-		});
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
+			  ++snapshotWrites;
+			  cancellation->cancel();
+			  return true;
+		  });
 	auto result = true;
 	auto completed = false;
 	auto loop = QEventLoop();
@@ -1977,22 +1950,17 @@ TEST_CASE(PostAuthAuthorizationTeardownBeforeCompletionKeepsRestartBlocked) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
 	auto snapshotWrites = 0;
-	auto account = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		nullptr,
-		nullptr,
-		[&] {
-			++snapshotWrites;
-			return false;
-		});
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
+			  ++snapshotWrites;
+			  return false;
+		  });
 	auto completed = false;
 	account->writeMtpAuthorizationAsync(
 		std::make_shared<Storage::details::WriteCancellation>(),
@@ -2038,9 +2006,7 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	{
 		Storage::details::WriteBatchScope scope(batch, cancellation);
 		Storage::details::FileWriteDescriptor file(
-			u"authorization"_q,
-			blockerPath + QDir::separator(),
-			false);
+			u"authorization"_q, blockerPath + QDir::separator(), false);
 		file.writeData(QByteArray("authorization"));
 		accepted = file.finish();
 	}

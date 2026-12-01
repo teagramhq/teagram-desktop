@@ -319,8 +319,8 @@ bool Account::writeMtpAuthorization() {
 }
 
 void Account::writeMtpAuthorizationAsync(
-		std::shared_ptr<details::WriteCancellation> cancellation,
-		Fn<void(bool)> done) {
+	std::shared_ptr<details::WriteCancellation> cancellation,
+	Fn<void(bool)> done) {
 	Expects(bool(done));
 	Expects(cancellation != nullptr);
 	const auto completion = std::make_shared<Fn<void(bool)>>(std::move(done));
@@ -329,7 +329,7 @@ void Account::writeMtpAuthorizationAsync(
 			callback(result);
 		}
 	};
-	const auto writeSnapshot = crl::guard(this, [=]() mutable {
+	auto writeSnapshot = crl::guard(this, [=]() mutable {
 		if (cancellation->cancelled()) {
 			finish(false);
 			return;
@@ -345,16 +345,14 @@ void Account::writeMtpAuthorizationAsync(
 				details::WriteBatchScope scope(batch, cancellation);
 				accepted = writeMtpConfig(false);
 			}
-			batch->finish(
-				accepted,
-				crl::guard(this, [=](bool written) mutable {
-					if (written) {
-						Tests::RecordLifecycleWriteForRegressionTest(
-							Tests::LifecycleWriteForRegressionTest::
-								AuthorizationFailureFixtureConfig);
-					}
-					finish(false);
-				}));
+			batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
+							  if (written) {
+								  Tests::RecordLifecycleWriteForRegressionTest(
+									  Tests::LifecycleWriteForRegressionTest::
+										  AuthorizationFailureFixtureConfig);
+							  }
+							  finish(false);
+						  }));
 			return;
 		}
 		if (qEnvironmentVariableIsSet(
@@ -377,12 +375,12 @@ void Account::writeMtpAuthorizationAsync(
 			accepted = writeMtpConfig(false) && writeMtpData(false);
 		}
 		batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
-			if (!written || cancellation->cancelled()) {
-				finish(false);
-			} else {
-				finish(true);
-			}
-		}));
+						  if (!written || cancellation->cancelled()) {
+							  finish(false);
+						  } else {
+							  finish(true);
+						  }
+					  }));
 	});
 	Expects(_localKey != nullptr);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
@@ -404,12 +402,12 @@ void Account::writeMtpAuthorizationAsync(
 		accepted = file.finish() && accepted;
 	}
 	batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
-		if (!written || cancellation->cancelled()) {
-			finish(false);
-		} else {
-			writeSnapshot();
-		}
-	}));
+					  if (!written || cancellation->cancelled()) {
+						  finish(false);
+					  } else {
+						  writeSnapshot();
+					  }
+				  }));
 }
 
 void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
@@ -426,17 +424,17 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 		}
 		auto paths = QStringList();
 		const auto base = _basePath + kMtpAuthorizationWriteFailedFile;
-		for (const auto suffix : { 's', '0', '1' }) {
+		for (const auto suffix : {'s', '0', '1'}) {
 			paths.push_back(base + suffix);
 		}
 		details::QueueFileRemovals(std::move(paths));
 	}
 	batch->finish(accepted, crl::guard(this, [=](bool cleared) mutable {
-		if (cleared) {
-			_mtpAuthorizationWriteFailed = false;
-		}
-		done(cleared);
-	}));
+					  if (cleared) {
+						  _mtpAuthorizationWriteFailed = false;
+					  }
+					  done(cleared);
+				  }));
 }
 
 bool Account::writeMtpAuthorizationFailure() {
@@ -478,15 +476,14 @@ void Account::writeMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 		EncryptedDescriptor marker(sizeof(quint32));
 		marker.stream << quint32(1);
 		FileWriteDescriptor file(kMtpAuthorizationWriteFailedFile, _basePath,
-							 false);
+								 false);
 		file.writeEncrypted(marker, _localKey);
 		accepted = file.finish() && accepted;
 	}
-	batch->finish(
-		accepted,
-		crl::guard(this, [done = std::move(done)](bool written) mutable {
-			done(written);
-		}));
+	batch->finish(accepted, crl::guard(this, [done = std::move(done)](
+												 bool written) mutable {
+					  done(written);
+				  }));
 }
 
 bool Account::writeMtpData(bool sync) {
@@ -590,9 +587,9 @@ bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 }
 
 void Account::ensureServerCacheBindingAsync(
-		ServerCacheBinding binding,
-		std::shared_ptr<details::WriteCancellation> cancellation,
-		Fn<void(bool)> done) {
+	ServerCacheBinding binding,
+	std::shared_ptr<details::WriteCancellation> cancellation,
+	Fn<void(bool)> done) {
 	Expects(_localKey != nullptr);
 	Expects(cancellation != nullptr);
 	Expects(bool(done));
@@ -600,28 +597,21 @@ void Account::ensureServerCacheBindingAsync(
 	auto accepted = true;
 	{
 		details::WriteBatchScope scope(batch, cancellation);
-		EncryptedDescriptor marker(
-			sizeof(quint32)
-			+ sizeof(quint8)
-			+ sizeof(quint64)
-			+ sizeof(quint8)
-			+ sizeof(quint64));
-		marker.stream
-			<< quint32(1)
-			<< quint8(binding.fingerprintKnown)
-			<< quint64(binding.fingerprint)
-			<< quint8(binding.userIdKnown)
-			<< quint64(binding.userId);
+		EncryptedDescriptor marker(sizeof(quint32) + sizeof(quint8)
+								   + sizeof(quint64) + sizeof(quint8)
+								   + sizeof(quint64));
+		marker.stream << quint32(1) << quint8(binding.fingerprintKnown)
+					  << quint64(binding.fingerprint)
+					  << quint8(binding.userIdKnown) << quint64(binding.userId);
 		FileWriteDescriptor file(kServerCacheBindingFile, _basePath, false);
 		file.writeEncrypted(marker, _localKey);
 		accepted = file.finish();
 	}
-	batch->finish(
-		accepted,
-		crl::guard(this, [done = std::move(done), cancellation](
-							bool written) mutable {
-			done(written && !cancellation->cancelled());
-		}));
+	batch->finish(accepted,
+				  crl::guard(this, [done = std::move(done),
+									cancellation](bool written) mutable {
+					  done(written && !cancellation->cancelled());
+				  }));
 }
 
 ServerCacheBindingStatus Account::checkServerCacheBinding(

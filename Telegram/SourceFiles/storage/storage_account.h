@@ -85,7 +85,7 @@ struct MessageDraftSource {
 };
 
 class Account final : public base::has_weak_ptr {
-public:
+  public:
 	Account(not_null<Main::Account*> owner, const QString &dataName);
 #ifdef TDESKTOP_UNIT_TESTS
 	Account(
@@ -533,7 +533,6 @@ private:
 	bool _locationsChanged = false;
 
 	QImage _roundPlaceholder;
-
 };
 
 [[nodiscard]] Webview::StorageId TonSiteStorageId();
