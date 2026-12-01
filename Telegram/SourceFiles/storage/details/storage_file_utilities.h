@@ -61,6 +61,10 @@ class WriteBatchScope final {
 
 void QueueFileRemovals(QStringList paths);
 [[nodiscard]] bool HasActiveWriteBatch();
+#ifdef TDESKTOP_UNIT_TESTS
+void PauseWriteSchedulingForTest();
+void ResumeWriteSchedulingForTest();
+#endif
 
 [[nodiscard]] QString ToFilePart(FileKey val);
 [[nodiscard]] bool KeyAlreadyUsed(QString &name);

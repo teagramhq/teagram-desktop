@@ -21089,6 +21089,19 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("successful async creation published "
 									"before its authorization write");
 	}
+	auto duplicateCompletion = false;
+	auto duplicateResult = true;
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool created) {
+									duplicateResult = created;
+									duplicateCompletion = true;
+								});
+	if (!duplicateCompletion || duplicateResult || successfulCompletion
+		|| account->sessionExists()) {
+		return failAccountLifecycle("duplicate async creation was not refused "
+									"while the first write was pending");
+	}
 	if (!WaitForRegressionCondition([&] { return successfulCompletion; })
 		|| !successfulResult || !account->sessionExists()
 		|| !account->local().mtpAuthorizationDataExistsForRegressionTest()

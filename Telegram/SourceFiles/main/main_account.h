@@ -84,12 +84,15 @@ public:
 	bool createSession(
 		const MTPUser &user,
 		std::unique_ptr<SessionSettings> settings = nullptr);
+	bool createSession(
+		UserId id,
+		QByteArray serialized,
+		int streamVersion,
+		std::unique_ptr<SessionSettings> settings);
 	void createSessionAsync(const MTPUser &user,
 							std::unique_ptr<SessionSettings> settings,
 							Fn<void(bool)> done);
 	void cancelPendingSessionCreation();
-	bool createSession(UserId id, QByteArray serialized, int streamVersion,
-					   std::unique_ptr<SessionSettings> settings);
 
 	void logOut();
 	void forcedLogOut();
@@ -215,6 +218,8 @@ private:
 
 	void destroyMtpKeys(MTP::AuthKeysList &&keys);
 	void discardStaleAuthorizationState();
+	[[nodiscard]] bool
+	isCurrent(const std::shared_ptr<PendingSessionCreation> &pending) const;
 	[[nodiscard]] bool authorizationStateMatchesCurrentPin(
 		const std::optional<MTP::CustomServer> &pin) const;
 	void resetAuthorizationKeys();

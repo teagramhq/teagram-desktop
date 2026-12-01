@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QSaveFile>
 #include <QtCore/QFileInfo>
 
+#include <algorithm>
 #include <utility>
 
 namespace Storage {
@@ -64,6 +65,10 @@ public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	[[nodiscard]] bool writeSyncAll();
+#ifdef TDESKTOP_UNIT_TESTS
+	void pauseWriteSchedulingForTest();
+	void resumeWriteSchedulingForTest();
+#endif
 
   private:
 	void scheduleWrite();
@@ -82,6 +87,9 @@ public:
 	crl::weak_on_thread<WriteManager> _weak;
 	std::deque<WriteEntry> _scheduled;
 	bool _writeFailedSinceSync = false;
+#ifdef TDESKTOP_UNIT_TESTS
+	bool _writeSchedulingPausedForTest = false;
+#endif
 };
 
 class AsyncWriteManager final {
@@ -91,8 +99,12 @@ public:
 	void sync();
 	void syncAsync(Fn<void(bool)> done);
 	void stop();
+#ifdef TDESKTOP_UNIT_TESTS
+	void pauseWriteSchedulingForTest();
+	void resumeWriteSchedulingForTest();
+#endif
 
-private:
+  private:
 	std::optional<crl::object_on_thread<WriteManager>> _manager;
 	bool _finished = false;
 
@@ -108,10 +120,18 @@ void WriteManager::write(WriteEntry &&entry) {
 		scheduleWrite();
 		return;
 	}
-	const auto i
-		= ranges::find_if(_scheduled, [&](const WriteEntry &scheduled) {
-			  return !scheduled.batch && scheduled.base == entry.base;
-		  });
+	auto searchFrom = _scheduled.begin();
+	for (auto current = _scheduled.begin(); current != _scheduled.end();
+		 ++current) {
+		if (current->batch && current->base == entry.base) {
+			searchFrom = current;
+			++searchFrom;
+		}
+	}
+	const auto i = std::find_if(
+		searchFrom, _scheduled.end(), [&](const WriteEntry &scheduled) {
+			return !scheduled.batch && scheduled.base == entry.base;
+		});
 	if (i == end(_scheduled)) {
 		_scheduled.push_back(std::move(entry));
 	} else {
@@ -268,6 +288,11 @@ bool WriteManager::open(File &file, const WriteEntry &entry, char postfix) {
 }
 
 void WriteManager::scheduleWrite() {
+#ifdef TDESKTOP_UNIT_TESTS
+	if (_writeSchedulingPausedForTest) {
+		return;
+	}
+#endif
 	_weak.with([](WriteManager &that) {
 		that.writeScheduled();
 	});
@@ -332,6 +357,32 @@ void AsyncWriteManager::stop() {
 	}
 	_finished = true;
 }
+
+#ifdef TDESKTOP_UNIT_TESTS
+void WriteManager::pauseWriteSchedulingForTest() {
+	_writeSchedulingPausedForTest = true;
+}
+
+void WriteManager::resumeWriteSchedulingForTest() {
+	_writeSchedulingPausedForTest = false;
+	scheduleWrite();
+}
+
+void AsyncWriteManager::pauseWriteSchedulingForTest() {
+	Expects(!_finished);
+	if (!_manager) {
+		_manager.emplace();
+	}
+	_manager->with_sync(
+		[](WriteManager &manager) { manager.pauseWriteSchedulingForTest(); });
+}
+
+void AsyncWriteManager::resumeWriteSchedulingForTest() {
+	Expects(!_finished && _manager.has_value());
+	_manager->with_sync(
+		[](WriteManager &manager) { manager.resumeWriteSchedulingForTest(); });
+}
+#endif
 
 AsyncWriteManager Manager;
 
@@ -411,6 +462,12 @@ void QueueFileRemovals(QStringList paths) {
 }
 
 bool HasActiveWriteBatch() { return bool(ActiveWriteBatch); }
+
+#ifdef TDESKTOP_UNIT_TESTS
+void PauseWriteSchedulingForTest() { Manager.pauseWriteSchedulingForTest(); }
+
+void ResumeWriteSchedulingForTest() { Manager.resumeWriteSchedulingForTest(); }
+#endif
 
 QString ToFilePart(FileKey val) {
 	QString result;

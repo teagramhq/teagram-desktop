@@ -364,7 +364,9 @@ void Account::writeMtpAuthorizationAsync(
 #ifdef TDESKTOP_UNIT_TESTS
 		if (_writeMtpAuthorizationOverride) {
 			const auto result = _writeMtpAuthorizationOverride();
-			finish(result && !cancellation->cancelled());
+			crl::on_main([finish, cancellation, result]() mutable {
+				finish(result && !cancellation->cancelled());
+			});
 			return;
 		}
 #endif

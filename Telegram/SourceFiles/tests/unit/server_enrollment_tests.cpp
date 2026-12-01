@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_server_forget_startup.h"
 #include "tests/unit/server_endpoint_refresh_test_support.h"
 
+#include <crl/crl_on_main.h>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDataStream>
 #include <QtCore/QDir>
@@ -1965,36 +1966,45 @@ TEST_CASE(PostAuthAuthorizationTeardownBeforeCompletionKeepsRestartBlocked) {
 
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
-	auto snapshotWrites = 0;
-	auto account
-		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
-			  ++snapshotWrites;
-			  return false;
-		  });
-	auto completed = false;
-	account->writeMtpAuthorizationAsync(
-		std::make_shared<Storage::details::WriteCancellation>(),
-		[&](bool) { completed = true; });
-	account.reset();
-
-	auto synced = false;
-	auto syncResult = false;
 	auto loop = QEventLoop();
 	auto timeout = QTimer();
 	timeout.setSingleShot(true);
 	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-	Storage::details::SyncAsync([&](bool written) {
-		syncResult = written;
-		synced = true;
-		loop.quit();
-	});
+	auto snapshotWrites = 0;
+	auto account = std::unique_ptr<Storage::Account>();
+	auto destroyed = false;
+	auto completed = std::make_shared<bool>(false);
+	account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
+			  ++snapshotWrites;
+			  crl::on_main([&] {
+				  account.reset();
+				  destroyed = true;
+				  loop.quit();
+			  });
+			  return false;
+		  });
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		crl::guard(account.get(), [completed](bool) { *completed = true; }));
 	timeout.start(10'000);
 	loop.exec();
 
-	CHECK(synced);
-	CHECK(syncResult);
-	CHECK(!completed);
-	CHECK_EQ(snapshotWrites, 0);
+	CHECK(destroyed);
+	CHECK(!account);
+	CHECK_EQ(snapshotWrites, 1);
+	auto barrierReached = false;
+	crl::on_main([&] {
+		barrierReached = true;
+		loop.quit();
+	});
+	if (!barrierReached) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+
+	CHECK(barrierReached);
+	CHECK(!*completed);
 	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(restarted->mtpAuthorizationWriteFailed());
@@ -2013,6 +2023,10 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 		= std::make_shared<Storage::details::WriteCancellation>();
 	const auto batch = std::make_shared<Storage::details::WriteBatch>();
 	auto accepted = true;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
 	{
 		Storage::details::WriteBatchScope scope(batch, cancellation);
 		Storage::details::FileWriteDescriptor file(
@@ -2024,18 +2038,21 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	auto batchResult = true;
 	auto firstSyncDone = false;
 	auto firstSyncResult = true;
+	const auto maybeQuit = [&] {
+		if (batchDone && firstSyncDone) {
+			loop.quit();
+		}
+	};
 	batch->finish(accepted, [&](bool written) {
 		batchResult = written;
 		batchDone = true;
+		maybeQuit();
 	});
 	Storage::details::SyncAsync([&](bool written) {
 		firstSyncResult = written;
 		firstSyncDone = true;
+		maybeQuit();
 	});
-	auto loop = QEventLoop();
-	auto timeout = QTimer();
-	timeout.setSingleShot(true);
-	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
 	if (!batchDone || !firstSyncDone) {
 		timeout.start(10'000);
 		loop.exec();
@@ -2059,6 +2076,74 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	CHECK(laterSyncDone);
 	CHECK(laterSyncResult);
 	CHECK(!batchResult);
+}
+
+TEST_CASE(NonBatchWriteDoesNotMoveAheadOfBatchForSameBase) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	Storage::details::Sync();
+
+	const auto basePath = directory.path() + u"/"_q;
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto writeValue = [&](const QByteArray &value) {
+		Storage::details::FileWriteDescriptor file(u"map"_q, basePath, false);
+		file.writeData(value);
+		return file.finish();
+	};
+	CHECK(writeValue(QByteArray("first")));
+
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	auto accepted = true;
+	{
+		Storage::details::WriteBatchScope scope(batch, nullptr);
+		accepted = writeValue(QByteArray("batch"));
+	}
+	auto batchDone = false;
+	auto batchResult = false;
+	batch->finish(accepted, [&](bool written) {
+		batchResult = written;
+		batchDone = true;
+	});
+	CHECK(writeValue(QByteArray("latest")));
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+
+	auto syncDone = false;
+	auto syncResult = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	const auto maybeQuit = [&] {
+		if (batchDone && syncDone) {
+			loop.quit();
+		}
+	};
+	Storage::details::SyncAsync([&](bool written) {
+		syncResult = written;
+		syncDone = true;
+		maybeQuit();
+	});
+	if (!batchDone || !syncDone) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+
+	CHECK(batchDone);
+	CHECK(batchResult);
+	CHECK(syncDone);
+	CHECK(syncResult);
+	Storage::details::FileReadDescriptor stored;
+	CHECK(Storage::details::ReadFile(stored, u"map"_q, basePath));
+	auto persisted = QByteArray();
+	stored.stream >> persisted;
+	CHECK_EQ(persisted, QByteArray("latest"));
 }
 
 TEST_CASE(PostAuthAuthorizationCommitFailureKeepsSessionClosed) {
