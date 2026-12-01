@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "tests/unit/unit_test.h"
 
 #include "base/integration.h"
+#include "ui/main_queue_processor.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QResource>
@@ -169,6 +170,10 @@ int main(int argc, char *argv[]) {
 
 	auto integration = Test::Unit::Integration(argc, argv);
 	base::Integration::Set(&integration);
+
+	// crl::on_main callbacks (storage write completions, for one) only run
+	// once a processor drains the main queue, and only one may exist.
+	auto mainQueue = Ui::MainQueueProcessor();
 
 	auto failed = 0;
 	auto &cases = Test::Unit::Cases();
