@@ -2146,6 +2146,76 @@ TEST_CASE(NonBatchWriteDoesNotMoveAheadOfBatchForSameBase) {
 	CHECK_EQ(persisted, QByteArray("latest"));
 }
 
+TEST_CASE(SyncWriteRemovesInterleavedQueuedWritesForSameBase) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	Storage::details::Sync();
+
+	const auto basePath = directory.path() + u"/"_q;
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto writeValue = [&](const QByteArray &value, bool sync = false) {
+		Storage::details::FileWriteDescriptor file(u"map"_q, basePath, sync);
+		file.writeData(value);
+		return file.finish();
+	};
+	CHECK(writeValue(QByteArray("first")));
+
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	auto accepted = true;
+	{
+		Storage::details::WriteBatchScope scope(batch, nullptr);
+		accepted = writeValue(QByteArray("batch"));
+	}
+	auto batchDone = false;
+	auto batchResult = true;
+	auto syncDone = false;
+	auto syncResult = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	const auto maybeQuit = [&] {
+		if (batchDone && syncDone) {
+			loop.quit();
+		}
+	};
+	batch->finish(accepted, [&](bool written) {
+		batchResult = written;
+		batchDone = true;
+		maybeQuit();
+	});
+	CHECK(writeValue(QByteArray("later")));
+	CHECK(writeValue(QByteArray("synchronous"), true));
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+
+	Storage::details::SyncAsync([&](bool written) {
+		syncResult = written;
+		syncDone = true;
+		maybeQuit();
+	});
+	if (!batchDone || !syncDone) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+
+	CHECK(batchDone);
+	CHECK(!batchResult);
+	CHECK(syncDone);
+	CHECK(syncResult);
+	Storage::details::FileReadDescriptor stored;
+	CHECK(Storage::details::ReadFile(stored, u"map"_q, basePath));
+	auto persisted = QByteArray();
+	stored.stream >> persisted;
+	CHECK_EQ(persisted, QByteArray("synchronous"));
+}
+
 TEST_CASE(PostAuthAuthorizationCommitFailureKeepsSessionClosed) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

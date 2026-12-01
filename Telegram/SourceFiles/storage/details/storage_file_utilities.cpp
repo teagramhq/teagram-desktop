@@ -141,10 +141,13 @@ void WriteManager::write(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSync(WriteEntry &&entry) {
-	const auto i = ranges::find(_scheduled, entry.base, &WriteEntry::base);
-	if (i != end(_scheduled)) {
+	for (auto i = _scheduled.begin(); i != _scheduled.end();) {
+		if (i->base != entry.base) {
+			++i;
+			continue;
+		}
 		const auto batch = i->batch;
-		_scheduled.erase(i);
+		i = _scheduled.erase(i);
 		if (batch) {
 			batch->complete(false);
 		}
