@@ -1815,10 +1815,18 @@ TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
 	CHECK(clearCompleted);
 	CHECK(cleared);
 	CHECK(!account->mtpAuthorizationWriteFailed());
-	CHECK(!ReadEnrollmentPrefsKey(basePath, key).has_value());
 	CHECK(!Storage::details::ReadEncryptedFile(
 		marker, u"mtp_authorization_write_failed"_q, basePath, key));
 	account.reset();
+	{
+		auto fromPrefs = MakeEnrollmentStorageAccount(basePath, key);
+		const auto prefsKey = ReadEnrollmentPrefsKey(basePath, key);
+		CHECK(prefsKey.has_value());
+		if (prefsKey) {
+			Storage::AccountTestPeer::ReadPrefs(*fromPrefs, *prefsKey);
+		}
+		CHECK(!fromPrefs->mtpAuthorizationWriteFailed());
+	}
 	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(!restarted->mtpAuthorizationWriteFailed());
