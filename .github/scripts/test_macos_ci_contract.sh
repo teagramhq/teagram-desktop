@@ -2307,6 +2307,7 @@ grep -Fq 'guarded->createSessionAsync(' "$native_harness" \
   && grep -Fq 'void Account::createSessionAsync(' "$main_account" \
   && grep -Fq '_local->writeMtpAuthorizationAsync(' "$main_account" \
   && grep -Fq 'void Account::writeMtpAuthorizationAsync(' "$storage_account" \
+  && grep -Fq 'Storage::details::SyncAsync(' "$main_account" \
   && grep -Fq 'Local::syncAsync(' "$intro_step" \
   || contract_fail 'Post-auth authorization must stay durable without blocking the startup GUI thread.'
 crl_thread_policy_commit='55926d91a8f472832f71fec7e225717b74f69cd5'

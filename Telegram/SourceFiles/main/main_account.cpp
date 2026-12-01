@@ -593,7 +593,7 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 									done(false);
 									return;
 								}
-								details::SyncAsync(crl::guard(
+								Storage::details::SyncAsync(crl::guard(
 									this, [=](bool rollbackWritten) mutable {
 										if (!rollbackWritten) {
 											_mtp->dcOptions()
