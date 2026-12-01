@@ -1767,16 +1767,18 @@ TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
 	auto intentWasDurableBeforeSnapshot = false;
+	Storage::Account *accountPointer = nullptr;
 	auto account
 		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
 			  Storage::details::FileReadDescriptor marker;
 			  intentWasDurableBeforeSnapshot
-				  = account->mtpAuthorizationWriteFailed()
+				  = accountPointer->mtpAuthorizationWriteFailed()
 					&& Storage::details::ReadEncryptedFile(
 						marker, u"mtp_authorization_write_failed"_q, basePath,
 						key);
 			  return true;
 		  });
+	accountPointer = account.get();
 	auto result = false;
 	auto completed = false;
 	auto loop = QEventLoop();
