@@ -1750,10 +1750,7 @@ TEST_CASE(MtpAuthorizationAsyncWriteCompletesAfterCleanAccountRestart) {
 	auto config = MakeEnrollmentConfig();
 	CHECK(config->dcOptions().markAuthorized(2));
 	auto account = std::make_unique<Storage::Account>(
-		basePath,
-		key,
-		std::move(config),
-		false,
+		basePath, key, std::move(config), false,
 		[serialized] { return serialized; });
 	const auto awaitBool = [](auto start) {
 		struct State {
