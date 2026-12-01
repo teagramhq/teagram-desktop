@@ -11,9 +11,59 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 
 #include <QtCore/QBuffer>
+#include <QtCore/QStringList>
+
+#include <atomic>
+#include <memory>
+#include <mutex>
 
 namespace Storage {
 namespace details {
+
+class WriteCancellation final {
+public:
+	void cancel() {
+		_cancelled.store(true, std::memory_order_release);
+	}
+	[[nodiscard]] bool cancelled() const {
+		return _cancelled.load(std::memory_order_acquire);
+	}
+
+private:
+	std::atomic_bool _cancelled = false;
+};
+
+class WriteBatch final {
+public:
+	void add();
+	void complete(bool success);
+	void finish(bool accepted, Fn<void(bool)> done);
+
+private:
+	std::mutex _mutex;
+	int _pending = 0;
+	bool _sealed = false;
+	bool _success = true;
+	Fn<void(bool)> _done;
+};
+
+class WriteBatchScope final {
+public:
+	WriteBatchScope(
+		std::shared_ptr<WriteBatch> batch,
+		std::shared_ptr<WriteCancellation> cancellation);
+	~WriteBatchScope();
+
+	WriteBatchScope(const WriteBatchScope&) = delete;
+	WriteBatchScope &operator=(const WriteBatchScope&) = delete;
+
+private:
+	std::shared_ptr<WriteBatch> _previousBatch;
+	std::shared_ptr<WriteCancellation> _previousCancellation;
+};
+
+void QueueFileRemovals(QStringList paths);
+[[nodiscard]] bool HasActiveWriteBatch();
 
 [[nodiscard]] QString ToFilePart(FileKey val);
 [[nodiscard]] bool KeyAlreadyUsed(QString &name);
@@ -109,6 +159,7 @@ bool ReadEncryptedFile(
 	const MTP::AuthKeyPtr &key);
 
 void Sync();
+void SyncAsync(Fn<void(bool)> done);
 void Finish();
 
 } // namespace details

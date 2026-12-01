@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/flags.h"
 #include "base/flat_set.h"
+#include "base/weak_ptr.h"
 #include "storage/cache/storage_cache_database.h"
 #include "data/stickers/data_stickers_set.h"
 #include "data/data_drafts.h"
@@ -44,6 +45,7 @@ namespace Storage {
 namespace details {
 struct ReadSettingsContext;
 struct FileReadDescriptor;
+class WriteCancellation;
 } // namespace details
 
 class EncryptionKey;
@@ -82,7 +84,7 @@ struct MessageDraftSource {
 	Fn<MessageCursor()> cursor;
 };
 
-class Account final {
+class Account final : public base::has_weak_ptr {
 public:
 	Account(not_null<Main::Account*> owner, const QString &dataName);
 #ifdef TDESKTOP_UNIT_TESTS
@@ -143,6 +145,10 @@ public:
 	[[nodiscard]] bool beginServerForget(ServerCacheBinding binding);
 	[[nodiscard]] bool serverForgetPending() const;
 	[[nodiscard]] bool ensureServerCacheBinding(ServerCacheBinding binding);
+	void ensureServerCacheBindingAsync(
+		ServerCacheBinding binding,
+		std::shared_ptr<details::WriteCancellation> cancellation,
+		Fn<void(bool)> done);
 	[[nodiscard]] ServerCacheBindingStatus checkServerCacheBinding(
 		uint64 fingerprint,
 		uint64 userId) const;
@@ -153,14 +159,21 @@ public:
 	[[nodiscard]] bool
 	writeTelegramStickerBotToken(const Core::TelegramBotToken &token);
 	[[nodiscard]] bool clearTelegramStickerBotToken();
-	// The durable authorization boundary used by post-auth and clean teardown.
-	// Both the pin marker/config and the current authorization snapshot are
-	// written synchronously before either lifecycle path exposes or closes it.
+	// The durable authorization boundary used by post-auth and clean
+	// teardown. The pin marker/config and authorization snapshot are
+	// durable before the post-auth path exposes a session or teardown
+	// closes one.
 	bool writeMtpAuthorization();
-	// Persist a fail-closed marker when the final authorization snapshot could
-	// not be written. This marker is independent of the config blob and must
-	// survive a restart before any network or account request is admitted.
+	void writeMtpAuthorizationAsync(
+		std::shared_ptr<details::WriteCancellation> cancellation,
+		Fn<void(bool)> done);
+	void clearMtpAuthorizationFailureAsync(Fn<void(bool)> done);
+	// Persist a fail-closed marker when the final authorization snapshot
+	// could not be written. This marker is independent of the config blob
+	// and must survive a restart before any network or account request is
+	// admitted.
 	bool writeMtpAuthorizationFailure();
+	void writeMtpAuthorizationFailureAsync(Fn<void(bool)> done);
 	bool writeMtpData(bool sync = false);
 	bool writeMtpConfig(bool sync = false);
 	// A durable marker is written before destructive re-enrollment. The
@@ -180,6 +193,7 @@ public:
 	void setServerForgetInterruptionForTest(int point);
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] std::unique_ptr<MTP::Config> readMtpConfigForRegressionTest();
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
 #endif

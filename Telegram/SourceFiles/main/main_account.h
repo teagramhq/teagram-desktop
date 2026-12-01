@@ -20,6 +20,9 @@ class QTimer;
 namespace Storage {
 class Account;
 class Domain;
+namespace details {
+class WriteCancellation;
+} // namespace details
 enum class StartResult : uchar;
 } // namespace Storage
 
@@ -81,11 +84,12 @@ public:
 	bool createSession(
 		const MTPUser &user,
 		std::unique_ptr<SessionSettings> settings = nullptr);
-	bool createSession(
-		UserId id,
-		QByteArray serialized,
-		int streamVersion,
-		std::unique_ptr<SessionSettings> settings);
+	void createSessionAsync(const MTPUser &user,
+							std::unique_ptr<SessionSettings> settings,
+							Fn<void(bool)> done);
+	void cancelPendingSessionCreation();
+	bool createSession(UserId id, QByteArray serialized, int streamVersion,
+					   std::unique_ptr<SessionSettings> settings);
 
 	void logOut();
 	void forcedLogOut();
@@ -171,6 +175,8 @@ public:
 	}
 
 private:
+	struct PendingSessionCreation;
+
 	static constexpr auto kDefaultSaveDelay = crl::time(1000);
 	enum class DestroyReason {
 		Quitting,
@@ -198,6 +204,10 @@ private:
 		QByteArray serialized,
 		int streamVersion,
 		std::unique_ptr<SessionSettings> settings);
+	bool createSession(const MTPUser &user, QByteArray serialized,
+					   int streamVersion,
+					   std::unique_ptr<SessionSettings> settings,
+					   Fn<void(bool)> done);
 	void watchProxyChanges();
 	void watchSessionChanges();
 	bool checkForUpdates(const MTP::Response &message);
@@ -220,6 +230,9 @@ private:
 
 	void loggedOut();
 	void destroySession(DestroyReason reason);
+	void finishPendingSessionCreation(
+		const std::shared_ptr<PendingSessionCreation> &pending,
+		bool committed);
 
 	const not_null<Domain*> _domain;
 	const std::unique_ptr<Storage::Account> _local;
@@ -240,6 +253,7 @@ private:
 	Owned<AppConfig> _appConfig;
 
 	Owned<Session> _session;
+	std::shared_ptr<PendingSessionCreation> _pendingSessionCreation;
 	rpl::variable<Session*> _sessionValue;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;

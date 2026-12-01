@@ -1054,6 +1054,7 @@ void ServerWidget::commitBinding(
 	if (state.browserOnlyServerRefused) {
 		previousMainDcId = account().mtp().mainDcId();
 	}
+	account().cancelPendingSessionCreation();
 	const auto previousOptions = account().mtp().dcOptions().serialize();
 	const auto previousWasBlocked = account().mtp().dcOptions().blocked();
 	const auto previousWasUnenrolled = account().mtp().dcOptions().unenrolled();

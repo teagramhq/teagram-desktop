@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/base_platform_info.h"
 #include "core/application.h"
 #include "intro/intro_server_discovery.h"
+#include "storage/details/storage_file_utilities.h"
 #include "storage/storage_account.h"
 #include "storage/storage_domain.h" // Storage::StartResult.
 #include "storage/serialize_common.h"
@@ -148,7 +149,26 @@ enum class PinFailure {
 	return result;
 }
 
+[[nodiscard]] bool SameAuthorizationPin(
+		const MTP::CustomServer &left,
+		const MTP::CustomServer &right) {
+	return (!left.key && !right.key)
+		|| MTP::SameCustomServerPin(left, right);
+}
+
 } // namespace
+
+struct Account::PendingSessionCreation final {
+	MTP::Instance *mtp = nullptr;
+	MTP::CustomServer pin;
+	QByteArray previousOptions;
+	bool markedAuthorized = false;
+	bool authorizationWriteStarted = false;
+	bool completed = false;
+	std::shared_ptr<Storage::details::WriteCancellation> cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	Fn<void(bool)> done;
+};
 
 Account::Account(not_null<Domain *> domain, const QString &dataName, int index)
 	: _domain(domain), _local(std::make_unique<Storage::Account>(
@@ -172,14 +192,18 @@ Account::Account(not_null<Domain *> domain, const QString &dataName, int index)
 
 Account::~Account() {
 	cancelServerEndpointRefresh();
+	const auto pendingSessionCreation = bool(_pendingSessionCreation);
+	cancelPendingSessionCreation();
 	// Auth keys are normally persisted from a postponed write request. During
 	// shutdown the event loop can finish before that callback runs, so take a
 	// final durable authorization snapshot while the MTP instance still owns
 	// the current key and pin.
-	if (_mtp
+	if (!pendingSessionCreation
+		&& _mtp
 		&& !_mtp->dcOptions().blocked()
 		&& !_mtp->dcOptions().unenrolled()
 		&& _mtp->isServerEnrollmentNetworkAllowed()
+		&& !_local->mtpAuthorizationWriteFailed()
 		&& !_serverCacheBindingMismatchPending) {
 		static_cast<void>(details::CommitTeardownMtpAuthorization(
 			_local.get(),
@@ -451,6 +475,25 @@ bool Account::createSession(
 		settings ? std::move(settings) : std::make_unique<SessionSettings>());
 }
 
+void Account::createSessionAsync(const MTPUser &user,
+								 std::unique_ptr<SessionSettings> settings,
+								 Fn<void(bool)> done) {
+	Expects(bool(done));
+	auto completion = std::make_shared<Fn<void(bool)>>(std::move(done));
+	if (!createSession(user, QByteArray(), 0,
+					   settings ? std::move(settings)
+								: std::make_unique<SessionSettings>(),
+					   [completion](bool result) mutable {
+						   if (auto done = base::take(*completion)) {
+							   done(result);
+						   }
+					   })) {
+		if (auto callback = base::take(*completion)) {
+			callback(false);
+		}
+	}
+}
+
 bool Account::createSession(
 		UserId id,
 		QByteArray serialized,
@@ -498,21 +541,30 @@ bool Account::createSession(
 		QByteArray serialized,
 		int streamVersion,
 		std::unique_ptr<SessionSettings> settings) {
-	Expects(_mtp != nullptr);
-	Expects(_session == nullptr);
-	Expects(_sessionValue.current() == nullptr);
+	return createSession(user, std::move(serialized), streamVersion,
+						 std::move(settings), nullptr);
+}
+
+bool Account::createSession(const MTPUser &user, QByteArray serialized,
+							int streamVersion,
+							std::unique_ptr<SessionSettings> settings,
+							Fn<void(bool)> done) {
+	if (!_mtp
+		|| _loggingOut
+		|| _pendingSessionCreation
+		|| _session
+		|| _sessionValue.current()) {
+		return false;
+	}
 
 	const auto userId = UserId(user.c_user().vid());
 	const auto customServer = _mtp->dcOptions().customServer();
-	const auto authorizedDcId = customServer.key
-		? customServer.dcId
-		: _mtp->mainDcId();
-	const auto fingerprint = customServer.key
-		? customServer.key->fingerprint()
-		: uint64(0);
-	const auto cacheBinding = _local->checkServerCacheBinding(
-		fingerprint,
-		userId.bare);
+	const auto authorizedDcId
+		= customServer.key ? customServer.dcId : _mtp->mainDcId();
+	const auto fingerprint
+		= customServer.key ? customServer.key->fingerprint() : uint64(0);
+	const auto cacheBinding
+		= _local->checkServerCacheBinding(fingerprint, userId.bare);
 	if (cacheBinding == Storage::ServerCacheBindingStatus::Mismatch) {
 		if (!_mtp->dcOptions().isAuthorized(authorizedDcId)
 			&& !_mtp->dcOptions().markAuthorized(authorizedDcId)) {
@@ -523,14 +575,17 @@ bool Account::createSession(
 		_serverCacheBindingMismatch.fire({});
 		return false;
 	}
-	if (cacheBinding == Storage::ServerCacheBindingStatus::None
-		&& customServer.key
-		&& !_local->ensureServerCacheBinding(Storage::ServerCacheBinding{
-			.fingerprintKnown = true,
-			.fingerprint = fingerprint,
-			.userIdKnown = true,
-			.userId = userId.bare,
-		})) {
+	const auto needsCacheBinding =
+		cacheBinding == Storage::ServerCacheBindingStatus::None
+		&& bool(customServer.key);
+	const auto cacheBindingToWrite = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = fingerprint,
+		.userIdKnown = true,
+		.userId = userId.bare,
+	};
+	if (needsCacheBinding && !done
+		&& !_local->ensureServerCacheBinding(cacheBindingToWrite)) {
 		return false;
 	}
 	_serverCacheBindingMismatchPending = false;
@@ -540,11 +595,57 @@ bool Account::createSession(
 		local().readSelf(_session.get(), serialized, streamVersion);
 	}
 	const auto previousOptions = _mtp->dcOptions().serialize();
-	const auto markedAuthorized = _mtp->dcOptions().markAuthorized(
-		authorizedDcId);
-	const auto restoreOptions = [&] {
-		if (!_mtp->dcOptions().constructFromSerialized(previousOptions)) {
-			_mtp->dcOptions().constructBlocked();
+	const auto markedAuthorized
+		= _mtp->dcOptions().markAuthorized(authorizedDcId);
+	if (done) {
+		auto pending = std::make_shared<PendingSessionCreation>();
+		pending->mtp = _mtp.get();
+		pending->pin = customServer;
+		pending->previousOptions = previousOptions;
+		pending->markedAuthorized = markedAuthorized;
+		pending->done = std::move(done);
+		_pendingSessionCreation = pending;
+		const auto beginAuthorizationWrite = crl::guard(
+			this,
+			[=] {
+				if (_pendingSessionCreation != pending
+					|| _loggingOut
+					|| _mtp.get() != pending->mtp
+					|| !SameAuthorizationPin(
+						pending->pin,
+						pending->mtp->dcOptions().customServer())) {
+					finishPendingSessionCreation(pending, false);
+					return;
+				}
+				pending->authorizationWriteStarted = true;
+				_local->writeMtpAuthorizationAsync(
+					pending->cancellation,
+					crl::guard(this, [=](bool committed) {
+						finishPendingSessionCreation(pending, committed);
+					}));
+			});
+		if (needsCacheBinding) {
+			_local->ensureServerCacheBindingAsync(
+				cacheBindingToWrite,
+				pending->cancellation,
+				crl::guard(this, [=](bool written) {
+					if (written) {
+						beginAuthorizationWrite();
+					} else {
+						finishPendingSessionCreation(pending, false);
+					}
+				}));
+		} else {
+			beginAuthorizationWrite();
+		}
+		return true;
+	}
+	const auto restoreOptions = [this, instance = _mtp.get(), previousOptions] {
+		if (_mtp.get() != instance) {
+			return;
+		}
+		if (!instance->dcOptions().constructFromSerialized(previousOptions)) {
+			instance->dcOptions().constructBlocked();
 		}
 	};
 	const auto committed = details::CommitPostAuthMtpAuthorization(
@@ -563,10 +664,10 @@ bool Account::createSession(
 		[=] {
 			if (!local().writeMtpAuthorizationFailure()) {
 				LOG(("MTP Error: could not persist the authorization failure "
-					"marker; keeping the account closed."));
+					 "marker; keeping the account closed."));
 			}
 			LOG(("MTP Error: could not synchronously persist the authorization "
-				"state; keeping the account closed."));
+				 "state; keeping the account closed."));
 			if (markedAuthorized) {
 				restoreOptions();
 				if (!local().writeMtpConfig(true)) {
@@ -584,6 +685,124 @@ bool Account::createSession(
 	Ensures(_session != nullptr);
 	local().writeSelf();
 	return true;
+}
+
+void Account::cancelPendingSessionCreation() {
+	const auto pending = std::exchange(_pendingSessionCreation, nullptr);
+	if (!pending || pending->completed) {
+		return;
+	}
+	pending->cancellation->cancel();
+	if (_mtp.get() == pending->mtp
+		&& SameAuthorizationPin(
+			pending->pin,
+			pending->mtp->dcOptions().customServer())
+		&& pending->markedAuthorized
+		&& !pending->mtp->dcOptions().constructFromSerialized(
+			pending->previousOptions)) {
+		pending->mtp->dcOptions().constructBlocked();
+	}
+	_session.reset();
+	pending->completed = true;
+	if (pending->authorizationWriteStarted) {
+		_local->writeMtpAuthorizationFailureAsync([](bool written) {
+			if (!written) {
+				LOG(("MTP Error: could not persist the canceled authorization "
+					 "failure marker; the account remains closed."));
+			}
+		});
+	}
+	if (auto done = base::take(pending->done)) {
+		done(false);
+	}
+}
+
+void Account::finishPendingSessionCreation(
+		const std::shared_ptr<PendingSessionCreation> &pending,
+		bool committed) {
+	if (!pending || pending->completed) {
+		return;
+	}
+	const auto valid = _pendingSessionCreation == pending
+		&& !_loggingOut
+		&& _mtp.get() == pending->mtp
+		&& SameAuthorizationPin(
+			pending->pin,
+			pending->mtp->dcOptions().customServer())
+		&& !pending->cancellation->cancelled()
+		&& _session
+		&& !_sessionValue.current();
+	if (committed && valid) {
+		_pendingSessionCreation = nullptr;
+		pending->completed = true;
+		if (!_mtpKeysToDestroy.empty()) {
+			destroyMtpKeys(base::take(_mtpKeysToDestroy));
+		}
+		Core::App().downloadManager().trackSession(_session.get());
+		_sessionUserId = 0;
+		const auto weak = base::make_weak(this);
+		_sessionValue = _session.get();
+		const auto strong = weak.get();
+		if (!strong
+			|| !strong->_session
+			|| strong->_sessionValue.current() != strong->_session.get()
+			|| strong->_loggingOut
+			|| strong->_mtp.get() != pending->mtp
+			|| !SameAuthorizationPin(
+				pending->pin,
+				pending->mtp->dcOptions().customServer())) {
+			if (auto done = base::take(pending->done)) {
+				done(false);
+			}
+			return;
+		}
+		strong->local().writeSelf();
+		strong->_local->clearMtpAuthorizationFailureAsync(
+			crl::guard(strong, [=](bool cleared) {
+				if (!cleared) {
+					LOG(("MTP Error: could not clear the completed authorization "
+						 "failure marker; restart will stay blocked."));
+				}
+			}));
+		if (auto done = base::take(pending->done)) {
+			done(true);
+		}
+		return;
+	}
+	if (_pendingSessionCreation == pending) {
+		_pendingSessionCreation = nullptr;
+	}
+	pending->cancellation->cancel();
+	if (_mtp.get() == pending->mtp
+		&& SameAuthorizationPin(
+			pending->pin,
+			pending->mtp->dcOptions().customServer())) {
+		if (pending->markedAuthorized) {
+			if (!pending->mtp->dcOptions().constructFromSerialized(
+					pending->previousOptions)) {
+				pending->mtp->dcOptions().constructBlocked();
+			}
+		} else {
+			pending->mtp->dcOptions().constructBlocked();
+		}
+	}
+	_session.reset();
+	pending->completed = true;
+	if (pending->authorizationWriteStarted) {
+		_local->writeMtpAuthorizationFailureAsync([](bool written) {
+			if (!written) {
+				LOG(("MTP Error: could not persist the authorization failure "
+					 "marker; keeping the account closed."));
+			}
+		});
+	}
+	if (!committed) {
+		LOG(("MTP Error: could not persist the authorization state; "
+			 "keeping the account closed."));
+	}
+	if (auto done = base::take(pending->done)) {
+		done(false);
+	}
 }
 
 void Account::destroySession(DestroyReason reason) {
@@ -834,6 +1053,7 @@ bool Account::beginServerReenrollment(
 		if (!_local->writeServerReenrollmentTombstone()) {
 			return false;
 		}
+		cancelPendingSessionCreation();
 		cancelServerEndpointRefresh();
 		_mtp->stopForServerEnrollment();
 		return true;
@@ -1005,6 +1225,7 @@ void Account::logOut() {
 		return;
 	}
 	_loggingOut = true;
+	cancelPendingSessionCreation();
 	if (_mtp) {
 		_mtp->logout([=] { loggedOut(); });
 	} else {
@@ -1018,12 +1239,13 @@ bool Account::loggingOut() const {
 }
 
 void Account::forcedLogOut() {
-	if (sessionExists()) {
+	if (sessionExists() || _pendingSessionCreation) {
 		loggedOut();
 	}
 }
 
 void Account::loggedOut() {
+	cancelPendingSessionCreation();
 	_loggingOut = false;
 	cancelServerEndpointRefresh();
 	_restoredSession = false;
@@ -1528,6 +1750,7 @@ void Account::cancelServerEndpointRefresh() {
 
 void Account::resetAuthorizationKeys() {
 	Expects(_mtp != nullptr);
+	cancelPendingSessionCreation();
 	cancelServerEndpointRefresh();
 
 	{

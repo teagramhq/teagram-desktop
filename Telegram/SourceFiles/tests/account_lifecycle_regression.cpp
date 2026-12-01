@@ -258,6 +258,9 @@ namespace Tests {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 class AccountLifecycleRegressionAccess {
   public:
+	static void resetAuthorizationKeys(Main::Account &account) {
+		account.resetAuthorizationKeys();
+	}
 	[[nodiscard]] static bool restoredSession(const Main::Account &account) {
 		return account._restoredSession;
 	}
@@ -20788,11 +20791,80 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("could not pin the test server");
 	}
+	auto cancelledCompletion = false;
+	auto cancelledResult = true;
+	account->createSessionAsync(
+		RegressionUser(UserId(4242), true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[&](bool created) {
+			cancelledResult = created;
+			cancelledCompletion = true;
+		});
+	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
+	if (!cancelledCompletion
+		|| cancelledResult
+		|| account->sessionExists()) {
+		return failAccountLifecycle(
+			"authorization-key reset did not cancel pending session creation");
+	}
+	QCoreApplication::processEvents();
+	QCoreApplication::processEvents();
+	if (account->sessionExists()) {
+		return failAccountLifecycle(
+			"canceled authorization completion published a late session");
+	}
+	if (!ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle(
+			"could not restore the test server after key-reset cancellation");
+	}
+	const auto pendingRemoval = domain.add(MTP::Environment::Production);
+	pendingRemoval->mtp().stopForServerEnrollment();
+	const auto pendingRemovalLifetime = base::make_weak(pendingRemoval.get());
+	ResetLifecycleWriteCountsForRegressionTest();
+	auto removalCompleted = false;
+	auto removalResult = true;
+	pendingRemoval->createSessionAsync(
+		RegressionUser(UserId(4243), true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[&](bool created) {
+			removalResult = created;
+			removalCompleted = true;
+		});
+	if (removalCompleted) {
+		return failAccountLifecycle(
+			"account-removal fixture did not leave session creation pending");
+	}
+	const auto snapshotsBeforeRemoval
+		= GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot;
+	domain.removeRedundantAccounts();
+	const auto snapshotsAfterRemoval
+		= GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot;
+	if (!removalCompleted
+		|| removalResult
+		|| !pendingRemovalLifetime.empty()
+		|| snapshotsAfterRemoval != snapshotsBeforeRemoval) {
+		return failAccountLifecycle(
+			"account removal did not cancel pending creation without a snapshot "
+			"write");
+	}
+	QCoreApplication::processEvents();
+	QCoreApplication::processEvents();
 	account->setSessionUserId(UserId(4242));
 	qputenv(failureVariable.constData(), "1");
-	const auto published
-		= account->createSession(UserId(4242), QByteArray(), 0,
-								 std::make_unique<Main::SessionSettings>());
+	auto authorizationCompleted = false;
+	auto published = true;
+	account->createSessionAsync(
+		RegressionUser(UserId(4242), true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[&](bool created) {
+			published = created;
+			authorizationCompleted = true;
+		});
+	if (!WaitForRegressionCondition([&] { return authorizationCompleted; })) {
+		qunsetenv(failureVariable.constData());
+		return failAccountLifecycle(
+			"asynchronous post-auth failure did not complete");
+	}
 	if (published || account->sessionExists()
 		|| account->willHaveSessionUniqueId(nullptr) == 0
 		|| !account->local().mtpAuthorizationWriteFailed()) {
