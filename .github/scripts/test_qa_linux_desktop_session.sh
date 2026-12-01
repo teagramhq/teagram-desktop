@@ -12,6 +12,7 @@ remote_build=
 remote_run_dir=
 tmp_production_override_dir=
 tmp_unreadable_dir=
+tmp_owner_fixture=
 padding="$(head -c 8192 /dev/zero | /usr/bin/tr '\0' x)"
 system_path="${PATH}"
 hup_pid=
@@ -45,6 +46,9 @@ cleanup() {
 	fi
 	if [[ -n "$tmp_production_override_dir" && -d "$tmp_production_override_dir" ]]; then
 		rm -rf -- "$tmp_production_override_dir"
+	fi
+	if [[ -n "$tmp_owner_fixture" && -d "$tmp_owner_fixture" ]]; then
+		rm -rf -- "$tmp_owner_fixture"
 	fi
 	rm -rf -- "$test_runs_root"
 	rm -rf -- "$temp_dir"
@@ -270,11 +274,24 @@ prepare_run() {
 }
 
 tmp_entries() {
+	local owner_uid="${1:-$(id -u)}"
 	find /tmp -mindepth 1 \
 		\( -path /tmp/.X11-unix -o -path '/tmp/.X[0-9]*-lock' \) -prune -o \
-		-printf '%P\n' \( -type d \( ! -readable -o ! -executable \) -prune \) |
+		\( -type d \( ! -readable -o ! -executable \) \) \
+		\( -uid "$owner_uid" -printf '%P\n' -o -true \) -prune -o \
+		-uid "$owner_uid" -printf '%P\n' |
 		LC_ALL=C sort
 }
+
+tmp_owner_fixture="$(mktemp -d /tmp/qa-session-owner-fixture.XXXXXXXX)"
+tmp_owner_uid="$(id -u)"
+tmp_other_uid=$((tmp_owner_uid + 1))
+[[ "$(tmp_entries "$tmp_owner_uid")" == *"${tmp_owner_fixture#/tmp/}"* ]] ||
+	fail 'The /tmp snapshot should include paths owned by this test process.'
+[[ "$(tmp_entries "$tmp_other_uid")" != *"${tmp_owner_fixture#/tmp/}"* ]] ||
+	fail 'The /tmp snapshot should exclude unrelated paths owned by other users.'
+rm -rf -- "$tmp_owner_fixture"
+tmp_owner_fixture=
 
 tmp_unreadable_dir="$(mktemp -d /tmp/qa-session-unreadable.XXXXXXXX)"
 tmp_unreadable_name="${tmp_unreadable_dir#/tmp/}"

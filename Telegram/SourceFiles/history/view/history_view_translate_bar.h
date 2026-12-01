@@ -7,8 +7,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/weak_qptr.h"
 #include "ui/wrap/slide_wrap.h"
 #include "spellcheck/spellcheck_types.h"
+
+#include <memory>
+#include <vector>
 
 class History;
 struct LanguageId;
@@ -18,6 +22,7 @@ class PlainShadow;
 class PopupMenu;
 class IconButton;
 class FlatLabel;
+class BoxContent;
 } // namespace Ui
 
 namespace Window {
@@ -33,6 +38,7 @@ public:
 		not_null<Window::SessionController*> controller,
 		not_null<History*> history);
 	~TranslateBar();
+	void setHistory(not_null<History *> history);
 
 	void show();
 	void hide();
@@ -43,8 +49,29 @@ public:
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] bool shouldBeShownForRegressionTest() const;
+	[[nodiscard]] bool hiddenForRegressionTest() const {
+		return _wrap.isHidden();
+	}
 	[[nodiscard]] bool controlsCreatedForRegressionTest() const;
 	[[nodiscard]] int contentWidthForRegressionTest() const;
+	[[nodiscard]] History *historyForRegressionTest() const { return _history; }
+	[[nodiscard]] LanguageId overridenToForRegressionTest() const {
+		return _overridenTo.current();
+	}
+	void setOverridenToForRegressionTest(LanguageId id) { _overridenTo = id; }
+	[[nodiscard]] int translateToCallsForRegressionTest() const {
+		return _translateToCallsForRegression;
+	}
+	void openTranslateToChooserForRegressionTest();
+	[[nodiscard]] base::weak_qptr<Ui::BoxContent>
+	translateToBoxForRegressionTest() const {
+		return _translateToBox;
+	}
+	[[nodiscard]] bool chooseTranslateToForRegressionTest(LanguageId id);
+	[[nodiscard]] std::weak_ptr<const int>
+	lifetimeTokenForRegressionTest() const {
+		return _regressionLifetimeToken;
+	}
 	void clickForRegressionTest();
 #endif
 
@@ -58,9 +85,12 @@ public:
 	}
 
 private:
-	void setup(not_null<History*> history);
+	void setup();
+	void refreshTo();
+	void refreshPhrase();
 	void setupControls();
 	void translateTo(LanguageId id);
+	void showTranslateToChooser(LanguageId to);
 	void updateShadowGeometry(QRect wrapGeometry);
 	[[nodiscard]] base::unique_qptr<Ui::PopupMenu> createMenu(
 		not_null<Ui::IconButton*> button);
@@ -74,18 +104,28 @@ private:
 		Fn<void()> buttonCallback);
 
 	const not_null<Window::SessionController*> _controller;
-	const not_null<History*> _history;
+	not_null<History *> _history;
 	Ui::SlideWrap<> _wrap;
 	std::unique_ptr<Ui::PlainShadow> _shadow;
 	Fn<QRect(QRect)> _shadowGeometryPostprocess;
 	base::unique_qptr<Ui::PopupMenu> _menu;
+	base::weak_qptr<Ui::BoxContent> _translateToBox;
 	rpl::variable<LanguageId> _overridenTo;
 	rpl::variable<LanguageId> _to;
+	rpl::variable<QString> _phrase;
+	LanguageId _preferredTo;
+	std::vector<LanguageId> _skipTranslationLanguages;
 	Ui::FlatLabel *_label = nullptr;
 	Fn<void()> _updateLabelGeometry;
 	bool _shouldBeShown = false;
 	bool _forceHidden = false;
-
+	uint64 _historyGeneration = 0;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	int _translateToCallsForRegression = 0;
+	Fn<void(LanguageId)> _translateToChooserCallbackForRegressionTest;
+	std::shared_ptr<const int> _regressionLifetimeToken
+		= std::make_shared<const int>(0);
+#endif
 };
 
 } // namespace HistoryView

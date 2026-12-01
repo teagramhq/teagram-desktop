@@ -21,6 +21,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/serialize_peer.h"
 #include "settings.h"
 
+#include <crl/crl_on_main.h>
+
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -316,6 +318,70 @@ bool Account::writeMtpAuthorization() {
 	return true;
 }
 
+void Account::writeMtpAuthorizationAsync(Fn<void(bool)> done) {
+	Expects(bool(done));
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Tests::RecordLifecycleWriteForRegressionTest(
+		Tests::LifecycleWriteForRegressionTest::AuthorizationSnapshot);
+	if (qEnvironmentVariableIsSet(
+			"TDESKTOP_FAIL_MTP_AUTHORIZATION_AFTER_CONFIG")) {
+		if (!writeMtpConfig(false)) {
+			crl::on_main([done = std::move(done)]() mutable { done(false); });
+			return;
+		}
+		details::SyncAsync([done = std::move(done)](bool written) mutable {
+			if (written) {
+				Tests::RecordLifecycleWriteForRegressionTest(
+					Tests::LifecycleWriteForRegressionTest::
+						AuthorizationFailureFixtureConfig);
+			}
+			done(false);
+		});
+		return;
+	}
+	if (qEnvironmentVariableIsSet("TDESKTOP_FAIL_MTP_AUTHORIZATION_WRITE")) {
+		crl::on_main([done = std::move(done)]() mutable { done(false); });
+		return;
+	}
+#endif
+#ifdef TDESKTOP_UNIT_TESTS
+	if (_writeMtpAuthorizationOverride) {
+		const auto result = _writeMtpAuthorizationOverride();
+		crl::on_main(
+			[done = std::move(done), result]() mutable { done(result); });
+		return;
+	}
+#endif
+	if (!writeMtpConfig(false) || !writeMtpData(false)) {
+		details::SyncAsync(
+			[done = std::move(done)](bool) mutable { done(false); });
+		return;
+	}
+	details::SyncAsync(crl::guard(this, [=](bool written) mutable {
+		if (!written) {
+			done(false);
+			return;
+		}
+		if (!_mtpAuthorizationWriteFailed) {
+			done(true);
+			return;
+		}
+		clearPref(kMtpAuthorizationWriteFailedPref);
+		if (!writePrefs(false)) {
+			done(false);
+			return;
+		}
+		details::SyncAsync(crl::guard(this, [=](bool prefsWritten) mutable {
+			if (!prefsWritten || !clearMtpAuthorizationFailureMarker()) {
+				done(false);
+				return;
+			}
+			_mtpAuthorizationWriteFailed = false;
+			done(true);
+		}));
+	}));
+}
+
 bool Account::writeMtpAuthorizationFailure() {
 	Expects(_localKey != nullptr);
 
@@ -335,6 +401,29 @@ bool Account::writeMtpAuthorizationFailure() {
 	const auto markerWritten = file.finish();
 	_mtpAuthorizationWriteFailed = true;
 	return prefsWritten && markerWritten;
+}
+
+void Account::writeMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(bool(done));
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Tests::RecordLifecycleWriteForRegressionTest(
+		Tests::LifecycleWriteForRegressionTest::AuthorizationFailureMarker);
+#endif
+	writePref<bool>(kMtpAuthorizationWriteFailedPref, true);
+	auto accepted = writePrefs(false);
+	EncryptedDescriptor marker(sizeof(quint32));
+	marker.stream << quint32(1);
+	FileWriteDescriptor file(kMtpAuthorizationWriteFailedFile, _basePath,
+							 false);
+	file.writeEncrypted(marker, _localKey);
+	accepted = file.finish() && accepted;
+	_mtpAuthorizationWriteFailed = true;
+	details::SyncAsync(
+		[done = std::move(done), accepted](bool written) mutable {
+			done(accepted && written);
+		});
 }
 
 bool Account::writeMtpData(bool sync) {

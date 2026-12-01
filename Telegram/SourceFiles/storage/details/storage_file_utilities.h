@@ -109,6 +109,7 @@ bool ReadEncryptedFile(
 	const MTP::AuthKeyPtr &key);
 
 void Sync();
+void SyncAsync(Fn<void(bool)> done);
 void Finish();
 
 } // namespace details

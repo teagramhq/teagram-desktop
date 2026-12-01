@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_domain.h"
 #include "storage/storage_server_forget_startup.h"
 #include "tests/unit/server_endpoint_refresh_test_support.h"
+#include "tests/unit/unit_test_main_queue.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDataStream>
@@ -49,6 +50,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <memory>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace Storage {
@@ -1731,6 +1733,151 @@ TEST_CASE(MtpAuthorizationLifecycleWriteSurvivesCleanAccountRestart) {
 	}
 
 	CHECK_EQ(restored, serialized);
+}
+
+TEST_CASE(MtpAuthorizationAsyncWriteCompletesAfterCleanAccountRestart) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto serialized = QByteArray("persisted-async-auth-key");
+	auto config = MakeEnrollmentConfig();
+	CHECK(config->dcOptions().markAuthorized(2));
+	auto account = std::make_unique<Storage::Account>(
+		basePath, key, std::move(config), false,
+		[serialized] { return serialized; });
+	const auto awaitBool = [](auto start) {
+		struct State {
+			std::optional<bool> result;
+			QEventLoop *loop = nullptr;
+			bool active = true;
+		};
+		const auto application = QCoreApplication::instance();
+		if (!application) {
+			return std::pair<std::optional<bool>, bool>{std::nullopt, false};
+		}
+		Tests::EnsureUnitTestMainQueue();
+		const auto state = std::make_shared<State>();
+		auto loop = QEventLoop();
+		state->loop = &loop;
+		const auto callbackCalled = std::make_shared<std::atomic_bool>(false);
+		QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+		QObject::connect(application, &QCoreApplication::aboutToQuit, &loop,
+						 &QEventLoop::quit);
+		start([state, application, callbackCalled](bool result) {
+			callbackCalled->store(true);
+			QMetaObject::invokeMethod(
+				application,
+				[state, result] {
+					if (!state->active || state->result || !state->loop) {
+						return;
+					}
+					state->result = result;
+					state->loop->quit();
+				},
+				Qt::QueuedConnection);
+		});
+		const auto completedSynchronously = callbackCalled->load();
+		loop.exec();
+		state->active = false;
+		state->loop = nullptr;
+		return std::make_pair(std::move(state->result), completedSynchronously);
+	};
+	const auto [succeeded, completedSynchronously] = awaitBool([&](auto done) {
+		account->writeMtpAuthorizationAsync(std::move(done));
+	});
+	CHECK(!completedSynchronously);
+	CHECK(succeeded.has_value());
+	CHECK(succeeded.value_or(false));
+	account.reset();
+
+	const auto restoredConfig = ReadEnrollmentConfig(basePath, key);
+	CHECK(restoredConfig != nullptr);
+	if (restoredConfig) {
+		CHECK(restoredConfig->dcOptions().isAuthorized(2));
+	}
+	auto restored = QByteArray();
+	auto restarted = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray(); },
+		[&](const QByteArray &value) { restored = value; });
+	restarted->readMtpDataForTest();
+	CHECK_EQ(restored, serialized);
+}
+
+TEST_CASE(MtpAuthorizationAsyncFailureMarkerSurvivesRestart) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto attempts = 0;
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
+			  ++attempts;
+			  return false;
+		  });
+	const auto awaitBool = [](auto start) {
+		struct State {
+			std::optional<bool> result;
+			QEventLoop *loop = nullptr;
+			bool active = true;
+		};
+		const auto application = QCoreApplication::instance();
+		if (!application) {
+			return std::optional<bool>();
+		}
+		Tests::EnsureUnitTestMainQueue();
+		const auto state = std::make_shared<State>();
+		auto loop = QEventLoop();
+		state->loop = &loop;
+		QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+		QObject::connect(application, &QCoreApplication::aboutToQuit, &loop,
+						 &QEventLoop::quit);
+		start([state, application](bool result) {
+			QMetaObject::invokeMethod(
+				application,
+				[state, result] {
+					if (!state->active || state->result || !state->loop) {
+						return;
+					}
+					state->result = result;
+					state->loop->quit();
+				},
+				Qt::QueuedConnection);
+		});
+		loop.exec();
+		state->active = false;
+		state->loop = nullptr;
+		return std::move(state->result);
+	};
+	const auto authorizationWritten = awaitBool([&](auto done) {
+		account->writeMtpAuthorizationAsync(std::move(done));
+	});
+	CHECK(authorizationWritten.has_value());
+	CHECK(!authorizationWritten.value_or(true));
+	CHECK_EQ(attempts, 1);
+	const auto markerWritten = awaitBool([&](auto done) {
+		account->writeMtpAuthorizationFailureAsync(std::move(done));
+	});
+	CHECK(markerWritten.has_value());
+	CHECK(markerWritten.value_or(false));
+	CHECK(account->mtpAuthorizationWriteFailed());
+	account.reset();
+
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
 
 TEST_CASE(PostAuthAuthorizationCommitFailureKeepsSessionClosed) {

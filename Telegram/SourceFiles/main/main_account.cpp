@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/base_platform_info.h"
 #include "core/application.h"
 #include "intro/intro_server_discovery.h"
+#include "storage/details/storage_file_utilities.h"
 #include "storage/storage_account.h"
 #include "storage/storage_domain.h" // Storage::StartResult.
 #include "storage/serialize_common.h"
@@ -451,6 +452,25 @@ bool Account::createSession(
 		settings ? std::move(settings) : std::make_unique<SessionSettings>());
 }
 
+void Account::createSessionAsync(const MTPUser &user,
+								 std::unique_ptr<SessionSettings> settings,
+								 Fn<void(bool)> done) {
+	Expects(bool(done));
+	auto completion = std::make_shared<Fn<void(bool)>>(std::move(done));
+	if (!createSession(user, QByteArray(), 0,
+					   settings ? std::move(settings)
+								: std::make_unique<SessionSettings>(),
+					   [completion](bool result) mutable {
+						   if (auto done = base::take(*completion)) {
+							   done(result);
+						   }
+					   })) {
+		if (auto callback = base::take(*completion)) {
+			callback(false);
+		}
+	}
+}
+
 bool Account::createSession(
 		UserId id,
 		QByteArray serialized,
@@ -498,21 +518,26 @@ bool Account::createSession(
 		QByteArray serialized,
 		int streamVersion,
 		std::unique_ptr<SessionSettings> settings) {
+	return createSession(user, std::move(serialized), streamVersion,
+						 std::move(settings), nullptr);
+}
+
+bool Account::createSession(const MTPUser &user, QByteArray serialized,
+							int streamVersion,
+							std::unique_ptr<SessionSettings> settings,
+							Fn<void(bool)> done) {
 	Expects(_mtp != nullptr);
 	Expects(_session == nullptr);
 	Expects(_sessionValue.current() == nullptr);
 
 	const auto userId = UserId(user.c_user().vid());
 	const auto customServer = _mtp->dcOptions().customServer();
-	const auto authorizedDcId = customServer.key
-		? customServer.dcId
-		: _mtp->mainDcId();
-	const auto fingerprint = customServer.key
-		? customServer.key->fingerprint()
-		: uint64(0);
-	const auto cacheBinding = _local->checkServerCacheBinding(
-		fingerprint,
-		userId.bare);
+	const auto authorizedDcId
+		= customServer.key ? customServer.dcId : _mtp->mainDcId();
+	const auto fingerprint
+		= customServer.key ? customServer.key->fingerprint() : uint64(0);
+	const auto cacheBinding
+		= _local->checkServerCacheBinding(fingerprint, userId.bare);
 	if (cacheBinding == Storage::ServerCacheBindingStatus::Mismatch) {
 		if (!_mtp->dcOptions().isAuthorized(authorizedDcId)
 			&& !_mtp->dcOptions().markAuthorized(authorizedDcId)) {
@@ -540,13 +565,68 @@ bool Account::createSession(
 		local().readSelf(_session.get(), serialized, streamVersion);
 	}
 	const auto previousOptions = _mtp->dcOptions().serialize();
-	const auto markedAuthorized = _mtp->dcOptions().markAuthorized(
-		authorizedDcId);
-	const auto restoreOptions = [&] {
+	const auto markedAuthorized
+		= _mtp->dcOptions().markAuthorized(authorizedDcId);
+	const auto restoreOptions = [this, previousOptions] {
 		if (!_mtp->dcOptions().constructFromSerialized(previousOptions)) {
 			_mtp->dcOptions().constructBlocked();
 		}
 	};
+	if (done) {
+		_local->writeMtpAuthorizationAsync(
+			crl::guard(this, [=](bool committed) mutable {
+				if (!committed) {
+					LOG(("MTP Error: could not asynchronously persist the "
+						 "authorization state; keeping the account closed."));
+					_local->writeMtpAuthorizationFailureAsync(
+						crl::guard(this, [=](bool markerWritten) mutable {
+							if (!markerWritten) {
+								LOG(("MTP Error: could not persist the "
+									 "authorization "
+									 "failure marker; keeping the account "
+									 "closed."));
+							}
+							if (markedAuthorized) {
+								restoreOptions();
+								if (!local().writeMtpConfig(false)) {
+									_mtp->dcOptions().constructBlocked();
+									_session.reset();
+									done(false);
+									return;
+								}
+								Storage::details::SyncAsync(crl::guard(
+									this, [=](bool rollbackWritten) mutable {
+										if (!rollbackWritten) {
+											_mtp->dcOptions()
+												.constructBlocked();
+											LOG(("MTP Error: could not persist "
+												 "the "
+												 "authorization rollback; "
+												 "keeping the "
+												 "account blocked."));
+										}
+										_session.reset();
+										done(false);
+									}));
+							} else {
+								_mtp->dcOptions().constructBlocked();
+								_session.reset();
+								done(false);
+							}
+						}));
+					return;
+				}
+				if (!_mtpKeysToDestroy.empty()) {
+					destroyMtpKeys(base::take(_mtpKeysToDestroy));
+				}
+				Core::App().downloadManager().trackSession(_session.get());
+				_sessionValue = _session.get();
+				_sessionUserId = 0;
+				local().writeSelf();
+				done(true);
+			}));
+		return true;
+	}
 	const auto committed = details::CommitPostAuthMtpAuthorization(
 		_local.get(),
 		[=] {
@@ -563,10 +643,10 @@ bool Account::createSession(
 		[=] {
 			if (!local().writeMtpAuthorizationFailure()) {
 				LOG(("MTP Error: could not persist the authorization failure "
-					"marker; keeping the account closed."));
+					 "marker; keeping the account closed."));
 			}
 			LOG(("MTP Error: could not synchronously persist the authorization "
-				"state; keeping the account closed."));
+				 "state; keeping the account closed."));
 			if (markedAuthorized) {
 				restoreOptions();
 				if (!local().writeMtpConfig(true)) {

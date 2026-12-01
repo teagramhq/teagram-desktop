@@ -277,31 +277,41 @@ void Step::createSession(
 	settings->setDialogsFiltersEnabled(hasFilters);
 
 	const auto account = _account;
-	if (!account->createSession(user, std::move(settings))) {
+	const auto showSessionError = crl::guard(this, [=] {
 		if (!account->serverCacheBindingMismatchPending()) {
 			showError(rpl::single(Lang::Hard::ServerError()));
 		}
-		return;
-	}
-
-	// "this" is already deleted here by creating the main widget.
-	account->local().enforceModernStorageIdBots();
-	auto &session = account->session();
-	session.data().chatsFilters().setPreloaded(filters, tagsEnabled);
-	if (hasFilters) {
-		session.saveSettingsDelayed();
-	}
-	if (!photo.isNull()) {
-		session.api().peerPhoto().upload(
-			session.user(),
-			{ std::move(photo) });
-	}
-	account->appConfig().start();
-	account->appConfig().refresh();
-	if (session.supportMode()) {
-		PrepareSupportMode(&session);
-	}
-	Local::sync();
+	});
+	account->createSessionAsync(
+		user, std::move(settings),
+		[=, photo = std::move(photo)](bool created) mutable {
+			if (!created) {
+				showSessionError();
+				return;
+			}
+			// Publishing the session may already have destroyed this step.
+			account->local().enforceModernStorageIdBots();
+			auto &session = account->session();
+			session.data().chatsFilters().setPreloaded(filters, tagsEnabled);
+			if (hasFilters) {
+				session.saveSettingsDelayed();
+			}
+			if (!photo.isNull()) {
+				session.api().peerPhoto().upload(session.user(),
+												 {std::move(photo)});
+			}
+			account->appConfig().start();
+			account->appConfig().refresh();
+			if (session.supportMode()) {
+				PrepareSupportMode(&session);
+			}
+			Local::syncAsync([](bool written) {
+				if (!written) {
+					LOG(("Local Storage Error: could not flush post-auth "
+						 "state."));
+				}
+			});
+		});
 }
 
 void Step::paintEvent(QPaintEvent *e) {
