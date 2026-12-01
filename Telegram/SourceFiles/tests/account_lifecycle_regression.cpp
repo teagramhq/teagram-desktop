@@ -20707,7 +20707,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 
 	// This is the production post-auth caller. It must keep the session
 	// unpublished until the asynchronous authorization write completes.
-	const auto account
+	auto account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	const auto cacheKey = Storage::Cache::Key{
 		0x4d41494e31303632ULL,
@@ -20846,6 +20846,234 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
+
+	// Forced logout must cancel the queued production session creation before
+	// it can publish or leave authorization state that restores on restart.
+	if (!account->local().ensureServerCacheBinding(Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = originalFingerprint,
+			.userIdKnown = true,
+			.userId = 4242,
+		})) {
+		return failAccountLifecycle(
+			"could not seed the pending-session cache binding");
+	}
+	account->setSessionUserId(UserId(4242));
+	ResetLifecycleWriteCountsForRegressionTest();
+	auto logoutCompletion = false;
+	auto logoutResult = true;
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool created) {
+									logoutResult = created;
+									logoutCompletion = true;
+								});
+	if (logoutCompletion || account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != 0) {
+		return failAccountLifecycle("forced-logout fixture did not leave an "
+									"authorization write pending");
+	}
+	account->forcedLogOut();
+	if (!logoutCompletion || logoutResult || account->sessionExists()
+		|| !HasNoAuthorizationState(account)) {
+		return failAccountLifecycle(
+			"forced logout published or retained the pending session");
+	}
+	QCoreApplication::processEvents();
+	QCoreApplication::processEvents();
+	if (account->sessionExists()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != 0) {
+		return failAccountLifecycle(
+			"forced logout allowed a late session or authorization snapshot");
+	}
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after pending forced logout");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists() || !HasNoAuthorizationState(account)
+		|| account->mtp().dcOptions().isAuthorized(2)) {
+		return failAccountLifecycle(
+			"forced logout restored pending authorization on restart");
+	}
+	if (!Main::details::CommitServerForget(
+			&account->local(),
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4242,
+			},
+			[] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not clear the forced-logout authorization fixture");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!account->mtp().dcOptions().unenrolled()
+		|| !HasNoAuthorizationState(account)
+		|| account->local().mtpAuthorizationDataExistsForRegressionTest()
+		|| !ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle(
+			"forced-logout fixture did not return to a clean enrolled state");
+	}
+
+	// Server binding replaces a pin only after canceling any pending auth
+	// creation. The queued completion must stay canceled across restart.
+	const auto replacementKey = RegressionOtherServerKey();
+	account->setSessionUserId(UserId(4242));
+	ResetLifecycleWriteCountsForRegressionTest();
+	auto replacementCompletion = false;
+	auto replacementResult = true;
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool created) {
+									replacementResult = created;
+									replacementCompletion = true;
+								});
+	if (replacementCompletion || account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != 0) {
+		return failAccountLifecycle("pin-replacement fixture did not leave an "
+									"authorization write pending");
+	}
+	account->cancelPendingSessionCreation();
+	if (!ConfigurePinnedServer(account, replacementKey)
+		|| !replacementCompletion || replacementResult
+		|| account->sessionExists()
+		|| !account->mtp().getKeysForWrite().empty()) {
+		return failAccountLifecycle(
+			"server-pin replacement did not cancel pending creation");
+	}
+	QCoreApplication::processEvents();
+	QCoreApplication::processEvents();
+	if (account->sessionExists()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != 0) {
+		return failAccountLifecycle(
+			"server-pin replacement allowed late authorization publication");
+	}
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after pending pin replacement");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	auto persistedReplacement
+		= account->local().readMtpConfigForRegressionTest();
+	if (account->sessionExists() || !HasNoAuthorizationState(account)
+		|| !account->local().hasStoredCustomServer() || !persistedReplacement
+		|| !persistedReplacement->dcOptions().customServer().key
+		|| persistedReplacement->dcOptions().customServer().key->fingerprint()
+			   != replacementKey->fingerprint()
+		|| account->mtp().dcOptions().isAuthorized(2)) {
+		return failAccountLifecycle(
+			"pin replacement restored stale authorization on restart");
+	}
+	if (!Main::details::CommitServerForget(
+			&account->local(),
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4242,
+			},
+			[] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not clear the pin-replacement authorization fixture");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!account->mtp().dcOptions().unenrolled()
+		|| !HasNoAuthorizationState(account)
+		|| account->local().mtpAuthorizationDataExistsForRegressionTest()
+		|| !ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle(
+			"pin-replacement fixture did not return to a clean enrolled state");
+	}
+
+	// Exercise successful publication at the account layer, then prove the
+	// same authorization and self user restore from durable storage.
+	account->setSessionUserId(UserId(4242));
+	ResetLifecycleWriteCountsForRegressionTest();
+	auto successfulCompletion = false;
+	auto successfulResult = false;
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool created) {
+									successfulResult = created;
+									successfulCompletion = true;
+								});
+	if (successfulCompletion || account->sessionExists()
+		|| account->willHaveSessionUniqueId(nullptr) == 0
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != 0) {
+		return failAccountLifecycle("successful async creation published "
+									"before its authorization write");
+	}
+	if (!WaitForRegressionCondition([&] { return successfulCompletion; })
+		|| !successfulResult || !account->sessionExists()
+		|| !account->local().mtpAuthorizationDataExistsForRegressionTest()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != 1) {
+		return failAccountLifecycle("successful async creation did not publish "
+									"after authorization commit");
+	}
+	if (!WaitForRegressionCondition(
+			[&] { return !account->local().mtpAuthorizationWriteFailed(); })) {
+		return failAccountLifecycle(
+			"successful async authorization did not clear its failure marker");
+	}
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after successful async session creation");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!account->sessionExists()
+		|| !account->local().mtpAuthorizationDataExistsForRegressionTest()
+		|| account->local().mtpAuthorizationWriteFailed()
+		|| !account->mtp().dcOptions().isAuthorized(2)
+		|| account->local().checkServerCacheBinding(originalFingerprint, 4242)
+			   != Storage::ServerCacheBindingStatus::Match) {
+		return failAccountLifecycle(
+			"successful async authorization did not restore after restart");
+	}
+	account->forcedLogOut();
+	if (account->sessionExists() || !HasNoAuthorizationState(account)) {
+		return failAccountLifecycle(
+			"could not clear the successful async session fixture");
+	}
+	if (!Main::details::CommitServerForget(
+			&account->local(),
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4242,
+			},
+			[] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not clear the successful async authorization fixture");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!account->mtp().dcOptions().unenrolled()
+		|| !HasNoAuthorizationState(account)
+		|| account->local().mtpAuthorizationDataExistsForRegressionTest()
+		|| !ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle("successful-session fixture did not return "
+									"to a clean enrolled state");
+	}
+
 	account->setSessionUserId(UserId(4242));
 	qputenv(failureVariable.constData(), "1");
 	auto authorizationCompleted = false;
