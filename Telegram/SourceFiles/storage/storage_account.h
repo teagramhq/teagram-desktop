@@ -185,6 +185,7 @@ public:
 	void setServerForgetInterruptionForTest(int point);
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] std::unique_ptr<MTP::Config> readMtpConfigForRegressionTest();
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
 #endif

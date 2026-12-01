@@ -761,6 +761,9 @@ void RecordLifecycleWriteForRegressionTest(
 	case LifecycleWriteForRegressionTest::AuthorizationSnapshot:
 		++gLifecycleWriteCounts.authorizationSnapshot;
 		break;
+	case LifecycleWriteForRegressionTest::AuthorizationFailureFixtureConfig:
+		++gLifecycleWriteCounts.authorizationFailureFixtureConfig;
+		break;
 	case LifecycleWriteForRegressionTest::AuthorizationFailureMarker:
 		++gLifecycleWriteCounts.authorizationFailureMarker;
 		break;
@@ -23047,8 +23050,12 @@ RunnerExternalActivationMarkerStateForRegression(const QByteArray &contents,
 	};
 	const auto failureVariable
 		= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_WRITE");
-	const auto failWrites
-		= gsl::finally([&] { qunsetenv(failureVariable.constData()); });
+	const auto failureAfterConfigVariable
+		= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_AFTER_CONFIG");
+	const auto failWrites = gsl::finally([&] {
+		qunsetenv(failureVariable.constData());
+		qunsetenv(failureAfterConfigVariable.constData());
+	});
 	ReportCallRegressionCheckpoint("account lifecycle setup begins");
 
 	auto &domain = Core::App().domain();
@@ -23083,8 +23090,6 @@ RunnerExternalActivationMarkerStateForRegression(const QByteArray &contents,
 			"a protected account-directory symlink.\n");
 	}
 
-	// This is the production post-auth caller. It must keep the session
-	// unpublished when the synchronous authorization write is refused.
 	const auto account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	const auto cacheKey = Storage::Cache::Key{
@@ -23173,27 +23178,89 @@ RunnerExternalActivationMarkerStateForRegression(const QByteArray &contents,
 		return failAccountLifecycle("could not pin the test server");
 	}
 	account->setSessionUserId(UserId(4242));
-	qputenv(failureVariable.constData(), "1");
-	const auto published
-		= account->createSession(UserId(4242), QByteArray(), 0,
-								 std::make_unique<Main::SessionSettings>());
-	if (published || account->sessionExists()
-		|| account->willHaveSessionUniqueId(nullptr) == 0
-		|| !account->local().mtpAuthorizationWriteFailed()) {
+	const auto postAuthFailureKeptSessionUnpublished = [&] {
+		auto sessionPublished = false;
+		auto sessionLifetime = rpl::lifetime();
+		account->sessionChanges()
+			| rpl::on_next(
+				[&](Main::Session *session) {
+					sessionPublished = sessionPublished || (session != nullptr);
+				},
+				sessionLifetime);
+		ResetLifecycleWriteCountsForRegressionTest();
+		struct AsyncCreateResult {
+			bool createCallReturned = false;
+			bool completedSynchronously = false;
+			bool completed = false;
+			bool created = true;
+		};
+		const auto state = std::make_shared<AsyncCreateResult>();
+		qunsetenv(failureVariable.constData());
+		qputenv(failureAfterConfigVariable.constData(), "1");
+		account->createSessionAsync(
+			RegressionUser(UserId(4242), true, QString()),
+			std::make_unique<Main::SessionSettings>(), [state](bool result) {
+				state->completedSynchronously = !state->createCallReturned;
+				state->created = result;
+				state->completed = true;
+			});
+		state->createCallReturned = true;
+		const auto callbackReceived
+			= WaitForRegressionCondition([&] { return state->completed; });
+		qunsetenv(failureAfterConfigVariable.constData());
+		const auto writes = GetLifecycleWriteCountsForRegressionTest();
+		const auto rollback = account->mtp().dcOptions().customServer();
+		const auto persistedConfig
+			= account->local().readMtpConfigForRegressionTest();
+		const auto persistedAuthorizationRolledBack
+			= persistedConfig && !persistedConfig->dcOptions().isAuthorized(2)
+			  && persistedConfig->dcOptions().hasCustomServer()
+			  && persistedConfig->dcOptions().customServer().key
+			  && persistedConfig->dcOptions().customServer().key->fingerprint()
+					 == originalFingerprint;
+		const auto authorizationRolledBack
+			= !account->mtp().dcOptions().isAuthorized(2) && rollback.key
+			  && rollback.key->fingerprint() == originalFingerprint
+			  && persistedAuthorizationRolledBack;
+		const auto passed = callbackReceived && !state->completedSynchronously
+							&& !state->created && !sessionPublished
+							&& !account->sessionExists()
+							&& account->local().mtpAuthorizationWriteFailed()
+							&& authorizationRolledBack
+							&& writes.authorizationSnapshot == 1
+							&& writes.authorizationFailureFixtureConfig == 1
+							&& writes.authorizationFailureMarker == 1;
+		if (!passed) {
+			std::fprintf(
+				stderr,
+				"Async post-auth failure regression: callback=%d sync=%d "
+				"created=%d "
+				"published=%d session=%d marker=%d rollback=%d "
+				"snapshot_writes=%d fixture_config_writes=%d "
+				"marker_writes=%d.\n",
+				callbackReceived, state->completedSynchronously, state->created,
+				sessionPublished, account->sessionExists(),
+				account->local().mtpAuthorizationWriteFailed(),
+				authorizationRolledBack, writes.authorizationSnapshot,
+				writes.authorizationFailureFixtureConfig,
+				writes.authorizationFailureMarker);
+		}
+		return passed;
+	}();
+	if (!postAuthFailureKeptSessionUnpublished) {
 		return failAccountLifecycle(
-			"post-auth write failure published a session or lost its marker");
+			"async post-auth write failure published a session or lost its "
+			"marker or authorization rollback");
 	}
-	qunsetenv(failureVariable.constData());
 
-	// The failed post-auth write already persisted the block marker; leaving
-	// it in place verifies startup restores that durable block.
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle(
 			"could not restart after the post-auth write failure");
 	}
 
 	const auto blocked = FindAuthorizationBlockedAccount(domain);
-	if (!blocked || !blocked->mtp().config().blocked()) {
+	if (!blocked || !blocked->mtp().config().blocked()
+		|| !blocked->local().mtpAuthorizationWriteFailed()) {
 		return failAccountLifecycle(
 			"post-auth failure did not restore a blocked account");
 	}

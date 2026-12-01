@@ -323,6 +323,22 @@ void Account::writeMtpAuthorizationAsync(Fn<void(bool)> done) {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	Tests::RecordLifecycleWriteForRegressionTest(
 		Tests::LifecycleWriteForRegressionTest::AuthorizationSnapshot);
+	if (qEnvironmentVariableIsSet(
+			"TDESKTOP_FAIL_MTP_AUTHORIZATION_AFTER_CONFIG")) {
+		if (!writeMtpConfig(false)) {
+			crl::on_main([done = std::move(done)]() mutable { done(false); });
+			return;
+		}
+		details::SyncAsync([done = std::move(done)](bool written) mutable {
+			if (written) {
+				Tests::RecordLifecycleWriteForRegressionTest(
+					Tests::LifecycleWriteForRegressionTest::
+						AuthorizationFailureFixtureConfig);
+			}
+			done(false);
+		});
+		return;
+	}
 	if (qEnvironmentVariableIsSet("TDESKTOP_FAIL_MTP_AUTHORIZATION_WRITE")) {
 		crl::on_main([done = std::move(done)]() mutable { done(false); });
 		return;
