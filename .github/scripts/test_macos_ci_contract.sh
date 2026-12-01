@@ -2309,10 +2309,11 @@ grep -Fq 'guarded->createSessionAsync(' "$native_harness" \
   && grep -Fq 'void Account::writeMtpAuthorizationAsync(' "$storage_account" \
   && grep -Fq 'Local::syncAsync(' "$intro_step" \
   || contract_fail 'Post-auth authorization must stay durable without blocking the startup GUI thread.'
-crl_thread_policy='Telegram/lib_crl/crl/crl_object_on_thread.cpp'
-grep -Fq 'Always notify: a "wake pending" flag can go stale' "$crl_thread_policy" \
-  && ! grep -Fq '_queued.test_and_set()' "$crl_thread_policy" \
-  || contract_fail 'The storage writer thread must not lose queue wake-ups during a synchronous drain.'
+crl_thread_policy_commit='55926d91a8f472832f71fec7e225717b74f69cd5'
+if ! git ls-tree HEAD -- Telegram/lib_crl \
+	| grep -Fq "160000 commit $crl_thread_policy_commit"; then
+	contract_fail 'The storage writer thread must not lose queue wake-ups during a synchronous drain.'
+fi
 awk '
   /RunCacheChatSwitchLatencyRegression\(/ { copy = 1 }
   copy && /^struct FirstDialogsHandlerRegressionResult/ { exit }
