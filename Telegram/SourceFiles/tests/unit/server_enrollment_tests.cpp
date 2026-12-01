@@ -1747,8 +1747,14 @@ TEST_CASE(MtpAuthorizationAsyncWriteCompletesAfterCleanAccountRestart) {
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
 	const auto serialized = QByteArray("persisted-async-auth-key");
-	auto account = MakeEnrollmentStorageAccount(
-		basePath, key, [serialized] { return serialized; });
+	auto config = MakeEnrollmentConfig();
+	CHECK(config->dcOptions().markAuthorized(2));
+	auto account = std::make_unique<Storage::Account>(
+		basePath,
+		key,
+		std::move(config),
+		false,
+		[serialized] { return serialized; });
 	const auto awaitBool = [](auto start) {
 		struct State {
 			std::optional<bool> result;
