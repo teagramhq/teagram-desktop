@@ -192,6 +192,7 @@ PRIVATE
     tests/unit/video_cover_upload_tests.cpp
     tests/unit/unit_test.cpp
     tests/unit/unit_test.h
+    tests/unit/unit_test_main_queue.h
     mtproto/connection_abstract.h
     mtproto/connection_server_resolving.cpp
     mtproto/connection_server_resolving.h

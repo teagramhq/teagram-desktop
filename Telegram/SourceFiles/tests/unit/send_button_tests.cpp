@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
+#include "tests/unit/unit_test_main_queue.h"
 
 #include "lang/lang_keys.h"
 #include "lottie/lottie_common.h"
@@ -14,7 +15,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/send_button.h"
 #include "ui/effects/animations.h"
 #include "ui/integration.h"
-#include "ui/main_queue_processor.h"
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_font.h"
 #include "ui/ui_utility.h"
@@ -125,7 +125,7 @@ class SendButtonIntegration final : public Ui::Integration {
 SendButtonIntegration &SetupSendButtonTests() {
 	static auto integration = SendButtonIntegration();
 	Ui::Integration::Set(&integration);
-	static auto mainQueue = Ui::MainQueueProcessor();
+	Tests::EnsureUnitTestMainQueue();
 	style::internal::StartFonts();
 	style::StartManager(style::kScaleDefault);
 	return integration;

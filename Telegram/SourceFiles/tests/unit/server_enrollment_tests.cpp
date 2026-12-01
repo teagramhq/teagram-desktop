@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_domain.h"
 #include "storage/storage_server_forget_startup.h"
 #include "tests/unit/server_endpoint_refresh_test_support.h"
+#include "tests/unit/unit_test_main_queue.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDataStream>
@@ -1758,6 +1759,7 @@ TEST_CASE(MtpAuthorizationAsyncWriteCompletesAfterCleanAccountRestart) {
 		if (!application) {
 			return std::pair<std::optional<bool>, bool>{std::nullopt, false};
 		}
+		Tests::EnsureUnitTestMainQueue();
 		const auto state = std::make_shared<State>();
 		auto loop = QEventLoop();
 		state->loop = &loop;
@@ -1832,6 +1834,7 @@ TEST_CASE(MtpAuthorizationAsyncFailureMarkerSurvivesRestart) {
 		if (!application) {
 			return std::optional<bool>();
 		}
+		Tests::EnsureUnitTestMainQueue();
 		const auto state = std::make_shared<State>();
 		auto loop = QEventLoop();
 		state->loop = &loop;
