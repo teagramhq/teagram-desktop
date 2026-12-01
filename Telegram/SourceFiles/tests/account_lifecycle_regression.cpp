@@ -21024,12 +21024,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			if (config && config->dcOptions().customServer().key
 				&& config->dcOptions().customServer().key->fingerprint()
 					   == replacementKey->fingerprint()) {
-				restoredReplacement = candidate.get();
+				restoredReplacement = candidate;
 			}
 		} else if (candidate->local().checkServerCacheBinding(
 					   originalFingerprint, 4242)
 				   == Storage::ServerCacheBindingStatus::Match) {
-			cleanAccount = candidate.get();
+			cleanAccount = candidate;
 		}
 	}
 	if (!restoredReplacement || !cleanAccount
