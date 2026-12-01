@@ -20703,7 +20703,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 
 	// This is the production post-auth caller. It must keep the session
-	// unpublished when the synchronous authorization write is refused.
+	// unpublished until the asynchronous authorization write completes.
 	const auto account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	const auto cacheKey = Storage::Cache::Key{

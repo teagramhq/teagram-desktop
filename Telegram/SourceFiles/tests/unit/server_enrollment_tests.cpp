@@ -1704,14 +1704,36 @@ TEST_CASE(MtpAuthorizationLifecycleWriteSurvivesCleanAccountRestart) {
 			std::move(config),
 			false,
 			[serialized] { return serialized; });
-		// This is the mandatory synchronous seam used by Main::Account's
-		// post-auth and clean-teardown paths.
-		auto published = false;
-		CHECK(Main::details::CommitPostAuthMtpAuthorization(
-			account.get(),
-			[&] { published = true; },
-			[] {}));
-		CHECK(published);
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		auto written = false;
+		auto writeCompleted = false;
+		account->writeMtpAuthorizationAsync(
+			std::make_shared<Storage::details::WriteCancellation>(),
+			[&](bool result) {
+				written = result;
+				writeCompleted = true;
+				loop.quit();
+			});
+		timeout.start(10'000);
+		loop.exec();
+		CHECK(writeCompleted);
+		CHECK(written);
+		CHECK(account->mtpAuthorizationWriteFailed());
+		auto cleared = false;
+		auto clearCompleted = false;
+		account->clearMtpAuthorizationFailureAsync([&](bool result) {
+			cleared = result;
+			clearCompleted = true;
+			loop.quit();
+		});
+		timeout.start(10'000);
+		loop.exec();
+		CHECK(clearCompleted);
+		CHECK(cleared);
+		CHECK(!account->mtpAuthorizationWriteFailed());
 	}
 
 	const auto restoredConfig = ReadEnrollmentConfig(basePath, key);
@@ -1897,6 +1919,56 @@ TEST_CASE(PostAuthAuthorizationCancellationStopsSnapshot) {
 	CHECK(completed);
 	CHECK(!result);
 	CHECK_EQ(snapshotWrites, 0);
+}
+
+TEST_CASE(PostAuthAuthorizationCancellationKeepsRestartBlocked) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir = gsl::finally([&] {
+		QDir::setCurrent(previousWorkingDir);
+	});
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	auto snapshotWrites = 0;
+	auto account = MakeEnrollmentStorageAccount(
+		basePath,
+		key,
+		nullptr,
+		nullptr,
+		[&] {
+			++snapshotWrites;
+			cancellation->cancel();
+			return true;
+		});
+	auto result = true;
+	auto completed = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->writeMtpAuthorizationAsync(cancellation, [&](bool written) {
+		result = written;
+		completed = true;
+		loop.quit();
+	});
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK_EQ(snapshotWrites, 1);
+	CHECK(account->mtpAuthorizationWriteFailed());
+	account.reset();
+
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
 
 TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {

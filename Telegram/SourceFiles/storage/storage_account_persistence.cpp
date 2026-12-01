@@ -366,7 +366,7 @@ void Account::writeMtpAuthorizationAsync(
 #ifdef TDESKTOP_UNIT_TESTS
 		if (_writeMtpAuthorizationOverride) {
 			const auto result = _writeMtpAuthorizationOverride();
-			finish(result);
+			finish(result && !cancellation->cancelled());
 			return;
 		}
 #endif
