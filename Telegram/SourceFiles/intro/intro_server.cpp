@@ -1120,5 +1120,14 @@ void ServerWidget::commitBinding(
 	goNext<UsernameWidget>();
 }
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void ServerWidget::commitBindingForRegressionTest(
+	const MTP::ServerSelectionCheck &selection,
+	const MTP::ServerDiscoveryResult &result) {
+	_selection = selection;
+	commitBinding(result);
+}
+#endif
+
 } // namespace details
 } // namespace Intro

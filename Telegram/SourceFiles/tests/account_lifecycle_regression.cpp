@@ -106,7 +106,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_section_widget.h"
 #include "info/info_wrap_widget.h"
 #include "inline_bots/bot_attach_web_view.h"
+#include "intro/intro_server.h"
 #include "intro/intro_server_discovery.h"
+#include "intro/intro_widget.h"
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
 #include "lang/translate_provider.h"
@@ -20918,42 +20920,91 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!account->mtp().dcOptions().unenrolled()
 		|| !HasNoAuthorizationState(account)
 		|| account->local().mtpAuthorizationDataExistsForRegressionTest()
-		|| !ConfigurePinnedServer(account, originalKey)) {
+		|| account->local().checkServerCacheBinding(originalFingerprint, 4242)
+			   != Storage::ServerCacheBindingStatus::Match) {
 		return failAccountLifecycle(
 			"forced-logout fixture did not return to a clean enrolled state");
 	}
 
-	// Server binding replaces a pin only after canceling any pending auth
-	// creation. The queued completion must stay canceled across restart.
+	// Commit a server pin through the production intro binding path while
+	// authorization persistence is pending.
+	const auto replacementAccount = domain.add(MTP::Environment::Production);
+	replacementAccount->mtp().stopForServerEnrollment();
 	const auto replacementKey = RegressionOtherServerKey();
-	account->setSessionUserId(UserId(4242));
-	ResetLifecycleWriteCountsForRegressionTest();
+	const auto replacementSelection
+		= MTP::CheckServerSelection(u"127.0.0.1:8443"_q);
+	if (!replacementSelection
+		|| replacementSelection.policy
+			   != MTP::ServerDiscoveryPolicy::LocalDirect) {
+		return failAccountLifecycle(
+			"could not prepare a local server selection for pin replacement");
+	}
+	auto replacementDiscovery = MTP::ServerDiscoveryResult();
+	replacementDiscovery.status = MTP::ServerDiscoveryResponseStatus::Valid;
+	replacementDiscovery.endpoint = replacementSelection.normalizedSelection;
+	replacementDiscovery.dcId = 2;
+	replacementDiscovery.key = *replacementKey;
+	replacementDiscovery.policy = replacementSelection.policy;
+	replacementDiscovery.origin
+		= u"local:"_q + replacementSelection.normalizedSelection;
+	const auto primary = Core::App().activePrimaryWindow();
+	if (!primary) {
+		return failAccountLifecycle("could not create the intro binding "
+									"fixture without a primary window");
+	}
+	auto introData = Intro::details::Data{
+		.controller = not_null<Window::Controller *>(primary),
+	};
+	auto usernameStepRequested = false;
 	auto replacementCompletion = false;
 	auto replacementResult = true;
-	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
-								std::make_unique<Main::SessionSettings>(),
-								[&](bool created) {
-									replacementResult = created;
-									replacementCompletion = true;
-								});
-	if (replacementCompletion || account->sessionExists()
-		|| !account->local().mtpAuthorizationWriteFailed()
-		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
-			   != 0) {
-		return failAccountLifecycle("pin-replacement fixture did not leave an "
-									"authorization write pending");
+	{
+		auto bindingStep = Intro::details::ServerWidget(
+			nullptr, replacementAccount,
+			not_null<Intro::details::Data *>(&introData));
+		bindingStep.setGoCallback([&](Intro::details::Step *next,
+									  Intro::details::StackAction action,
+									  Intro::details::Animate) {
+			usernameStepRequested
+				= (next != nullptr)
+				  && (action == Intro::details::StackAction::Forward);
+			delete next;
+		});
+		replacementAccount->setSessionUserId(UserId(4242));
+		ResetLifecycleWriteCountsForRegressionTest();
+		replacementAccount->createSessionAsync(
+			RegressionUser(UserId(4242), true, QString()),
+			std::make_unique<Main::SessionSettings>(), [&](bool created) {
+				replacementResult = created;
+				replacementCompletion = true;
+			});
+		if (replacementCompletion || replacementAccount->sessionExists()
+			|| !replacementAccount->local().mtpAuthorizationWriteFailed()
+			|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+				   != 0) {
+			return failAccountLifecycle(
+				"pin-replacement fixture did not leave an "
+				"authorization write pending");
+		}
+		bindingStep.commitBindingForRegressionTest(replacementSelection,
+												   replacementDiscovery);
 	}
-	account->cancelPendingSessionCreation();
-	if (!ConfigurePinnedServer(account, replacementKey)
-		|| !replacementCompletion || replacementResult
-		|| account->sessionExists()
-		|| !account->mtp().getKeysForWrite().empty()) {
+	if (!usernameStepRequested || !replacementCompletion || replacementResult
+		|| replacementAccount->sessionExists()
+		|| !replacementAccount->mtp().getKeysForWrite().empty()
+		|| !replacementAccount->local().hasStoredCustomServer()
+		|| !replacementAccount->mtp().dcOptions().customServer().key
+		|| replacementAccount->mtp()
+				   .dcOptions()
+				   .customServer()
+				   .key->fingerprint()
+			   != replacementKey->fingerprint()) {
 		return failAccountLifecycle(
 			"server-pin replacement did not cancel pending creation");
 	}
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
-	if (account->sessionExists()
+	if (replacementAccount->sessionExists()
 		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
 			   != 0) {
 		return failAccountLifecycle(
@@ -20963,34 +21014,54 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not restart after pending pin replacement");
 	}
-	account
-		= not_null<Main::Account *>(domain.accounts().front().account.get());
-	auto persistedReplacement
-		= account->local().readMtpConfigForRegressionTest();
-	if (account->sessionExists() || !HasNoAuthorizationState(account)
-		|| !account->local().hasStoredCustomServer() || !persistedReplacement
-		|| !persistedReplacement->dcOptions().customServer().key
-		|| persistedReplacement->dcOptions().customServer().key->fingerprint()
-			   != replacementKey->fingerprint()
-		|| account->mtp().dcOptions().isAuthorized(2)) {
+	auto restoredReplacement = static_cast<Main::Account *>(nullptr);
+	auto cleanAccount = static_cast<Main::Account *>(nullptr);
+	for (const auto &accountWithIndex : domain.accounts()) {
+		const auto candidate = accountWithIndex.account.get();
+		if (candidate->local().hasStoredCustomServer()) {
+			const auto config
+				= candidate->local().readMtpConfigForRegressionTest();
+			if (config && config->dcOptions().customServer().key
+				&& config->dcOptions().customServer().key->fingerprint()
+					   == replacementKey->fingerprint()) {
+				restoredReplacement = candidate.get();
+			}
+		} else if (candidate->local().checkServerCacheBinding(
+					   originalFingerprint, 4242)
+				   == Storage::ServerCacheBindingStatus::Match) {
+			cleanAccount = candidate.get();
+		}
+	}
+	if (!restoredReplacement || !cleanAccount
+		|| restoredReplacement->sessionExists()
+		|| !HasNoAuthorizationState(not_null(restoredReplacement))
+		|| !restoredReplacement->local().mtpAuthorizationWriteFailed()
+		|| !restoredReplacement->mtp().config().blocked()
+		|| restoredReplacement->mtp().dcOptions().isAuthorized(2)) {
 		return failAccountLifecycle(
 			"pin replacement restored stale authorization on restart");
 	}
 	if (!Main::details::CommitServerForget(
-			&account->local(),
+			&restoredReplacement->local(),
 			Storage::ServerCacheBinding{
 				.fingerprintKnown = true,
 				.fingerprint = originalFingerprint,
 				.userIdKnown = true,
 				.userId = 4242,
 			},
-			[] {})
-		|| !RestartDomain(domain)) {
+			[] {})) {
 		return failAccountLifecycle(
-			"could not clear the pin-replacement authorization fixture");
+			"could not clear the blocked pin-replacement account state");
 	}
-	account
-		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	domain.activate(not_null<Main::Account *>(cleanAccount));
+	domain.removeRedundantAccounts();
+	QCoreApplication::processEvents();
+	if (domain.accounts().size() != 1
+		|| domain.accounts().front().account.get() != cleanAccount) {
+		return failAccountLifecycle(
+			"could not remove the blocked pin-replacement fixture account");
+	}
+	account = not_null<Main::Account *>(cleanAccount);
 	if (!account->mtp().dcOptions().unenrolled()
 		|| !HasNoAuthorizationState(account)
 		|| account->local().mtpAuthorizationDataExistsForRegressionTest()
