@@ -81,11 +81,11 @@ public:
 	bool createSession(
 		const MTPUser &user,
 		std::unique_ptr<SessionSettings> settings = nullptr);
-	bool createSession(
-		UserId id,
-		QByteArray serialized,
-		int streamVersion,
-		std::unique_ptr<SessionSettings> settings);
+	void createSessionAsync(const MTPUser &user,
+							std::unique_ptr<SessionSettings> settings,
+							Fn<void(bool)> done);
+	bool createSession(UserId id, QByteArray serialized, int streamVersion,
+					   std::unique_ptr<SessionSettings> settings);
 
 	void logOut();
 	void forcedLogOut();
@@ -198,6 +198,10 @@ private:
 		QByteArray serialized,
 		int streamVersion,
 		std::unique_ptr<SessionSettings> settings);
+	bool createSession(const MTPUser &user, QByteArray serialized,
+					   int streamVersion,
+					   std::unique_ptr<SessionSettings> settings,
+					   Fn<void(bool)> done);
 	void watchProxyChanges();
 	void watchSessionChanges();
 	bool checkForUpdates(const MTP::Response &message);

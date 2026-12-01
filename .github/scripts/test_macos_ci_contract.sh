@@ -2280,12 +2280,16 @@ grep -Fq 'bash "$PROFILE_GUARD" "$FAKE_APP"' \
 native_harness='Telegram/SourceFiles/tests/account_lifecycle_regression.cpp'
 history_widget='Telegram/SourceFiles/history/history_widget.cpp'
 attach_menu_builder='Telegram/SourceFiles/inline_bots/bot_attach_web_view.cpp'
+main_account='Telegram/SourceFiles/main/main_account.cpp'
+storage_account='Telegram/SourceFiles/storage/storage_account_persistence.cpp'
+intro_step='Telegram/SourceFiles/intro/intro_step.cpp'
 python3 - "$native_harness" <<'PY'
 from pathlib import Path
 import sys
 
 source = Path(sys.argv[1]).read_text()
-start = source.index('const auto authenticatedCacheOnly =')
+case_start = source.index('void RunAuthenticatedCacheSymlinkCases(')
+start = source.index('const auto authenticatedCacheOnly =', case_start)
 timer = source.index('cacheInitializationTimer.start();', start)
 drain = source.rfind('Storage::details::Sync();', start, timer)
 marker = source.index(
@@ -2293,7 +2297,22 @@ marker = source.index(
 if not start <= drain < marker < timer:
     raise SystemExit(
         'cache startup timing must drain and report queued writes before starting')
+heartbeat = source.index('mainThreadHeartbeat.start();', timer)
+session = source.index('guarded->createSessionAsync(', heartbeat)
+if 'guarded->createSession(' in source[heartbeat:session]:
+    raise SystemExit(
+        'cache startup timing must not synchronously wait for authorization persistence')
 PY
+grep -Fq 'guarded->createSessionAsync(' "$native_harness" \
+  && grep -Fq 'void Account::createSessionAsync(' "$main_account" \
+  && grep -Fq '_local->writeMtpAuthorizationAsync(' "$main_account" \
+  && grep -Fq 'void Account::writeMtpAuthorizationAsync(' "$storage_account" \
+  && grep -Fq 'Local::syncAsync(' "$intro_step" \
+  || contract_fail 'Post-auth authorization must stay durable without blocking the startup GUI thread.'
+crl_thread_policy='Telegram/lib_crl/crl/crl_object_on_thread.cpp'
+grep -Fq 'Always notify: a "wake pending" flag can go stale' "$crl_thread_policy" \
+  && ! grep -Fq '_queued.test_and_set()' "$crl_thread_policy" \
+  || contract_fail 'The storage writer thread must not lose queue wake-ups during a synchronous drain.'
 awk '
   /RunCacheChatSwitchLatencyRegression\(/ { copy = 1 }
   copy && /^struct FirstDialogsHandlerRegressionResult/ { exit }

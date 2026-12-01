@@ -18,6 +18,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QtEndian>
 #include <QtCore/QSaveFile>
 
+#include <utility>
+
 namespace Storage {
 namespace details {
 namespace {
@@ -53,7 +55,7 @@ public:
 
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
-	void writeSyncAll();
+	[[nodiscard]] bool writeSyncAll();
 
 private:
 	void scheduleWrite();
@@ -71,7 +73,7 @@ private:
 
 	crl::weak_on_thread<WriteManager> _weak;
 	std::deque<WriteEntry> _scheduled;
-
+	bool _writeFailedSinceSync = false;
 };
 
 class AsyncWriteManager final {
@@ -79,6 +81,7 @@ public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	void sync();
+	void syncAsync(Fn<void(bool)> done);
 	void stop();
 
 private:
@@ -158,9 +161,13 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 	return false;
 }
 
-void WriteManager::writeSyncAll() {
+bool WriteManager::writeSyncAll() {
+	auto result = !std::exchange(_writeFailedSinceSync, false);
 	while (writeOneScheduledNow()) {
 	}
+	const auto failedWhileDraining
+		= std::exchange(_writeFailedSinceSync, false);
+	return result && !failedWhileDraining;
 }
 
 bool WriteManager::writeOneScheduledNow() {
@@ -171,7 +178,9 @@ bool WriteManager::writeOneScheduledNow() {
 	auto entry = std::move(_scheduled.front());
 	_scheduled.pop_front();
 
-	static_cast<void>(writeNow(std::move(entry)));
+	if (!writeNow(std::move(entry))) {
+		_writeFailedSinceSync = true;
+	}
 	return true;
 }
 
@@ -255,7 +264,21 @@ bool AsyncWriteManager::writeSync(WriteEntry &&entry) {
 void AsyncWriteManager::sync() {
 	if (_manager) {
 		_manager->with_sync([](WriteManager &manager) {
-			manager.writeSyncAll();
+			static_cast<void>(manager.writeSyncAll());
+		});
+	}
+}
+
+void AsyncWriteManager::syncAsync(Fn<void(bool)> done) {
+	if (_finished) {
+		crl::on_main([done = std::move(done)]() mutable { done(false); });
+	} else if (!_manager) {
+		crl::on_main([done = std::move(done)]() mutable { done(true); });
+	} else {
+		_manager->with([done = std::move(done)](WriteManager &manager) mutable {
+			const auto result = manager.writeSyncAll();
+			crl::on_main(
+				[done = std::move(done), result]() mutable { done(result); });
 		});
 	}
 }
@@ -734,6 +757,8 @@ bool ReadEncryptedFile(
 void Sync() {
 	Manager.sync();
 }
+
+void SyncAsync(Fn<void(bool)> done) { Manager.syncAsync(std::move(done)); }
 
 void Finish() {
 	Manager.stop();

@@ -18728,9 +18728,15 @@ void RunAuthenticatedCacheSymlinkCases(
 							 [&] { recordMainThreadHeartbeat(); });
 			mainThreadHeartbeat.start();
 			startupPhase = u"create-session"_q;
-			if (!guarded->createSession(
-					RegressionUser(selfId, true, QString()),
-					std::make_unique<Main::SessionSettings>())) {
+			const auto sessionCreated = AwaitCacheCallback<bool>(
+				[&](auto done) {
+					guarded->createSessionAsync(
+						RegressionUser(selfId, true, QString()),
+						std::make_unique<Main::SessionSettings>(),
+						std::move(done));
+				},
+				10'000);
+			if (!sessionCreated || !*sessionCreated) {
 				nativeLifecycleResults->Report(caseName, false);
 				continue;
 			}
