@@ -596,8 +596,8 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		local().readSelf(_session.get(), serialized, streamVersion);
 	}
 	const auto previousOptions = _mtp->dcOptions().serialize();
-	const auto markedAuthorized
-		= _mtp->dcOptions().markAuthorized(authorizedDcId);
+	const auto markedAuthorized = _mtp->dcOptions().markAuthorized(
+		authorizedDcId);
 	if (done) {
 		auto pending = std::make_shared<PendingSessionCreation>();
 		pending->mtp = _mtp.get();

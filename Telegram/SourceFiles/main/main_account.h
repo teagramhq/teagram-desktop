@@ -178,13 +178,13 @@ public:
 	}
 
 private:
-  struct PendingSessionCreation;
+	struct PendingSessionCreation;
 
-  static constexpr auto kDefaultSaveDelay = crl::time(1000);
-  enum class DestroyReason {
-	  Quitting,
-	  LoggedOut,
-  };
+	static constexpr auto kDefaultSaveDelay = crl::time(1000);
+	enum class DestroyReason {
+		Quitting,
+		LoggedOut,
+	};
 
 #ifdef TDESKTOP_UNIT_TESTS
 	template <typename Type>

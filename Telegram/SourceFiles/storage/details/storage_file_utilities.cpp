@@ -70,7 +70,7 @@ public:
 	void resumeWriteSchedulingForTest();
 #endif
 
-  private:
+private:
 	void scheduleWrite();
 	void writeScheduled();
 	bool writeOneScheduledNow();
@@ -104,7 +104,7 @@ public:
 	void resumeWriteSchedulingForTest();
 #endif
 
-  private:
+private:
 	std::optional<crl::object_on_thread<WriteManager>> _manager;
 	bool _finished = false;
 
