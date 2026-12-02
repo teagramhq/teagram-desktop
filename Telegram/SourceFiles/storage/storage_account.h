@@ -84,7 +84,9 @@ struct MessageDraftSource {
 	Fn<MessageCursor()> cursor;
 };
 
+// clang-format off
 class Account final : public base::has_weak_ptr {
+// clang-format on
 // clang-format off
 public:
 	// clang-format on

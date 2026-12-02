@@ -68,9 +68,8 @@ public:
 #ifdef TDESKTOP_UNIT_TESTS
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
-#endif
-
 // clang-format off
+#endif
 private:
 // clang-format on
 	void scheduleWrite();
@@ -104,9 +103,8 @@ public:
 #ifdef TDESKTOP_UNIT_TESTS
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
-#endif
-
 // clang-format off
+#endif
 private:
 // clang-format on
 	std::optional<crl::object_on_thread<WriteManager>> _manager;
