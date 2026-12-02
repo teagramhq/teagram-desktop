@@ -21644,6 +21644,59 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"could not reset the synthetic account after blocked-state checks");
 	}
 
+	// A session-value subscriber can synchronously destroy its account while
+	// publication is notifying observers. The completion must use the pending
+	// attempt after reacquiring the account's weak pointer.
+	auto reentrantAccount = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-reentrant-publication"_q, 0);
+	reentrantAccount->prepareToStartAdded(
+		restoredBlocked->local().peekLegacyLocalKey());
+	reentrantAccount->start(
+		std::make_unique<MTP::Config>(MTP::Environment::Production));
+	reentrantAccount->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(
+			not_null<Main::Account *>(reentrantAccount.get()), originalKey)
+		|| !reentrantAccount->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4251,
+			})) {
+		return failAccountLifecycle(
+			"could not prepare the reentrant publication account");
+	}
+	reentrantAccount->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5E));
+	Storage::details::Sync();
+	reentrantAccount->setSessionUserId(UserId(4251));
+	auto reentrantDestroyedOnPublish = false;
+	auto reentrantCompletion = false;
+	auto reentrantResult = true;
+	const auto reentrantWeak = base::make_weak(reentrantAccount.get());
+	auto reentrantSubscription = rpl::lifetime();
+	reentrantAccount->sessionValue() | rpl::filter([](Main::Session *session) {
+		return (session != nullptr);
+	}) | rpl::take(1)
+		| rpl::on_next(
+			[&](Main::Session *) {
+				reentrantDestroyedOnPublish = true;
+				reentrantAccount.reset();
+			},
+			reentrantSubscription);
+	reentrantAccount->createSessionAsync(
+		RegressionUser(UserId(4251), true, QString()),
+		std::make_unique<Main::SessionSettings>(), [&](bool created) {
+			reentrantResult = created;
+			reentrantCompletion = true;
+		});
+	if (!WaitForRegressionCondition([&] { return reentrantCompletion; })
+		|| !reentrantDestroyedOnPublish || !reentrantWeak.empty()
+		|| reentrantResult) {
+		return failAccountLifecycle("session publication did not survive "
+									"reentrant account destruction");
+	}
+	Storage::details::Sync();
+
 	nativeLifecycleResults->Report("account-authorization-lifecycle", true);
 	ReportCallRegressionCheckpoint("account lifecycle setup complete");
 	return StartChatParticipantsRegression(

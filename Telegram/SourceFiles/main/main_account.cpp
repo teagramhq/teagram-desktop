@@ -786,11 +786,17 @@ void Account::finishPendingSessionCreation(
 			_sessionUserId = 0;
 			const auto weak = base::make_weak(this);
 			_sessionValue = _session.get();
-			if (_pendingSessionCreation == pending) {
-				_pendingSessionCreation = nullptr;
-			}
 			const auto strong = weak.get();
-			if (!strong || !strong->_session
+			if (!strong) {
+				if (auto done = base::take(pending->done)) {
+					done(false);
+				}
+				return;
+			}
+			if (strong->_pendingSessionCreation == pending) {
+				strong->_pendingSessionCreation = nullptr;
+			}
+			if (!strong->_session
 				|| strong->_sessionValue.current() != strong->_session.get()
 				|| strong->_loggingOut || !strong->isCurrent(pending)) {
 				if (auto done = base::take(pending->done)) {
