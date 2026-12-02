@@ -156,7 +156,7 @@ enum class PinFailure {
 
 } // namespace
 
-struct Account::PendingSessionCreation final {
+struct PendingSessionCreation final {
 	enum class State {
 		Pending,
 		Writing,
