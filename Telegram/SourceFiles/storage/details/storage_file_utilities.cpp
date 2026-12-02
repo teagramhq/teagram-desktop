@@ -538,7 +538,9 @@ bool HasActiveWriteBatch() { return bool(ActiveWriteBatch); }
 void PauseWriteSchedulingForTest() { Manager.pauseWriteSchedulingForTest(); }
 
 void ResumeWriteSchedulingForTest() { Manager.resumeWriteSchedulingForTest(); }
+#endif
 
+#ifdef TDESKTOP_UNIT_TESTS
 void SetWriteBeforeCommitForTest(Fn<void()> callback) {
 	const auto lock = std::lock_guard(WriteBeforeCommitHookMutex);
 	WriteBeforeCommitHook
