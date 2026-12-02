@@ -57,8 +57,6 @@ struct PendingSignupInvite {
 	QString discoveryOrigin;
 };
 
-struct PendingSessionCreation;
-
 class Account final : public base::has_weak_ptr {
 public:
 	Account(not_null<Domain*> domain, const QString &dataName, int index);
@@ -179,12 +177,16 @@ public:
 		return _lifetime;
 	}
 
+// clang-format off
 private:
+	struct PendingSessionCreation;
+
 	static constexpr auto kDefaultSaveDelay = crl::time(1000);
 	enum class DestroyReason {
 		Quitting,
 		LoggedOut,
 	};
+// clang-format on
 
 #ifdef TDESKTOP_UNIT_TESTS
 	template <typename Type>
