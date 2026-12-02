@@ -58,7 +58,6 @@ struct WriteEntry {
 	std::shared_ptr<WriteCancellation> cancellation;
 };
 
-// clang-format off
 class WriteManager final {
 public:
 	explicit WriteManager(crl::weak_on_thread<WriteManager> weak);
@@ -71,7 +70,9 @@ public:
 	void resumeWriteSchedulingForTest();
 #endif
 
+// clang-format off
 private:
+// clang-format on
 	void scheduleWrite();
 	void writeScheduled();
 	bool writeOneScheduledNow();
@@ -92,9 +93,7 @@ private:
 	bool _writeSchedulingPausedForTest = false;
 #endif
 };
-// clang-format on
 
-// clang-format off
 class AsyncWriteManager final {
 public:
 	void write(WriteEntry &&entry);
@@ -107,12 +106,13 @@ public:
 	void resumeWriteSchedulingForTest();
 #endif
 
+// clang-format off
 private:
+// clang-format on
 	std::optional<crl::object_on_thread<WriteManager>> _manager;
 	bool _finished = false;
 
 };
-// clang-format on
 
 WriteManager::WriteManager(crl::weak_on_thread<WriteManager> weak)
 : _weak(std::move(weak)) {

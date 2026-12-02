@@ -84,8 +84,8 @@ struct MessageDraftSource {
 	Fn<MessageCursor()> cursor;
 };
 
-// clang-format off
 class Account final : public base::has_weak_ptr {
+// clang-format off
 public:
 	// clang-format on
 	Account(not_null<Main::Account*> owner, const QString &dataName);
@@ -530,7 +530,6 @@ private:
 	base::Timer _writePrefsTimer;
 	base::Timer _writeLocationsTimer;
 	base::Timer _writeSearchSuggestionsTimer;
-	// clang-format off
 	bool _mapChanged = false;
 	bool _prefsChanged = false;
 	bool _locationsChanged = false;
@@ -538,7 +537,6 @@ private:
 	QImage _roundPlaceholder;
 
 };
-// clang-format on
 
 [[nodiscard]] Webview::StorageId TonSiteStorageId();
 
