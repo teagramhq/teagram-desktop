@@ -183,6 +183,7 @@ struct details::PendingSessionCreation final {
 	QByteArray serialized;
 	int streamVersion = 0;
 	std::unique_ptr<SessionSettings> settings;
+	Fn<void(bool)> done;
 	bool writeMtpDataOnCompletion = false;
 	bool writeMtpConfigOnCompletion = false;
 	State state = State::Pending;
