@@ -153,6 +153,7 @@ public:
 		ServerCacheBinding binding,
 		std::shared_ptr<details::WriteCancellation> cancellation,
 		Fn<void(bool)> done);
+	void rollbackServerCacheBindingAsync(ServerCacheBinding binding);
 	[[nodiscard]] ServerCacheBindingStatus checkServerCacheBinding(
 		uint64 fingerprint,
 		uint64 userId) const;
@@ -171,6 +172,9 @@ public:
 	void writeMtpAuthorizationAsync(
 		std::shared_ptr<details::WriteCancellation> cancellation,
 		Fn<void(bool)> done);
+	void writeMtpAuthorizationAsync(
+		std::shared_ptr<details::WriteCancellation> cancellation,
+		Fn<QByteArray()> serializeMtpAuthorization, Fn<void(bool)> done);
 	void clearMtpAuthorizationFailureAsync(Fn<void(bool)> done);
 	// Persist a fail-closed marker when the final authorization snapshot
 	// could not be written. This marker is independent of the config blob
@@ -199,6 +203,8 @@ public:
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] std::unique_ptr<MTP::Config> readMtpConfigForRegressionTest();
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
+	[[nodiscard]] std::optional<uint64>
+	storedMtpAuthorizationUserIdForRegressionTest() const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
 #endif
 
@@ -364,6 +370,7 @@ private:
 	void writeMapDelayed();
 	void writeMapQueued();
 	bool writeMap(bool sync = false);
+	bool writeMtpData(bool sync, const QByteArray &serialized);
 
 	void readLocations();
 	void writeLocations();

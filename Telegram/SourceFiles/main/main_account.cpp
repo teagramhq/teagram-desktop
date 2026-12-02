@@ -170,13 +170,17 @@ struct details::PendingSessionCreation final {
 
 	PendingSessionCreation(MTP::Instance *mtp, MTP::CustomServer pin,
 						   QByteArray previousOptions, bool markedAuthorized,
+						   UserId userId, bool provisionalCacheBinding,
+						   Storage::ServerCacheBinding cacheBinding,
 						   MTPUser user, QByteArray serialized,
 						   int streamVersion,
 						   std::unique_ptr<SessionSettings> settings,
 						   Fn<void(bool)> done)
 		: mtp(mtp), pin(std::move(pin)),
 		  previousOptions(std::move(previousOptions)),
-		  markedAuthorized(markedAuthorized), user(std::move(user)),
+		  markedAuthorized(markedAuthorized), userId(userId),
+		  provisionalCacheBinding(provisionalCacheBinding),
+		  cacheBinding(std::move(cacheBinding)), user(std::move(user)),
 		  serialized(std::move(serialized)), streamVersion(streamVersion),
 		  settings(std::move(settings)), done(std::move(done)) {}
 
@@ -184,6 +188,10 @@ struct details::PendingSessionCreation final {
 	MTP::CustomServer pin;
 	QByteArray previousOptions;
 	bool markedAuthorized = false;
+	UserId userId;
+	bool provisionalCacheBinding = false;
+	Storage::ServerCacheBinding cacheBinding;
+	bool cacheBindingRollbackQueued = false;
 	MTPUser user;
 	QByteArray serialized;
 	int streamVersion = 0;
@@ -643,9 +651,9 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		authorizedDcId);
 	if (done) {
 		auto pending = std::make_shared<PendingSessionCreation>(
-			_mtp.get(), customServer, previousOptions, markedAuthorized, user,
-			std::move(serialized), streamVersion, std::move(settings),
-			std::move(done));
+			_mtp.get(), customServer, previousOptions, markedAuthorized, userId,
+			needsCacheBinding, cacheBindingToWrite, user, std::move(serialized),
+			streamVersion, std::move(settings), std::move(done));
 		_pendingSessionCreation = pending;
 		const auto beginAuthorizationWrite = crl::guard(this, [=] {
 			if (_pendingSessionCreation != pending || _loggingOut
@@ -655,7 +663,9 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 			}
 			pending->state = PendingSessionCreation::State::Writing;
 			_local->writeMtpAuthorizationAsync(
-				pending->cancellation, crl::guard(this, [=](bool committed) {
+				pending->cancellation,
+				[=] { return serializeMtpAuthorization(pending->userId); },
+				crl::guard(this, [=](bool committed) {
 					finishPendingSessionCreation(pending, committed);
 				}));
 		});
@@ -728,6 +738,16 @@ bool Account::isCurrent(
 								   pending->mtp->dcOptions().customServer());
 }
 
+void Account::rollbackPendingServerCacheBinding(
+	const std::shared_ptr<PendingSessionCreation> &pending) {
+	if (!pending || !pending->provisionalCacheBinding
+		|| pending->cacheBindingRollbackQueued) {
+		return;
+	}
+	pending->cacheBindingRollbackQueued = true;
+	_local->rollbackServerCacheBindingAsync(pending->cacheBinding);
+}
+
 void Account::cancelPendingSessionCreation() {
 	const auto pending = _pendingSessionCreation;
 	if (!pending
@@ -739,6 +759,7 @@ void Account::cancelPendingSessionCreation() {
 		= pending->state == PendingSessionCreation::State::Writing;
 	_pendingSessionCreation = nullptr;
 	pending->cancellation->cancel();
+	rollbackPendingServerCacheBinding(pending);
 	if (current && pending->markedAuthorized
 		&& !pending->mtp->dcOptions().constructFromSerialized(
 			pending->previousOptions)) {
@@ -832,6 +853,7 @@ void Account::finishPendingSessionCreation(
 	const auto authorizationWriteStarted
 		= pending->state == PendingSessionCreation::State::Writing;
 	pending->cancellation->cancel();
+	rollbackPendingServerCacheBinding(pending);
 	if (isCurrent(pending)) {
 		if (pending->markedAuthorized) {
 			if (!pending->mtp->dcOptions().constructFromSerialized(
@@ -1008,6 +1030,17 @@ QByteArray Account::serializeMtpAuthorization() const {
 	// association is unavailable.
 	const auto keysToDestroy = MTP::AuthKeysList();
 	return serialize(_mtpFields.mainDcId, keys, keysToDestroy);
+}
+
+QByteArray Account::serializeMtpAuthorization(UserId userId) const {
+	auto result = serializeMtpAuthorization();
+	auto stream = QDataStream(&result, QIODevice::ReadWrite);
+	stream.setVersion(QDataStream::Qt_5_1);
+	if (stream.skipRawData(sizeof(quint64)) != sizeof(quint64)) {
+		return {};
+	}
+	stream << quint64(userId.bare);
+	return (stream.status() == QDataStream::Ok) ? result : QByteArray();
 }
 
 void Account::setSessionUserId(UserId userId) {

@@ -20871,8 +20871,21 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	const auto pendingRemoval = domain.add(MTP::Environment::Production);
 	pendingRemoval->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(pendingRemoval, originalKey)) {
+		return failAccountLifecycle(
+			"could not pin the account-removal cache-binding fixture");
+	}
+	const auto pendingRemovalBindingFiles
+		= pendingRemoval->local().serverCacheBindingFilesForRegressionTest();
 	const auto pendingRemovalLifetime = base::make_weak(pendingRemoval.get());
 	ResetLifecycleWriteCountsForRegressionTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto removalWritesPaused = true;
+	const auto resumeRemovalWrites = gsl::finally([&] {
+		if (removalWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
 	auto removalCompleted = false;
 	auto removalResult = true;
 	pendingRemoval->createSessionAsync(
@@ -20885,6 +20898,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"account-removal fixture did not leave session creation pending");
 	}
+	// Drain the provisional binding write, then remove the account before its
+	// main-thread completion can run. This races cancellation after the
+	// writer's final cancellation check and requires rollback on that writer.
+	Storage::details::Sync();
+	if (pendingRemoval->local().checkServerCacheBinding(originalFingerprint,
+														4243)
+		!= Storage::ServerCacheBindingStatus::Match) {
+		return failAccountLifecycle(
+			"account-removal fixture did not commit its provisional binding");
+	}
 	const auto snapshotsBeforeRemoval
 		= GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot;
 	domain.removeRedundantAccounts();
@@ -20896,8 +20919,27 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"creation without a snapshot "
 									"write");
 	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	removalWritesPaused = false;
+	Storage::details::Sync();
+	if (ranges::any_of(pendingRemovalBindingFiles, [](const QString &path) {
+			return QFileInfo::exists(path);
+		})) {
+		return failAccountLifecycle(
+			"account removal left the provisional server binding on disk");
+	}
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after removing a pending cache binding");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists() || !HasNoAuthorizationState(account)) {
+		return failAccountLifecycle(
+			"account removal restored pending authorization on restart");
+	}
 
 	// Forced logout must cancel the queued production session creation before
 	// it can publish or leave authorization state that restores on restart.
@@ -21195,6 +21237,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			[&] { return !account->local().mtpAuthorizationWriteFailed(); })) {
 		return failAccountLifecycle(
 			"successful async authorization did not clear its failure marker");
+	}
+	const auto storedAuthorizationUserId
+		= account->local().storedMtpAuthorizationUserIdForRegressionTest();
+	if (!storedAuthorizationUserId || *storedAuthorizationUserId != 4242) {
+		return failAccountLifecycle("durable authorization snapshot did not "
+									"include its pending user id");
 	}
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle(

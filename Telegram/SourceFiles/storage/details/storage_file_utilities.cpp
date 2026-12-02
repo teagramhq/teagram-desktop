@@ -71,6 +71,7 @@ struct WriteEntry {
 	QByteArray data;
 	QByteArray md5;
 	QStringList removePaths;
+	Fn<bool()> operation;
 	std::shared_ptr<WriteBatch> batch;
 	std::shared_ptr<WriteCancellation> cancellation;
 };
@@ -167,6 +168,20 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 			++i;
 			continue;
 		}
+		if (i->operation) {
+			auto queued = std::move(*i);
+			i = _scheduled.erase(i);
+			const auto batch = queued.batch;
+			const auto cancellation = queued.cancellation;
+			const auto written = writeNow(std::move(queued));
+			if (!written && !(cancellation && cancellation->cancelled())) {
+				_writeFailedSinceSync = true;
+			}
+			if (batch) {
+				batch->complete(written);
+			}
+			continue;
+		}
 		const auto batch = i->batch;
 		i = _scheduled.erase(i);
 		if (batch) {
@@ -179,6 +194,9 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 bool WriteManager::writeNow(WriteEntry &&entry) {
 	if (entry.cancellation && entry.cancellation->cancelled()) {
 		return false;
+	}
+	if (entry.operation) {
+		return entry.operation();
 	}
 	if (!entry.removePaths.isEmpty()) {
 		auto result = true;
@@ -515,6 +533,21 @@ void QueueFileRemovals(QStringList paths) {
 	Expects(ActiveWriteBatch != nullptr);
 	auto entry = WriteEntry{
 		.removePaths = std::move(paths),
+		.batch = ActiveWriteBatch,
+		.cancellation = ActiveWriteCancellation,
+	};
+	entry.batch->add();
+	Manager.write(std::move(entry));
+}
+
+void QueueFileOperation(const QString &name, const QString &basePath,
+						Fn<bool()> operation) {
+	Expects(ActiveWriteBatch != nullptr);
+	Expects(bool(operation));
+	auto entry = WriteEntry{
+		.basePath = basePath,
+		.base = basePath + name,
+		.operation = std::move(operation),
 		.batch = ActiveWriteBatch,
 		.cancellation = ActiveWriteCancellation,
 	};

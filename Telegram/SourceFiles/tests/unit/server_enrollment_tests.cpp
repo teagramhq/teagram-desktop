@@ -1875,6 +1875,118 @@ TEST_CASE(PostAuthAuthorizationAsyncFailureBlocksRestart) {
 	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
 
+TEST_CASE(PostAuthIntentFailureRetriesPrefsAndMapBeforeSnapshot) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto snapshotWrites = 0;
+	auto durableIntentSeenAtSnapshot = false;
+	const auto intentIsDurable = [&] {
+		const auto prefsKey = ReadEnrollmentPrefsKey(basePath, key);
+		if (!prefsKey) {
+			return false;
+		}
+		auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+		Storage::AccountTestPeer::ReadPrefs(*restarted, *prefsKey);
+		return restarted->readPref<bool>("mtp_authorization_write_failed");
+	};
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
+			  ++snapshotWrites;
+			  durableIntentSeenAtSnapshot = intentIsDurable();
+			  return true;
+		  });
+	const auto firstCancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	auto firstCompleted = false;
+	auto firstResult = true;
+	auto secondCompleted = false;
+	auto secondResult = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	Storage::details::SetWriteBeforeCommitForTest(
+		[firstCancellation] { firstCancellation->cancel(); });
+	const auto resetHook = gsl::finally(
+		[] { Storage::details::SetWriteBeforeCommitForTest({}); });
+	account->writeMtpAuthorizationAsync(firstCancellation, [&](bool written) {
+		firstResult = written;
+		firstCompleted = true;
+		Storage::details::SetWriteBeforeCommitForTest({});
+		account->writeMtpAuthorizationAsync(
+			std::make_shared<Storage::details::WriteCancellation>(),
+			[&](bool retried) {
+				secondResult = retried;
+				secondCompleted = true;
+				loop.quit();
+			});
+	});
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(firstCompleted);
+	CHECK(!firstResult);
+	CHECK(secondCompleted);
+	CHECK(secondResult);
+	CHECK_EQ(snapshotWrites, 1);
+	CHECK(durableIntentSeenAtSnapshot);
+}
+
+TEST_CASE(ProvisionalServerCacheBindingRollbackPrecedesSlotReuse) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto oldBinding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	const auto replacement = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 303,
+		.userIdKnown = true,
+		.userId = 404,
+	};
+	auto original = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(original->ensureServerCacheBinding(oldBinding));
+
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	original->rollbackServerCacheBindingAsync(oldBinding);
+	auto reused = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(reused->checkServerCacheBinding(303, 404)
+		  == Storage::ServerCacheBindingStatus::None);
+	CHECK(reused->ensureServerCacheBinding(replacement));
+	CHECK(reused->checkServerCacheBinding(303, 404)
+		  == Storage::ServerCacheBindingStatus::Match);
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+	Storage::details::Sync();
+	CHECK(reused->checkServerCacheBinding(303, 404)
+		  == Storage::ServerCacheBindingStatus::Match);
+}
+
 TEST_CASE(PostAuthAuthorizationCancellationStopsSnapshot) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

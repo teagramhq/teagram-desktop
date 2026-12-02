@@ -63,6 +63,8 @@ class WriteBatchScope final {
 };
 
 void QueueFileRemovals(QStringList paths);
+void QueueFileOperation(const QString &name, const QString &basePath,
+						Fn<bool()> operation);
 [[nodiscard]] bool HasActiveWriteBatch();
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void PauseWriteSchedulingForTest();

@@ -146,6 +146,7 @@ public:
 
 	// Serialization.
 	[[nodiscard]] QByteArray serializeMtpAuthorization() const;
+	[[nodiscard]] QByteArray serializeMtpAuthorization(UserId userId) const;
 	void setMtpAuthorization(const QByteArray &serialized);
 	// Write the wipe intent before stopping the pinned account. The next
 	// launch owns the destructive cleanup and only then returns to enrollment.
@@ -219,6 +220,8 @@ private:
 	void discardStaleAuthorizationState();
 	[[nodiscard]] bool isCurrent(
 		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
+	void rollbackPendingServerCacheBinding(
+		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	[[nodiscard]] bool authorizationStateMatchesCurrentPin(
 		const std::optional<MTP::CustomServer> &pin) const;
 	void resetAuthorizationKeys();
