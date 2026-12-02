@@ -536,8 +536,8 @@ private:
 	bool _prefsChanged = false;
 	bool _locationsChanged = false;
 
-	QImage _roundPlaceholder;
 	// clang-format off
+	QImage _roundPlaceholder;
 
 };
 	// clang-format on
