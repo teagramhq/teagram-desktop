@@ -68,10 +68,10 @@ public:
 #ifdef TDESKTOP_UNIT_TESTS
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
-// clang-format off
+	// clang-format off
 #endif
 private:
-// clang-format on
+	// clang-format on
 	void scheduleWrite();
 	void writeScheduled();
 	bool writeOneScheduledNow();
@@ -103,10 +103,10 @@ public:
 #ifdef TDESKTOP_UNIT_TESTS
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
-// clang-format off
+	// clang-format off
 #endif
 private:
-// clang-format on
+	// clang-format on
 	std::optional<crl::object_on_thread<WriteManager>> _manager;
 	bool _finished = false;
 

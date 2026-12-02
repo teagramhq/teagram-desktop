@@ -536,7 +536,7 @@ private:
 	bool _prefsChanged = false;
 	bool _locationsChanged = false;
 
-	QImage _roundPlaceholder;
+  QImage _roundPlaceholder;
 
 };
 
