@@ -20946,6 +20946,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 
 	// Forced logout must cancel the queued production session creation before
 	// it can publish or leave authorization state that restores on restart.
+	// RestartDomain creates a fresh MTP instance, so stop its live connection
+	// attempts until this fixture explicitly triggers the auth-failure handler.
+	account->mtp().stopForServerEnrollment();
 	if (!account->local().ensureServerCacheBinding(Storage::ServerCacheBinding{
 			.fingerprintKnown = true,
 			.fingerprint = originalFingerprint,
