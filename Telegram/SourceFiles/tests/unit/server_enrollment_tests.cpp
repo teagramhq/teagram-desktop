@@ -2267,7 +2267,6 @@ TEST_CASE(CanceledWriteAlreadyInFlightDoesNotCommitAfterCancel) {
 	}
 	Storage::details::Sync();
 	Storage::details::SetWriteBeforeCommitForTest({});
-	resetHook.release();
 	QCoreApplication::processEvents();
 	CHECK(batchDone);
 	CHECK(!batchWritten);
