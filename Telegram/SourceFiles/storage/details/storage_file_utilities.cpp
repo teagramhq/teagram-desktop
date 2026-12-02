@@ -26,21 +26,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Storage {
 namespace details {
 
-void WriteCancellation::cancel() {
-	const auto lock = std::lock_guard(_mutex);
-	_cancelled = true;
-}
-
-bool WriteCancellation::cancelled() const {
-	const auto lock = std::lock_guard(_mutex);
-	return _cancelled;
-}
-
-bool WriteCancellation::runIfNotCancelled(Fn<bool()> operation) {
-	const auto lock = std::lock_guard(_mutex);
-	return !_cancelled && operation();
-}
-
 namespace {
 
 using Core::MacProtectedPath::Operation;
@@ -196,22 +181,19 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 		return false;
 	}
 	if (!entry.removePaths.isEmpty()) {
-		const auto remove = [&] {
-			auto result = true;
-			for (const auto &path : entry.removePaths) {
-				if (!CheckPath(Operation::Stat, path)) {
-					result = false;
-				} else if (QFileInfo::exists(path)
-						   && (!CheckPath(Operation::Unlink, path)
-							   || !QFile::remove(path))) {
-					result = false;
-				}
+		auto result = true;
+		for (const auto &path : entry.removePaths) {
+			if (entry.cancellation && entry.cancellation->cancelled()) {
+				return false;
+			} else if (!CheckPath(Operation::Stat, path)) {
+				result = false;
+			} else if (QFileInfo::exists(path)
+					   && (!CheckPath(Operation::Unlink, path)
+						   || !QFile::remove(path))) {
+				result = false;
 			}
-			return result;
-		};
-		return entry.cancellation
-				   ? entry.cancellation->runIfNotCancelled(remove)
-				   : remove();
+		}
+		return result;
 	}
 	const auto path = [&](char postfix) {
 		return this->path(entry, postfix);
@@ -229,10 +211,16 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 	QSaveFile save;
 	if (open(save, 's') && write(save)) {
 		if (CheckPath(Operation::Rename, safe)) {
-#ifdef TDESKTOP_UNIT_TESTS
-			RunWriteBeforeCommitHookForTest();
-#endif
 			const auto commit = [&] {
+#ifdef TDESKTOP_UNIT_TESTS
+				RunWriteBeforeCommitHookForTest();
+#endif
+				// Cancellation never waits here. If it races with this final
+				// check, lifecycle cleanup is queued on this same writer after
+				// the current entry and therefore wins in FIFO order.
+				if (entry.cancellation && entry.cancellation->cancelled()) {
+					return false;
+				}
 				if (!save.commit()) {
 					return false;
 				}
@@ -244,10 +232,7 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 				}
 				return true;
 			};
-			const auto committed
-				= entry.cancellation
-					  ? entry.cancellation->runIfNotCancelled(commit)
-					  : commit();
+			const auto committed = commit();
 			if (committed) {
 				return true;
 			}
@@ -257,9 +242,6 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 		}
 		LOG(("Storage Error: Could not commit '%1'.").arg(safe));
 	}
-#ifdef TDESKTOP_UNIT_TESTS
-	RunWriteBeforeCommitHookForTest();
-#endif
 	const auto writeFallback = [&] {
 		QFile plain;
 		if (!open(plain, '0') || !write(plain)) {
@@ -267,6 +249,16 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 		}
 		base::Platform::FlushFileData(plain);
 		plain.close();
+
+#ifdef TDESKTOP_UNIT_TESTS
+		RunWriteBeforeCommitHookForTest();
+#endif
+		if (entry.cancellation && entry.cancellation->cancelled()) {
+			if (CheckPath(Operation::Unlink, simple)) {
+				QFile::remove(simple);
+			}
+			return false;
+		}
 
 		if (CheckPath(Operation::Unlink, backup)) {
 			QFile::remove(backup);
@@ -283,9 +275,7 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 				.arg(simple, safe));
 		return false;
 	};
-	return entry.cancellation
-			   ? entry.cancellation->runIfNotCancelled(writeFallback)
-			   : writeFallback();
+	return writeFallback();
 }
 
 bool WriteManager::writeSyncAll() {

@@ -2219,7 +2219,7 @@ TEST_CASE(SyncWriteRemovesInterleavedQueuedWritesForSameBase) {
 	CHECK_EQ(persisted, QByteArray("synchronous"));
 }
 
-TEST_CASE(CanceledWriteAlreadyInFlightDoesNotCommitAfterCancel) {
+TEST_CASE(CancelDuringCommitDoesNotBlockAndSkipsWrite) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 	Storage::details::Sync();
@@ -2259,23 +2259,34 @@ TEST_CASE(CanceledWriteAlreadyInFlightDoesNotCommitAfterCancel) {
 			lock, std::chrono::seconds(10), [&] { return beforeCommit; });
 		CHECK(reached);
 	}
-	cancellation->cancel();
+	auto cancelReturned = false;
+	auto cancelThread = std::thread([&] {
+		cancellation->cancel();
+		const auto lock = std::lock_guard(hookMutex);
+		cancelReturned = true;
+		hookCondition.notify_all();
+	});
+	{
+		auto lock = std::unique_lock(hookMutex);
+		const auto returned = hookCondition.wait_for(
+			lock, std::chrono::seconds(1), [&] { return cancelReturned; });
+		CHECK(returned);
+	}
+	Storage::details::FileWriteDescriptor replacement(u"map"_q, basePath,
+													  false);
+	replacement.writeData(QByteArray("replacement"));
+	CHECK(replacement.finish());
 	{
 		const auto lock = std::lock_guard(hookMutex);
 		allowCommit = true;
 		hookCondition.notify_all();
 	}
+	cancelThread.join();
 	Storage::details::Sync();
 	Storage::details::SetWriteBeforeCommitForTest({});
 	QCoreApplication::processEvents();
 	CHECK(batchDone);
 	CHECK(!batchWritten);
-	Storage::details::FileReadDescriptor absent;
-	CHECK(!Storage::details::ReadFile(absent, u"map"_q, basePath));
-
-	Storage::details::FileWriteDescriptor replacement(u"map"_q, basePath, true);
-	replacement.writeData(QByteArray("replacement"));
-	CHECK(replacement.finish());
 	Storage::details::FileReadDescriptor stored;
 	CHECK(Storage::details::ReadFile(stored, u"map"_q, basePath));
 	auto persisted = QByteArray();

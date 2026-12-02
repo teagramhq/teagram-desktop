@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QBuffer>
 #include <QtCore/QStringList>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -21,13 +22,16 @@ namespace details {
 
 class WriteCancellation final {
   public:
-	void cancel();
-	[[nodiscard]] bool cancelled() const;
-	[[nodiscard]] bool runIfNotCancelled(Fn<bool()> operation);
+	// Publish cancellation without waiting for a writer that may be doing I/O.
+	void cancel() noexcept {
+		_cancelled.store(true, std::memory_order_release);
+	}
+	[[nodiscard]] bool cancelled() const noexcept {
+		return _cancelled.load(std::memory_order_acquire);
+	}
 
   private:
-	mutable std::mutex _mutex;
-	bool _cancelled = false;
+	std::atomic_bool _cancelled = false;
 };
 
 class WriteBatch final {

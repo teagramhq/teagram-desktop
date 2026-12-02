@@ -20934,11 +20934,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("forced-logout fixture did not leave an "
 									"authorization write pending");
 	}
-	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
+	Storage::details::Sync();
 	QCoreApplication::processEvents();
+	if (GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot != 1) {
+		return failAccountLifecycle(
+			"forced-logout fixture did not queue the authorization snapshot");
+	}
+	Storage::details::Sync();
+	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
 	Storage::details::ResumeWriteSchedulingForTest();
 	logoutWritesPaused = false;
-	Storage::details::Sync();
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
 	if (!logoutCompletion || logoutResult || account->sessionExists()
@@ -20946,11 +20951,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"the main-DC auth failure handler retained the pending session");
 	}
+	Storage::details::Sync();
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
-	if (account->sessionExists()
-		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
-			   != 0) {
+	const auto snapshotsAfterFailure
+		= GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot;
+	if (account->sessionExists() || snapshotsAfterFailure != 1) {
 		return failAccountLifecycle(
 			"forced logout allowed a late session or authorization snapshot");
 	}

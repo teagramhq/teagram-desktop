@@ -38,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session_settings.h"
 
 #include <algorithm>
+#include <atomic>
 #include <QtCore/QTimer>
 
 namespace Main {
@@ -162,6 +163,10 @@ struct details::PendingSessionCreation final {
 		Writing,
 		Completed,
 	};
+	enum AuthorizationFlag : unsigned char {
+		FailureObserved = 0x01,
+		Published = 0x02,
+	};
 
 	PendingSessionCreation(MTP::Instance *mtp, MTP::CustomServer pin,
 						   QByteArray previousOptions, bool markedAuthorized,
@@ -187,8 +192,25 @@ struct details::PendingSessionCreation final {
 	bool writeMtpDataOnCompletion = false;
 	bool writeMtpConfigOnCompletion = false;
 	State state = State::Pending;
+	std::atomic<unsigned char> authorizationFlags = 0;
+	bool authorizationFailureHandled = false;
 	std::shared_ptr<Storage::details::WriteCancellation> cancellation
 		= std::make_shared<Storage::details::WriteCancellation>();
+
+	void recordAuthorizationFailure() noexcept {
+		authorizationFlags.fetch_or(FailureObserved, std::memory_order_acq_rel);
+	}
+	[[nodiscard]] bool authorizationFailureObserved() const noexcept {
+		return (authorizationFlags.load(std::memory_order_acquire)
+				& FailureObserved)
+			   != 0;
+	}
+	[[nodiscard]] bool tryPublish() noexcept {
+		auto expected = static_cast<unsigned char>(0);
+		return authorizationFlags.compare_exchange_strong(
+			expected, Published, std::memory_order_acq_rel,
+			std::memory_order_acquire);
+	}
 };
 using details::PendingSessionCreation;
 
@@ -746,51 +768,57 @@ void Account::finishPendingSessionCreation(
 	const auto valid = _pendingSessionCreation == pending && !_loggingOut
 					   && isCurrent(pending)
 					   && !pending->cancellation->cancelled() && !_session
-					   && !_sessionValue.current();
+					   && !_sessionValue.current()
+					   && !pending->authorizationFailureObserved();
 	if (committed && valid) {
-		_pendingSessionCreation = nullptr;
-		pending->state = PendingSessionCreation::State::Completed;
 		_session = std::make_unique<Session>(this, pending->user,
 											 std::move(pending->settings));
 		if (!pending->serialized.isEmpty()) {
 			local().readSelf(_session.get(), pending->serialized,
 							 pending->streamVersion);
 		}
-		if (!_mtpKeysToDestroy.empty()) {
-			destroyMtpKeys(base::take(_mtpKeysToDestroy));
-		}
-		Core::App().downloadManager().trackSession(_session.get());
-		_sessionUserId = 0;
-		const auto weak = base::make_weak(this);
-		_sessionValue = _session.get();
-		const auto strong = weak.get();
-		if (!strong || !strong->_session
-			|| strong->_sessionValue.current() != strong->_session.get()
-			|| strong->_loggingOut || !strong->isCurrent(pending)) {
+		if (pending->tryPublish()) {
+			pending->state = PendingSessionCreation::State::Completed;
+			if (!_mtpKeysToDestroy.empty()) {
+				destroyMtpKeys(base::take(_mtpKeysToDestroy));
+			}
+			Core::App().downloadManager().trackSession(_session.get());
+			_sessionUserId = 0;
+			const auto weak = base::make_weak(this);
+			_sessionValue = _session.get();
+			if (_pendingSessionCreation == pending) {
+				_pendingSessionCreation = nullptr;
+			}
+			const auto strong = weak.get();
+			if (!strong || !strong->_session
+				|| strong->_sessionValue.current() != strong->_session.get()
+				|| strong->_loggingOut || !strong->isCurrent(pending)) {
+				if (auto done = base::take(pending->done)) {
+					done(false);
+				}
+				return;
+			}
+			strong->local().writeSelf();
+			strong->_local->clearMtpAuthorizationFailureAsync(
+				crl::guard(strong, [=](bool cleared) {
+					if (!cleared) {
+						LOG(("MTP Error: could not clear the completed "
+							 "authorization "
+							 "failure marker; restart will stay blocked."));
+					}
+				}));
+			if (pending->writeMtpDataOnCompletion) {
+				strong->_local->writeMtpData();
+			}
+			if (pending->writeMtpConfigOnCompletion) {
+				strong->_local->writeMtpConfig();
+			}
 			if (auto done = base::take(pending->done)) {
-				done(false);
+				done(true);
 			}
 			return;
 		}
-		strong->local().writeSelf();
-		strong->_local->clearMtpAuthorizationFailureAsync(
-			crl::guard(strong, [=](bool cleared) {
-				if (!cleared) {
-					LOG(("MTP Error: could not clear the completed "
-						 "authorization "
-						 "failure marker; restart will stay blocked."));
-				}
-			}));
-		if (pending->writeMtpDataOnCompletion) {
-			strong->_local->writeMtpData();
-		}
-		if (pending->writeMtpConfigOnCompletion) {
-			strong->_local->writeMtpConfig();
-		}
-		if (auto done = base::take(pending->done)) {
-			done(true);
-		}
-		return;
+		_session.reset();
 	}
 	if (_pendingSessionCreation == pending) {
 		_pendingSessionCreation = nullptr;
@@ -1144,9 +1172,13 @@ bool Account::startMtp(
 	});
 	_mtp->setGlobalFailHandler([=](const MTP::Error &, const MTP::Response &) {
 		if (const auto pending = _pendingSessionCreation) {
+			pending->recordAuthorizationFailure();
 			crl::on_main(this, [=] {
-				if (_pendingSessionCreation == pending && isCurrent(pending)) {
-					forcedLogOut();
+				if (!pending->authorizationFailureHandled
+					&& pending->authorizationFailureObserved()
+					&& isCurrent(pending)) {
+					pending->authorizationFailureHandled = true;
+					loggedOut();
 				}
 			});
 		} else if (const auto session = maybeSession()) {
