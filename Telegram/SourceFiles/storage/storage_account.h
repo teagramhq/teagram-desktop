@@ -87,6 +87,7 @@ struct MessageDraftSource {
 // clang-format off
 class Account final : public base::has_weak_ptr {
 public:
+	// clang-format on
 	Account(not_null<Main::Account*> owner, const QString &dataName);
 #ifdef TDESKTOP_UNIT_TESTS
 	Account(
@@ -529,6 +530,7 @@ private:
 	base::Timer _writePrefsTimer;
 	base::Timer _writeLocationsTimer;
 	base::Timer _writeSearchSuggestionsTimer;
+	// clang-format off
 	bool _mapChanged = false;
 	bool _prefsChanged = false;
 	bool _locationsChanged = false;

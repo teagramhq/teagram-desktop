@@ -45,6 +45,7 @@ namespace Main {
 
 namespace details {
 enum class ServerReenrollmentPrompt;
+struct PendingSessionCreation;
 } // namespace details
 
 class Domain;
@@ -177,10 +178,7 @@ public:
 		return _lifetime;
 	}
 
-// clang-format off
 private:
-	struct PendingSessionCreation;
-
 	static constexpr auto kDefaultSaveDelay = crl::time(1000);
 	enum class DestroyReason {
 		Quitting,
@@ -220,8 +218,8 @@ private:
 
 	void destroyMtpKeys(MTP::AuthKeysList &&keys);
 	void discardStaleAuthorizationState();
-	[[nodiscard]] bool
-	isCurrent(const std::shared_ptr<PendingSessionCreation> &pending) const;
+	[[nodiscard]] bool isCurrent(
+		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
 	[[nodiscard]] bool authorizationStateMatchesCurrentPin(
 		const std::optional<MTP::CustomServer> &pin) const;
 	void resetAuthorizationKeys();
@@ -238,7 +236,8 @@ private:
 	void loggedOut();
 	void destroySession(DestroyReason reason);
 	void finishPendingSessionCreation(
-		const std::shared_ptr<PendingSessionCreation> &pending, bool committed);
+		const std::shared_ptr<details::PendingSessionCreation> &pending,
+		bool committed);
 
 	const not_null<Domain*> _domain;
 	const std::unique_ptr<Storage::Account> _local;
@@ -259,7 +258,7 @@ private:
 	Owned<AppConfig> _appConfig;
 
 	Owned<Session> _session;
-	std::shared_ptr<PendingSessionCreation> _pendingSessionCreation;
+	std::shared_ptr<details::PendingSessionCreation> _pendingSessionCreation;
 	rpl::variable<Session*> _sessionValue;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;

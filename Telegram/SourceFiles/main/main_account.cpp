@@ -156,7 +156,7 @@ enum class PinFailure {
 
 } // namespace
 
-struct Account::PendingSessionCreation final {
+struct details::PendingSessionCreation final {
 	enum class State {
 		Pending,
 		Writing,
@@ -172,6 +172,7 @@ struct Account::PendingSessionCreation final {
 		= std::make_shared<Storage::details::WriteCancellation>();
 	Fn<void(bool)> done;
 };
+using details::PendingSessionCreation;
 
 Account::Account(not_null<Domain *> domain, const QString &dataName, int index)
 	: _domain(domain), _local(std::make_unique<Storage::Account>(
