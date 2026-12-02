@@ -184,7 +184,6 @@ private:
 		Quitting,
 		LoggedOut,
 	};
-// clang-format on
 
 #ifdef TDESKTOP_UNIT_TESTS
 	template <typename Type>
