@@ -539,8 +539,7 @@ private:
 	QImage _roundPlaceholder;
 	// clang-format off
 
-	// clang-format on
-};
+}; // clang-format on
 
 [[nodiscard]] Webview::StorageId TonSiteStorageId();
 
