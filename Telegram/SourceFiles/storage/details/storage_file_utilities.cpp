@@ -72,6 +72,7 @@ struct WriteEntry {
 	QByteArray md5;
 	QStringList removePaths;
 	Fn<bool()> operation;
+	Fn<bool()> condition;
 	std::shared_ptr<WriteBatch> batch;
 	std::shared_ptr<WriteCancellation> cancellation;
 };
@@ -193,6 +194,9 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 
 bool WriteManager::writeNow(WriteEntry &&entry) {
 	if (entry.cancellation && entry.cancellation->cancelled()) {
+		return false;
+	}
+	if (entry.condition && !entry.condition()) {
 		return false;
 	}
 	if (entry.operation) {
@@ -773,6 +777,12 @@ void FileWriteDescriptor::writeEncrypted(
 	writeData(PrepareEncrypted(data, key));
 }
 
+void FileWriteDescriptor::setCondition(Fn<bool()> condition) {
+	Expects(_stream.device() != nullptr);
+	Expects(bool(condition));
+	_condition = std::move(condition);
+}
+
 bool FileWriteDescriptor::finish() {
 	if (!_stream.device()) {
 		return _success;
@@ -790,7 +800,8 @@ bool FileWriteDescriptor::finish() {
 		.basePath = _basePath,
 		.base = _base,
 		.data = _safeData,
-		.md5 = QByteArray((const char*)_md5.result(), 0x10)
+		.md5 = QByteArray((const char *)_md5.result(), 0x10),
+		.condition = std::move(_condition),
 	};
 	entry.batch = ActiveWriteBatch;
 	entry.cancellation = ActiveWriteCancellation;

@@ -93,18 +93,26 @@ const auto kServerForgetTombstonePrefix = u"server_forget_"_q;
 
 std::mutex PendingServerCacheBindingRollbacksMutex;
 std::vector<QString> PendingServerCacheBindingRollbacks;
+std::vector<QString> FailedServerCacheBindingRollbacks;
 
 void MarkServerCacheBindingRollbackPending(const QString &path) {
 	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
 	PendingServerCacheBindingRollbacks.push_back(path);
 }
 
-void CompleteServerCacheBindingRollback(const QString &path) {
+void CompleteServerCacheBindingRollback(const QString &path, bool success) {
 	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
 	const auto i = std::find(PendingServerCacheBindingRollbacks.begin(),
 							 PendingServerCacheBindingRollbacks.end(), path);
 	Expects(i != PendingServerCacheBindingRollbacks.end());
 	PendingServerCacheBindingRollbacks.erase(i);
+	if (success) {
+		std::erase(FailedServerCacheBindingRollbacks, path);
+	} else if (std::find(FailedServerCacheBindingRollbacks.begin(),
+						 FailedServerCacheBindingRollbacks.end(), path)
+			   == FailedServerCacheBindingRollbacks.end()) {
+		FailedServerCacheBindingRollbacks.push_back(path);
+	}
 }
 
 [[nodiscard]] bool ServerCacheBindingRollbackPending(const QString &path) {
@@ -112,6 +120,13 @@ void CompleteServerCacheBindingRollback(const QString &path) {
 	return std::find(PendingServerCacheBindingRollbacks.begin(),
 					 PendingServerCacheBindingRollbacks.end(), path)
 		   != PendingServerCacheBindingRollbacks.end();
+}
+
+[[nodiscard]] bool ServerCacheBindingRollbackFailed(const QString &path) {
+	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
+	return std::find(FailedServerCacheBindingRollbacks.begin(),
+					 FailedServerCacheBindingRollbacks.end(), path)
+		   != FailedServerCacheBindingRollbacks.end();
 }
 
 [[nodiscard]] QString BaseGlobalPath() {
@@ -194,6 +209,42 @@ RemoveServerCacheBindingIfMatches(const QString &basePath,
 		   && left.fingerprint == right.fingerprint
 		   && left.userIdKnown == right.userIdKnown
 		   && left.userId == right.userId;
+}
+
+[[nodiscard]] std::optional<ServerCacheBinding>
+ReadServerCacheBinding(const QString &basePath,
+					   const MTP::AuthKeyPtr &localKey) {
+	const auto base = basePath + kServerCacheBindingFile;
+	const auto exists = QFileInfo::exists(base + 's')
+						|| QFileInfo::exists(base + '0')
+						|| QFileInfo::exists(base + '1');
+	if (!exists) {
+		return std::nullopt;
+	}
+
+	FileReadDescriptor marker;
+	if (!ReadEncryptedFile(marker, kServerCacheBindingFile, basePath,
+						   localKey)) {
+		return ServerCacheBinding();
+	}
+
+	quint32 version = 0;
+	quint8 fingerprintKnown = 0;
+	quint64 fingerprint = 0;
+	quint8 userIdKnown = 0;
+	quint64 userId = 0;
+	marker.stream >> version >> fingerprintKnown >> fingerprint >> userIdKnown
+		>> userId;
+	if (!CheckStreamStatus(marker.stream) || !marker.stream.atEnd()
+		|| version != 1 || fingerprintKnown > 1 || userIdKnown > 1) {
+		return ServerCacheBinding();
+	}
+	return ServerCacheBinding{
+		.fingerprintKnown = bool(fingerprintKnown),
+		.fingerprint = fingerprint,
+		.userIdKnown = bool(userIdKnown),
+		.userId = userId,
+	};
 }
 
 [[nodiscard]] bool RemovePath(const QString &path) {
@@ -476,6 +527,11 @@ void Account::writeMtpAuthorizationAsync(
 	Tests::RecordLifecycleWriteForRegressionTest(
 		Tests::LifecycleWriteForRegressionTest::AuthorizationFailureMarker);
 #endif
+	// Each intent transaction must include both records. A canceled queued
+	// batch may have already cleared these dirty flags before its callback
+	// runs.
+	_prefsChanged = true;
+	_mapChanged = true;
 	_mtpAuthorizationWriteFailed = true;
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
@@ -639,57 +695,19 @@ QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 #endif
 
 std::optional<ServerCacheBinding> Account::readServerCacheBinding() const {
-	const auto base = _basePath + kServerCacheBindingFile;
-	const auto exists = QFileInfo::exists(base + 's')
-		|| QFileInfo::exists(base + '0')
-		|| QFileInfo::exists(base + '1');
-	if (!exists) {
-		return std::nullopt;
-	}
-
-	FileReadDescriptor marker;
-	if (!ReadEncryptedFile(
-			marker,
-			kServerCacheBindingFile,
-			_basePath,
-			_localKey)) {
-		return ServerCacheBinding();
-	}
-
-	quint32 version = 0;
-	quint8 fingerprintKnown = 0;
-	quint64 fingerprint = 0;
-	quint8 userIdKnown = 0;
-	quint64 userId = 0;
-	marker.stream
-		>> version
-		>> fingerprintKnown
-		>> fingerprint
-		>> userIdKnown
-		>> userId;
-	if (!CheckStreamStatus(marker.stream)
-		|| !marker.stream.atEnd()
-		|| version != 1
-		|| fingerprintKnown > 1
-		|| userIdKnown > 1) {
-		return ServerCacheBinding();
-	}
-	return ServerCacheBinding{
-		.fingerprintKnown = bool(fingerprintKnown),
-		.fingerprint = fingerprint,
-		.userIdKnown = bool(userIdKnown),
-		.userId = userId,
-	};
+	return ReadServerCacheBinding(_basePath, _localKey);
 }
 
 bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 	Expects(_localKey != nullptr);
 
 	const auto bindingPath = _basePath + kServerCacheBindingFile;
-	if (!ServerCacheBindingRollbackPending(bindingPath)) {
-		if (const auto current = readServerCacheBinding()) {
-			return SameServerCacheBinding(*current, binding);
-		}
+	if (ServerCacheBindingRollbackPending(bindingPath)
+		|| ServerCacheBindingRollbackFailed(bindingPath)) {
+		return false;
+	}
+	if (const auto current = readServerCacheBinding()) {
+		return SameServerCacheBinding(*current, binding);
 	}
 	EncryptedDescriptor marker(sizeof(quint32) + sizeof(quint8)
 							   + sizeof(quint64) + sizeof(quint8)
@@ -709,6 +727,9 @@ void Account::ensureServerCacheBindingAsync(
 	Expects(_localKey != nullptr);
 	Expects(cancellation != nullptr);
 	Expects(bool(done));
+	const auto basePath = _basePath;
+	const auto localKey = _localKey;
+	const auto bindingPath = basePath + kServerCacheBindingFile;
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
 	{
@@ -721,6 +742,14 @@ void Account::ensureServerCacheBindingAsync(
 					  << quint8(binding.userIdKnown) << quint64(binding.userId);
 		FileWriteDescriptor file(kServerCacheBindingFile, _basePath, false);
 		file.writeEncrypted(marker, _localKey);
+		file.setCondition([=] {
+			if (ServerCacheBindingRollbackPending(bindingPath)
+				|| ServerCacheBindingRollbackFailed(bindingPath)) {
+				return false;
+			}
+			const auto current = ReadServerCacheBinding(basePath, localKey);
+			return !current || SameServerCacheBinding(*current, binding);
+		});
 		accepted = file.finish();
 	}
 	batch->finish(accepted,
@@ -742,7 +771,7 @@ void Account::rollbackServerCacheBindingAsync(ServerCacheBinding binding) {
 		details::QueueFileOperation(kServerCacheBindingFile, basePath, [=] {
 			const auto result = RemoveServerCacheBindingIfMatches(
 				basePath, localKey, binding);
-			CompleteServerCacheBindingRollback(operationPath);
+			CompleteServerCacheBindingRollback(operationPath, result);
 			return result;
 		});
 	}
@@ -757,9 +786,12 @@ void Account::rollbackServerCacheBindingAsync(ServerCacheBinding binding) {
 
 ServerCacheBindingStatus Account::checkServerCacheBinding(uint64 fingerprint,
 														  uint64 userId) const {
-	if (ServerCacheBindingRollbackPending(_basePath
-										  + kServerCacheBindingFile)) {
-		return ServerCacheBindingStatus::None;
+	const auto path = _basePath + kServerCacheBindingFile;
+	if (ServerCacheBindingRollbackPending(path)) {
+		return ServerCacheBindingStatus::RollbackPending;
+	}
+	if (ServerCacheBindingRollbackFailed(path)) {
+		return ServerCacheBindingStatus::RollbackFailed;
 	}
 	const auto binding = readServerCacheBinding();
 	if (!binding) {

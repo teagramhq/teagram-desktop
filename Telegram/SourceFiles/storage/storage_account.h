@@ -70,6 +70,8 @@ enum class ServerCacheBindingStatus {
 	None,
 	Match,
 	Mismatch,
+	RollbackPending,
+	RollbackFailed,
 };
 
 struct MessageDraft {

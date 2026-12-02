@@ -20841,6 +20841,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Storage::details::Sync();
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
+	// This fixture set a synthetic restored user above. Clear it before the
+	// key-reset case so reset cannot synchronously restore a session.
+	account->setSessionUserId(UserId());
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("could not restore the test server after "

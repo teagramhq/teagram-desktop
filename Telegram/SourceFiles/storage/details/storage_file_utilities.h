@@ -128,6 +128,7 @@ public:
 	void writeEncrypted(
 		EncryptedDescriptor &data,
 		const MTP::AuthKeyPtr &key);
+	void setCondition(Fn<bool()> condition);
 	[[nodiscard]] bool finish();
 
 private:
@@ -139,6 +140,7 @@ private:
 	QByteArray _safeData;
 	QString _base;
 	HashMd5 _md5;
+	Fn<bool()> _condition;
 	int _fullSize = 0;
 	bool _sync = false;
 	bool _success = true;

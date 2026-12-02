@@ -345,20 +345,24 @@ void Account::start(std::unique_ptr<MTP::Config> config) {
 		// disk, as does a rollback to a binary that drops the block.
 		return PinFailure::PinMissing;
 	}();
-	if (failure == PinFailure::None
-		&& _sessionUserId
-		&& config
-		&& config->customServer().key
-		&& _local->checkServerCacheBinding(
-			config->customServer().key->fingerprint(),
-			_sessionUserId.bare) == Storage::ServerCacheBindingStatus::None
-		&& !_local->ensureServerCacheBinding(Storage::ServerCacheBinding{
-			.fingerprintKnown = true,
-			.fingerprint = config->customServer().key->fingerprint(),
-			.userIdKnown = true,
-			.userId = _sessionUserId.bare,
-		})) {
-		failure = PinFailure::CacheBindingWriteFailed;
+	if (failure == PinFailure::None && _sessionUserId && config
+		&& config->customServer().key) {
+		const auto bindingStatus = _local->checkServerCacheBinding(
+			config->customServer().key->fingerprint(), _sessionUserId.bare);
+		if (bindingStatus == Storage::ServerCacheBindingStatus::RollbackPending
+			|| bindingStatus
+				   == Storage::ServerCacheBindingStatus::RollbackFailed
+			|| (bindingStatus == Storage::ServerCacheBindingStatus::None
+				&& !_local->ensureServerCacheBinding(
+					Storage::ServerCacheBinding{
+						.fingerprintKnown = true,
+						.fingerprint
+						= config->customServer().key->fingerprint(),
+						.userIdKnown = true,
+						.userId = _sessionUserId.bare,
+					}))) {
+			failure = PinFailure::CacheBindingWriteFailed;
+		}
 	}
 	if (failure == PinFailure::None
 		&& !_sessionUserId
@@ -615,6 +619,10 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 	const auto cacheBinding = _local->checkServerCacheBinding(
 		fingerprint,
 		userId.bare);
+	if (cacheBinding == Storage::ServerCacheBindingStatus::RollbackPending
+		|| cacheBinding == Storage::ServerCacheBindingStatus::RollbackFailed) {
+		return false;
+	}
 	if (cacheBinding == Storage::ServerCacheBindingStatus::Mismatch) {
 		if (!_mtp->dcOptions().isAuthorized(authorizedDcId)
 			&& !_mtp->dcOptions().markAuthorized(authorizedDcId)) {

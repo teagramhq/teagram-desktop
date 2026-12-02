@@ -1913,22 +1913,29 @@ TEST_CASE(PostAuthIntentFailureRetriesPrefsAndMapBeforeSnapshot) {
 	auto timeout = QTimer();
 	timeout.setSingleShot(true);
 	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-	Storage::details::SetWriteBeforeCommitForTest(
-		[firstCancellation] { firstCancellation->cancel(); });
-	const auto resetHook = gsl::finally(
-		[] { Storage::details::SetWriteBeforeCommitForTest({}); });
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
 	account->writeMtpAuthorizationAsync(firstCancellation, [&](bool written) {
 		firstResult = written;
 		firstCompleted = true;
-		Storage::details::SetWriteBeforeCommitForTest({});
-		account->writeMtpAuthorizationAsync(
-			std::make_shared<Storage::details::WriteCancellation>(),
-			[&](bool retried) {
-				secondResult = retried;
-				secondCompleted = true;
-				loop.quit();
-			});
 	});
+	// Cancel the first intent while its entries are still queued, then start
+	// the retry before the first batch can deliver its completion callback.
+	firstCancellation->cancel();
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool retried) {
+			secondResult = retried;
+			secondCompleted = true;
+			loop.quit();
+		});
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
 	timeout.start(10'000);
 	loop.exec();
 
@@ -1938,6 +1945,136 @@ TEST_CASE(PostAuthIntentFailureRetriesPrefsAndMapBeforeSnapshot) {
 	CHECK(secondResult);
 	CHECK_EQ(snapshotWrites, 1);
 	CHECK(durableIntentSeenAtSnapshot);
+}
+
+TEST_CASE(QueuedLoginDoesNotReplacePreservedServerCacheBinding) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto preserved = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	const auto staleRollback = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 303,
+		.userIdKnown = true,
+		.userId = 404,
+	};
+	const auto queuedLogin = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 505,
+		.userIdKnown = true,
+		.userId = 606,
+	};
+	auto original = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(original->ensureServerCacheBinding(preserved));
+
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	original->rollbackServerCacheBindingAsync(staleRollback);
+	auto reused = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(reused->checkServerCacheBinding(queuedLogin.fingerprint,
+										  queuedLogin.userId)
+		  == Storage::ServerCacheBindingStatus::RollbackPending);
+
+	auto completed = false;
+	auto result = true;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	reused->ensureServerCacheBindingAsync(
+		queuedLogin, std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(
+		reused->checkServerCacheBinding(preserved.fingerprint, preserved.userId)
+		== Storage::ServerCacheBindingStatus::Match);
+	CHECK(reused->checkServerCacheBinding(queuedLogin.fingerprint,
+										  queuedLogin.userId)
+		  == Storage::ServerCacheBindingStatus::Mismatch);
+}
+
+TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	auto original = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(original->ensureServerCacheBinding(binding));
+	QFile corrupt(basePath + u"server_cache_bindings"_q);
+	CHECK(corrupt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+	CHECK(corrupt.write("bad", 3) == 3);
+	corrupt.close();
+
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	original->rollbackServerCacheBindingAsync(binding);
+	auto reused = MakeEnrollmentStorageAccount(basePath, key);
+	auto completed = false;
+	auto result = true;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	reused->ensureServerCacheBindingAsync(
+		binding, std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(reused->checkServerCacheBinding(binding.fingerprint, binding.userId)
+		  == Storage::ServerCacheBindingStatus::RollbackFailed);
 }
 
 TEST_CASE(ProvisionalServerCacheBindingRollbackPrecedesSlotReuse) {
@@ -1976,13 +2113,27 @@ TEST_CASE(ProvisionalServerCacheBindingRollbackPrecedesSlotReuse) {
 	original->rollbackServerCacheBindingAsync(oldBinding);
 	auto reused = MakeEnrollmentStorageAccount(basePath, key);
 	CHECK(reused->checkServerCacheBinding(303, 404)
-		  == Storage::ServerCacheBindingStatus::None);
-	CHECK(reused->ensureServerCacheBinding(replacement));
-	CHECK(reused->checkServerCacheBinding(303, 404)
-		  == Storage::ServerCacheBindingStatus::Match);
+		  == Storage::ServerCacheBindingStatus::RollbackPending);
+	auto completed = false;
+	auto result = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	reused->ensureServerCacheBindingAsync(
+		replacement, std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
 	Storage::details::ResumeWriteSchedulingForTest();
 	paused = false;
-	Storage::details::Sync();
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(result);
 	CHECK(reused->checkServerCacheBinding(303, 404)
 		  == Storage::ServerCacheBindingStatus::Match);
 }
