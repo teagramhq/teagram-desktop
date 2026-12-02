@@ -537,6 +537,7 @@ private:
 	bool _locationsChanged = false;
 
 	QImage _roundPlaceholder;
+
 };
 
 [[nodiscard]] Webview::StorageId TonSiteStorageId();

@@ -70,6 +70,7 @@ public:
 	void resumeWriteSchedulingForTest();
 	// clang-format off
 #endif
+
 private:
 	// clang-format on
 	void scheduleWrite();
@@ -105,6 +106,7 @@ public:
 	void resumeWriteSchedulingForTest();
 	// clang-format off
 #endif
+
 private:
 	// clang-format on
 	std::optional<crl::object_on_thread<WriteManager>> _manager;
