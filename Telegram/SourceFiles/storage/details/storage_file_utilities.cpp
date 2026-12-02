@@ -25,6 +25,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Storage {
 namespace details {
+
+void WriteCancellation::cancel() {
+	const auto lock = std::lock_guard(_mutex);
+	_cancelled = true;
+}
+
+bool WriteCancellation::cancelled() const {
+	const auto lock = std::lock_guard(_mutex);
+	return _cancelled;
+}
+
+bool WriteCancellation::runIfNotCancelled(Fn<bool()> operation) {
+	const auto lock = std::lock_guard(_mutex);
+	return !_cancelled && operation();
+}
+
 namespace {
 
 using Core::MacProtectedPath::Operation;
@@ -173,21 +189,6 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 		}
 	}
 	return writeNow(std::move(entry));
-}
-
-void WriteCancellation::cancel() {
-	const auto lock = std::lock_guard(_mutex);
-	_cancelled = true;
-}
-
-bool WriteCancellation::cancelled() const {
-	const auto lock = std::lock_guard(_mutex);
-	return _cancelled;
-}
-
-bool WriteCancellation::runIfNotCancelled(Fn<bool()> operation) {
-	const auto lock = std::lock_guard(_mutex);
-	return !_cancelled && operation();
 }
 
 bool WriteManager::writeNow(WriteEntry &&entry) {
