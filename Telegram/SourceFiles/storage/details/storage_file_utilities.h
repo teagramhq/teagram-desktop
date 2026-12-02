@@ -13,7 +13,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QBuffer>
 #include <QtCore/QStringList>
 
-#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -22,13 +21,13 @@ namespace details {
 
 class WriteCancellation final {
   public:
-	void cancel() { _cancelled.store(true, std::memory_order_release); }
-	[[nodiscard]] bool cancelled() const {
-		return _cancelled.load(std::memory_order_acquire);
-	}
+	void cancel();
+	[[nodiscard]] bool cancelled() const;
+	[[nodiscard]] bool runIfNotCancelled(Fn<bool()> operation);
 
   private:
-	std::atomic_bool _cancelled = false;
+	mutable std::mutex _mutex;
+	bool _cancelled = false;
 };
 
 class WriteBatch final {
@@ -61,9 +60,12 @@ class WriteBatchScope final {
 
 void QueueFileRemovals(QStringList paths);
 [[nodiscard]] bool HasActiveWriteBatch();
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void PauseWriteSchedulingForTest();
 void ResumeWriteSchedulingForTest();
+#endif
+#ifdef TDESKTOP_UNIT_TESTS
+void SetWriteBeforeCommitForTest(Fn<void()> callback);
 #endif
 
 [[nodiscard]] QString ToFilePart(FileKey val);

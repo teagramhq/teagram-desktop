@@ -47,7 +47,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -2214,6 +2217,71 @@ TEST_CASE(SyncWriteRemovesInterleavedQueuedWritesForSameBase) {
 	auto persisted = QByteArray();
 	stored.stream >> persisted;
 	CHECK_EQ(persisted, QByteArray("synchronous"));
+}
+
+TEST_CASE(CanceledWriteAlreadyInFlightDoesNotCommitAfterCancel) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	Storage::details::Sync();
+
+	const auto basePath = directory.path() + u"/"_q;
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	auto hookMutex = std::mutex();
+	auto hookCondition = std::condition_variable();
+	auto beforeCommit = false;
+	auto allowCommit = false;
+	Storage::details::SetWriteBeforeCommitForTest([&] {
+		auto lock = std::unique_lock(hookMutex);
+		beforeCommit = true;
+		hookCondition.notify_all();
+		hookCondition.wait(lock, [&] { return allowCommit; });
+	});
+	auto resetHook = gsl::finally(
+		[] { Storage::details::SetWriteBeforeCommitForTest({}); });
+	auto accepted = true;
+	{
+		Storage::details::WriteBatchScope scope(batch, cancellation);
+		Storage::details::FileWriteDescriptor file(u"map"_q, basePath, false);
+		file.writeData(QByteArray("stale"));
+		accepted = file.finish();
+	}
+	auto batchDone = false;
+	auto batchWritten = true;
+	batch->finish(accepted, [&](bool written) {
+		batchWritten = written;
+		batchDone = true;
+	});
+	{
+		auto lock = std::unique_lock(hookMutex);
+		const auto reached = hookCondition.wait_for(
+			lock, std::chrono::seconds(10), [&] { return beforeCommit; });
+		CHECK(reached);
+	}
+	cancellation->cancel();
+	{
+		const auto lock = std::lock_guard(hookMutex);
+		allowCommit = true;
+		hookCondition.notify_all();
+	}
+	Storage::details::Sync();
+	Storage::details::SetWriteBeforeCommitForTest({});
+	resetHook.release();
+	QCoreApplication::processEvents();
+	CHECK(batchDone);
+	CHECK(!batchWritten);
+	Storage::details::FileReadDescriptor absent;
+	CHECK(!Storage::details::ReadFile(absent, u"map"_q, basePath));
+
+	Storage::details::FileWriteDescriptor replacement(u"map"_q, basePath, true);
+	replacement.writeData(QByteArray("replacement"));
+	CHECK(replacement.finish());
+	Storage::details::FileReadDescriptor stored;
+	CHECK(Storage::details::ReadFile(stored, u"map"_q, basePath));
+	auto persisted = QByteArray();
+	stored.stream >> persisted;
+	CHECK_EQ(persisted, QByteArray("replacement"));
 }
 
 TEST_CASE(PostAuthAuthorizationCommitFailureKeepsSessionClosed) {

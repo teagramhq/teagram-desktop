@@ -32,6 +32,22 @@ using Core::MacProtectedPath::Operation;
 thread_local std::shared_ptr<WriteBatch> ActiveWriteBatch;
 thread_local std::shared_ptr<WriteCancellation> ActiveWriteCancellation;
 
+#ifdef TDESKTOP_UNIT_TESTS
+std::mutex WriteBeforeCommitHookMutex;
+std::shared_ptr<Fn<void()>> WriteBeforeCommitHook;
+
+void RunWriteBeforeCommitHookForTest() {
+	auto hook = std::shared_ptr<Fn<void()>>();
+	{
+		const auto lock = std::lock_guard(WriteBeforeCommitHookMutex);
+		hook = WriteBeforeCommitHook;
+	}
+	if (hook) {
+		(*hook)();
+	}
+}
+#endif
+
 [[nodiscard]] bool CheckPath(Operation operation, const QString &path) {
 	return Core::MacProtectedPath::CheckPath(operation, path,
 											 "Storage::details");
@@ -65,7 +81,7 @@ public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	[[nodiscard]] bool writeSyncAll();
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
 	// clang-format off
@@ -89,7 +105,7 @@ private:
 	crl::weak_on_thread<WriteManager> _weak;
 	std::deque<WriteEntry> _scheduled;
 	bool _writeFailedSinceSync = false;
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	bool _writeSchedulingPausedForTest = false;
 #endif
 };
@@ -101,7 +117,7 @@ public:
 	void sync();
 	void syncAsync(Fn<void(bool)> done);
 	void stop();
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
 	// clang-format off
@@ -159,22 +175,42 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 	return writeNow(std::move(entry));
 }
 
+void WriteCancellation::cancel() {
+	const auto lock = std::lock_guard(_mutex);
+	_cancelled = true;
+}
+
+bool WriteCancellation::cancelled() const {
+	const auto lock = std::lock_guard(_mutex);
+	return _cancelled;
+}
+
+bool WriteCancellation::runIfNotCancelled(Fn<bool()> operation) {
+	const auto lock = std::lock_guard(_mutex);
+	return !_cancelled && operation();
+}
+
 bool WriteManager::writeNow(WriteEntry &&entry) {
 	if (entry.cancellation && entry.cancellation->cancelled()) {
 		return false;
 	}
 	if (!entry.removePaths.isEmpty()) {
-		auto result = true;
-		for (const auto &path : entry.removePaths) {
-			if (!CheckPath(Operation::Stat, path)) {
-				result = false;
-			} else if (QFileInfo::exists(path)
-					   && (!CheckPath(Operation::Unlink, path)
-						   || !QFile::remove(path))) {
-				result = false;
+		const auto remove = [&] {
+			auto result = true;
+			for (const auto &path : entry.removePaths) {
+				if (!CheckPath(Operation::Stat, path)) {
+					result = false;
+				} else if (QFileInfo::exists(path)
+						   && (!CheckPath(Operation::Unlink, path)
+							   || !QFile::remove(path))) {
+					result = false;
+				}
 			}
-		}
-		return result;
+			return result;
+		};
+		return entry.cancellation
+				   ? entry.cancellation->runIfNotCancelled(remove)
+				   : remove();
 	}
 	const auto path = [&](char postfix) {
 		return this->path(entry, postfix);
@@ -191,19 +227,43 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 	const auto backup = path('1');
 	QSaveFile save;
 	if (open(save, 's') && write(save)) {
-		if (CheckPath(Operation::Rename, safe) && save.commit()) {
-			if (CheckPath(Operation::Unlink, simple)) {
-				QFile::remove(simple);
+		if (CheckPath(Operation::Rename, safe)) {
+#ifdef TDESKTOP_UNIT_TESTS
+			RunWriteBeforeCommitHookForTest();
+#endif
+			const auto commit = [&] {
+				if (!save.commit()) {
+					return false;
+				}
+				if (CheckPath(Operation::Unlink, simple)) {
+					QFile::remove(simple);
+				}
+				if (CheckPath(Operation::Unlink, backup)) {
+					QFile::remove(backup);
+				}
+				return true;
+			};
+			const auto committed
+				= entry.cancellation
+					  ? entry.cancellation->runIfNotCancelled(commit)
+					  : commit();
+			if (committed) {
+				return true;
 			}
-			if (CheckPath(Operation::Unlink, backup)) {
-				QFile::remove(backup);
+			if (entry.cancellation && entry.cancellation->cancelled()) {
+				return false;
 			}
-			return true;
 		}
 		LOG(("Storage Error: Could not commit '%1'.").arg(safe));
 	}
-	QFile plain;
-	if (open(plain, '0') && write(plain)) {
+#ifdef TDESKTOP_UNIT_TESTS
+	RunWriteBeforeCommitHookForTest();
+#endif
+	const auto writeFallback = [&] {
+		QFile plain;
+		if (!open(plain, '0') || !write(plain)) {
+			return false;
+		}
 		base::Platform::FlushFileData(plain);
 		plain.close();
 
@@ -217,11 +277,14 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 		if (CheckPath(Operation::Unlink, simple)) {
 			QFile::remove(simple);
 		}
-		LOG(("Storage Error: Could not rename '%1' to '%2', removing temporary file.").arg(
-			simple,
-			safe));
-	}
-	return false;
+		LOG(("Storage Error: Could not rename '%1' to '%2', removing "
+			 "temporary file.")
+				.arg(simple, safe));
+		return false;
+	};
+	return entry.cancellation
+			   ? entry.cancellation->runIfNotCancelled(writeFallback)
+			   : writeFallback();
 }
 
 bool WriteManager::writeSyncAll() {
@@ -295,7 +358,7 @@ bool WriteManager::open(File &file, const WriteEntry &entry, char postfix) {
 }
 
 void WriteManager::scheduleWrite() {
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	if (_writeSchedulingPausedForTest) {
 		return;
 	}
@@ -365,7 +428,7 @@ void AsyncWriteManager::stop() {
 	_finished = true;
 }
 
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void WriteManager::pauseWriteSchedulingForTest() {
 	_writeSchedulingPausedForTest = true;
 }
@@ -470,10 +533,17 @@ void QueueFileRemovals(QStringList paths) {
 
 bool HasActiveWriteBatch() { return bool(ActiveWriteBatch); }
 
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void PauseWriteSchedulingForTest() { Manager.pauseWriteSchedulingForTest(); }
 
 void ResumeWriteSchedulingForTest() { Manager.resumeWriteSchedulingForTest(); }
+
+void SetWriteBeforeCommitForTest(Fn<void()> callback) {
+	const auto lock = std::lock_guard(WriteBeforeCommitHookMutex);
+	WriteBeforeCommitHook
+		= callback ? std::make_shared<Fn<void()>>(std::move(callback))
+				   : nullptr;
+}
 #endif
 
 QString ToFilePart(FileKey val) {

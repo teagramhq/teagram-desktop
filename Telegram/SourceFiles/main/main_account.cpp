@@ -163,14 +163,31 @@ struct details::PendingSessionCreation final {
 		Completed,
 	};
 
-	MTP::Instance *mtp = nullptr;
+	PendingSessionCreation(MTP::Instance *mtp, MTP::CustomServer pin,
+						   QByteArray previousOptions, bool markedAuthorized,
+						   MTPUser user, QByteArray serialized,
+						   int streamVersion,
+						   std::unique_ptr<SessionSettings> settings,
+						   Fn<void(bool)> done)
+		: mtp(mtp), pin(std::move(pin)),
+		  previousOptions(std::move(previousOptions)),
+		  markedAuthorized(markedAuthorized), user(std::move(user)),
+		  serialized(std::move(serialized)), streamVersion(streamVersion),
+		  settings(std::move(settings)), done(std::move(done)) {}
+
+	MTP::Instance *mtp;
 	MTP::CustomServer pin;
 	QByteArray previousOptions;
 	bool markedAuthorized = false;
+	MTPUser user;
+	QByteArray serialized;
+	int streamVersion = 0;
+	std::unique_ptr<SessionSettings> settings;
+	bool writeMtpDataOnCompletion = false;
+	bool writeMtpConfigOnCompletion = false;
 	State state = State::Pending;
 	std::shared_ptr<Storage::details::WriteCancellation> cancellation
 		= std::make_shared<Storage::details::WriteCancellation>();
-	Fn<void(bool)> done;
 };
 using details::PendingSessionCreation;
 
@@ -592,20 +609,20 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 	}
 	_serverCacheBindingMismatchPending = false;
 
-	_session = std::make_unique<Session>(this, user, std::move(settings));
-	if (!serialized.isEmpty()) {
-		local().readSelf(_session.get(), serialized, streamVersion);
+	if (!done) {
+		_session = std::make_unique<Session>(this, user, std::move(settings));
+		if (!serialized.isEmpty()) {
+			local().readSelf(_session.get(), serialized, streamVersion);
+		}
 	}
 	const auto previousOptions = _mtp->dcOptions().serialize();
 	const auto markedAuthorized = _mtp->dcOptions().markAuthorized(
 		authorizedDcId);
 	if (done) {
-		auto pending = std::make_shared<PendingSessionCreation>();
-		pending->mtp = _mtp.get();
-		pending->pin = customServer;
-		pending->previousOptions = previousOptions;
-		pending->markedAuthorized = markedAuthorized;
-		pending->done = std::move(done);
+		auto pending = std::make_shared<PendingSessionCreation>(
+			_mtp.get(), customServer, previousOptions, markedAuthorized, user,
+			std::move(serialized), streamVersion, std::move(settings),
+			std::move(done));
 		_pendingSessionCreation = pending;
 		const auto beginAuthorizationWrite = crl::guard(this, [=] {
 			if (_pendingSessionCreation != pending || _loggingOut
@@ -727,11 +744,17 @@ void Account::finishPendingSessionCreation(
 	}
 	const auto valid = _pendingSessionCreation == pending && !_loggingOut
 					   && isCurrent(pending)
-					   && !pending->cancellation->cancelled() && _session
+					   && !pending->cancellation->cancelled() && !_session
 					   && !_sessionValue.current();
 	if (committed && valid) {
 		_pendingSessionCreation = nullptr;
 		pending->state = PendingSessionCreation::State::Completed;
+		_session = std::make_unique<Session>(this, pending->user,
+											 std::move(pending->settings));
+		if (!pending->serialized.isEmpty()) {
+			local().readSelf(_session.get(), pending->serialized,
+							 pending->streamVersion);
+		}
 		if (!_mtpKeysToDestroy.empty()) {
 			destroyMtpKeys(base::take(_mtpKeysToDestroy));
 		}
@@ -757,6 +780,12 @@ void Account::finishPendingSessionCreation(
 						 "failure marker; restart will stay blocked."));
 				}
 			}));
+		if (pending->writeMtpDataOnCompletion) {
+			strong->_local->writeMtpData();
+		}
+		if (pending->writeMtpConfigOnCompletion) {
+			strong->_local->writeMtpConfig();
+		}
 		if (auto done = base::take(pending->done)) {
 			done(true);
 		}
@@ -1080,7 +1109,11 @@ bool Account::startMtp(
 	}) | rpl::on_next([=] {
 		*writingKeys = true;
 		Ui::PostponeCall(_mtp.get(), [=] {
-			local().writeMtpData();
+			if (_pendingSessionCreation) {
+				_pendingSessionCreation->writeMtpDataOnCompletion = true;
+			} else {
+				local().writeMtpData();
+			}
 			*writingKeys = false;
 		});
 	}, _mtp->lifetime());
@@ -1094,7 +1127,11 @@ bool Account::startMtp(
 	}) | rpl::on_next([=] {
 		*writingConfig = true;
 		Ui::PostponeCall(_mtp.get(), [=] {
-			local().writeMtpConfig();
+			if (_pendingSessionCreation) {
+				_pendingSessionCreation->writeMtpConfigOnCompletion = true;
+			} else {
+				local().writeMtpConfig();
+			}
 			*writingConfig = false;
 		});
 	}, _lifetime);
@@ -1105,7 +1142,13 @@ bool Account::startMtp(
 		checkForUpdates(message) || checkForNewSession(message);
 	});
 	_mtp->setGlobalFailHandler([=](const MTP::Error &, const MTP::Response &) {
-		if (const auto session = maybeSession()) {
+		if (const auto pending = _pendingSessionCreation) {
+			crl::on_main(this, [=] {
+				if (_pendingSessionCreation == pending && isCurrent(pending)) {
+					forcedLogOut();
+				}
+			});
+		} else if (const auto session = maybeSession()) {
 			crl::on_main(session, [=] { logOut(); });
 		}
 	});

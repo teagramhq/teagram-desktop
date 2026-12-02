@@ -260,6 +260,13 @@ namespace Tests {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 class AccountLifecycleRegressionAccess {
   public:
+	[[nodiscard]] static bool
+	hasUnpublishedSession(const Main::Account &account) {
+		return account._pendingSessionCreation && account._session;
+	}
+	static void triggerMtpGlobalFail(Main::Account &account) {
+		account._mtp->triggerGlobalFailHandlerForRegressionTest();
+	}
 	static void resetAuthorizationKeys(Main::Account &account) {
 		account.resetAuthorizationKeys();
 	}
@@ -20796,6 +20803,49 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("could not pin the test server");
 	}
+	Storage::details::Sync();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	// This key-write request is queued before createSessionAsync, then runs
+	// while the first-login cache binding is still pending.
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5C));
+	account->setSessionUserId(UserId(4242));
+	auto earlyWriteCompletion = false;
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool) { earlyWriteCompletion = true; });
+	if (earlyWriteCompletion || account->sessionExists()
+		|| Tests::AccountLifecycleRegressionAccess::hasUnpublishedSession(
+			*account)) {
+		return failAccountLifecycle("async session construction ran before "
+									"authorization persistence");
+	}
+	QCoreApplication::processEvents();
+	Storage::details::Sync();
+	const auto pendingConfig
+		= account->local().readMtpConfigForRegressionTest();
+	if (account->local().mtpAuthorizationDataExistsForRegressionTest()
+		|| (pendingConfig && pendingConfig->dcOptions().isAuthorized(2))
+		|| account->local().mtpAuthorizationWriteFailed()) {
+		return failAccountLifecycle("ordinary MTP writes persisted a pending "
+									"authorization before its intent");
+	}
+	account->cancelPendingSessionCreation();
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	QCoreApplication::processEvents();
+	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
+	if (!ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle("could not restore the test server after "
+									"the pending-write fixture");
+	}
 	auto cancelledCompletion = false;
 	auto cancelledResult = true;
 	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
@@ -20862,6 +20912,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto logoutWritesPaused = true;
+	const auto resumeLogoutWrites = gsl::finally([&] {
+		if (logoutWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
 	auto logoutCompletion = false;
 	auto logoutResult = true;
 	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
@@ -20877,11 +20934,17 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("forced-logout fixture did not leave an "
 									"authorization write pending");
 	}
-	account->forcedLogOut();
+	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
+	QCoreApplication::processEvents();
+	Storage::details::ResumeWriteSchedulingForTest();
+	logoutWritesPaused = false;
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	QCoreApplication::processEvents();
 	if (!logoutCompletion || logoutResult || account->sessionExists()
 		|| !HasNoAuthorizationState(account)) {
 		return failAccountLifecycle(
-			"forced logout published or retained the pending session");
+			"the main-DC auth failure handler retained the pending session");
 	}
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
@@ -21074,6 +21137,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	// same authorization and self user restore from durable storage.
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto successfulWritesPaused = true;
+	const auto resumeSuccessfulWrites = gsl::finally([&] {
+		if (successfulWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
 	auto successfulCompletion = false;
 	auto successfulResult = false;
 	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
@@ -21083,11 +21153,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									successfulCompletion = true;
 								});
 	if (successfulCompletion || account->sessionExists()
+		|| Tests::AccountLifecycleRegressionAccess::hasUnpublishedSession(
+			*account)
 		|| account->willHaveSessionUniqueId(nullptr) == 0
 		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
 			   != 0) {
-		return failAccountLifecycle("successful async creation published "
-									"before its authorization write");
+		return failAccountLifecycle("successful async creation constructed or "
+									"published before its authorization write");
 	}
 	auto duplicateCompletion = false;
 	auto duplicateResult = true;
@@ -21102,6 +21174,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("duplicate async creation was not refused "
 									"while the first write was pending");
 	}
+	QCoreApplication::processEvents();
+	Storage::details::ResumeWriteSchedulingForTest();
+	successfulWritesPaused = false;
 	if (!WaitForRegressionCondition([&] { return successfulCompletion; })
 		|| !successfulResult || !account->sessionExists()
 		|| !account->local().mtpAuthorizationDataExistsForRegressionTest()
