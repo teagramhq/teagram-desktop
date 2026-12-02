@@ -536,11 +536,11 @@ private:
 	bool _prefsChanged = false;
 	bool _locationsChanged = false;
 
-	// clang-format off
 	QImage _roundPlaceholder;
-	// clang-format on
+	// clang-format off
 
 };
+	// clang-format on
 
 [[nodiscard]] Webview::StorageId TonSiteStorageId();
 
