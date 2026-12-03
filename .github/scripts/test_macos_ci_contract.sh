@@ -408,10 +408,10 @@ esac
 exit 0
 FAKE_GH
 chmod +x "$temp_dir/approval/gh"
-old_head_runs='{"id":11,"status":"in_progress","head_sha":"old1","head_repository":{"full_name":"fork/teagram-desktop"}},{"id":12,"status":"queued","head_sha":"old2","head_repository":{"full_name":"fork/teagram-desktop"}},{"id":13,"status":"in_progress","head_sha":"old1","head_repository":{"full_name":"other/teagram-desktop"}},{"id":14,"status":"completed","head_sha":"old1","head_repository":{"full_name":"fork/teagram-desktop"}}'
-current_head_run='{"id":15,"status":"in_progress","head_sha":"new","head_repository":{"full_name":"fork/teagram-desktop"}}'
-skipped_head_run='{"id":16,"status":"completed","head_sha":"new","head_repository":{"full_name":"fork/teagram-desktop"}}'
-pending_head_run='{"id":17,"status":"queued","head_sha":"new","head_repository":{"full_name":"fork/teagram-desktop"}}'
+old_head_runs='{"id":11,"status":"in_progress","head_sha":"old1","head_repository":{"full_name":"teagramhq/teagram-desktop"}},{"id":12,"status":"queued","head_sha":"old2","head_repository":{"full_name":"teagramhq/teagram-desktop"}},{"id":13,"status":"in_progress","head_sha":"old1","head_repository":{"full_name":"other/teagram-desktop"}},{"id":14,"status":"completed","head_sha":"old1","head_repository":{"full_name":"teagramhq/teagram-desktop"}}'
+current_head_run='{"id":15,"status":"in_progress","head_sha":"new","head_repository":{"full_name":"teagramhq/teagram-desktop"}}'
+skipped_head_run='{"id":16,"status":"completed","head_sha":"new","head_repository":{"full_name":"teagramhq/teagram-desktop"}}'
+pending_head_run='{"id":17,"status":"queued","head_sha":"new","head_repository":{"full_name":"teagramhq/teagram-desktop"}}'
 printf '%s' '{"jobs":[{"name":"MacOS (non-store)","status":"in_progress","conclusion":null}]}' > "$temp_dir/approval/15.json"
 printf '%s' '{"jobs":[{"name":"MacOS","status":"completed","conclusion":"skipped"},{"name":"test: libiconv (macos-arm64)","status":"completed","conclusion":"skipped"}]}' > "$temp_dir/approval/16.json"
 run_approval_step() {
@@ -421,7 +421,7 @@ run_approval_step() {
   PATH="$temp_dir/approval:$PATH" FAKE_GH_LOG="$temp_dir/approval/calls" FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
     FAKE_GH_LIVE_HEADS="$temp_dir/approval/live_heads" \
     FAKE_GH_CANCEL="$2" FAKE_GH_LABEL="$3" FAKE_GH_JOBS_DIR="$temp_dir/approval" MACOS_APPROVAL_POLL_SECONDS=0 \
-    GITHUB_REPOSITORY=teagramhq/teagram-desktop HEAD_REF=feature HEAD_REPOSITORY=fork/teagram-desktop HEAD_SHA=new PR_NUMBER=105 \
+    GITHUB_REPOSITORY=teagramhq/teagram-desktop HEAD_REF=feature HEAD_REPOSITORY=teagramhq/teagram-desktop HEAD_SHA=new PR_NUMBER=105 \
     bash -c "$approval_step" >/dev/null 2>&1
 }
 approval_calls() {
@@ -456,7 +456,7 @@ if run_approval_step "$pending_head_run" ok present || [[ "$(approval_calls)" ==
   exit 1
 fi
 # Pushes B ("new") then C ("newer"): B's cleanup starts after C was approved and built.
-newer_head_run='{"id":18,"status":"in_progress","head_sha":"newer","head_repository":{"full_name":"fork/teagram-desktop"}}'
+newer_head_run='{"id":18,"status":"in_progress","head_sha":"newer","head_repository":{"full_name":"teagramhq/teagram-desktop"}}'
 printf '%s' '{"jobs":[{"name":"MacOS (non-store)","status":"in_progress","conclusion":null}]}' > "$temp_dir/approval/18.json"
 if ! run_approval_step "$old_head_runs,$newer_head_run" ok present newer; then
   printf 'A cleanup for a superseded push must exit cleanly.\n' >&2
