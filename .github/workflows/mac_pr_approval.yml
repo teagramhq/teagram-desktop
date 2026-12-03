@@ -8,6 +8,10 @@ on:
   # Branch pushes catch current heads; the dev rollout below resets old ones.
   push:
     branches: ['**']
+  # A base-controlled sweep catches conflicted legacy heads and labeled events
+  # that GitHub suppresses before the branch has the push fallback.
+  schedule:
+    - cron: '*/5 * * * *'
 
 permissions:
   {}
@@ -16,7 +20,7 @@ permissions:
 # cleanups in separate groups. Give each dev push its own group so a later push
 # cannot cancel or replace the run that rolls out legacy approvals.
 concurrency:
-  group: ${{ (github.event_name == 'push' && github.ref_name == 'dev') && format('{0}-dev-rollout-{1}', github.workflow, github.run_id) || format('{0}-{1}-{2}-{3}', github.workflow, github.event_name, github.event.pull_request.head.repo.full_name || github.repository, github.event.pull_request.head.ref || github.ref_name) }}
+  group: ${{ ((github.event_name == 'push' && github.ref_name == 'dev') || github.event_name == 'schedule') && format('{0}-dev-rollout-{1}', github.workflow, github.run_id) || format('{0}-{1}-{2}-{3}', github.workflow, github.event_name, github.event.pull_request.head.repo.full_name || github.repository, github.event.pull_request.head.ref || github.ref_name) }}
   cancel-in-progress: ${{ github.event_name != 'push' || github.ref_name != 'dev' }}
 
 # Trust boundary: anyone with repo write access can push a same-repo branch and
@@ -29,7 +33,7 @@ jobs:
   ops-clear-macos-approval:
     name: 'ops: clear-macos-approval'
     runs-on: ubuntu-26.04
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       actions: write
       pull-requests: write
@@ -45,6 +49,133 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || '' }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            if ! open_pr_pages="$(gh api --paginate --slurp -X GET "repos/$GITHUB_REPOSITORY/pulls" \
+                -f state=open -f base=dev -F per_page=100)"; then
+              echo "::error::Could not list open pull requests for the conflict sweep."
+              exit 1
+            fi
+            conflicted_prs="$(jq -r --arg repo "$GITHUB_REPOSITORY" '
+              .[][]
+              | select(.state == "open" and .base.ref == "dev" and .head.repo.full_name == $repo)
+              | select(any(.labels[]?; .name == "macos-build"))
+              | [.number, .head.ref] | @tsv
+            ' <<< "$open_pr_pages")"
+            while IFS=$'\t' read -r pr_number listed_head_ref; do
+              [[ -n "$pr_number" ]] || continue
+              if [[ ! "$pr_number" =~ ^[0-9]+$ || -z "$listed_head_ref" ]]; then
+                echo "::error::Refusing to inspect a malformed pull request result."
+                exit 1
+              fi
+
+              while true; do
+                if ! pull_request="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number")"; then
+                  echo "::error::Could not inspect PR $pr_number during the conflict sweep."
+                  exit 1
+                fi
+                if ! jq -e --arg repo "$GITHUB_REPOSITORY" '
+                    .state == "open"
+                      and .base.ref == "dev"
+                      and .head.repo.full_name == $repo
+                      and any(.labels[]?; .name == "macos-build")
+                  ' <<< "$pull_request" >/dev/null; then
+                  echo "PR $pr_number is no longer an open same-repository approved PR; skipping."
+                  break
+                fi
+                head_ref="$(jq -r '.head.ref // ""' <<< "$pull_request")"
+                head_sha="$(jq -r '.head.sha // ""' <<< "$pull_request")"
+                mergeable="$(jq -r '.mergeable // "unknown"' <<< "$pull_request")"
+                mergeable_state="$(jq -r '.mergeable_state // "unknown"' <<< "$pull_request")"
+                if [[ -z "$head_ref" || ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                  echo "::error::PR $pr_number has a malformed live head."
+                  exit 1
+                fi
+                if [[ "$mergeable" != false && "$mergeable_state" != dirty ]]; then
+                  echo "PR $pr_number is not currently conflicted; preserving its approval."
+                  break
+                fi
+
+                runs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
+                  -f event=pull_request -f branch="$head_ref" -F per_page=100 \
+                  | jq -c --arg repo "$GITHUB_REPOSITORY" \
+                    '[.workflow_runs[] | select(.head_repository.full_name == $repo and .status != "completed")]')"
+                if ! latest_pull_request="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number")"; then
+                  echo "::error::Could not re-read PR $pr_number after listing its MacOS. runs."
+                  exit 1
+                fi
+                latest_head_sha="$(jq -r '.head.sha // ""' <<< "$latest_pull_request")"
+                latest_mergeable="$(jq -r '.mergeable // "unknown"' <<< "$latest_pull_request")"
+                latest_mergeable_state="$(jq -r '.mergeable_state // "unknown"' <<< "$latest_pull_request")"
+                if [[ "$latest_head_sha" != "$head_sha" ]]; then
+                  echo "PR $pr_number advanced during the conflict sweep; inspecting its latest head."
+                  continue
+                fi
+                if ! jq -e --arg repo "$GITHUB_REPOSITORY" '
+                    .state == "open"
+                      and .base.ref == "dev"
+                      and .head.repo.full_name == $repo
+                      and any(.labels[]?; .name == "macos-build")
+                  ' <<< "$latest_pull_request" >/dev/null \
+                    || [[ "$latest_mergeable" != false && "$latest_mergeable_state" != dirty ]]; then
+                  echo "PR $pr_number is no longer a labeled conflicted PR; preserving its approval."
+                  break
+                fi
+
+                active_runs="$(jq -c '.[]' <<< "$runs")"
+                while IFS= read -r run; do
+                  [[ -n "$run" ]] || continue
+                  run_id="$(jq -r '.id // ""' <<< "$run")"
+                  if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+                    echo "::error::Unexpected run ID from GitHub: $run_id"
+                    exit 1
+                  fi
+                  echo "Cancelling MacOS. run $run_id for conflicted PR $pr_number."
+                  if ! cancel_output="$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" 2>&1)"; then
+                    if [[ "$cancel_output" != *"(HTTP 409)"* ]]; then
+                      printf '%s\n' "$cancel_output" >&2
+                      echo "::error::MacOS. run $run_id could not be cancelled."
+                      exit 1
+                    fi
+                    echo "MacOS. run $run_id already finished."
+                  fi
+                done <<< "$active_runs"
+
+                if ! latest_pull_request="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number")"; then
+                  echo "::error::Could not re-read PR $pr_number before removing its approval."
+                  exit 1
+                fi
+                latest_head_sha="$(jq -r '.head.sha // ""' <<< "$latest_pull_request")"
+                latest_mergeable="$(jq -r '.mergeable // "unknown"' <<< "$latest_pull_request")"
+                latest_mergeable_state="$(jq -r '.mergeable_state // "unknown"' <<< "$latest_pull_request")"
+                if [[ "$latest_head_sha" != "$head_sha" ]]; then
+                  echo "PR $pr_number advanced during cleanup; inspecting its latest head."
+                  continue
+                fi
+                if ! jq -e --arg repo "$GITHUB_REPOSITORY" '
+                    .state == "open"
+                      and .base.ref == "dev"
+                      and .head.repo.full_name == $repo
+                      and any(.labels[]?; .name == "macos-build")
+                  ' <<< "$latest_pull_request" >/dev/null \
+                    || [[ "$latest_mergeable" != false && "$latest_mergeable_state" != dirty ]]; then
+                  echo "PR $pr_number is no longer a labeled conflicted PR; preserving its approval."
+                  break
+                fi
+                if ! remove_output="$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$pr_number/labels/macos-build" 2>&1)"; then
+                  if [[ "$remove_output" != *"(HTTP 404)"* ]]; then
+                    printf '%s\n' "$remove_output" >&2
+                    echo "::error::Could not remove macos-build from conflicted PR $pr_number."
+                    exit 1
+                  fi
+                  echo "PR $pr_number has no macos-build label."
+                fi
+                echo "Removed macos-build from conflicted PR $pr_number at $head_sha."
+                break
+              done
+            done <<< "$conflicted_prs"
+            exit 0
+          fi
+
           if [[ -z "$PR_NUMBER" ]]; then
             if ! open_prs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" \
                 -f state=open -f base=dev -f head="${HEAD_REPOSITORY%%/*}:$HEAD_REF" -F per_page=100)"; then
@@ -186,7 +317,10 @@ jobs:
             [[ "$job_runner_type" == '!!str' ]] || return 1
             [[ "$job_runner" == ubuntu-26.04 ]] || return 1
             job_if="$(yq -r '.jobs["ops-clear-macos-approval"].if // ""' "$workflow_file")" || return 1
-            [[ "$job_if" == "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository" ]] || return 1
+            if [[ "$job_if" != "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository" \
+                && "$job_if" != "github.event_name == 'push' || github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository" ]]; then
+              return 1
+            fi
             actions_permission="$(yq -r '.jobs["ops-clear-macos-approval"].permissions.actions // ""' "$workflow_file")" || return 1
             [[ "$actions_permission" == write ]] || return 1
             pull_requests_permission="$(yq -r '.jobs["ops-clear-macos-approval"].permissions["pull-requests"] // ""' "$workflow_file")" || return 1

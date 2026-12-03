@@ -130,7 +130,7 @@ check-macos-deps-artifact: contents=read,packages=read
 build-macos-deps-artifact: contents=read,packages=write
 ops-prune-macos-libraries: actions=write,contents=read
 check-macos-pr-approval: contents=read,pull-requests=write
-build-macos: contents=read,packages=read
+build-macos: contents=read,packages=read,pull-requests=read
 test-libiconv: contents=read'
 
 require_job_field "$mac_workflow" check-macos-deps-artifact '.["runs-on"]' 'ubuntu-latest'
@@ -239,6 +239,11 @@ expect_equal "$mac_workflow approval-guard checkout steps" \
   "$(JOB=check-macos-pr-approval yq -r '[.jobs[strenv(JOB)].steps[] | select(.uses // "" | test("^actions/checkout@"))] | length' "$mac_workflow")" '0'
 require_job_field "$mac_workflow" build-macos '.needs | join(",")' \
   'check-macos-deps-artifact,build-macos-deps-artifact,ops-prune-macos-libraries,check-macos-pr-approval'
+require_step_script "$mac_workflow" build-macos 'Confirm the approved PR head is still current.' \
+  'EVENT_HEAD_SHA' 'PR_NUMBER' 'head.sha' 'macos-build' \
+  'refusing to build its merge commit'
+expect_equal "$mac_workflow live approval head check position" \
+  "$(JOB=build-macos yq -r '.jobs[strenv(JOB)].steps | to_entries[] | select(.value.name == "Confirm the approved PR head is still current.") | .key' "$mac_workflow")" '0'
 expect_contains "$mac_workflow build-macos if" "$(job_field "$mac_workflow" build-macos '.if')" \
   '!cancelled()' \
   "needs.check-macos-deps-artifact.result == 'success'" \
@@ -391,12 +396,12 @@ require_workflow_field "$mac_workflow" '(.on.pull_request.types // []) | join(",
 # replace their older run.
 require_workflow_field "$mac_workflow" '.concurrency["cancel-in-progress"]' \
   "\${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'macos-build' }}"
-require_triggers "$approval_workflow" 'pull_request,push'
+require_triggers "$approval_workflow" 'pull_request,push,schedule'
 require_workflow_field "$approval_workflow" '.on.pull_request.branches | join(",")' 'dev'
 require_workflow_field "$approval_workflow" '.on.pull_request.types | join(",")' 'synchronize'
 require_workflow_field "$approval_workflow" '.on.push.branches | join(",")' '**'
 require_workflow_field "$approval_workflow" '.concurrency.group' \
-  "\${{ (github.event_name == 'push' && github.ref_name == 'dev') && format('{0}-dev-rollout-{1}', github.workflow, github.run_id) || format('{0}-{1}-{2}-{3}', github.workflow, github.event_name, github.event.pull_request.head.repo.full_name || github.repository, github.event.pull_request.head.ref || github.ref_name) }}"
+  "\${{ ((github.event_name == 'push' && github.ref_name == 'dev') || github.event_name == 'schedule') && format('{0}-dev-rollout-{1}', github.workflow, github.run_id) || format('{0}-{1}-{2}-{3}', github.workflow, github.event_name, github.event.pull_request.head.repo.full_name || github.repository, github.event.pull_request.head.ref || github.ref_name) }}"
 require_workflow_field "$approval_workflow" '.concurrency.cancel-in-progress' \
   "\${{ github.event_name != 'push' || github.ref_name != 'dev' }}"
 approval_group_for_event() {
@@ -404,7 +409,7 @@ approval_group_for_event() {
   local repository="$2"
   local ref_name="$3"
   local run_id="$4"
-  if [[ "$event_name" == push && "$ref_name" == dev ]]; then
+  if [[ ("$event_name" == push && "$ref_name" == dev) || "$event_name" == schedule ]]; then
     printf 'Clear macOS build approval.-dev-rollout-%s\n' "$run_id"
   else
     printf 'Clear macOS build approval.-%s-%s-%s\n' "$event_name" "$repository" "$ref_name"
@@ -415,13 +420,18 @@ dev_rollout_group_b="$(approval_group_for_event push teagramhq/teagram-desktop d
 if [[ "$dev_rollout_group_a" == "$dev_rollout_group_b" ]]; then
   contract_fail 'Each dev push must keep its rollout separate from later pushes.'
 fi
+scheduled_sweep_group_a="$(approval_group_for_event schedule teagramhq/teagram-desktop dev 100)"
+scheduled_sweep_group_b="$(approval_group_for_event schedule teagramhq/teagram-desktop dev 101)"
+if [[ "$scheduled_sweep_group_a" == "$scheduled_sweep_group_b" ]]; then
+  contract_fail 'A later scheduled conflict sweep must not cancel an in-progress sweep.'
+fi
 branch_push_group_a="$(approval_group_for_event push teagramhq/teagram-desktop feature 100)"
 branch_push_group_b="$(approval_group_for_event push teagramhq/teagram-desktop feature 101)"
 if [[ "$branch_push_group_a" != "$branch_push_group_b" ]]; then
   contract_fail 'Branch pushes for one head must continue to supersede older cleanup runs.'
 fi
 require_job_field "$approval_workflow" ops-clear-macos-approval '.if' \
-  "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"
+  "github.event_name == 'push' || github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository"
 require_step_field "$approval_workflow" ops-clear-macos-approval \
   'Cancel superseded MacOS. builds and clear their approval.' '.if' \
   "github.event_name != 'push' || github.ref_name != 'dev'"
@@ -456,6 +466,8 @@ approval_rollout_step="$(step_field "$approval_workflow" ops-clear-macos-approva
   'Invalidate approvals from before this workflow was installed.' '.run')"
 approval_guard_step="$(step_field "$mac_workflow" check-macos-pr-approval \
   'Require the push cleanup fallback on the PR head.' '.run')"
+build_head_guard_step="$(step_field "$mac_workflow" build-macos \
+  'Confirm the approved PR head is still current.' '.run')"
 require_step_script "$approval_workflow" ops-clear-macos-approval \
   'Invalidate approvals from before this workflow was installed.' \
   'approval_workflow_has_push_cleanup' \
@@ -473,6 +485,14 @@ require_step_script "$approval_workflow" ops-clear-macos-approval \
   'Preserving covered MacOS. run' \
   'before removing its approval' \
   'inspecting the latest head'
+require_step_script "$approval_workflow" ops-clear-macos-approval \
+  'Cancel superseded MacOS. builds and clear their approval.' \
+  'GITHUB_EVENT_NAME" == schedule' \
+  'actions/workflows/mac.yml/runs' \
+  'mergeable_state' \
+  'after listing its MacOS. runs' \
+  'before removing its approval' \
+  'issues/$pr_number/labels/macos-build'
 cat > "$temp_dir/approval/gh" <<'FAKE_GH'
 #!/usr/bin/env bash
 if [[ "$*" == *'/actions/workflows/mac.yml/runs'* ]]; then
@@ -515,6 +535,12 @@ fi
 if [[ "$*" == *'/pulls -f state=open'* ]]; then
   printf '%s\n' "$*" >> "$FAKE_GH_LOG"
   cat "$FAKE_GH_PULLS_FILE"
+  exit 0
+fi
+if [[ -n "${FAKE_GH_PULL_REQUEST_JSON_DIR:-}" && "$*" =~ /pulls/([0-9]+)([[:space:]]|$) && "$*" != *'--jq'* ]]; then
+  printf '%s\n' "$*" >> "$FAKE_GH_LOG"
+  pr_number="${BASH_REMATCH[1]}"
+  cat "$FAKE_GH_PULL_REQUEST_JSON_DIR/$pr_number.json"
   exit 0
 fi
 if [[ -n "${FAKE_GH_LIVE_HEADS_DIR:-}" && "$*" =~ /pulls/([0-9]+)([[:space:]]|$) ]]; then
@@ -612,7 +638,7 @@ on:
 permissions: {}
 jobs:
   ops-clear-macos-approval:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' || github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       actions: write
       pull-requests: write
@@ -722,6 +748,45 @@ if ! grep -Fxq 'eligible=true' "$temp_dir/approval/output"; then
   printf 'The current approval workflow must retain an existing approval.\n' >&2
   exit 1
 fi
+mkdir -p "$temp_dir/approval/pull-requests"
+jq -cn --arg repo 'teagramhq/teagram-desktop' --arg sha "$approval_head_sha" \
+  '{state:"open",base:{ref:"dev"},head:{sha:$sha,repo:{full_name:$repo}},labels:[{name:"macos-build"}]}' \
+  > "$temp_dir/approval/pull-requests/105.json"
+run_build_head_guard() {
+  local event_head_sha="$1"
+  : > "$temp_dir/approval/calls"
+  PATH="$temp_dir/approval:$PATH" \
+    FAKE_GH_LOG="$temp_dir/approval/calls" \
+    FAKE_GH_PULL_REQUEST_JSON_DIR="$temp_dir/approval/pull-requests" \
+    GITHUB_REPOSITORY=teagramhq/teagram-desktop \
+    EVENT_HEAD_SHA="$event_head_sha" PR_NUMBER=105 \
+    bash -c "$build_head_guard_step" >/dev/null 2>&1
+}
+if ! run_build_head_guard "$approval_head_sha"; then
+  printf 'The MacOS job must accept its still-current, labeled PR head.\n' >&2
+  exit 1
+fi
+jq -cn --arg sha "$approval_head_sha" \
+  '{state:"open",base:{ref:"dev"},head:{sha:$sha,repo:{full_name:"contributor/teagram-desktop"}},labels:[{name:"macos-build"}]}' \
+  > "$temp_dir/approval/pull-requests/105.json"
+if ! run_build_head_guard "$approval_head_sha"; then
+  printf 'The live-head guard must preserve read-only fork PR builds when their event head is current.\n' >&2
+  exit 1
+fi
+jq -cn --arg repo 'teagramhq/teagram-desktop' --arg sha "$approval_head_sha" \
+  '{state:"open",base:{ref:"dev"},head:{sha:$sha,repo:{full_name:$repo}},labels:[{name:"macos-build"}]}' \
+  > "$temp_dir/approval/pull-requests/105.json"
+if run_build_head_guard bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; then
+  printf 'The MacOS job must reject a stale label event before checking out its merge commit.\n' >&2
+  exit 1
+fi
+jq -cn --arg repo 'teagramhq/teagram-desktop' --arg sha "$approval_head_sha" \
+  '{state:"open",base:{ref:"dev"},head:{sha:$sha,repo:{full_name:$repo}},labels:[]}' \
+  > "$temp_dir/approval/pull-requests/105.json"
+if run_build_head_guard "$approval_head_sha"; then
+  printf 'The MacOS job must refuse a rerun after its approval label was removed.\n' >&2
+  exit 1
+fi
 if run_approval_guard present "$no_op_approval_workflow_base64"; then
   printf 'A push trigger without the approval cleanup job must not be eligible for a MacOS build.\n' >&2
   exit 1
@@ -730,14 +795,24 @@ if ! grep -Fxq 'eligible=false' "$temp_dir/approval/output"; then
   printf 'A no-op push workflow must disable the MacOS build.\n' >&2
   exit 1
 fi
-if run_approval_guard present "$legacy_approval_workflow_base64" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; then
-  printf 'A stale label event for a legacy head must be rejected.\n' >&2
+if ! run_approval_guard present "$legacy_approval_workflow_base64" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; then
+  printf 'A stale label event should finish cleanly without authorizing a build.\n' >&2
   exit 1
 fi
 if ! grep -Fxq 'eligible=false' "$temp_dir/approval/output" \
-    || ! grep -Fq 'ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' "$temp_dir/approval/calls" \
-    || ! grep -Fq 'issues/105/labels/macos-build' "$temp_dir/approval/calls"; then
-  printf 'A stale label event must inspect and reject the latest legacy head, clearing its label.\n' >&2
+    || grep -Fq 'ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' "$temp_dir/approval/calls" \
+    || grep -Fq 'issues/105/labels/macos-build' "$temp_dir/approval/calls"; then
+  printf 'A stale label event must reject the old event head without inspecting or changing the newer approval.\n' >&2
+  exit 1
+fi
+if ! run_approval_guard present "$fallback_approval_workflow_base64" bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; then
+  printf 'A stale label event should finish cleanly when the newer head has a working fallback.\n' >&2
+  exit 1
+fi
+if ! grep -Fxq 'eligible=false' "$temp_dir/approval/output" \
+    || grep -Fq 'ref=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' "$temp_dir/approval/calls" \
+    || grep -Fq 'issues/105/labels/macos-build' "$temp_dir/approval/calls"; then
+  printf 'A newer fallback must not authorize building the merge commit from a stale label event.\n' >&2
   exit 1
 fi
 old_head_runs='{"id":11,"status":"in_progress","head_sha":"old1","head_repository":{"full_name":"teagramhq/teagram-desktop"}},{"id":12,"status":"queued","head_sha":"old2","head_repository":{"full_name":"teagramhq/teagram-desktop"}},{"id":13,"status":"in_progress","head_sha":"old1","head_repository":{"full_name":"other/teagram-desktop"}},{"id":14,"status":"completed","head_sha":"old1","head_repository":{"full_name":"teagramhq/teagram-desktop"}}'
@@ -964,6 +1039,50 @@ if ! grep -Fq "ref=$no_op_rollout_sha" "$temp_dir/approval/calls" \
     || ! grep -Fq 'branch=fix-race' "$temp_dir/approval/calls" \
     || ! grep -Fq 'branch=fix-unavailable-runner' "$temp_dir/approval/calls"; then
   printf 'The rollout must inspect stale, latest, incomplete, and unavailable-runner head workflows before invalidation.\n' >&2
+  exit 1
+fi
+
+conflicted_sha=abababababababababababababababababababab
+mergeable_sha=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+mkdir -p "$temp_dir/approval/pull-requests"
+jq -cn --arg repo 'teagramhq/teagram-desktop' --arg sha "$conflicted_sha" \
+  '{number:401,state:"open",base:{ref:"dev"},head:{ref:"legacy-conflicted",sha:$sha,repo:{full_name:$repo}},mergeable:false,mergeable_state:"dirty",labels:[{name:"macos-build"}]}' \
+  > "$temp_dir/approval/pull-requests/401.json"
+jq -cn --arg repo 'teagramhq/teagram-desktop' --arg sha "$mergeable_sha" \
+  '{number:402,state:"open",base:{ref:"dev"},head:{ref:"fallback-covered",sha:$sha,repo:{full_name:$repo}},mergeable:true,mergeable_state:"clean",labels:[{name:"macos-build"}]}' \
+  > "$temp_dir/approval/pull-requests/402.json"
+jq -cn --arg conflict_sha "$conflicted_sha" --arg mergeable_sha "$mergeable_sha" '
+  [[
+    {number:401,state:"open",base:{ref:"dev"},head:{ref:"legacy-conflicted",sha:$conflict_sha,repo:{full_name:"teagramhq/teagram-desktop"}},labels:[{name:"macos-build"}]},
+    {number:402,state:"open",base:{ref:"dev"},head:{ref:"fallback-covered",sha:$mergeable_sha,repo:{full_name:"teagramhq/teagram-desktop"}},labels:[{name:"macos-build"}]}
+  ]]' > "$temp_dir/approval/conflict_sweep_prs.json"
+jq -cn --arg sha "$conflicted_sha" \
+  '{workflow_runs:[{id:30,status:"in_progress",head_sha:$sha,head_repository:{full_name:"teagramhq/teagram-desktop"}}]}' \
+  > "$temp_dir/approval/runs-by-branch/legacy-conflicted.json"
+jq -cn --arg sha "$mergeable_sha" \
+  '{workflow_runs:[{id:31,status:"in_progress",head_sha:$sha,head_repository:{full_name:"teagramhq/teagram-desktop"}}]}' \
+  > "$temp_dir/approval/runs-by-branch/fallback-covered.json"
+: > "$temp_dir/approval/calls"
+if ! PATH="$temp_dir/approval:$PATH" \
+    FAKE_GH_LOG="$temp_dir/approval/calls" \
+    FAKE_GH_RUNS_DIR="$temp_dir/approval/runs-by-branch" \
+    FAKE_GH_PULLS_FILE="$temp_dir/approval/conflict_sweep_prs.json" \
+    FAKE_GH_PULL_REQUEST_JSON_DIR="$temp_dir/approval/pull-requests" \
+    FAKE_GH_CANCEL=ok FAKE_GH_LABEL=present \
+    GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME=schedule GITHUB_REF_NAME=dev \
+    HEAD_REF=dev HEAD_REPOSITORY=teagramhq/teagram-desktop HEAD_SHA=dev PR_NUMBER='' \
+    bash -c "$approval_step" >/dev/null 2>&1; then
+  printf 'The base-controlled sweep must clean up a conflicted legacy approval.\n' >&2
+  exit 1
+fi
+sweep_calls="$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls" | tr '\n' ' ')"
+if [[ "$sweep_calls" != 'runs/30/cancel issues/401/labels/macos-build ' ]]; then
+  printf 'The conflict sweep must cancel the conflicted head and clear only its label, got: %s\n' "$sweep_calls" >&2
+  exit 1
+fi
+if grep -Fq 'runs/31/cancel' "$temp_dir/approval/calls" \
+    || grep -Fq 'issues/402/labels/macos-build' "$temp_dir/approval/calls"; then
+  printf 'The conflict sweep must preserve a mergeable approved PR.\n' >&2
   exit 1
 fi
 jq -n --arg patch $'-before\n+after' \

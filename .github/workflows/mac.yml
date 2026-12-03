@@ -3,8 +3,9 @@ name: MacOS.
 run-name: ${{ inputs.issue && format('{0} [{1}]', github.workflow, inputs.issue) || '' }}
 
 on:
-  # mac_pr_approval.yml handles same-repository head pushes and rolls out only
-  # approvals whose PR heads lack that fallback during the trigger migration.
+  # mac_pr_approval.yml handles same-repository head pushes, rolls out only
+  # approvals whose PR heads lack that fallback during the trigger migration,
+  # and sweeps conflicted PRs whose labeled events GitHub suppresses.
   # macos-build acts as a request: validate the current head before building,
   # then remove the label when that head lacks the push cleanup fallback.
   pull_request:
@@ -248,7 +249,10 @@ jobs:
             [[ "$job_runner_type" == '!!str' ]] || return 1
             [[ "$job_runner" == ubuntu-26.04 ]] || return 1
             job_if="$(yq -r '.jobs["ops-clear-macos-approval"].if // ""' "$workflow_file")" || return 1
-            [[ "$job_if" == "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository" ]] || return 1
+            if [[ "$job_if" != "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository" \
+                && "$job_if" != "github.event_name == 'push' || github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository" ]]; then
+              return 1
+            fi
             actions_permission="$(yq -r '.jobs["ops-clear-macos-approval"].permissions.actions // ""' "$workflow_file")" || return 1
             [[ "$actions_permission" == write ]] || return 1
             pull_requests_permission="$(yq -r '.jobs["ops-clear-macos-approval"].permissions["pull-requests"] // ""' "$workflow_file")" || return 1
@@ -284,65 +288,64 @@ jobs:
             done
           }
 
-          head_sha="$HEAD_SHA"
-          while true; do
-            if ! live_head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)" \
-                || [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "::error::Could not read the live head of PR $PR_NUMBER."
-              exit 1
-            fi
-            if [[ "$live_head_sha" != "$head_sha" ]]; then
-              echo "PR $PR_NUMBER moved from $head_sha to $live_head_sha; checking the current head before allowing approval."
-              head_sha="$live_head_sha"
-            fi
-
-            approval_file="$RUNNER_TEMP/mac_pr_approval.yml"
-            approval_error="$RUNNER_TEMP/mac_pr_approval_api.err"
-            has_push_cleanup=false
-            if approval_file_base64="$(gh api \
-                "repos/$GITHUB_REPOSITORY/contents/.github/workflows/mac_pr_approval.yml?ref=$head_sha" \
-                --jq .content 2>"$approval_error")"; then
-              if ! printf '%s' "$approval_file_base64" | base64 --decode > "$approval_file"; then
-                echo "::error::Could not decode the approval workflow from PR $PR_NUMBER."
-                exit 1
-              fi
-              if approval_workflow_has_push_cleanup "$approval_file"; then
-                has_push_cleanup=true
-              fi
-            elif ! grep -Fq '(HTTP 404)' "$approval_error"; then
-              cat "$approval_error" >&2
-              echo "::error::Could not read the approval workflow from PR $PR_NUMBER."
-              exit 1
-            fi
-
-            if ! live_head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)" \
-                || [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "::error::Could not re-read the live head of PR $PR_NUMBER after checking its workflow."
-              exit 1
-            fi
-            if [[ "$live_head_sha" != "$head_sha" ]]; then
-              echo "PR $PR_NUMBER advanced during eligibility verification; checking the current head."
-              head_sha="$live_head_sha"
-              continue
-            fi
-            if [[ "$has_push_cleanup" == true ]]; then
-              echo "PR $PR_NUMBER head has the push cleanup fallback."
-              echo 'eligible=true' >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            echo "::error::PR $PR_NUMBER must include the push cleanup fallback before its macos-build request can start a build."
-            echo 'eligible=false' >> "$GITHUB_OUTPUT"
-            if ! remove_output="$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/macos-build" 2>&1)"; then
-              if [[ "$remove_output" != *"(HTTP 404)"* ]]; then
-                printf '%s\n' "$remove_output" >&2
-                echo "::error::Could not remove the rejected macos-build request from PR $PR_NUMBER."
-                exit 1
-              fi
-              echo "PR $PR_NUMBER no longer has the rejected macos-build request."
-            fi
+          if ! live_head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)" \
+              || [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not read the live head of PR $PR_NUMBER."
             exit 1
-          done
+          fi
+          if [[ "$live_head_sha" != "$HEAD_SHA" ]]; then
+            echo "PR $PR_NUMBER moved from event head $HEAD_SHA to $live_head_sha; this label event cannot build a different head."
+            echo 'eligible=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          head_sha="$HEAD_SHA"
+
+          approval_file="$RUNNER_TEMP/mac_pr_approval.yml"
+          approval_error="$RUNNER_TEMP/mac_pr_approval_api.err"
+          has_push_cleanup=false
+          if approval_file_base64="$(gh api \
+              "repos/$GITHUB_REPOSITORY/contents/.github/workflows/mac_pr_approval.yml?ref=$head_sha" \
+              --jq .content 2>"$approval_error")"; then
+            if ! printf '%s' "$approval_file_base64" | base64 --decode > "$approval_file"; then
+              echo "::error::Could not decode the approval workflow from PR $PR_NUMBER."
+              exit 1
+            fi
+            if approval_workflow_has_push_cleanup "$approval_file"; then
+              has_push_cleanup=true
+            fi
+          elif ! grep -Fq '(HTTP 404)' "$approval_error"; then
+            cat "$approval_error" >&2
+            echo "::error::Could not read the approval workflow from PR $PR_NUMBER."
+            exit 1
+          fi
+
+          if ! live_head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)" \
+              || [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not re-read the live head of PR $PR_NUMBER after checking its workflow."
+            exit 1
+          fi
+          if [[ "$live_head_sha" != "$HEAD_SHA" ]]; then
+            echo "PR $PR_NUMBER advanced during eligibility verification; this label event cannot build a different head."
+            echo 'eligible=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$has_push_cleanup" == true ]]; then
+            echo "PR $PR_NUMBER event head has the push cleanup fallback."
+            echo 'eligible=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "::error::PR $PR_NUMBER must include the push cleanup fallback before its macos-build request can start a build."
+          echo 'eligible=false' >> "$GITHUB_OUTPUT"
+          if ! remove_output="$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/macos-build" 2>&1)"; then
+            if [[ "$remove_output" != *"(HTTP 404)"* ]]; then
+              printf '%s\n' "$remove_output" >&2
+              echo "::error::Could not remove the rejected macos-build request from PR $PR_NUMBER."
+              exit 1
+            fi
+            echo "PR $PR_NUMBER no longer has the rejected macos-build request."
+          fi
+          exit 1
 
   build-macos:
     name: MacOS
@@ -359,6 +362,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      pull-requests: read
     # GitHub-hosted macos-latest is Apple Silicon, which is what we ship.
     runs-on: macos-latest
     timeout-minutes: 240
@@ -381,6 +385,29 @@ jobs:
       CCACHE_COMPILERCHECK: content
 
     steps:
+      - name: Confirm the approved PR head is still current.
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ || ! "$EVENT_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Refusing to build with a malformed pull request number or event head SHA."
+            exit 1
+          fi
+          pull_request="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          if ! jq -e --arg sha "$EVENT_HEAD_SHA" '
+              .state == "open"
+                and .base.ref == "dev"
+                and .head.sha == $sha
+                and any(.labels[]?; .name == "macos-build")
+            ' <<< "$pull_request" >/dev/null; then
+            echo "::error::The approved event head is stale or no longer labeled macos-build; refusing to build its merge commit."
+            exit 1
+          fi
+
       - name: Get repository name.
         run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
 
