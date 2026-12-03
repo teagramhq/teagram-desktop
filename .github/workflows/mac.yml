@@ -3,9 +3,9 @@ name: MacOS.
 run-name: ${{ inputs.issue && format('{0} [{1}]', github.workflow, inputs.issue) || '' }}
 
 on:
-  # mac_pr_approval.yml handles same-repository head pushes and rolls legacy
-  # approvals out during its pull_request_target migration. A head must carry
-  # the push fallback before MacOS approval can be re-applied.
+  # mac_pr_approval.yml handles same-repository head pushes and rolls out only
+  # approvals whose PR heads lack that fallback during the trigger migration.
+  # A head must carry the working push cleanup before approval can be re-applied.
   pull_request:
     branches: [dev]
     types: [labeled]
@@ -243,11 +243,51 @@ jobs:
               echo "::error::Could not decode the approval workflow from PR $PR_NUMBER."
               exit 1
             fi
-            if ! push_branches="$(yq -r '.on.push.branches[]? // ""' "$approval_file")"; then
-              push_branches=''
-            fi
-            if grep -Fxq '**' <<< "$push_branches"; then
-              echo "PR $PR_NUMBER head includes the push cleanup fallback."
+
+            approval_workflow_has_push_cleanup() {
+              local workflow_file="$1"
+              local push_branches push_branch_count push_branches_ignore push_paths push_paths_ignore
+              local job_if actions_permission pull_requests_permission
+              local cleanup_step_count cleanup_step_if cleanup_run required_fragment
+
+              push_branches="$(yq -r '.on.push.branches[]? // ""' "$workflow_file")" || return 1
+              push_branch_count="$(yq -r '.on.push.branches | length' "$workflow_file")" || return 1
+              [[ "$push_branch_count" == 1 ]] || return 1
+              grep -Fxq '**' <<< "$push_branches" || return 1
+              push_branches_ignore="$(yq -r '.on.push["branches-ignore"][]? // ""' "$workflow_file")" || return 1
+              [[ -z "$push_branches_ignore" ]] || return 1
+              push_paths="$(yq -r '.on.push.paths[]? // ""' "$workflow_file")" || return 1
+              [[ -z "$push_paths" ]] || return 1
+              push_paths_ignore="$(yq -r '.on.push["paths-ignore"][]? // ""' "$workflow_file")" || return 1
+              [[ -z "$push_paths_ignore" ]] || return 1
+
+              job_if="$(yq -r '.jobs["ops-clear-macos-approval"].if // ""' "$workflow_file")" || return 1
+              [[ "$job_if" == "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository" ]] || return 1
+              actions_permission="$(yq -r '.jobs["ops-clear-macos-approval"].permissions.actions // ""' "$workflow_file")" || return 1
+              [[ "$actions_permission" == write ]] || return 1
+              pull_requests_permission="$(yq -r '.jobs["ops-clear-macos-approval"].permissions["pull-requests"] // ""' "$workflow_file")" || return 1
+              [[ "$pull_requests_permission" == write ]] || return 1
+
+              cleanup_step_count="$(yq -r '[.jobs["ops-clear-macos-approval"].steps[]? | select(.name == "Cancel superseded MacOS. builds and clear their approval.")] | length' "$workflow_file")" || return 1
+              [[ "$cleanup_step_count" == 1 ]] || return 1
+              cleanup_step_if="$(yq -r '[.jobs["ops-clear-macos-approval"].steps[]? | select(.name == "Cancel superseded MacOS. builds and clear their approval.")][0].if // ""' "$workflow_file")" || return 1
+              [[ "$cleanup_step_if" == "github.event_name != 'push' || github.ref_name != 'dev'" ]] || return 1
+              cleanup_run="$(yq -r '[.jobs["ops-clear-macos-approval"].steps[]? | select(.name == "Cancel superseded MacOS. builds and clear their approval.")][0].run // ""' "$workflow_file")" || return 1
+              for required_fragment in \
+                'gh api -X GET "repos/$GITHUB_REPOSITORY/pulls"' \
+                'head="${HEAD_REPOSITORY%%/*}:$HEAD_REF"' \
+                '.head.repo.full_name == $repo' \
+                '.head.ref == $ref' \
+                '.base.ref == "dev"' \
+                'actions/workflows/mac.yml/runs' \
+                'gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel"' \
+                'gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/macos-build"'; do
+                grep -Fq -- "$required_fragment" <<< "$cleanup_run" || return 1
+              done
+            }
+
+            if approval_workflow_has_push_cleanup "$approval_file"; then
+              echo "PR $PR_NUMBER head has the push cleanup fallback."
               echo 'eligible=true' >> "$GITHUB_OUTPUT"
               exit 0
             fi
