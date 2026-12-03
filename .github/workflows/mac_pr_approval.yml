@@ -12,9 +12,10 @@ on:
 permissions:
   {}
 
-# A newer push supersedes an older cleanup still waiting or running.
+# GitHub emits both push and pull_request for a normal PR update; keep their
+# cleanups in separate groups so neither event cancels the other's check.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 # Trust boundary: anyone with repo write access can push a same-repo branch and

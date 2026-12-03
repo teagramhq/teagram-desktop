@@ -366,7 +366,7 @@ require_workflow_field "$approval_workflow" '.on.pull_request.branches | join(",
 require_workflow_field "$approval_workflow" '.on.pull_request.types | join(",")' 'synchronize'
 require_workflow_field "$approval_workflow" '.on.push.branches-ignore | join(",")' 'dev'
 require_workflow_field "$approval_workflow" '.concurrency.group' \
-  '${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}'
+  '${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}'
 require_job_field "$approval_workflow" ops-clear-macos-approval '.if' \
   "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"
 require_step_field "$approval_workflow" ops-clear-macos-approval \
