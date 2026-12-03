@@ -471,8 +471,8 @@ if [[ "$(approval_calls)" != 'runs/11/cancel runs/12/cancel labels/macos-build '
   printf 'A branch-push event must resolve its open dev PR, cancel stale builds and clear its label, got: %s\n' "$(approval_calls)" >&2
   exit 1
 fi
-if ! grep -Fq 'head=teagramhq/teagram-desktop:feature' "$temp_dir/approval/calls"; then
-  printf 'A branch-push cleanup must resolve the PR by repository-qualified head branch.\n' >&2
+if ! grep -Fq 'head=teagramhq:feature' "$temp_dir/approval/calls"; then
+  printf 'A branch-push cleanup must resolve the PR by owner-qualified head branch.\n' >&2
   exit 1
 fi
 if ! run_approval_step "$old_head_runs" ok present new push '[]'; then

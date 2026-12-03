@@ -45,7 +45,7 @@ jobs:
           set -euo pipefail
           if [[ -z "$PR_NUMBER" ]]; then
             if ! open_prs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" \
-                -f state=open -f base=dev -f head="$HEAD_REPOSITORY:$HEAD_REF" -F per_page=100)"; then
+                -f state=open -f base=dev -f head="${HEAD_REPOSITORY%%/*}:$HEAD_REF" -F per_page=100)"; then
               echo "::error::Could not find open pull requests for $HEAD_REPOSITORY:$HEAD_REF."
               exit 1
             fi
