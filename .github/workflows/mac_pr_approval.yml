@@ -13,8 +13,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-# Same-repository PRs need write access for cleanup; fork PRs skip because their
-# pull_request tokens cannot perform those writes. The job only calls GitHub's API.
+# Trust boundary: users who can push same-repo branches can change workflow
+# permissions, so they are trusted to run code with this token. Fork PRs skip
+# because their tokens are read-only. This job only calls GitHub's API and never
+# checks out PR code.
 jobs:
   ops-clear-macos-approval:
     name: 'ops: clear-macos-approval'
