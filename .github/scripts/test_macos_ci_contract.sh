@@ -366,7 +366,30 @@ require_workflow_field "$approval_workflow" '.on.pull_request.branches | join(",
 require_workflow_field "$approval_workflow" '.on.pull_request.types | join(",")' 'synchronize'
 require_workflow_field "$approval_workflow" '.on.push.branches | join(",")' '**'
 require_workflow_field "$approval_workflow" '.concurrency.group' \
-  '${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}'
+  "\${{ (github.event_name == 'push' && github.ref_name == 'dev') && format('{0}-dev-rollout-{1}', github.workflow, github.run_id) || format('{0}-{1}-{2}-{3}', github.workflow, github.event_name, github.event.pull_request.head.repo.full_name || github.repository, github.event.pull_request.head.ref || github.ref_name) }}"
+require_workflow_field "$approval_workflow" '.concurrency.cancel-in-progress' \
+  "\${{ github.event_name != 'push' || github.ref_name != 'dev' }}"
+approval_group_for_event() {
+  local event_name="$1"
+  local repository="$2"
+  local ref_name="$3"
+  local run_id="$4"
+  if [[ "$event_name" == push && "$ref_name" == dev ]]; then
+    printf 'Clear macOS build approval.-dev-rollout-%s\n' "$run_id"
+  else
+    printf 'Clear macOS build approval.-%s-%s-%s\n' "$event_name" "$repository" "$ref_name"
+  fi
+}
+dev_rollout_group_a="$(approval_group_for_event push teagramhq/teagram-desktop dev 100)"
+dev_rollout_group_b="$(approval_group_for_event push teagramhq/teagram-desktop dev 101)"
+if [[ "$dev_rollout_group_a" == "$dev_rollout_group_b" ]]; then
+  contract_fail 'Each dev push must keep its rollout separate from later pushes.'
+fi
+branch_push_group_a="$(approval_group_for_event push teagramhq/teagram-desktop feature 100)"
+branch_push_group_b="$(approval_group_for_event push teagramhq/teagram-desktop feature 101)"
+if [[ "$branch_push_group_a" != "$branch_push_group_b" ]]; then
+  contract_fail 'Branch pushes for one head must continue to supersede older cleanup runs.'
+fi
 require_job_field "$approval_workflow" ops-clear-macos-approval '.if' \
   "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"
 require_step_field "$approval_workflow" ops-clear-macos-approval \
