@@ -360,17 +360,18 @@ require_workflow_field "$mac_workflow" '(.on.pull_request.types // []) | join(",
 # replace their older run.
 require_workflow_field "$mac_workflow" '.concurrency["cancel-in-progress"]' \
   "\${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'macos-build' }}"
-require_triggers "$approval_workflow" 'pull_request_target'
-require_workflow_field "$approval_workflow" '.on.pull_request_target.branches | join(",")' 'dev'
-require_workflow_field "$approval_workflow" '.on.pull_request_target.types | join(",")' 'synchronize'
+require_triggers "$approval_workflow" 'pull_request'
+require_workflow_field "$approval_workflow" '.on.pull_request.branches | join(",")' 'dev'
+require_workflow_field "$approval_workflow" '.on.pull_request.types | join(",")' 'synchronize'
 require_workflow_field "$approval_workflow" '.concurrency.group' \
   '${{ github.workflow }}-${{ github.event.pull_request.number }}'
+require_job_field "$approval_workflow" ops-clear-macos-approval '.if' \
+  'github.event.pull_request.head.repo.full_name == github.repository'
 require_permission_map "$approval_workflow" 'workflow: 
 ops-clear-macos-approval: actions=write,pull-requests=write'
 expect_equal "$approval_workflow checkout steps" \
   "$(yq -r '.jobs[].steps[] | select(.uses // "" | test("^actions/checkout@")) | .name' "$approval_workflow")" ''
 reject_value "$approval_workflow" \
-  'head.repo.full_name == github.repository' \
   'contains(github.event.pull_request.labels'
 mkdir -p "$temp_dir/approval"
 approval_step="$(step_field "$approval_workflow" ops-clear-macos-approval \

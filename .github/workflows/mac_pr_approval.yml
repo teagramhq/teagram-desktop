@@ -1,7 +1,7 @@
 name: Clear macOS build approval.
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [dev]
     types: [synchronize]
 
@@ -13,12 +13,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-# Runs with the base repository token so fork PRs are covered; it never checks
-# out or runs PR code.
+# Same-repository PRs need write access for cleanup; fork PRs skip because their
+# pull_request tokens cannot perform those writes. The job only calls GitHub's API.
 jobs:
   ops-clear-macos-approval:
     name: 'ops: clear-macos-approval'
     runs-on: ubuntu-26.04
+    if: github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       actions: write
       pull-requests: write
