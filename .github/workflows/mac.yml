@@ -246,7 +246,7 @@ jobs:
             job_runner="$(yq -r '.jobs["ops-clear-macos-approval"]["runs-on"] // ""' "$workflow_file")" || return 1
             job_runner_type="$(yq -r '.jobs["ops-clear-macos-approval"]["runs-on"] | tag' "$workflow_file")" || return 1
             [[ "$job_runner_type" == '!!str' ]] || return 1
-            [[ -n "$job_runner" && "$job_runner" != null ]] || return 1
+            [[ "$job_runner" == ubuntu-26.04 ]] || return 1
             job_if="$(yq -r '.jobs["ops-clear-macos-approval"].if // ""' "$workflow_file")" || return 1
             [[ "$job_if" == "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository" ]] || return 1
             actions_permission="$(yq -r '.jobs["ops-clear-macos-approval"].permissions.actions // ""' "$workflow_file")" || return 1
