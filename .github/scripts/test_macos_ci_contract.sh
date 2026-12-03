@@ -361,13 +361,26 @@ require_workflow_field "$mac_workflow" '(.on.pull_request.types // []) | join(",
 # replace their older run.
 require_workflow_field "$mac_workflow" '.concurrency["cancel-in-progress"]' \
   "\${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'macos-build' }}"
-require_triggers "$approval_workflow" 'pull_request'
+require_triggers "$approval_workflow" 'pull_request,push'
 require_workflow_field "$approval_workflow" '.on.pull_request.branches | join(",")' 'dev'
 require_workflow_field "$approval_workflow" '.on.pull_request.types | join(",")' 'synchronize'
+require_workflow_field "$approval_workflow" '.on.push.branches-ignore | join(",")' 'dev'
 require_workflow_field "$approval_workflow" '.concurrency.group' \
-  '${{ github.workflow }}-${{ github.event.pull_request.number }}'
+  '${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}'
 require_job_field "$approval_workflow" ops-clear-macos-approval '.if' \
-  'github.event.pull_request.head.repo.full_name == github.repository'
+  "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"
+require_step_field "$approval_workflow" ops-clear-macos-approval \
+  'Cancel superseded MacOS. builds and clear their approval.' '.env.HEAD_REF' \
+  '${{ github.event.pull_request.head.ref || github.ref_name }}'
+require_step_field "$approval_workflow" ops-clear-macos-approval \
+  'Cancel superseded MacOS. builds and clear their approval.' '.env.HEAD_REPOSITORY' \
+  '${{ github.event.pull_request.head.repo.full_name || github.repository }}'
+require_step_field "$approval_workflow" ops-clear-macos-approval \
+  'Cancel superseded MacOS. builds and clear their approval.' '.env.HEAD_SHA' \
+  '${{ github.event.pull_request.head.sha || github.sha }}'
+require_step_field "$approval_workflow" ops-clear-macos-approval \
+  'Cancel superseded MacOS. builds and clear their approval.' '.env.PR_NUMBER' \
+  "\${{ github.event.pull_request.number || '' }}"
 require_permission_map "$approval_workflow" 'workflow: 
 ops-clear-macos-approval: actions=write,pull-requests=write'
 expect_equal "$approval_workflow checkout steps" \
@@ -381,6 +394,11 @@ cat > "$temp_dir/approval/gh" <<'FAKE_GH'
 #!/usr/bin/env bash
 if [[ "$*" == *'/actions/workflows/mac.yml/runs'* ]]; then
   cat "$FAKE_GH_RUNS"
+  exit 0
+fi
+if [[ "$*" == *'/pulls -f state=open'* ]]; then
+  printf '%s\n' "$*" >> "$FAKE_GH_LOG"
+  cat "$FAKE_GH_PULLS_FILE"
   exit 0
 fi
 if [[ "$*" == *'/pulls/105'* ]]; then
@@ -416,13 +434,21 @@ pending_head_run='{"id":17,"status":"queued","head_sha":"new","head_repository":
 printf '%s' '{"jobs":[{"name":"MacOS (non-store)","status":"in_progress","conclusion":null}]}' > "$temp_dir/approval/15.json"
 printf '%s' '{"jobs":[{"name":"MacOS","status":"completed","conclusion":"skipped"},{"name":"test: libiconv (macos-arm64)","status":"completed","conclusion":"skipped"}]}' > "$temp_dir/approval/16.json"
 run_approval_step() {
+  local event_name="${5:-pull_request}"
+  local pr_number=105
+  if [[ "$event_name" == push ]]; then
+    pr_number=''
+  fi
   printf '{"workflow_runs":[%s]}' "$1" > "$temp_dir/approval/runs.json"
+  printf '%s' "${6:-[]}" > "$temp_dir/approval/pulls.json"
   printf '%s\n' ${4:-new} > "$temp_dir/approval/live_heads"
   : > "$temp_dir/approval/calls"
   PATH="$temp_dir/approval:$PATH" FAKE_GH_LOG="$temp_dir/approval/calls" FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
+    FAKE_GH_PULLS_FILE="$temp_dir/approval/pulls.json" \
     FAKE_GH_LIVE_HEADS="$temp_dir/approval/live_heads" \
     FAKE_GH_CANCEL="$2" FAKE_GH_LABEL="$3" FAKE_GH_JOBS_DIR="$temp_dir/approval" MACOS_APPROVAL_POLL_SECONDS=0 \
-    GITHUB_REPOSITORY=teagramhq/teagram-desktop HEAD_REF=feature HEAD_REPOSITORY=teagramhq/teagram-desktop HEAD_SHA=new PR_NUMBER=105 \
+    GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME="$event_name" \
+    HEAD_REF=feature HEAD_REPOSITORY=teagramhq/teagram-desktop HEAD_SHA=new PR_NUMBER="$pr_number" \
     bash -c "$approval_step" >/dev/null 2>&1
 }
 approval_calls() {
@@ -434,6 +460,27 @@ if ! run_approval_step "$old_head_runs" ok present; then
 fi
 if [[ "$(approval_calls)" != 'runs/11/cancel runs/12/cancel labels/macos-build ' ]]; then
   printf 'A push must cancel unfinished older-head runs from the PR head repository and clear the label, got: %s\n' "$(approval_calls)" >&2
+  exit 1
+fi
+same_repo_open_pr='[{"number":105,"state":"open","head":{"ref":"feature","repo":{"full_name":"teagramhq/teagram-desktop"}},"base":{"ref":"dev"}}]'
+if ! run_approval_step "$old_head_runs" ok present new push "$same_repo_open_pr"; then
+  printf 'A conflicted same-repository push must complete cleanup through its branch-push event.\n' >&2
+  exit 1
+fi
+if [[ "$(approval_calls)" != 'runs/11/cancel runs/12/cancel labels/macos-build ' ]]; then
+  printf 'A branch-push event must resolve its open dev PR, cancel stale builds and clear its label, got: %s\n' "$(approval_calls)" >&2
+  exit 1
+fi
+if ! grep -Fq 'head=teagramhq/teagram-desktop:feature' "$temp_dir/approval/calls"; then
+  printf 'A branch-push cleanup must resolve the PR by repository-qualified head branch.\n' >&2
+  exit 1
+fi
+if ! run_approval_step "$old_head_runs" ok present new push '[]'; then
+  printf 'A branch push without an open dev PR must exit cleanly.\n' >&2
+  exit 1
+fi
+if [[ -n "$(approval_calls)" ]]; then
+  printf 'A branch push without an open dev PR must not cancel builds or clear labels, got: %s\n' "$(approval_calls)" >&2
   exit 1
 fi
 if ! run_approval_step "$old_head_runs,$current_head_run" ok present; then

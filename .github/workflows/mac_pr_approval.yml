@@ -4,25 +4,30 @@ on:
   pull_request:
     branches: [dev]
     types: [synchronize]
+  # GitHub skips pull_request workflows when the head has merge conflicts.
+  # Branch pushes still reach this cleanup so stale approvals cannot linger.
+  push:
+    branches-ignore: [dev]
 
 permissions:
   {}
 
 # A newer push supersedes an older cleanup still waiting or running.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
-# Trust boundary: anyone who can push a same-repo branch can change workflow
-# permissions, so same-repo PR heads are trusted to run code with this token.
-# Fork PRs retain read-only tokens. Dependabot's token is read-only by default,
-# but the job permissions below grant only the write scopes this API-only job
-# needs. This job never checks out PR code.
+# Trust boundary: anyone with repo write access can push a same-repo branch and
+# change workflow permissions, so same-repo PR heads are trusted to run code
+# with this token. This adds no privilege beyond repo write access. Fork PRs
+# retain read-only tokens. Dependabot's token is read-only by default, but the
+# job permissions below grant only the write scopes this API-only job needs.
+# This job never checks out PR code.
 jobs:
   ops-clear-macos-approval:
     name: 'ops: clear-macos-approval'
     runs-on: ubuntu-26.04
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       actions: write
       pull-requests: write
@@ -31,12 +36,31 @@ jobs:
       - name: Cancel superseded MacOS. builds and clear their approval.
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
         run: |
           set -euo pipefail
+          if [[ -z "$PR_NUMBER" ]]; then
+            if ! open_prs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" \
+                -f state=open -f base=dev -f head="$HEAD_REPOSITORY:$HEAD_REF" -F per_page=100)"; then
+              echo "::error::Could not find open pull requests for $HEAD_REPOSITORY:$HEAD_REF."
+              exit 1
+            fi
+            matching_pr_numbers="$(jq -r --arg repo "$HEAD_REPOSITORY" --arg ref "$HEAD_REF" \
+              '.[] | select(.state == "open" and .base.ref == "dev" and .head.ref == $ref and .head.repo.full_name == $repo) | .number' \
+              <<< "$open_prs")"
+            if [[ -z "$matching_pr_numbers" ]]; then
+              echo "No open pull request to dev for $HEAD_REPOSITORY:$HEAD_REF; skipping cleanup."
+              exit 0
+            fi
+            if [[ "$matching_pr_numbers" == *$'\n'* ]]; then
+              echo "::error::Multiple open pull requests to dev use $HEAD_REPOSITORY:$HEAD_REF."
+              exit 1
+            fi
+            PR_NUMBER="$matching_pr_numbers"
+          fi
           if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
             echo "::error::Refusing to edit a malformed pull request number."
             exit 1
