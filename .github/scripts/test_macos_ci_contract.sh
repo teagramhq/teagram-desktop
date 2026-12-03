@@ -489,7 +489,10 @@ require_step_script "$approval_workflow" ops-clear-macos-approval \
   'Cancel superseded MacOS. builds and clear their approval.' \
   'GITHUB_EVENT_NAME" == schedule' \
   'actions/workflows/mac.yml/runs' \
-  'mergeable_state' \
+  'pull_request_mergeable' \
+  'if .mergeable == true' \
+  'elif .mergeable == false' \
+  'else "unknown"' \
   'after listing its MacOS. runs' \
   'before removing its approval' \
   'issues/$pr_number/labels/macos-build'
@@ -1044,17 +1047,22 @@ fi
 
 conflicted_sha=abababababababababababababababababababab
 mergeable_sha=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd
+unknown_sha=edededededededededededededededededededed
 mkdir -p "$temp_dir/approval/pull-requests"
 jq -cn --arg repo 'teagramhq/teagram-desktop' --arg sha "$conflicted_sha" \
-  '{number:401,state:"open",base:{ref:"dev"},head:{ref:"legacy-conflicted",sha:$sha,repo:{full_name:$repo}},mergeable:false,mergeable_state:"dirty",labels:[{name:"macos-build"}]}' \
+  '{number:401,state:"open",base:{ref:"dev"},head:{ref:"legacy-conflicted",sha:$sha,repo:{full_name:$repo}},mergeable:false,labels:[{name:"macos-build"}]}' \
   > "$temp_dir/approval/pull-requests/401.json"
 jq -cn --arg repo 'teagramhq/teagram-desktop' --arg sha "$mergeable_sha" \
   '{number:402,state:"open",base:{ref:"dev"},head:{ref:"fallback-covered",sha:$sha,repo:{full_name:$repo}},mergeable:true,mergeable_state:"clean",labels:[{name:"macos-build"}]}' \
   > "$temp_dir/approval/pull-requests/402.json"
-jq -cn --arg conflict_sha "$conflicted_sha" --arg mergeable_sha "$mergeable_sha" '
+jq -cn --arg repo 'teagramhq/teagram-desktop' --arg sha "$unknown_sha" \
+  '{number:403,state:"open",base:{ref:"dev"},head:{ref:"mergeability-pending",sha:$sha,repo:{full_name:$repo}},mergeable:null,mergeable_state:"dirty",labels:[{name:"macos-build"}]}' \
+  > "$temp_dir/approval/pull-requests/403.json"
+jq -cn --arg conflict_sha "$conflicted_sha" --arg mergeable_sha "$mergeable_sha" --arg unknown_sha "$unknown_sha" '
   [[
     {number:401,state:"open",base:{ref:"dev"},head:{ref:"legacy-conflicted",sha:$conflict_sha,repo:{full_name:"teagramhq/teagram-desktop"}},labels:[{name:"macos-build"}]},
-    {number:402,state:"open",base:{ref:"dev"},head:{ref:"fallback-covered",sha:$mergeable_sha,repo:{full_name:"teagramhq/teagram-desktop"}},labels:[{name:"macos-build"}]}
+    {number:402,state:"open",base:{ref:"dev"},head:{ref:"fallback-covered",sha:$mergeable_sha,repo:{full_name:"teagramhq/teagram-desktop"}},labels:[{name:"macos-build"}]},
+    {number:403,state:"open",base:{ref:"dev"},head:{ref:"mergeability-pending",sha:$unknown_sha,repo:{full_name:"teagramhq/teagram-desktop"}},labels:[{name:"macos-build"}]}
   ]]' > "$temp_dir/approval/conflict_sweep_prs.json"
 jq -cn --arg sha "$conflicted_sha" \
   '{workflow_runs:[{id:30,status:"in_progress",head_sha:$sha,head_repository:{full_name:"teagramhq/teagram-desktop"}}]}' \
@@ -1081,8 +1089,10 @@ if [[ "$sweep_calls" != 'runs/30/cancel issues/401/labels/macos-build ' ]]; then
   exit 1
 fi
 if grep -Fq 'runs/31/cancel' "$temp_dir/approval/calls" \
-    || grep -Fq 'issues/402/labels/macos-build' "$temp_dir/approval/calls"; then
-  printf 'The conflict sweep must preserve a mergeable approved PR.\n' >&2
+    || grep -Fq 'issues/402/labels/macos-build' "$temp_dir/approval/calls" \
+    || grep -Fq 'issues/403/labels/macos-build' "$temp_dir/approval/calls" \
+    || grep -Fq 'branch=mergeability-pending' "$temp_dir/approval/calls"; then
+  printf 'The conflict sweep must preserve mergeable approvals and defer unknown mergeability.\n' >&2
   exit 1
 fi
 jq -n --arg patch $'-before\n+after' \

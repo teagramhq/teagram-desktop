@@ -50,6 +50,9 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            pull_request_mergeable() {
+              jq -r 'if .mergeable == true then "true" elif .mergeable == false then "false" else "unknown" end' <<< "$1"
+            }
             if ! open_pr_pages="$(gh api --paginate --slurp -X GET "repos/$GITHUB_REPOSITORY/pulls" \
                 -f state=open -f base=dev -F per_page=100)"; then
               echo "::error::Could not list open pull requests for the conflict sweep."
@@ -84,13 +87,12 @@ jobs:
                 fi
                 head_ref="$(jq -r '.head.ref // ""' <<< "$pull_request")"
                 head_sha="$(jq -r '.head.sha // ""' <<< "$pull_request")"
-                mergeable="$(jq -r '.mergeable // "unknown"' <<< "$pull_request")"
-                mergeable_state="$(jq -r '.mergeable_state // "unknown"' <<< "$pull_request")"
+                mergeable="$(pull_request_mergeable "$pull_request")"
                 if [[ -z "$head_ref" || ! "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
                   echo "::error::PR $pr_number has a malformed live head."
                   exit 1
                 fi
-                if [[ "$mergeable" != false && "$mergeable_state" != dirty ]]; then
+                if [[ "$mergeable" != false ]]; then
                   echo "PR $pr_number is not currently conflicted; preserving its approval."
                   break
                 fi
@@ -104,8 +106,7 @@ jobs:
                   exit 1
                 fi
                 latest_head_sha="$(jq -r '.head.sha // ""' <<< "$latest_pull_request")"
-                latest_mergeable="$(jq -r '.mergeable // "unknown"' <<< "$latest_pull_request")"
-                latest_mergeable_state="$(jq -r '.mergeable_state // "unknown"' <<< "$latest_pull_request")"
+                latest_mergeable="$(pull_request_mergeable "$latest_pull_request")"
                 if [[ "$latest_head_sha" != "$head_sha" ]]; then
                   echo "PR $pr_number advanced during the conflict sweep; inspecting its latest head."
                   continue
@@ -116,7 +117,7 @@ jobs:
                       and .head.repo.full_name == $repo
                       and any(.labels[]?; .name == "macos-build")
                   ' <<< "$latest_pull_request" >/dev/null \
-                    || [[ "$latest_mergeable" != false && "$latest_mergeable_state" != dirty ]]; then
+                    || [[ "$latest_mergeable" != false ]]; then
                   echo "PR $pr_number is no longer a labeled conflicted PR; preserving its approval."
                   break
                 fi
@@ -145,8 +146,7 @@ jobs:
                   exit 1
                 fi
                 latest_head_sha="$(jq -r '.head.sha // ""' <<< "$latest_pull_request")"
-                latest_mergeable="$(jq -r '.mergeable // "unknown"' <<< "$latest_pull_request")"
-                latest_mergeable_state="$(jq -r '.mergeable_state // "unknown"' <<< "$latest_pull_request")"
+                latest_mergeable="$(pull_request_mergeable "$latest_pull_request")"
                 if [[ "$latest_head_sha" != "$head_sha" ]]; then
                   echo "PR $pr_number advanced during cleanup; inspecting its latest head."
                   continue
@@ -157,7 +157,7 @@ jobs:
                       and .head.repo.full_name == $repo
                       and any(.labels[]?; .name == "macos-build")
                   ' <<< "$latest_pull_request" >/dev/null \
-                    || [[ "$latest_mergeable" != false && "$latest_mergeable_state" != dirty ]]; then
+                    || [[ "$latest_mergeable" != false ]]; then
                   echo "PR $pr_number is no longer a labeled conflicted PR; preserving its approval."
                   break
                 fi
