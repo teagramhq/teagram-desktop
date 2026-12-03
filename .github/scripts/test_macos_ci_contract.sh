@@ -367,7 +367,7 @@ require_workflow_field "$approval_workflow" '.on.pull_request.types | join(",")'
 require_workflow_field "$approval_workflow" '.concurrency.group' \
   '${{ github.workflow }}-${{ github.event.pull_request.number }}'
 require_job_field "$approval_workflow" ops-clear-macos-approval '.if' \
-  "github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'"
+  'github.event.pull_request.head.repo.full_name == github.repository'
 require_permission_map "$approval_workflow" 'workflow: 
 ops-clear-macos-approval: actions=write,pull-requests=write'
 expect_equal "$approval_workflow checkout steps" \

@@ -13,15 +13,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-# Trust boundary: users who can push same-repo branches can change workflow
-# permissions, so they are trusted to run code with this token. Fork and
-# Dependabot PRs skip because their pull_request tokens are read-only. This job
-# only calls GitHub's API and never checks out PR code.
+# Trust boundary: anyone who can push a same-repo branch can change workflow
+# permissions, so same-repo PR heads are trusted to run code with this token.
+# Fork PRs retain read-only tokens. Dependabot's token is read-only by default,
+# but the job permissions below grant only the write scopes this API-only job
+# needs. This job never checks out PR code.
 jobs:
   ops-clear-macos-approval:
     name: 'ops: clear-macos-approval'
     runs-on: ubuntu-26.04
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    if: github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       actions: write
       pull-requests: write
