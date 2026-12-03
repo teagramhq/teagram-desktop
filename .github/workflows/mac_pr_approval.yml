@@ -162,13 +162,23 @@ jobs:
           EVENT_BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if ! changed_files="$(gh api "repos/$GITHUB_REPOSITORY/compare/$EVENT_BEFORE...$GITHUB_SHA" \
-              --jq '.files[].filename')"; then
-            echo "::error::Could not identify changed files in the dev push."
+          if ! comparison="$(gh api "repos/$GITHUB_REPOSITORY/compare/$EVENT_BEFORE...$GITHUB_SHA")"; then
+            echo "::error::Could not inspect the dev push for the approval-workflow migration."
             exit 1
           fi
-          if ! grep -Fxq '.github/workflows/mac_pr_approval.yml' <<< "$changed_files"; then
+          workflow_patch="$(jq -r '
+            .files[]?
+            | select(.filename == ".github/workflows/mac_pr_approval.yml")
+            | .patch // empty
+          ' <<< "$comparison")"
+          if [[ -z "$workflow_patch" ]]; then
             echo "The dev push did not change this workflow; no rollout is needed."
+            exit 0
+          fi
+          if ! grep -Eq '^-  pull_request_target:' <<< "$workflow_patch" \
+              || ! grep -Eq '^\+  pull_request:' <<< "$workflow_patch" \
+              || ! grep -Eq '^\+  push:' <<< "$workflow_patch"; then
+            echo "This workflow edit does not migrate pull_request_target to pull_request plus push; keeping current approvals."
             exit 0
           fi
 
