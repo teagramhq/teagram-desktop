@@ -248,78 +248,85 @@ jobs:
               exit 1
             fi
 
-            approval_file="$RUNNER_TEMP/mac_pr_approval_$pr_number.yml"
-            approval_error="$RUNNER_TEMP/mac_pr_approval_${pr_number}_api.err"
-            if approval_file_base64="$(gh api \
-                "repos/$GITHUB_REPOSITORY/contents/.github/workflows/mac_pr_approval.yml?ref=$head_sha" \
-                --jq .content 2>"$approval_error")"; then
-              if ! printf '%s' "$approval_file_base64" | base64 --decode > "$approval_file"; then
-                echo "::error::Could not decode the approval workflow from PR $pr_number."
-                exit 1
-              fi
-              if approval_workflow_has_push_cleanup "$approval_file"; then
-                echo "PR $pr_number head already has the push cleanup fallback; preserving its approval and build."
-                continue
-              fi
-              echo "PR $pr_number head lacks the push cleanup fallback."
-            else
-              if ! grep -Fq '(HTTP 404)' "$approval_error"; then
-                cat "$approval_error" >&2
-                echo "::error::Could not read the approval workflow from PR $pr_number."
-                exit 1
-              fi
-              echo "PR $pr_number head has no approval workflow; it needs the migration fallback."
-            fi
-
-            if ! live_head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number" --jq .head.sha)" \
-                || [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "::error::Could not read the live head of PR $pr_number before invalidating its approval."
-              exit 1
-            fi
-            if [[ "$live_head_sha" != "$head_sha" ]]; then
-              echo "PR $pr_number moved during the rollout; its push cleanup handles the newer head."
-              continue
-            fi
-
-            echo "Invalidating the old macos-build approval on PR $pr_number after dev advanced."
-            runs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
-              -f event=pull_request -f branch="$head_ref" -F per_page=100 \
-              | jq -c --arg repo "$GITHUB_REPOSITORY" \
-                '[.workflow_runs[] | select(.head_repository.full_name == $repo)]')"
-            active_run_ids="$(jq -r '.[] | select(.status != "completed") | .id' <<< "$runs")"
-            while IFS= read -r run_id; do
-              [[ -n "$run_id" ]] || continue
-              if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
-                echo "::error::Unexpected run ID from GitHub: $run_id"
-                exit 1
-              fi
-              echo "Cancelling MacOS. run $run_id for PR $pr_number after dev advanced."
-              if ! cancel_output="$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" 2>&1)"; then
-                if [[ "$cancel_output" != *"(HTTP 409)"* ]]; then
-                  printf '%s\n' "$cancel_output" >&2
-                  echo "::error::MacOS. run $run_id could not be cancelled."
+            while true; do
+              approval_file="$RUNNER_TEMP/mac_pr_approval_$pr_number.yml"
+              approval_error="$RUNNER_TEMP/mac_pr_approval_${pr_number}_api.err"
+              has_push_cleanup=false
+              if approval_file_base64="$(gh api \
+                  "repos/$GITHUB_REPOSITORY/contents/.github/workflows/mac_pr_approval.yml?ref=$head_sha" \
+                  --jq .content 2>"$approval_error")"; then
+                if ! printf '%s' "$approval_file_base64" | base64 --decode > "$approval_file"; then
+                  echo "::error::Could not decode the approval workflow from PR $pr_number."
                   exit 1
                 fi
-                echo "MacOS. run $run_id already finished."
+                if approval_workflow_has_push_cleanup "$approval_file"; then
+                  has_push_cleanup=true
+                fi
+              else
+                if ! grep -Fq '(HTTP 404)' "$approval_error"; then
+                  cat "$approval_error" >&2
+                  echo "::error::Could not read the approval workflow from PR $pr_number."
+                  exit 1
+                fi
               fi
-            done <<< "$active_run_ids"
 
-            if ! live_head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number" --jq .head.sha)" \
-                || [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "::error::Could not re-read the live head of PR $pr_number before removing its approval."
-              exit 1
-            fi
-            if [[ "$live_head_sha" != "$head_sha" ]]; then
-              echo "PR $pr_number moved during cleanup; leaving its current approval for the push cleanup."
-              continue
-            fi
-
-            if ! remove_output="$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$pr_number/labels/macos-build" 2>&1)"; then
-              if [[ "$remove_output" != *"(HTTP 404)"* ]]; then
-                printf '%s\n' "$remove_output" >&2
-                echo "::error::Could not remove macos-build from PR $pr_number."
+              if ! live_head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number" --jq .head.sha)" \
+                  || [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::Could not read the live head of PR $pr_number during approval rollout."
                 exit 1
               fi
-              echo "PR $pr_number has no macos-build label."
-            fi
+              if [[ "$live_head_sha" != "$head_sha" ]]; then
+                echo "PR $pr_number advanced from $head_sha to $live_head_sha; inspecting the latest head."
+                head_sha="$live_head_sha"
+                continue
+              fi
+              if [[ "$has_push_cleanup" == true ]]; then
+                echo "PR $pr_number head already has the push cleanup fallback; preserving its approval and build."
+                break
+              fi
+
+              echo "Invalidating the old macos-build approval on PR $pr_number after dev advanced."
+              runs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
+                -f event=pull_request -f branch="$head_ref" -F per_page=100 \
+                | jq -c --arg repo "$GITHUB_REPOSITORY" \
+                  '[.workflow_runs[] | select(.head_repository.full_name == $repo)]')"
+              active_run_ids="$(jq -r '.[] | select(.status != "completed") | .id' <<< "$runs")"
+              while IFS= read -r run_id; do
+                [[ -n "$run_id" ]] || continue
+                if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+                  echo "::error::Unexpected run ID from GitHub: $run_id"
+                  exit 1
+                fi
+                echo "Cancelling MacOS. run $run_id for PR $pr_number after dev advanced."
+                if ! cancel_output="$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" 2>&1)"; then
+                  if [[ "$cancel_output" != *"(HTTP 409)"* ]]; then
+                    printf '%s\n' "$cancel_output" >&2
+                    echo "::error::MacOS. run $run_id could not be cancelled."
+                    exit 1
+                  fi
+                  echo "MacOS. run $run_id already finished."
+                fi
+              done <<< "$active_run_ids"
+
+              if ! live_head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number" --jq .head.sha)" \
+                  || [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                echo "::error::Could not re-read the live head of PR $pr_number before removing its approval."
+                exit 1
+              fi
+              if [[ "$live_head_sha" != "$head_sha" ]]; then
+                echo "PR $pr_number advanced during cleanup; inspecting the latest head."
+                head_sha="$live_head_sha"
+                continue
+              fi
+
+              if ! remove_output="$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$pr_number/labels/macos-build" 2>&1)"; then
+                if [[ "$remove_output" != *"(HTTP 404)"* ]]; then
+                  printf '%s\n' "$remove_output" >&2
+                  echo "::error::Could not remove macos-build from PR $pr_number."
+                  exit 1
+                fi
+                echo "PR $pr_number has no macos-build label."
+              fi
+              break
+            done
           done <<< "$approved_prs"

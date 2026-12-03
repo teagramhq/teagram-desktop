@@ -455,7 +455,8 @@ require_step_script "$approval_workflow" ops-clear-macos-approval \
   'contents/.github/workflows/mac_pr_approval.yml?ref=$head_sha' \
   'preserving its approval and build' \
   'pulls/$pr_number' \
-  'before removing its approval'
+  'before removing its approval' \
+  'inspecting the latest head'
 cat > "$temp_dir/approval/gh" <<'FAKE_GH'
 #!/usr/bin/env bash
 if [[ "$*" == *'/actions/workflows/mac.yml/runs'* ]]; then
@@ -799,7 +800,9 @@ mkdir -p "$temp_dir/approval/contents" "$temp_dir/approval/live-heads" "$temp_di
 printf '%s' "$legacy_approval_workflow_base64" > "$temp_dir/approval/contents/$legacy_rollout_sha"
 printf '%s' "$current_approval_workflow_base64" > "$temp_dir/approval/contents/$fallback_rollout_sha"
 printf '%s' "$no_op_approval_workflow_base64" > "$temp_dir/approval/contents/$no_op_rollout_sha"
-printf '%s\n%s\n' "$legacy_rollout_sha" "$legacy_rollout_sha" > "$temp_dir/approval/live-heads/311"
+printf '%s\n%s\n%s\n' "$no_op_rollout_sha" "$no_op_rollout_sha" "$no_op_rollout_sha" \
+  > "$temp_dir/approval/live-heads/311"
+printf '%s\n' "$fallback_rollout_sha" > "$temp_dir/approval/live-heads/314"
 printf '%s\n%s\n' "$no_op_rollout_sha" "$no_op_rollout_sha" > "$temp_dir/approval/live-heads/315"
 jq -cn --arg sha "$legacy_rollout_sha" \
   '{workflow_runs:[{id:19,status:"in_progress",head_sha:$sha,head_repository:{full_name:"teagramhq/teagram-desktop"}}]}' \
@@ -849,8 +852,9 @@ if grep -Fq 'issues/312/labels/macos-build' "$temp_dir/approval/calls" \
   exit 1
 fi
 if ! grep -Fq "ref=$no_op_rollout_sha" "$temp_dir/approval/calls" \
+    || ! grep -Fq "ref=$legacy_rollout_sha" "$temp_dir/approval/calls" \
     || ! grep -Fq 'branch=fix-noop' "$temp_dir/approval/calls"; then
-  printf 'The rollout must inspect no-op push workflows and invalidate their approvals.\n' >&2
+  printf 'The rollout must inspect both stale and latest head workflows before invalidation.\n' >&2
   exit 1
 fi
 jq -n --arg patch $'-before\n+after' \
