@@ -353,7 +353,8 @@ require_step_field "$mac_workflow" build-macos 'Libraries.' '.if' \
   "steps.cache-libs.outputs.cache-hit != 'true' && steps.legacy-cache-libs.outputs.cache-hit != 'true'"
 
 # MacOS. builds a PR once its approved head is labeled macos-build; a later
-# push cancels that build and clears the label from mac_pr_approval.yml.
+# same-repository push cancels that build and clears the label from
+# mac_pr_approval.yml.
 require_workflow_field "$mac_workflow" '(.on.pull_request.types // []) | join(",")' 'labeled'
 # Seeds queue instead of cancelling, so a nightly run that passed its dev-tip
 # check saves before a later push seed runs; dispatches and approved PR builds
@@ -366,7 +367,7 @@ require_workflow_field "$approval_workflow" '.on.pull_request.types | join(",")'
 require_workflow_field "$approval_workflow" '.concurrency.group' \
   '${{ github.workflow }}-${{ github.event.pull_request.number }}'
 require_job_field "$approval_workflow" ops-clear-macos-approval '.if' \
-  'github.event.pull_request.head.repo.full_name == github.repository'
+  "github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'"
 require_permission_map "$approval_workflow" 'workflow: 
 ops-clear-macos-approval: actions=write,pull-requests=write'
 expect_equal "$approval_workflow checkout steps" \

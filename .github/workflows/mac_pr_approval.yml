@@ -14,14 +14,14 @@ concurrency:
   cancel-in-progress: true
 
 # Trust boundary: users who can push same-repo branches can change workflow
-# permissions, so they are trusted to run code with this token. Fork PRs skip
-# because their tokens are read-only. This job only calls GitHub's API and never
-# checks out PR code.
+# permissions, so they are trusted to run code with this token. Fork and
+# Dependabot PRs skip because their pull_request tokens are read-only. This job
+# only calls GitHub's API and never checks out PR code.
 jobs:
   ops-clear-macos-approval:
     name: 'ops: clear-macos-approval'
     runs-on: ubuntu-26.04
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     permissions:
       actions: write
       pull-requests: write
