@@ -364,11 +364,20 @@ require_workflow_field "$mac_workflow" '.concurrency["cancel-in-progress"]' \
 require_triggers "$approval_workflow" 'pull_request,push'
 require_workflow_field "$approval_workflow" '.on.pull_request.branches | join(",")' 'dev'
 require_workflow_field "$approval_workflow" '.on.pull_request.types | join(",")' 'synchronize'
-require_workflow_field "$approval_workflow" '.on.push.branches-ignore | join(",")' 'dev'
+require_workflow_field "$approval_workflow" '.on.push.branches | join(",")' '**'
 require_workflow_field "$approval_workflow" '.concurrency.group' \
   '${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}'
 require_job_field "$approval_workflow" ops-clear-macos-approval '.if' \
   "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository"
+require_step_field "$approval_workflow" ops-clear-macos-approval \
+  'Cancel superseded MacOS. builds and clear their approval.' '.if' \
+  "github.event_name != 'push' || github.ref_name != 'dev'"
+require_step_field "$approval_workflow" ops-clear-macos-approval \
+  'Invalidate approvals from before this workflow was installed.' '.if' \
+  "github.event_name == 'push' && github.ref_name == 'dev'"
+require_step_field "$approval_workflow" ops-clear-macos-approval \
+  'Invalidate approvals from before this workflow was installed.' '.env.EVENT_BEFORE' \
+  '${{ github.event.before }}'
 require_step_field "$approval_workflow" ops-clear-macos-approval \
   'Cancel superseded MacOS. builds and clear their approval.' '.env.HEAD_REF' \
   '${{ github.event.pull_request.head.ref || github.ref_name }}'
@@ -390,10 +399,16 @@ reject_value "$approval_workflow" \
 mkdir -p "$temp_dir/approval"
 approval_step="$(step_field "$approval_workflow" ops-clear-macos-approval \
   'Cancel superseded MacOS. builds and clear their approval.' '.run')"
+approval_rollout_step="$(step_field "$approval_workflow" ops-clear-macos-approval \
+  'Invalidate approvals from before this workflow was installed.' '.run')"
 cat > "$temp_dir/approval/gh" <<'FAKE_GH'
 #!/usr/bin/env bash
 if [[ "$*" == *'/actions/workflows/mac.yml/runs'* ]]; then
   cat "$FAKE_GH_RUNS"
+  exit 0
+fi
+if [[ "$*" == *'/compare/'* ]]; then
+  jq -r '.files[].filename' "$FAKE_GH_COMPARE_FILE"
   exit 0
 fi
 if [[ "$*" == *'/pulls -f state=open'* ]]; then
@@ -540,6 +555,56 @@ if ! run_approval_step "" ok absent; then
 fi
 if run_approval_step "$old_head_runs" forbidden present || [[ "$(approval_calls)" == *labels/macos-build* ]]; then
   printf 'A cancel failure other than 409 must fail the macOS approval step before the label is cleared.\n' >&2
+  exit 1
+fi
+
+legacy_approved_prs='[[{"number":311,"state":"open","head":{"ref":"fix/async-mtp-auth-write","sha":"new","repo":{"full_name":"teagramhq/teagram-desktop"}},"base":{"ref":"dev"},"labels":[{"name":"macos-build"}]},{"number":312,"state":"open","head":{"ref":"fix/mac-pr-approval-trigger","sha":"current","repo":{"full_name":"teagramhq/teagram-desktop"}},"base":{"ref":"dev"},"labels":[]},{"number":313,"state":"open","head":{"ref":"fork-head","sha":"fork","repo":{"full_name":"other/teagram-desktop"}},"base":{"ref":"dev"},"labels":[{"name":"macos-build"}]}]]'
+printf '%s' "{\"workflow_runs\":[${old_head_runs}]}" > "$temp_dir/approval/runs.json"
+printf '%s' "$legacy_approved_prs" > "$temp_dir/approval/legacy_prs.json"
+printf '%s' '{"files":[{"filename":".github/workflows/mac_pr_approval.yml"}]}' > "$temp_dir/approval/compare.json"
+: > "$temp_dir/approval/calls"
+if ! PATH="$temp_dir/approval:$PATH" \
+    FAKE_GH_LOG="$temp_dir/approval/calls" \
+    FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
+    FAKE_GH_PULLS_FILE="$temp_dir/approval/legacy_prs.json" \
+    FAKE_GH_COMPARE_FILE="$temp_dir/approval/compare.json" \
+    FAKE_GH_CANCEL=ok FAKE_GH_LABEL=present \
+    GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME=push GITHUB_REF_NAME=dev \
+    EVENT_BEFORE=old GITHUB_SHA=new \
+    bash -c "$approval_rollout_step" >/dev/null 2>&1; then
+  printf 'The dev rollout must invalidate existing same-repository approvals.\n' >&2
+  exit 1
+fi
+rollout_calls="$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls" | tr '\n' ' ')"
+if [[ "$rollout_calls" != 'runs/11/cancel runs/12/cancel issues/311/labels/macos-build ' ]]; then
+  printf 'The rollout must cancel active MacOS. runs and clear the legacy approval only, got: %s\n' "$rollout_calls" >&2
+  exit 1
+fi
+if ! grep -Fq 'base=dev' "$temp_dir/approval/calls"; then
+  printf 'The rollout must list open PRs targeting dev.\n' >&2
+  exit 1
+fi
+if grep -Fq 'issues/312/labels/macos-build' "$temp_dir/approval/calls" \
+    || grep -Fq 'issues/313/labels/macos-build' "$temp_dir/approval/calls"; then
+  printf 'The rollout must leave unapproved and fork PRs untouched.\n' >&2
+  exit 1
+fi
+printf '%s' '{"files":[{"filename":"README.md"}]}' > "$temp_dir/approval/compare.json"
+: > "$temp_dir/approval/calls"
+if ! PATH="$temp_dir/approval:$PATH" \
+    FAKE_GH_LOG="$temp_dir/approval/calls" \
+    FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
+    FAKE_GH_PULLS_FILE="$temp_dir/approval/legacy_prs.json" \
+    FAKE_GH_COMPARE_FILE="$temp_dir/approval/compare.json" \
+    FAKE_GH_CANCEL=ok FAKE_GH_LABEL=present \
+    GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME=push GITHUB_REF_NAME=dev \
+    EVENT_BEFORE=old GITHUB_SHA=new \
+    bash -c "$approval_rollout_step" >/dev/null 2>&1; then
+  printf 'A dev push that does not change this workflow must exit cleanly.\n' >&2
+  exit 1
+fi
+if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+  printf 'A dev push that does not change this workflow must not invalidate approvals.\n' >&2
   exit 1
 fi
 

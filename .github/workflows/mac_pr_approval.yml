@@ -5,9 +5,9 @@ on:
     branches: [dev]
     types: [synchronize]
   # GitHub skips pull_request workflows when the head has merge conflicts.
-  # Branch pushes still reach this cleanup so stale approvals cannot linger.
+  # Branch pushes catch current heads; the dev rollout below resets old ones.
   push:
-    branches-ignore: [dev]
+    branches: ['**']
 
 permissions:
   {}
@@ -35,6 +35,7 @@ jobs:
 
     steps:
       - name: Cancel superseded MacOS. builds and clear their approval.
+        if: github.event_name != 'push' || github.ref_name != 'dev'
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
@@ -152,3 +153,75 @@ jobs:
             fi
             echo "PR $PR_NUMBER has no macos-build label."
           fi
+
+      - name: Invalidate approvals from before this workflow was installed.
+        if: github.event_name == 'push' && github.ref_name == 'dev'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if ! changed_files="$(gh api "repos/$GITHUB_REPOSITORY/compare/$EVENT_BEFORE...$GITHUB_SHA" \
+              --jq '.files[].filename')"; then
+            echo "::error::Could not identify changed files in the dev push."
+            exit 1
+          fi
+          if ! grep -Fxq '.github/workflows/mac_pr_approval.yml' <<< "$changed_files"; then
+            echo "The dev push did not change this workflow; no rollout is needed."
+            exit 0
+          fi
+
+          if ! open_pr_pages="$(gh api --paginate --slurp -X GET "repos/$GITHUB_REPOSITORY/pulls" \
+              -f state=open -f base=dev -F per_page=100)"; then
+            echo "::error::Could not list open pull requests for the approval rollout."
+            exit 1
+          fi
+          approved_prs="$(jq -r --arg repo "$GITHUB_REPOSITORY" '
+            .[][]
+            | select(.state == "open" and .base.ref == "dev" and .head.repo.full_name == $repo)
+            | select(any(.labels[]?; .name == "macos-build"))
+            | [.number, .head.ref] | @tsv
+          ' <<< "$open_pr_pages")"
+          if [[ -z "$approved_prs" ]]; then
+            echo "No same-repository approvals need rollout cleanup."
+            exit 0
+          fi
+
+          while IFS=$'\t' read -r pr_number head_ref; do
+            [[ -n "$pr_number" ]] || continue
+            if [[ ! "$pr_number" =~ ^[0-9]+$ || -z "$head_ref" ]]; then
+              echo "::error::Refusing to edit a malformed pull request result."
+              exit 1
+            fi
+            echo "Invalidating the old macos-build approval on PR $pr_number after dev advanced."
+            runs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
+              -f event=pull_request -f branch="$head_ref" -F per_page=100 \
+              | jq -c --arg repo "$GITHUB_REPOSITORY" \
+                '[.workflow_runs[] | select(.head_repository.full_name == $repo)]')"
+            active_run_ids="$(jq -r '.[] | select(.status != "completed") | .id' <<< "$runs")"
+            while IFS= read -r run_id; do
+              [[ -n "$run_id" ]] || continue
+              if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+                echo "::error::Unexpected run ID from GitHub: $run_id"
+                exit 1
+              fi
+              echo "Cancelling MacOS. run $run_id for PR $pr_number after dev advanced."
+              if ! cancel_output="$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" 2>&1)"; then
+                if [[ "$cancel_output" != *"(HTTP 409)"* ]]; then
+                  printf '%s\n' "$cancel_output" >&2
+                  echo "::error::MacOS. run $run_id could not be cancelled."
+                  exit 1
+                fi
+                echo "MacOS. run $run_id already finished."
+              fi
+            done <<< "$active_run_ids"
+
+            if ! remove_output="$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$pr_number/labels/macos-build" 2>&1)"; then
+              if [[ "$remove_output" != *"(HTTP 404)"* ]]; then
+                printf '%s\n' "$remove_output" >&2
+                echo "::error::Could not remove macos-build from PR $pr_number."
+                exit 1
+              fi
+              echo "PR $pr_number has no macos-build label."
+            fi
+          done <<< "$approved_prs"

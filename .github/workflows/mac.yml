@@ -3,8 +3,8 @@ name: MacOS.
 run-name: ${{ inputs.issue && format('{0} [{1}]', github.workflow, inputs.issue) || '' }}
 
 on:
-  # For same-repository PRs, a later push cancels the approved build and clears
-  # macos-build through mac_pr_approval.yml.
+  # mac_pr_approval.yml handles same-repository head pushes and rolls existing
+  # approvals out from dev when its cleanup workflow is installed or updated.
   pull_request:
     branches: [dev]
     types: [labeled]
