@@ -31,6 +31,7 @@ using Core::FragmentLinkV1::Encode;
 using Core::FragmentLinkV1::IsV1UrlCandidate;
 using Core::FragmentLinkV1::Link;
 using Core::FragmentLinkV1::LinkForPath;
+using Core::FragmentLinkV1::RequiresCrossServerConsent;
 using Core::FragmentLinkV1::Type;
 using Core::FragmentLinkV1::UrlStatus;
 
@@ -123,25 +124,50 @@ TEST_CASE(FragmentLinkV1ConsentDoesNotStartBeforeTheHostIsShownAndAccepted) {
 					 .username = u"alice"_q};
 	auto shownHost = QString();
 	auto accepted = std::function<void(bool)>();
-	auto enrollments = 0;
-	gate.request(
-		link,
-		[&](const Link &shown, std::function<void(bool)> callback) {
-			shownHost = shown.host;
-			accepted = std::move(callback);
-		},
-		[&](const Link &confirmed) {
-			CHECK(confirmed == link);
-			++enrollments;
-		});
+	auto discoveryRequests = 0;
+	auto connectionStarts = 0;
+	if (RequiresCrossServerConsent(link)) {
+		gate.request(
+			link,
+			[&](const Link &shown, std::function<void(bool)> callback) {
+				shownHost = shown.host;
+				accepted = std::move(callback);
+			},
+			[&](const Link &confirmed) {
+				CHECK(confirmed == link);
+				++discoveryRequests;
+				++connectionStarts;
+			});
+	} else {
+		++discoveryRequests;
+		++connectionStarts;
+	}
 
+	CHECK(RequiresCrossServerConsent(link));
 	CHECK_EQ(shownHost, u"xn--bcher-kva.example"_q);
-	CHECK_EQ(enrollments, 0);
+	CHECK_EQ(discoveryRequests, 0);
+	CHECK_EQ(connectionStarts, 0);
 	CHECK(accepted != nullptr);
 	if (accepted) {
 		accepted(true);
 	}
-	CHECK_EQ(enrollments, 1);
+	CHECK_EQ(discoveryRequests, 1);
+	CHECK_EQ(connectionStarts, 1);
+}
+
+TEST_CASE(FragmentLinkV1DefaultHostDoesNotRequireCrossServerConsent) {
+	CHECK(!RequiresCrossServerConsent(
+		Link{.type = Type::Profile, .username = u"alice"_q}));
+	CHECK(!RequiresCrossServerConsent(Link{
+		.type = Type::Profile,
+		.host = u"server.teagram.io:443"_q,
+		.username = u"alice"_q,
+	}));
+	CHECK(RequiresCrossServerConsent(Link{
+		.type = Type::Profile,
+		.host = u"other.example:443"_q,
+		.username = u"alice"_q,
+	}));
 }
 
 TEST_CASE(FragmentLinkV1ConsentBindsConfirmationToTheLatestLink) {
@@ -183,7 +209,7 @@ TEST_CASE(FragmentLinkV1ConsentBindsConfirmationToTheLatestLink) {
 	}
 }
 
-TEST_CASE(FragmentLinkV1NonV1DispatchCancelsBeforeLegacyRouting) {
+TEST_CASE(FragmentLinkV1NonV1DispatchCancelsPendingConsent) {
 	auto gate = ConfirmationGate();
 	const auto first = Link{.type = Type::Profile,
 							.host = u"first.example"_q,
@@ -200,14 +226,9 @@ TEST_CASE(FragmentLinkV1NonV1DispatchCancelsBeforeLegacyRouting) {
 	const auto result = DecodeUrlForDispatch(
 		gate, u"https://web.teagram.io/turnstile.html?token=abc"_q);
 	CHECK(result.status == UrlStatus::NotV1);
-	auto legacyRoutes = 0;
-	if (result.status == UrlStatus::NotV1) {
-		++legacyRoutes;
-	}
 	if (firstConsent) {
 		firstConsent(true);
 	}
-	CHECK_EQ(legacyRoutes, 1);
 	CHECK_EQ(opened, 0);
 }
 

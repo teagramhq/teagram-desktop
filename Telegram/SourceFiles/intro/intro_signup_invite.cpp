@@ -111,26 +111,22 @@ void InviteWidget::submit() {
 		return;
 	}
 	const auto pin = account().mtp().config().customServer();
-	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
-	const auto inviteServerMatches
-		= linkedServer ? MTP::CustomServerMatchesSelection(
-							 getData()->linkedServerSelection, pin)
-					   : (getData()->signupInviteOrigin.isEmpty()
-						  || MTP::IsDefaultTeagramServerForOrigin(
-							  getData()->signupInviteOrigin, pin));
-	if (!inviteServerMatches) {
+	const auto input = _invite->getLastText();
+	const auto inputForServer = Intro::details::SignupInviteInputForServer(
+		input, getData()->linkedServerSelection, pin,
+		getData()->signupInviteOrigin);
+	if (!inputForServer) {
 		getData()->signupInviteSecret.clear();
 		getData()->signupInviteOrigin.clear();
 		_invite->setText(QString());
 		showInviteError(tr::lng_server_feature_unavailable(tr::now), false);
 		return;
 	}
-	const auto input = _invite->getLastText();
-	if (input.trimmed().isEmpty()) {
+	if (inputForServer->trimmed().isEmpty()) {
 		showInviteError(tr::lng_teagram_invite_field_empty(tr::now), false);
 		return;
 	}
-	const auto secret = NormalizeInviteSecret(input);
+	const auto secret = NormalizeInviteSecret(*inputForServer);
 	if (secret.isEmpty()) {
 		showInviteError(tr::lng_teagram_invite_field_bad(tr::now), false);
 		return;

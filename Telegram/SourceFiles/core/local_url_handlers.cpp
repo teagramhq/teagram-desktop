@@ -1867,7 +1867,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	if (!controller && primary) {
 		controller = primary->sessionController();
 	}
-	if (!FragmentLinkV1::CanOpenOnDefaultServer(*decoded)) {
+	if (FragmentLinkV1::RequiresCrossServerConsent(*decoded)) {
 		if (!controller && !primary) {
 			return true;
 		}

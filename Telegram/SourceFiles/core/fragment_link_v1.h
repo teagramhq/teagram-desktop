@@ -83,6 +83,7 @@ class ConfirmationGate final {
 [[nodiscard]] bool IsV1UrlCandidate(const QString &url);
 [[nodiscard]] std::optional<QString> Encode(const Link &link);
 [[nodiscard]] bool CanOpenOnDefaultServer(const Link &link);
+[[nodiscard]] bool RequiresCrossServerConsent(const Link &link);
 [[nodiscard]] std::optional<Type>
 AccountDispatchForClick(const Link &link, const MTP::CustomServer &server);
 template <typename Callback>

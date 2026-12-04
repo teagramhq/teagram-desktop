@@ -1293,6 +1293,20 @@ TEST_CASE(DiscoveredCustomServerMetadataSurvivesSerialization) {
 	CHECK_EQ(got.discoveryOrigin, server.discoveryOrigin);
 }
 
+TEST_CASE(CustomServerMatchesSelectionRequiresTheSamePinnedHostAndPort) {
+	auto server = MakeCustomServer();
+	CHECK(CustomServerMatchesSelection(u"10.4.1.7:8443"_q, server));
+	CHECK(!CustomServerMatchesSelection(u"10.4.1.7:443"_q, server));
+	CHECK(!CustomServerMatchesSelection(u"server.example.com:8443"_q, server));
+
+	server.serverSelection = "server.example.com:8443";
+	CHECK(CustomServerMatchesSelection(u"server.example.com:8443"_q, server));
+	CHECK(!CustomServerMatchesSelection(u"10.4.1.7:8443"_q, server));
+
+	server.key = std::make_shared<details::RSAPublicKey>();
+	CHECK(!CustomServerMatchesSelection(u"server.example.com:8443"_q, server));
+}
+
 TEST_CASE(StoredPublicLocalDirectPinLoadsButNewOneIsRefused) {
 	auto options = DcOptions(Environment::Production);
 	auto server = MakeCustomServer();

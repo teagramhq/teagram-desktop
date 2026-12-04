@@ -674,6 +674,10 @@ bool CanOpenOnDefaultServer(const Link &link) {
 		   && selection.operationalPort == 443;
 }
 
+bool RequiresCrossServerConsent(const Link &link) {
+	return !CanOpenOnDefaultServer(link);
+}
+
 std::optional<Type> AccountDispatchForClick(const Link &link,
 											const MTP::CustomServer &server) {
 	const auto matchesServer

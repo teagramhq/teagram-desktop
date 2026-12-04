@@ -3782,6 +3782,84 @@ class RegressionAccountCleanup final {
 	bool _cacheCleanupPassed = true;
 };
 
+[[nodiscard]] bool LinkedServerAccountKeepsAuthorizationIsolated(
+	Main::Domain &domain, not_null<Main::Account *> source) {
+	const auto accountsBefore = domain.accounts().size();
+	auto &sourceMtp = source->mtp();
+	auto &sourceOptions = source->mtp().dcOptions();
+	if (source->sessionExists() || sourceOptions.hasCustomServer()
+		|| !sourceMtp.getKeysForWrite().empty()) {
+		return false;
+	}
+	const auto pin = MTP::CustomServer{
+		.dcId = 2,
+		.ip = "100.124.236.66",
+		.port = 2443,
+		.key = RegressionServerKey(),
+		.serverSelection = "100.124.236.66:2443",
+		.discoveryPolicy = MTP::ServerDiscoveryPolicy::LocalDirect,
+		.discoveryOrigin = "local:100.124.236.66:2443",
+	};
+	auto sourceRestored = false;
+	const auto restoreSource = [&] {
+		if (sourceRestored) {
+			return true;
+		}
+		sourceMtp.stopForServerEnrollment();
+		sourceMtp.dcPersistentKeyChanged(pin.dcId, nullptr);
+		static_cast<void>(sourceOptions.clearAuthorized());
+		sourceOptions.constructUnenrolled();
+		sourceRestored = source->local().writeMtpAuthorization()
+						 && source->local().writeMtpConfig(true);
+		return sourceRestored;
+	};
+	const auto restoreSourceOnExit
+		= gsl::finally([&] { static_cast<void>(restoreSource()); });
+	sourceMtp.stopForServerEnrollment();
+	if (!sourceOptions.setCustomServer(pin)) {
+		return false;
+	}
+	const auto sourceAuthKey = RegressionAuthKey(0x71);
+	sourceMtp.dcPersistentKeyChanged(pin.dcId, sourceAuthKey);
+	const auto sourceAuthorizationAdded
+		= sourceOptions.markAuthorized(pin.dcId);
+	const auto sourcePin = sourceOptions.customServer();
+	const auto sourceKeysBefore = sourceMtp.getKeysForWrite();
+	const auto added = domain.addLinkedServerActivated(
+		MTP::Environment::Production,
+		Main::PendingLinkedServer{
+			.selection = QString::fromStdString(pin.serverSelection),
+		});
+	if (!added || domain.accounts().size() != accountsBefore + 1) {
+		return false;
+	}
+	auto linked
+		= not_null<Main::Account *>(domain.accounts().back().account.get());
+	RegressionAccountCleanup cleanup(domain, linked, source);
+	const auto &linkedOptions = linked->mtp().dcOptions();
+	const auto linkedPin = linkedOptions.customServer();
+	const auto isolated
+		= !linked->sessionExists() && linked->mtp().getKeysForWrite().empty()
+		  && !linkedOptions.isAuthorized(pin.dcId)
+		  && linkedOptions.hasInheritedPinTrust()
+		  && MTP::SameCustomServerPin(linkedPin, sourcePin)
+		  && !source->sessionExists() && sourceAuthorizationAdded
+		  && sourceKeysBefore.size() == 1
+		  && sourceKeysBefore.front()->keyId() == sourceAuthKey->keyId()
+		  && sourceMtp.getKeysForWrite().size() == 1
+		  && sourceMtp.getKeysForWrite().front()->keyId()
+				 == sourceAuthKey->keyId()
+		  && sourceOptions.isAuthorized(pin.dcId)
+		  && !sourceOptions.hasInheritedPinTrust()
+		  && MTP::SameCustomServerPin(sourceOptions.customServer(), sourcePin);
+	const auto cleaned = cleanup.cleanup();
+	const auto sourceResetSucceeded = restoreSource();
+	const auto sourceStateReset
+		= sourceOptions.unenrolled() && !sourceOptions.hasCustomServer();
+	return isolated && cleaned && sourceResetSucceeded && sourceStateReset
+		   && domain.accounts().size() == accountsBefore;
+}
+
 [[nodiscard]] bool WriteCachePayload(not_null<Main::Account *> account,
 									 const Storage::Cache::Key &key,
 									 const QByteArray &payload) {
@@ -20726,6 +20804,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		nativeLifecycleResults->ReportSummary();
 		return 1;
 	};
+	nativeLifecycleResults->StartCase("linked-server-pin-isolation");
+	const auto linkedServerPinIsolationPassed
+		= LinkedServerAccountKeepsAuthorizationIsolated(domain, account)
+		  && !shouldInjectFailure("linked-server-pin-isolation");
+	nativeLifecycleResults->Report("linked-server-pin-isolation",
+								   linkedServerPinIsolationPassed);
+	if (!linkedServerPinIsolationPassed) {
+		return failAccountLifecycle("linked server account copied source "
+									"authorization or changed its pin");
+	}
 	if (!IncompleteStoredSessionStartsPaused(domain)) {
 		return failAccountLifecycle(
 			"Account::start restored an incomplete stored session or did not "
