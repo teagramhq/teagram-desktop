@@ -21963,6 +21963,86 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	reentrantLogoutAccount.reset();
 
+	// User logout is asynchronous, so the publish tail must leave the session
+	// alive until loggedOut() can run its full local-data teardown.
+	auto reentrantUserLogoutAccount = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-reentrant-user-logout"_q, 0);
+	reentrantUserLogoutAccount->prepareToStartAdded(
+		restoredBlocked->local().peekLegacyLocalKey());
+	reentrantUserLogoutAccount->start(
+		std::make_unique<MTP::Config>(MTP::Environment::Production));
+	reentrantUserLogoutAccount->mtp().stopForServerEnrollment();
+	const auto userLogoutCacheKey = Storage::Cache::Key{
+		0x5245454e54524c47ULL,
+		0x555345524c4f474fULL,
+	};
+	const auto userLogoutCachePayload
+		= QByteArray("reentrant user logout cache payload");
+	if (!ConfigurePinnedServer(
+			not_null<Main::Account *>(reentrantUserLogoutAccount.get()),
+			originalKey)
+		|| !reentrantUserLogoutAccount->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4250,
+			})
+		|| !WriteCachePayload(
+			not_null<Main::Account *>(reentrantUserLogoutAccount.get()),
+			userLogoutCacheKey, userLogoutCachePayload)
+		|| !PersistedCachePayloadMatches(
+			not_null<Main::Account *>(reentrantUserLogoutAccount.get()),
+			userLogoutCacheKey, userLogoutCachePayload)) {
+		return failAccountLifecycle(
+			"could not prepare user-logout local-data teardown coverage");
+	}
+	reentrantUserLogoutAccount->mtp().dcPersistentKeyChanged(
+		2, RegressionAuthKey(0x5D));
+	Storage::details::Sync();
+	reentrantUserLogoutAccount->setSessionUserId(UserId(4250));
+	auto reentrantUserLogoutPublished = false;
+	auto reentrantUserLogoutFinished = false;
+	auto reentrantUserLogoutCompletion = false;
+	auto reentrantUserLogoutResult = true;
+	auto reentrantUserLogoutSubscription = rpl::lifetime();
+	reentrantUserLogoutAccount->sessionValue()
+		| rpl::on_next(
+			[&](Main::Session *session) {
+				if (session) {
+					reentrantUserLogoutPublished = true;
+					reentrantUserLogoutAccount->logOut();
+				} else if (reentrantUserLogoutPublished) {
+					reentrantUserLogoutFinished = true;
+				}
+			},
+			reentrantUserLogoutSubscription);
+	reentrantUserLogoutAccount->createSessionAsync(
+		RegressionUser(UserId(4250), true, QString()),
+		std::make_unique<Main::SessionSettings>(), [&](bool created) {
+			reentrantUserLogoutResult = created;
+			reentrantUserLogoutCompletion = true;
+		});
+	if (!WaitForRegressionCondition([&] {
+			return reentrantUserLogoutCompletion && reentrantUserLogoutFinished;
+		})
+		|| !reentrantUserLogoutPublished || reentrantUserLogoutResult
+		|| reentrantUserLogoutAccount->sessionExists()
+		|| reentrantUserLogoutAccount->loggingOut()) {
+		return failAccountLifecycle(
+			"reentrant user logout skipped or stalled its session teardown");
+	}
+	Storage::details::Sync();
+	if (PersistedCachePayloadMatches(
+			not_null<Main::Account *>(reentrantUserLogoutAccount.get()),
+			userLogoutCacheKey, userLogoutCachePayload)
+		|| reentrantUserLogoutAccount->local()
+			   .mtpAuthorizationDataExistsForRegressionTest()) {
+		return failAccountLifecycle(
+			"user logout skipped local cache or authorization cleanup");
+	}
+	reentrantUserLogoutAccount.reset();
+
 	// A session-value subscriber can synchronously destroy its account while
 	// publication is notifying observers. The completion must use the pending
 	// attempt after reacquiring the account's weak pointer.

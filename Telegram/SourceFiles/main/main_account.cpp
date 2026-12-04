@@ -879,7 +879,7 @@ void Account::finishPendingSessionCreation(
 					 "%1.")
 						.arg(reason));
 				auto done = base::take(pending->done);
-				if (strong->sessionExists()) {
+				if (!strong->_loggingOut && strong->sessionExists()) {
 					strong->destroySession(DestroyReason::Quitting);
 				}
 				if (done) {
