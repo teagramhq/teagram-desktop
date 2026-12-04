@@ -249,12 +249,9 @@ Application::Application()
 		}
 		const auto &proxy = settings().proxy();
 		const auto session = maybePrimarySession();
-		if (_webProxyFallbackBox
-			|| !proxy.isEnabled()
-			|| proxy.selected() != change.proxy
-			|| !session
-			|| !Main::details::webProxySupported(
-				session->mtp().dcOptions())) {
+		if (_webProxyFallbackBox || !proxy.isEnabled()
+			|| proxy.selected() != change.proxy || !session
+			|| !Main::details::webProxySupported(session->mtp().dcOptions())) {
 			return;
 		}
 		_webProxyFallbackBox = Ui::show(Ui::MakeConfirmBox({
@@ -262,8 +259,7 @@ Application::Application()
 			.confirmed = [=] {
 				const auto &current = settings().proxy();
 				const auto session = maybePrimarySession();
-				if (current.isEnabled()
-					&& current.selected() == change.proxy
+				if (current.isEnabled() && current.selected() == change.proxy
 					&& session
 					&& Main::details::webProxySupported(
 						session->mtp().dcOptions())) {
@@ -2174,9 +2170,7 @@ void Application::refreshGlobalProxy() {
 		? proxySettings.selected()
 		: MTP::ProxyData();
 	const auto session = maybePrimarySession();
-	if (proxy.type == MTP::ProxyData::Type::Web
-		&& proxy.valid()
-		&& session
+	if (proxy.type == MTP::ProxyData::Type::Web && proxy.valid() && session
 		&& Main::details::webProxySupported(session->mtp().dcOptions())) {
 		MTP::WebProxy::Transport::Activate(proxy);
 	} else {

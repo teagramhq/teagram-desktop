@@ -314,12 +314,12 @@ void Session::refreshOptions() {
 	const auto &settings = Core::App().settings().proxy();
 	const auto &proxy = settings.selected();
 	const auto isEnabled = settings.isEnabled();
-	const auto webProxyAllowed = Main::details::webProxySupported(
-		_instance->dcOptions());
-	const auto proxyType = (isEnabled
-		&& (proxy.type != ProxyData::Type::Web || webProxyAllowed))
-		? proxy.type
-		: ProxyData::Type::None;
+	const auto webProxyAllowed
+		= Main::details::webProxySupported(_instance->dcOptions());
+	const auto proxyType
+		= (isEnabled && (proxy.type != ProxyData::Type::Web || webProxyAllowed))
+			  ? proxy.type
+			  : ProxyData::Type::None;
 	const auto useTcp = UseTcpForProxy(
 		proxyType,
 		_instance->dcOptions().hasCustomServer());
@@ -328,14 +328,10 @@ void Session::refreshOptions() {
 	const auto useIPv4 = true;
 	const auto useIPv6 = settings.tryIPv6();
 	_data->setOptions(SessionOptions(
-		_instance->systemLangCode(),
-		_instance->cloudLangCode(),
+		_instance->systemLangCode(), _instance->cloudLangCode(),
 		_instance->langPackName(),
-		(proxyType == ProxyData::Type::None ? ProxyData() : proxy),
-		useIPv4,
-		useIPv6,
-		useHttp,
-		useTcp));
+		(proxyType == ProxyData::Type::None ? ProxyData() : proxy), useIPv4,
+		useIPv6, useHttp, useTcp));
 }
 
 void Session::reInitConnection() {

@@ -11,8 +11,7 @@ namespace Main::details {
 	return !(options.hasCustomServer() || options.blocked());
 }
 
-[[nodiscard]] inline bool webProxySupported(
-		const MTP::DcOptions &options) {
+[[nodiscard]] inline bool webProxySupported(const MTP::DcOptions &options) {
 	return !(options.hasCustomServer() || options.blocked());
 }
 

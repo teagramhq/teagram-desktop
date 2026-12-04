@@ -326,11 +326,11 @@ bool CheckAppTranslocation() {
 }
 
 QString SingleInstanceLocalServerName(const QString &hash, QString *) {
- if (Core::MacProtectedPath::IsActive()) {
-  const auto directory = Core::MacProtectedPath::IpcDirectory();
-  return directory.isEmpty() ? QString()
-         : directory + u"/Teagram-"_q + hash.left(16);
- }
+	if (Core::MacProtectedPath::IsActive()) {
+		const auto directory = Core::MacProtectedPath::IpcDirectory();
+		return directory.isEmpty() ? QString()
+								   : directory + u"/Teagram-"_q + hash.left(16);
+	}
 #ifndef OS_MAC_STORE
 	return u"/tmp/"_q + hash + '-' + cGUIDStr();
 #else // OS_MAC_STORE

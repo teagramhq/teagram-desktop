@@ -1873,7 +1873,7 @@ FlatpakLoader::~FlatpakLoader() {
 
 bool UpdaterDisabled() {
 	return UpdaterIsDisabled
-		|| !UpdateNetworkAllowed(UpdateEntryPoint::ProtectedInstall);
+		   || !UpdateNetworkAllowed(UpdateEntryPoint::ProtectedInstall);
 }
 
 void SetUpdaterDisabledAtStartup() {

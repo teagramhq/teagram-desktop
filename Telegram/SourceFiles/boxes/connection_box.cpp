@@ -691,12 +691,8 @@ private:
 
 class ProxyBox final : public Ui::BoxContent {
 public:
-	ProxyBox(
-		QWidget*,
-		const ProxyData &data,
-		bool allowWeb,
-		Fn<void(ProxyData)> callback,
-		Fn<void(ProxyData)> shareCallback);
+  ProxyBox(QWidget *, const ProxyData &data, bool allowWeb,
+		   Fn<void(ProxyData)> callback, Fn<void(ProxyData)> shareCallback);
 
 private:
 	using Type = ProxyData::Type;
@@ -1480,17 +1476,12 @@ void ProxiesBox::setupButtons(int id, not_null<ProxyRow*> button) {
 	}, button->lifetime());
 }
 
-ProxyBox::ProxyBox(
-	QWidget*,
-	const ProxyData &data,
-	bool allowWeb,
-	Fn<void(ProxyData)> callback,
-	Fn<void(ProxyData)> shareCallback)
-: _allowShare(data.type != Type::None)
-, _allowWeb(allowWeb)
-, _callback(std::move(callback))
-, _shareCallback(std::move(shareCallback))
-, _content(this) {
+ProxyBox::ProxyBox(QWidget *, const ProxyData &data, bool allowWeb,
+				   Fn<void(ProxyData)> callback,
+				   Fn<void(ProxyData)> shareCallback)
+	: _allowShare(data.type != Type::None), _allowWeb(allowWeb),
+	  _callback(std::move(callback)), _shareCallback(std::move(shareCallback)),
+	  _content(this) {
 	setupControls(!allowWeb && data.type == Type::Web ? ProxyData() : data);
 }
 
@@ -1629,12 +1620,12 @@ ProxyData ProxyBox::collectData() {
 
 void ProxyBox::setupTypes() {
 	auto types = std::vector<std::pair<Type, QString>>{
-		{ Type::Mtproto, u"MTPROTO"_q },
-		{ Type::Socks5, u"SOCKS5"_q },
-		{ Type::Http, u"HTTP"_q },
+		{Type::Mtproto, u"MTPROTO"_q},
+		{Type::Socks5, u"SOCKS5"_q},
+		{Type::Http, u"HTTP"_q},
 	};
 	if (_allowWeb) {
-		types.push_back({ Type::Web, u"WEB"_q });
+		types.push_back({Type::Web, u"WEB"_q});
 	}
 	for (const auto &[type, label] : types) {
 		_content->add(
@@ -1879,9 +1870,8 @@ void ProxiesBoxController::ShowApplyConfirmation(
 		Type type,
 		const QMap<QString, QString> &fields) {
 	if (type == Type::Web) {
-		const auto session = controller
-			? &controller->session()
-			: Core::App().maybePrimarySession();
+		const auto session = controller ? &controller->session()
+										: Core::App().maybePrimarySession();
 		if (!session
 			|| !Main::details::webProxySupported(session->mtp().dcOptions())) {
 			if (controller) {
@@ -2329,10 +2319,8 @@ void ProxiesBoxController::applyItem(int id) {
 
 void ProxiesBoxController::openBrowser(int id) {
 	const auto item = findById(id);
-	if (_settings.isEnabled()
-		&& _settings.selected() == item->data
-		&& item->data.type == Type::Web
-		&& webProxyAllowed()) {
+	if (_settings.isEnabled() && _settings.selected() == item->data
+		&& item->data.type == Type::Web && webProxyAllowed()) {
 		MTP::WebProxy::Transport::OpenBrowser(item->data);
 	}
 }
@@ -2394,20 +2382,19 @@ void ProxiesBoxController::setDeleted(int id, bool deleted) {
 }
 
 object_ptr<Ui::BoxContent> ProxiesBoxController::editItemBox(int id) {
-	return Box<ProxyBox>(findById(id)->data, webProxyAllowed(), [=](const ProxyData &result) {
-		auto i = findById(id);
-		auto j = ranges::find(
-			_list,
-			result,
-			[](const Item &item) { return item.data; });
-		if (j != end(_list) && j != i) {
-			replaceItemWith(i, j);
-		} else {
-			replaceItemValue(i, result);
-		}
-	}, [=](const ProxyData &proxy) {
-		share(proxy);
-	});
+	return Box<ProxyBox>(
+		findById(id)->data, webProxyAllowed(),
+		[=](const ProxyData &result) {
+			auto i = findById(id);
+			auto j = ranges::find(_list, result,
+								  [](const Item &item) { return item.data; });
+			if (j != end(_list) && j != i) {
+				replaceItemWith(i, j);
+			} else {
+				replaceItemValue(i, result);
+			}
+		},
+		[=](const ProxyData &proxy) { share(proxy); });
 }
 
 void ProxiesBoxController::replaceItemWith(
@@ -2461,22 +2448,21 @@ void ProxiesBoxController::replaceItemValue(
 
 object_ptr<Ui::BoxContent> ProxiesBoxController::addNewItemBox() {
 	const auto fromClipboard = ProxyDataFromClipboard();
-	return Box<ProxyBox>(fromClipboard, webProxyAllowed(), [=](const ProxyData &result) {
-		auto j = ranges::find(
-			_list,
-			result,
-			[](const Item &item) { return item.data; });
-		if (j != end(_list)) {
-			if (j->deleted) {
-				restoreItem(j->id);
+	return Box<ProxyBox>(
+		fromClipboard, webProxyAllowed(),
+		[=](const ProxyData &result) {
+			auto j = ranges::find(_list, result,
+								  [](const Item &item) { return item.data; });
+			if (j != end(_list)) {
+				if (j->deleted) {
+					restoreItem(j->id);
+				}
+				applyItem(j->id);
+			} else {
+				addNewItem(result);
 			}
-			applyItem(j->id);
-		} else {
-			addNewItem(result);
-		}
-	}, [=](const ProxyData &proxy) {
-		share(proxy);
-	});
+		},
+		[=](const ProxyData &proxy) { share(proxy); });
 }
 
 bool ProxiesBoxController::contains(const ProxyData &proxy) const {
@@ -2500,8 +2486,8 @@ void ProxiesBoxController::addNewItem(const ProxyData &proxy) {
 
 bool ProxiesBoxController::webProxyAllowed() const {
 	return _account->sessionExists()
-		&& Main::details::webProxySupported(
-			_account->session().mtp().dcOptions());
+		   && Main::details::webProxySupported(
+			   _account->session().mtp().dcOptions());
 }
 
 bool ProxiesBoxController::setProxySettings(ProxyData::Settings value) {

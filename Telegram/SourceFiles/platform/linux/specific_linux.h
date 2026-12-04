@@ -57,10 +57,7 @@ inline bool AmbientScreenshotProtectionSupported() {
 	return false;
 }
 
-inline void SetWindowScreenshotProtection(
-		not_null<QWidget*>,
-		bool) {
-}
+inline void SetWindowScreenshotProtection(not_null<QWidget *>, bool) {}
 
 } // namespace Platform
 

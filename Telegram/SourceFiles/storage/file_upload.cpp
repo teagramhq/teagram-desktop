@@ -160,23 +160,20 @@ struct Uploader::Request {
 	bool nonPremiumDelayed = false;
 };
 
-Uploader::Entry::Entry(
-	FullMsgId itemId,
-	const std::shared_ptr<FilePrepareResult> &file,
-	int maxPartCount,
-	int64 maxPartBytes)
-: itemId(itemId)
-, file(file)
-, parts((file->type == SendMediaType::Photo
-	|| file->type == SendMediaType::Secure
-	|| file->type == SendMediaType::SecondaryFile)
-		? &file->fileparts
-		: &file->thumbparts)
-, partsOfId((file->type == SendMediaType::Photo
-	|| file->type == SendMediaType::Secure
-	|| file->type == SendMediaType::SecondaryFile)
-		? file->id
-		: file->thumbId) {
+Uploader::Entry::Entry(FullMsgId itemId,
+					   const std::shared_ptr<FilePrepareResult> &file,
+					   int maxPartCount, int64 maxPartBytes)
+	: itemId(itemId), file(file),
+	  parts((file->type == SendMediaType::Photo
+			 || file->type == SendMediaType::Secure
+			 || file->type == SendMediaType::SecondaryFile)
+				? &file->fileparts
+				: &file->thumbparts),
+	  partsOfId((file->type == SendMediaType::Photo
+				 || file->type == SendMediaType::Secure
+				 || file->type == SendMediaType::SecondaryFile)
+					? file->id
+					: file->thumbId) {
 	if (file->type == SendMediaType::File
 		|| file->type == SendMediaType::ThemeFile
 		|| file->type == SendMediaType::Audio
@@ -444,8 +441,8 @@ void Uploader::upload(
 	const auto maxFileBytes
 		= session().appConfig().get<int64>(u"upload_max_file_bytes"_q, -1);
 	const auto serverLimit = (maxFileBytes >= 0)
-		? std::optional<int64>(maxFileBytes)
-		: std::nullopt;
+								 ? std::optional<int64>(maxFileBytes)
+								 : std::nullopt;
 	const auto fileSize = UploadFileSize(*file);
 	if (details::ExceedsUploadMaxBytes(fileSize, serverLimit)) {
 		crl::on_main(this, [=] {
@@ -466,7 +463,7 @@ void Uploader::upload(
 		0);
 	SplitOversizedUploadParts(file->fileparts, maxPartBytes);
 	SplitOversizedUploadParts(file->thumbparts, maxPartBytes);
-	_queue.push_back({ itemId, file, maxPartCount, maxPartBytes });
+	_queue.push_back({itemId, file, maxPartCount, maxPartBytes});
 	if (preparing) {
 		_queue.back().preparing = true;
 		startTranscode(itemId);

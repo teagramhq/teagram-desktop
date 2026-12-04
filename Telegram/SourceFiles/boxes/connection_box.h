@@ -107,18 +107,17 @@ public:
 	~ProxiesBoxController();
 
 private:
-	[[nodiscard]] bool webProxyAllowed() const;
-	using Checker = MTP::details::ConnectionPointer;
-	struct Item {
-		int id = 0;
-		ProxyData data;
-		bool deleted = false;
-		Checker checker;
-		Checker checkerv6;
-		ItemState state = ItemState::Checking;
-		int ping = 0;
-
-	};
+  [[nodiscard]] bool webProxyAllowed() const;
+  using Checker = MTP::details::ConnectionPointer;
+  struct Item {
+	  int id = 0;
+	  ProxyData data;
+	  bool deleted = false;
+	  Checker checker;
+	  Checker checkerv6;
+	  ItemState state = ItemState::Checking;
+	  int ping = 0;
+  };
 
 	std::vector<Item>::iterator findById(int id);
 	std::vector<Item>::iterator findByProxy(const ProxyData &proxy);
