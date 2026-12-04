@@ -121,6 +121,7 @@ Widget::Widget(
 	getData()->linkedFragmentLink = std::move(linkedServer.link);
 	if (!linkedServer.inviteSecret.isEmpty()) {
 		getData()->signupInviteSecret = linkedServer.inviteSecret;
+		getData()->signupInviteDestination = linkedServer.selection;
 		getData()->signupInviteOrigin.clear();
 	}
 
@@ -422,6 +423,7 @@ void Widget::setInnerFocus() {
 
 void Widget::setSignupInviteSecret(QString secret, QString discoveryOrigin) {
 	_data.signupInviteSecret = std::move(secret);
+	_data.signupInviteDestination.clear();
 	_data.signupInviteOrigin = std::move(discoveryOrigin);
 	if (const auto invite = dynamic_cast<details::InviteWidget *>(getStep())) {
 		invite->setInviteSecret(_data.signupInviteSecret);
@@ -663,13 +665,11 @@ void Widget::showSignupTerms(Fn<void()> accept, Fn<void()> decline) {
 			box->lifetime());
 }
 
-void ShowServerReenrollmentPrompt(
-		not_null<Main::Account*> account,
-		QString warningTitle,
-		QString warningText,
-		std::shared_ptr<Ui::Show> show,
-		Fn<void()> resetDialog,
-		Fn<void()> failed) {
+void ShowServerReenrollmentPrompt(not_null<Main::Account *> account,
+								  QString warningTitle, QString warningText,
+								  std::shared_ptr<Ui::Show> show,
+								  Fn<void()> resetDialog, Fn<void()> failed,
+								  Fn<bool()> completeInPlace) {
 	if (!show) {
 		resetDialog();
 		return;
@@ -712,7 +712,9 @@ void ShowServerReenrollmentPrompt(
 						true);
 					box->closeBox();
 					if (started) {
-						Core::Restart();
+						if (!completeInPlace || !completeInPlace()) {
+							Core::Restart();
+						}
 					} else if (failed) {
 						failed();
 					}
@@ -757,12 +759,11 @@ void ShowServerReenrollmentPrompt(
 	}));
 }
 
-void ShowServerIdentityChange(
-		not_null<Main::Account*> account,
-		const MTP::PinnedServerFailureReport &report,
-		std::shared_ptr<Ui::Show> show,
-		Fn<void()> resetDialog,
-		Fn<void()> failed) {
+void ShowServerIdentityChange(not_null<Main::Account *> account,
+							  const MTP::PinnedServerFailureReport &report,
+							  std::shared_ptr<Ui::Show> show,
+							  Fn<void()> resetDialog, Fn<void()> failed,
+							  Fn<bool()> completeInPlace) {
 	const auto pinned = QString::number(
 		qint64(report.pinnedFingerprint));
 	const auto presented = QString::number(
@@ -785,12 +786,9 @@ void ShowServerIdentityChange(
 				: report.dialledAddress);
 	}
 	ShowServerReenrollmentPrompt(
-		account,
-		tr::lng_intro_server_identity_title(tr::now),
-		std::move(text),
-		std::move(show),
-		std::move(resetDialog),
-		std::move(failed));
+		account, tr::lng_intro_server_identity_title(tr::now), std::move(text),
+		std::move(show), std::move(resetDialog), std::move(failed),
+		std::move(completeInPlace));
 }
 
 void Widget::showServerIdentityChange(
@@ -802,9 +800,7 @@ void Widget::showServerIdentityChange(
 
 	const auto weak = base::make_weak(this);
 	ShowServerIdentityChange(
-		_account,
-		report,
-		_data.controller->uiShow(),
+		_account, report, _data.controller->uiShow(),
 		[weak] {
 			if (weak) {
 				weak->_serverReenrollmentDialogShown = false;
@@ -815,7 +811,41 @@ void Widget::showServerIdentityChange(
 				weak->getStep()->showError(
 					tr::lng_intro_server_reenrollment_failed());
 			}
+		},
+		[weak] {
+			return weak && weak->completeLinkedServerReenrollmentInPlace();
 		});
+}
+
+bool Widget::completeLinkedServerReenrollmentInPlace() {
+	if (getData()->linkedServerSelection.isEmpty() || _account->sessionExists()
+		|| !_account->completeServerReenrollmentInPlace()) {
+		return false;
+	}
+	getData()->phone.clear();
+	getData()->phoneHash.clear();
+	getData()->codeByFragmentUrl.clear();
+	getData()->callStatus = CallStatus::Disabled;
+	getData()->callTimeout = 0;
+	getData()->codeLength = 5;
+	getData()->codeByTelegram = false;
+	getData()->pwdState = {};
+	getData()->usernameCode.drop();
+	getData()->signupName.clear();
+	getData()->usernameError.clear();
+	getData()->signupNameError.clear();
+	getData()->email.clear();
+	getData()->emailPatternSetup.clear();
+	getData()->emailPatternLogin.clear();
+	getData()->emailStatus = EmailStatus::None;
+	getData()->signupInviteError = false;
+	getData()->termsLock = Window::TermsLock();
+	getData()->serverSelection = getData()->linkedServerSelection;
+	getData()->serverEndpoint.clear();
+	_serverReenrollmentDialogShown = false;
+	moveToStep(new details::ServerWidget(this, _account, getData()),
+			   details::StackAction::Replace, details::Animate::Back);
+	return true;
 }
 
 void Widget::showServerCacheBindingMismatch() {
@@ -826,8 +856,7 @@ void Widget::showServerCacheBindingMismatch() {
 
 	const auto weak = base::make_weak(this);
 	ShowServerReenrollmentPrompt(
-		_account,
-		tr::lng_intro_server_cache_binding_title(tr::now),
+		_account, tr::lng_intro_server_cache_binding_title(tr::now),
 		tr::lng_intro_server_cache_binding_changed(tr::now),
 		_data.controller->uiShow(),
 		[weak] {
@@ -840,6 +869,9 @@ void Widget::showServerCacheBindingMismatch() {
 				weak->getStep()->showError(
 					tr::lng_intro_server_reenrollment_failed());
 			}
+		},
+		[weak] {
+			return weak && weak->completeLinkedServerReenrollmentInPlace();
 		});
 }
 

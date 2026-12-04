@@ -661,6 +661,24 @@ UrlResult DecodeUrlForDispatch(ConfirmationGate &gate, const QString &url) {
 	return DecodeUrl(url);
 }
 
+bool DispatchUrl(ConfirmationGate &gate, const QString &url,
+				 UrlDispatchHandlers handlers) {
+	const auto result = DecodeUrlForDispatch(gate, url);
+	if (result.status == UrlStatus::NotV1) {
+		return false;
+	} else if (result.status == UrlStatus::Invalid) {
+		return true;
+	}
+	if (RequiresCrossServerConsent(result.link)) {
+		gate.request(result.link, handlers.showOtherServerConfirmation,
+					 [open = std::move(handlers.openOtherServer)](
+						 const Link &confirmed) { open(confirmed); });
+	} else {
+		handlers.openDefaultServer(result.link);
+	}
+	return true;
+}
+
 bool IsV1UrlCandidate(const QString &url) {
 	return DecodeUrl(url).status != UrlStatus::NotV1;
 }

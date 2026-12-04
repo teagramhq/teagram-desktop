@@ -843,6 +843,39 @@ bool Account::beginServerReenrollment(
 	});
 }
 
+bool Account::completeServerReenrollmentInPlace() {
+	if (!_mtp || sessionExists() || _sessionUserId
+		|| !_mtp->dcOptions().hasInheritedPinTrust()
+		|| !_local->serverReenrollmentPending()) {
+		return false;
+	}
+	cancelServerEndpointRefresh();
+	_mtp->stopForServerEnrollment();
+	auto previous = base::take(_mtp);
+	previous = nullptr;
+	_mtpForKeysDestroy = nullptr;
+	_mtpForKeysDestroyPin.reset();
+	_mtpFields = MTP::Instance::Fields();
+	_mtpKeysToDestroy.clear();
+	_mtpKeysToDestroyPin.reset();
+	_sessionUserId = 0;
+	_sessionUserSerialized = {};
+	_sessionUserStreamVersion = 0;
+	_storedSessionSettings.reset();
+	_restoredSession = false;
+	_serverCacheBindingMismatchPending = false;
+	if (!_local->completeServerReenrollment()) {
+		auto blocked
+			= std::make_unique<MTP::Config>(MTP::Environment::Production);
+		blocked->dcOptions().constructBlocked();
+		static_cast<void>(startMtp(std::move(blocked), true));
+		return false;
+	}
+	auto config = std::make_unique<MTP::Config>(MTP::Environment::Production);
+	config->dcOptions().constructUnenrolled();
+	return startMtp(std::move(config), true);
+}
+
 bool Account::startMtp(
 		std::unique_ptr<MTP::Config> config,
 		bool startPaused) {

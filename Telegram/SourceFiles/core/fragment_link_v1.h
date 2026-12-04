@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QString>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <utility>
 
@@ -74,12 +75,23 @@ class ConfirmationGate final {
 	std::uint64_t _generation = 0;
 };
 
+using ConsentResult = std::function<void(bool)>;
+
+struct UrlDispatchHandlers {
+	std::function<void(const Link &, ConsentResult)>
+		showOtherServerConfirmation;
+	std::function<void(const Link &)> openOtherServer;
+	std::function<void(const Link &)> openDefaultServer;
+};
+
 [[nodiscard]] std::optional<Link> Decode(const QString &fragment);
 [[nodiscard]] UrlResult DecodeUrl(const QString &url);
 // Every incoming URL dispatch invalidates an older cross-server consent,
 // including URLs that are not v1 links.
 [[nodiscard]] UrlResult DecodeUrlForDispatch(ConfirmationGate &gate,
 											 const QString &url);
+[[nodiscard]] bool DispatchUrl(ConfirmationGate &gate, const QString &url,
+							   UrlDispatchHandlers handlers);
 [[nodiscard]] bool IsV1UrlCandidate(const QString &url);
 [[nodiscard]] std::optional<QString> Encode(const Link &link);
 [[nodiscard]] bool CanOpenOnDefaultServer(const Link &link);

@@ -146,11 +146,13 @@ public:
 	// Serialization.
 	[[nodiscard]] QByteArray serializeMtpAuthorization() const;
 	void setMtpAuthorization(const QByteArray &serialized);
-	// Write the wipe intent before stopping the pinned account. The next
-	// launch owns the destructive cleanup and only then returns to enrollment.
+	// Write the wipe intent before stopping the pinned account.
 	[[nodiscard]] bool beginServerReenrollment(
 		details::ServerReenrollmentPrompt prompt,
 		bool accepted);
+	// Fresh linked accounts can finish the durable wipe in place, preserving
+	// the intro flow's uncommitted link and invite data.
+	[[nodiscard]] bool completeServerReenrollmentInPlace();
 
 	void suggestMainDcId(MTP::DcId mainDcId);
 	void destroyStaleAuthorizationKeys();

@@ -3852,12 +3852,22 @@ class RegressionAccountCleanup final {
 		  && sourceOptions.isAuthorized(pin.dcId)
 		  && !sourceOptions.hasInheritedPinTrust()
 		  && MTP::SameCustomServerPin(sourceOptions.customServer(), sourcePin);
+	const auto reenrollmentStarted = linked->beginServerReenrollment(
+		Main::details::ServerReenrollmentPrompt::DestructiveConfirmation, true);
+	const auto reenrollmentCompleted
+		= reenrollmentStarted && linked->completeServerReenrollmentInPlace();
+	const auto reenrolled = reenrollmentCompleted && !linked->sessionExists()
+							&& linked->mtp().dcOptions().unenrolled()
+							&& !linked->mtp().dcOptions().hasCustomServer()
+							&& !linked->mtp().dcOptions().hasInheritedPinTrust()
+							&& linked->mtp().getKeysForWrite().empty()
+							&& !linked->local().serverReenrollmentPending();
 	const auto cleaned = cleanup.cleanup();
 	const auto sourceResetSucceeded = restoreSource();
 	const auto sourceStateReset
 		= sourceOptions.unenrolled() && !sourceOptions.hasCustomServer();
-	return isolated && cleaned && sourceResetSucceeded && sourceStateReset
-		   && domain.accounts().size() == accountsBefore;
+	return isolated && reenrolled && cleaned && sourceResetSucceeded
+		   && sourceStateReset && domain.accounts().size() == accountsBefore;
 }
 
 [[nodiscard]] bool WriteCachePayload(not_null<Main::Account *> account,
@@ -20811,8 +20821,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	nativeLifecycleResults->Report("linked-server-pin-isolation",
 								   linkedServerPinIsolationPassed);
 	if (!linkedServerPinIsolationPassed) {
-		return failAccountLifecycle("linked server account copied source "
-									"authorization or changed its pin");
+		return failAccountLifecycle("linked server account shared source "
+									"authorization or failed in-place "
+									"re-enrollment");
 	}
 	if (!IncompleteStoredSessionStartsPaused(domain)) {
 		return failAccountLifecycle(

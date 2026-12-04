@@ -28,7 +28,8 @@ enum class InviteSignInFailure {
 [[nodiscard]] QString NormalizeInviteSecret(const QString &input);
 [[nodiscard]] std::optional<QString> SignupInviteInputForServer(
 	const QString &input, const QString &linkedServerSelection,
-	const MTP::CustomServer &pin, const QString &signupInviteOrigin);
+	const MTP::CustomServer &pin, const QString &signupInviteDestination,
+	const QString &signupInviteOrigin);
 [[nodiscard]] bool ShouldStartInviteStep(bool inviteMode, bool inviteRejected,
 										 bool inviteProvided = false);
 [[nodiscard]] InviteSignInFailure

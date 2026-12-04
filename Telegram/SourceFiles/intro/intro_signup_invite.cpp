@@ -114,9 +114,10 @@ void InviteWidget::submit() {
 	const auto input = _invite->getLastText();
 	const auto inputForServer = Intro::details::SignupInviteInputForServer(
 		input, getData()->linkedServerSelection, pin,
-		getData()->signupInviteOrigin);
+		getData()->signupInviteDestination, getData()->signupInviteOrigin);
 	if (!inputForServer) {
 		getData()->signupInviteSecret.clear();
+		getData()->signupInviteDestination.clear();
 		getData()->signupInviteOrigin.clear();
 		_invite->setText(QString());
 		showInviteError(tr::lng_server_feature_unavailable(tr::now), false);

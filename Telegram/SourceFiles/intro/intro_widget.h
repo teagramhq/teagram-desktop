@@ -107,6 +107,7 @@ struct Data {
 	QString signupNameError;
 	bool signupInviteError = false;
 	QString signupInviteSecret;
+	QString signupInviteDestination;
 	QString signupInviteOrigin;
 
 	rpl::event_stream<> updated;
@@ -214,6 +215,7 @@ private:
 	void showServerIdentityChange(
 		const MTP::PinnedServerFailureReport &report);
 	void showServerCacheBindingMismatch();
+	[[nodiscard]] bool completeLinkedServerReenrollmentInPlace();
 
 	// FloatDelegate
 	[[nodiscard]] auto floatPlayerDelegate()

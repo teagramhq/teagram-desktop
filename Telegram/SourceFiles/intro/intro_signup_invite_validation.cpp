@@ -32,14 +32,21 @@ QString NormalizeInviteSecret(const QString &input) {
 
 std::optional<QString> SignupInviteInputForServer(
 	const QString &input, const QString &linkedServerSelection,
-	const MTP::CustomServer &pin, const QString &signupInviteOrigin) {
+	const MTP::CustomServer &pin, const QString &signupInviteDestination,
+	const QString &signupInviteOrigin) {
 	const auto linkedServer = !linkedServerSelection.isEmpty();
-	const auto matches
-		= linkedServer
-			  ? MTP::CustomServerMatchesSelection(linkedServerSelection, pin)
-			  : (signupInviteOrigin.isEmpty()
-				 || MTP::IsDefaultTeagramServerForOrigin(signupInviteOrigin,
-														 pin));
+	const auto matchesLinkedServer
+		= !linkedServer
+		  || MTP::CustomServerMatchesSelection(linkedServerSelection, pin);
+	const auto matchesInviteDestination
+		= signupInviteDestination.isEmpty()
+			  ? true
+			  : MTP::CustomServerMatchesSelection(signupInviteDestination, pin);
+	const auto matchesInviteOrigin
+		= signupInviteOrigin.isEmpty()
+		  || MTP::IsDefaultTeagramServerForOrigin(signupInviteOrigin, pin);
+	const auto matches = matchesLinkedServer && matchesInviteDestination
+						 && matchesInviteOrigin;
 	return matches ? std::optional<QString>(input) : std::nullopt;
 }
 

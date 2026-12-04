@@ -1851,116 +1851,126 @@ bool OpenFragmentLinkInController(const FragmentLinkV1::Link &link,
 
 bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	auto &state = CrossServerConfirmation();
-	const auto urlResult
-		= FragmentLinkV1::DecodeUrlForDispatch(state.gate, url);
 	CloseCrossServerConfirmationBox();
-	if (urlResult.status == FragmentLinkV1::UrlStatus::NotV1) {
-		return false;
-	}
-	if (urlResult.status == FragmentLinkV1::UrlStatus::Invalid) {
-		return true;
-	}
-	const auto decoded = &urlResult.link;
 	const auto click = context.value<ClickHandlerContext>();
 	auto controller = click.sessionWindow.get();
 	auto primary = Core::App().activePrimaryWindow();
 	if (!controller && primary) {
 		controller = primary->sessionController();
 	}
-	if (FragmentLinkV1::RequiresCrossServerConsent(*decoded)) {
-		if (!controller && !primary) {
-			return true;
-		}
-		const auto environment = controller
-									 ? controller->session().mtp().environment()
-									 : primary->account().mtp().environment();
-		state.gate.request(
-			*decoded,
-			[&](const FragmentLinkV1::Link &link,
-				std::function<void(bool)> confirmed) {
-				auto box = Ui::MakeConfirmBox({
-					.text = tr::lng_fragment_link_other_server_text(
-						tr::now, lt_server, link.host),
-					.confirmed =
-						[=](Fn<void()> close) {
-							close();
-							confirmed(true);
-						},
-					.confirmText = tr::lng_intro_server_continue(),
-					.cancelText = tr::lng_cancel(),
-					.title = tr::lng_fragment_link_other_server_title(),
-				});
-				if (controller) {
-					state.box = controller->show(std::move(box));
-				} else {
-					state.box = primary->show(std::move(box));
-				}
-			},
-			[environment](const FragmentLinkV1::Link &link) {
-				const auto selection = MTP::CheckServerSelection(link.host);
-				if (!selection.valid()) {
-					const auto message
-						= (selection.status
-						   == MTP::ServerSelectionStatus::PublicIpLiteral)
-							  ? tr::lng_intro_server_use_domain(tr::now)
-							  : tr::lng_intro_server_address_invalid(tr::now);
-					Ui::Toast::Show(message);
-					return;
-				}
-				auto pending = Main::PendingLinkedServer{
-					.selection = selection.normalizedSelection,
-					.link = (link.type == FragmentLinkV1::Type::SignUpInvite)
-								? std::nullopt
-								: std::optional<FragmentLinkV1::Link>(link),
-					.inviteSecret
-					= (link.type == FragmentLinkV1::Type::SignUpInvite)
-						  ? QString::fromLatin1(link.secret.toHex())
-						  : QString(),
-				};
-				if (!Core::App().domain().addLinkedServerActivated(
-						environment, std::move(pending))) {
-					const auto message = tr::lng_accounts_limit_title(tr::now);
-					Ui::Toast::Show(message);
-				}
-			});
-		return true;
-	}
-	if (decoded->type == FragmentLinkV1::Type::SignUpInvite) {
-		const auto secret = QString::fromLatin1(decoded->secret.toHex());
-		const auto origin = MTP::DefaultTeagramServerDiscoveryOrigin();
-		const auto account
-			= controller ? &controller->session().account()
-						 : Core::App().domain().maybeLastOrSomeAuthedAccount();
-		if (account) {
-			if (!Core::App().domain().addActivated(account->mtp().environment(),
-												   false, secret, origin)) {
-				const auto message = tr::lng_accounts_limit_title(tr::now);
-				if (controller) {
-					controller->showToast(message);
-				} else {
-					Ui::Toast::Show(message);
-				}
-			}
-		} else if (primary) {
-			const auto &config = primary->account().mtp().config();
-			const auto pin = config.customServer();
-			if (!Main::details::CanReceiveDefaultServerSignupInvite(
-					config.hasCustomServer(), MTP::IsDefaultTeagramServer(pin),
-					config.blocked())) {
-				Ui::Toast::Show(tr::lng_server_feature_unavailable(tr::now));
-				return true;
-			}
-			if (!primary->widget()->setSignupInviteSecret(secret, origin)) {
-				primary->account().setPendingSignupInvite({
-					.secret = secret,
-					.discoveryOrigin = origin,
-				});
-			}
-		}
-		return true;
-	}
-	OpenFragmentLinkInController(*decoded, controller, click);
-	return true;
+	const auto environment = controller
+								 ? controller->session().mtp().environment()
+							 : primary ? primary->account().mtp().environment()
+									   : MTP::Environment::Production;
+	return FragmentLinkV1::DispatchUrl(
+		state.gate, url,
+		FragmentLinkV1::UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const FragmentLinkV1::Link &link,
+					std::function<void(bool)> confirmed) {
+					if (!controller && !primary) {
+						return;
+					}
+					auto box = Ui::MakeConfirmBox({
+						.text = tr::lng_fragment_link_other_server_text(
+							tr::now, lt_server, link.host),
+						.confirmed =
+							[=](Fn<void()> close) {
+								close();
+								confirmed(true);
+							},
+						.confirmText = tr::lng_intro_server_continue(),
+						.cancelText = tr::lng_cancel(),
+						.title = tr::lng_fragment_link_other_server_title(),
+					});
+					if (controller) {
+						state.box = controller->show(std::move(box));
+					} else {
+						state.box = primary->show(std::move(box));
+					}
+				},
+			.openOtherServer =
+				[environment](const FragmentLinkV1::Link &link) {
+					const auto selection = MTP::CheckServerSelection(link.host);
+					if (!selection.valid()) {
+						const auto message
+							= (selection.status
+							   == MTP::ServerSelectionStatus::PublicIpLiteral)
+								  ? tr::lng_intro_server_use_domain(tr::now)
+								  : tr::lng_intro_server_address_invalid(
+										tr::now);
+						Ui::Toast::Show(message);
+						return;
+					}
+					auto pending = Main::PendingLinkedServer{
+						.selection = selection.normalizedSelection,
+						.link
+						= (link.type == FragmentLinkV1::Type::SignUpInvite)
+							  ? std::nullopt
+							  : std::optional<FragmentLinkV1::Link>(link),
+						.inviteSecret
+						= (link.type == FragmentLinkV1::Type::SignUpInvite)
+							  ? QString::fromLatin1(link.secret.toHex())
+							  : QString(),
+					};
+					if (!Core::App().domain().addLinkedServerActivated(
+							environment, std::move(pending))) {
+						const auto message
+							= tr::lng_accounts_limit_title(tr::now);
+						Ui::Toast::Show(message);
+					}
+				},
+			.openDefaultServer =
+				[&](const FragmentLinkV1::Link &link) {
+					if (link.type == FragmentLinkV1::Type::SignUpInvite) {
+						const auto secret
+							= QString::fromLatin1(link.secret.toHex());
+						const auto origin
+							= MTP::DefaultTeagramServerDiscoveryOrigin();
+						const auto account
+							= controller ? &controller->session().account()
+										 : Core::App()
+											   .domain()
+											   .maybeLastOrSomeAuthedAccount();
+						if (account) {
+							if (!Core::App().domain().addActivated(
+									account->mtp().environment(), false, secret,
+									origin)) {
+								const auto message
+									= tr::lng_accounts_limit_title(tr::now);
+								if (controller) {
+									controller->showToast(message);
+								} else {
+									Ui::Toast::Show(message);
+								}
+							}
+						} else if (primary) {
+							const auto &config
+								= primary->account().mtp().config();
+							const auto pin = config.customServer();
+							if (!Main::details::
+									CanReceiveDefaultServerSignupInvite(
+										config.hasCustomServer(),
+										MTP::IsDefaultTeagramServer(pin),
+										config.blocked())) {
+								Ui::Toast::Show(
+									tr::lng_server_feature_unavailable(
+										tr::now));
+								return;
+							}
+							if (!primary->widget()->setSignupInviteSecret(
+									secret, origin)) {
+								primary->account().setPendingSignupInvite({
+									.secret = secret,
+									.discoveryOrigin = origin,
+								});
+							}
+						}
+						return;
+					}
+					OpenFragmentLinkInController(link, controller, click);
+				},
+		});
 }
 
 bool OpenConfirmedFragmentLinkV1(const FragmentLinkV1::Link &link,

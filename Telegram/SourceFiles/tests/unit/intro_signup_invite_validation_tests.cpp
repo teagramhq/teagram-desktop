@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_signup_invite_validation.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/mtproto_dc_options.h"
+#include "mtproto/mtproto_server_discovery.h"
 
 #include <memory>
 
@@ -95,15 +96,25 @@ TEST_CASE(TypeFiveInviteSecretIsBoundToTheLinkedServerPin) {
 	const auto pin = MakeInviteServer();
 	const auto selection = u"server.example.com:8443"_q;
 	const auto secret = u"invite-secret"_q;
-	auto sent = SignupInviteInputForServer(secret, selection, pin, QString());
+	auto sent = SignupInviteInputForServer(secret, selection, pin, selection,
+										   QString());
 	CHECK(sent.has_value());
 	if (sent) {
 		CHECK_EQ(*sent, secret);
 	}
 
 	auto mismatched = SignupInviteInputForServer(
-		secret, u"other.example.com:8443"_q, pin, QString());
+		secret, u"other.example.com:8443"_q, pin, QString(), QString());
 	CHECK(!mismatched.has_value());
+
+	auto wrongDestination = SignupInviteInputForServer(
+		secret, selection, pin, u"other.example.com:8443"_q, QString());
+	CHECK(!wrongDestination.has_value());
+
+	auto defaultInviteOnLinkedServer = SignupInviteInputForServer(
+		secret, selection, pin, QString(),
+		MTP::DefaultTeagramServerDiscoveryOrigin());
+	CHECK(!defaultInviteOnLinkedServer.has_value());
 }
 
 } // namespace
