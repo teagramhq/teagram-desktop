@@ -503,7 +503,7 @@ require_step_field "$approval_workflow" ops-clear-macos-approval \
   'Cancel superseded MacOS. builds and clear their approval.' '.env.PR_NUMBER' \
   "\${{ github.event.pull_request.number || '' }}"
 require_permission_map "$approval_workflow" 'workflow: 
-ops-clear-macos-approval: actions=write,pull-requests=write'
+ops-clear-macos-approval: actions=write,contents=read,pull-requests=write'
 expect_equal "$approval_workflow checkout steps" \
   "$(yq -r '.jobs[].steps[] | select(.uses // "" | test("^actions/checkout@")) | .name' "$approval_workflow")" ''
 reject_value "$approval_workflow" \
@@ -988,6 +988,8 @@ fallback_rollout_sha=cccccccccccccccccccccccccccccccccccccccc
 no_op_rollout_sha=dddddddddddddddddddddddddddddddddddddddd
 incomplete_rollout_sha=ffffffffffffffffffffffffffffffffffffffff
 unavailable_runner_rollout_sha=9999999999999999999999999999999999999999
+pre_migration_rollout_sha=1010101010101010101010101010101010101010
+post_migration_rollout_sha=2020202020202020202020202020202020202020
 legacy_approved_prs="$(jq -cn \
   --arg legacy_sha "$legacy_rollout_sha" \
   --arg fallback_sha "$fallback_rollout_sha" \
@@ -1010,6 +1012,10 @@ printf '%s' "$incomplete_approval_workflow_base64" \
   > "$temp_dir/approval/contents/$incomplete_rollout_sha"
 printf '%s' "$unavailable_runner_approval_workflow_base64" \
   > "$temp_dir/approval/contents/$unavailable_runner_rollout_sha"
+printf '%s' "$legacy_approval_workflow_base64" \
+  > "$temp_dir/approval/contents/$pre_migration_rollout_sha"
+printf '%s' "$current_approval_workflow_base64" \
+  > "$temp_dir/approval/contents/$post_migration_rollout_sha"
 printf '%s\n%s\n%s\n%s\n' "$no_op_rollout_sha" "$no_op_rollout_sha" "$no_op_rollout_sha" "$no_op_rollout_sha" \
   > "$temp_dir/approval/live-heads/311"
 printf '%s\n' "$fallback_rollout_sha" > "$temp_dir/approval/live-heads/314"
@@ -1058,7 +1064,7 @@ if ! PATH="$temp_dir/approval:$PATH" \
     FAKE_GH_LIVE_HEADS_DIR="$temp_dir/approval/live-heads" \
     FAKE_GH_CANCEL=ok FAKE_GH_LABEL=present \
     GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME=push GITHUB_REF_NAME=dev \
-    EVENT_BEFORE=old GITHUB_SHA=new RUNNER_TEMP="$temp_dir/approval" \
+    EVENT_BEFORE="$pre_migration_rollout_sha" GITHUB_SHA=new RUNNER_TEMP="$temp_dir/approval" \
     bash -c "$approval_rollout_step" >/dev/null 2>&1; then
   printf 'The dev rollout must invalidate existing same-repository approvals.\n' >&2
   exit 1
@@ -1172,11 +1178,12 @@ if PATH="$temp_dir/approval:$PATH" \
     FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
     FAKE_GH_PULLS_FILE="$temp_dir/approval/legacy_prs.json" \
     FAKE_GH_COMPARE_FILE="$temp_dir/approval/compare.json" \
+    FAKE_GH_CONTENTS_BASE64="$legacy_approval_workflow_base64" \
     FAKE_GH_CANCEL=ok FAKE_GH_LABEL=present \
     GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME=push GITHUB_REF_NAME=dev \
-    EVENT_BEFORE=old GITHUB_SHA=new \
+    EVENT_BEFORE="$pre_migration_rollout_sha" GITHUB_SHA=new RUNNER_TEMP="$temp_dir/approval" \
     bash -c "$approval_rollout_step" >/dev/null 2>&1; then
-  printf 'A workflow diff that misses the migration patterns must fail closed.\n' >&2
+  printf 'A workflow diff that misses the migration patterns must fail closed during migration.\n' >&2
   exit 1
 fi
 if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
@@ -1193,15 +1200,38 @@ if PATH="$temp_dir/approval:$PATH" \
     FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
     FAKE_GH_PULLS_FILE="$temp_dir/approval/legacy_prs.json" \
     FAKE_GH_COMPARE_FILE="$temp_dir/approval/compare.json" \
+    FAKE_GH_CONTENTS_BASE64="$legacy_approval_workflow_base64" \
     FAKE_GH_CANCEL=ok FAKE_GH_LABEL=present \
     GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME=push GITHUB_REF_NAME=dev \
-    EVENT_BEFORE=old GITHUB_SHA=new \
+    EVENT_BEFORE="$pre_migration_rollout_sha" GITHUB_SHA=new RUNNER_TEMP="$temp_dir/approval" \
     bash -c "$approval_rollout_step" >/dev/null 2>&1; then
-  printf 'A listed workflow file without a patch must fail closed.\n' >&2
+  printf 'A listed workflow file without a patch must fail closed during migration.\n' >&2
   exit 1
 fi
 if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
   printf 'A listed workflow file without a patch must not partially invalidate approvals.\n' >&2
+  exit 1
+fi
+
+jq -n --arg patch $'@@ -15,1 +15,1 @@\n-# Previous workflow note\n+# Updated workflow note' \
+  '{files:[{filename:".github/workflows/mac_pr_approval.yml",patch:$patch}]}' \
+  > "$temp_dir/approval/compare.json"
+: > "$temp_dir/approval/calls"
+if ! PATH="$temp_dir/approval:$PATH" \
+    FAKE_GH_LOG="$temp_dir/approval/calls" \
+    FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
+    FAKE_GH_PULLS_FILE="$temp_dir/approval/legacy_prs.json" \
+    FAKE_GH_COMPARE_FILE="$temp_dir/approval/compare.json" \
+    FAKE_GH_CONTENTS_BASE64="$current_approval_workflow_base64" \
+    FAKE_GH_CANCEL=ok FAKE_GH_LABEL=present \
+    GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME=push GITHUB_REF_NAME=dev \
+    EVENT_BEFORE="$post_migration_rollout_sha" GITHUB_SHA=new RUNNER_TEMP="$temp_dir/approval" \
+    bash -c "$approval_rollout_step" >/dev/null 2>&1; then
+  printf 'A post-migration workflow edit must exit cleanly.\n' >&2
+  exit 1
+fi
+if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+  printf 'A post-migration workflow edit must leave approvals and active MacOS. runs untouched.\n' >&2
   exit 1
 fi
 
