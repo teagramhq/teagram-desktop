@@ -209,10 +209,17 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 				return false;
 			} else if (!CheckPath(Operation::Stat, path)) {
 				result = false;
-			} else if (QFileInfo::exists(path)
-					   && (!CheckPath(Operation::Unlink, path)
-						   || !QFile::remove(path))) {
-				result = false;
+			} else if (QFileInfo::exists(path)) {
+				if (!CheckPath(Operation::Unlink, path)) {
+					result = false;
+				} else {
+					QFile file(path);
+					if (!file.remove()) {
+						LOG(("Storage Error: could not remove %1: %2")
+								.arg(path, file.errorString()));
+						result = false;
+					}
+				}
 			}
 		}
 		return result;

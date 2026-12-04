@@ -565,6 +565,12 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 	Expects(bool(done));
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
+	const auto base = _basePath + kMtpAuthorizationWriteFailedFile;
+	auto paths = QStringList();
+	for (const auto suffix : {'s', '0', '1'}) {
+		paths.push_back(base + suffix);
+	}
+	const auto markerPaths = paths.join(u", "_q);
 	{
 		details::WriteBatchScope scope(batch, nullptr);
 		writePref<bool>(kMtpAuthorizationWriteFailedPref, false);
@@ -572,16 +578,15 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 		if (_mapChanged) {
 			accepted = writeMap(false) && accepted;
 		}
-		auto paths = QStringList();
-		const auto base = _basePath + kMtpAuthorizationWriteFailedFile;
-		for (const auto suffix : {'s', '0', '1'}) {
-			paths.push_back(base + suffix);
-		}
 		details::QueueFileRemovals(std::move(paths));
 	}
 	batch->finish(accepted, crl::guard(this, [=](bool cleared) mutable {
 					  if (cleared) {
 						  _mtpAuthorizationWriteFailed = false;
+					  } else {
+						  LOG(("Storage Error: could not clear the MTP authorization "
+							   "failure marker at %1.")
+								  .arg(markerPaths));
 					  }
 					  done(cleared);
 				  }));

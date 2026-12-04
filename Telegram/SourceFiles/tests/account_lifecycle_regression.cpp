@@ -3474,7 +3474,9 @@ PrepareSyntheticStockAccountForRegression(not_null<Main::Account *> account) {
 [[nodiscard]] bool
 RestartDomain(Main::Domain &domain,
 			  LifecycleWriteCountsForRegressionTest *teardownWriteCounts
-			  = nullptr) {
+			  = nullptr,
+			  bool pauseWritesOnStart = false,
+			  bool *writesPaused = nullptr) {
 	auto &app = Core::App();
 	const auto applicationWindows = [&] {
 		auto result = std::vector<Window::Controller *>();
@@ -3501,6 +3503,12 @@ RestartDomain(Main::Domain &domain,
 		*teardownWriteCounts = GetLifecycleWriteCountsForRegressionTest();
 	}
 	Storage::details::Sync();
+	if (pauseWritesOnStart) {
+		Storage::details::PauseWriteSchedulingForTest();
+		if (writesPaused) {
+			*writesPaused = true;
+		}
+	}
 	if (domain.start(QByteArray()) != Storage::StartResult::Success
 		|| domain.accounts().empty()) {
 		return false;
@@ -21250,12 +21258,30 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("durable authorization snapshot did not "
 									"include its pending user id");
 	}
-	if (!RestartDomain(domain)) {
+	auto restoreWritesPaused = false;
+	const auto resumeRestoreWrites = gsl::finally([&] {
+		if (restoreWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &restoreWritesPaused)) {
 		return failAccountLifecycle(
 			"could not restart after successful async session creation");
 	}
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists()
+		|| Tests::AccountLifecycleRegressionAccess::restoredSession(*account)
+		|| account->mtp().isServerEnrollmentNetworkAllowed()) {
+		return failAccountLifecycle(
+			"startup published the stored session before its async authorization write committed");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	restoreWritesPaused = false;
+	if (!WaitForRegressionCondition([&] { return account->sessionExists(); })) {
+		return failAccountLifecycle(
+			"startup did not publish the restored session after its authorization write committed");
+	}
 	if (!account->sessionExists()
 		|| !account->local().mtpAuthorizationDataExistsForRegressionTest()
 		|| account->local().mtpAuthorizationWriteFailed()
@@ -21697,6 +21723,64 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not reset the synthetic account after blocked-state checks");
 	}
+
+	// Logging out from a session-value notification must still cancel the
+	// publishing attempt and persist its fail-closed marker.
+	auto reentrantLogoutAccount = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-reentrant-logout"_q, 0);
+	reentrantLogoutAccount->prepareToStartAdded(
+		restoredBlocked->local().peekLegacyLocalKey());
+	reentrantLogoutAccount->start(
+		std::make_unique<MTP::Config>(MTP::Environment::Production));
+	reentrantLogoutAccount->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(
+			not_null<Main::Account *>(reentrantLogoutAccount.get()), originalKey)
+		|| !reentrantLogoutAccount->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4252,
+			})) {
+		return failAccountLifecycle(
+			"could not prepare the reentrant logout account");
+	}
+	reentrantLogoutAccount->mtp().dcPersistentKeyChanged(
+		2, RegressionAuthKey(0x5F));
+	Storage::details::Sync();
+	reentrantLogoutAccount->setSessionUserId(UserId(4252));
+	auto reentrantLogoutCompletion = false;
+	auto reentrantLogoutResult = true;
+	ResetLifecycleWriteCountsForRegressionTest();
+	auto reentrantLogoutSubscription = rpl::lifetime();
+	reentrantLogoutAccount->sessionValue()
+		| rpl::filter([](Main::Session *session) { return session != nullptr; })
+		| rpl::take(1)
+		| rpl::on_next(
+			[&](Main::Session *) {
+				reentrantLogoutAccount->forcedLogOut();
+			},
+			reentrantLogoutSubscription);
+	reentrantLogoutAccount->createSessionAsync(
+		RegressionUser(UserId(4252), true, QString()),
+		std::make_unique<Main::SessionSettings>(), [&](bool created) {
+			reentrantLogoutResult = created;
+			reentrantLogoutCompletion = true;
+		});
+	if (!WaitForRegressionCondition(
+			[&] { return reentrantLogoutCompletion; })
+		|| reentrantLogoutResult || reentrantLogoutAccount->sessionExists()) {
+		return failAccountLifecycle(
+			"reentrant logout did not cancel session publication");
+	}
+	Storage::details::Sync();
+	if (!reentrantLogoutAccount->local().mtpAuthorizationWriteFailed()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationFailureMarker
+			!= 1) {
+		return failAccountLifecycle(
+			"reentrant logout skipped the authorization failure marker");
+	}
+	reentrantLogoutAccount.reset();
 
 	// A session-value subscriber can synchronously destroy its account while
 	// publication is notifying observers. The completion must use the pending
