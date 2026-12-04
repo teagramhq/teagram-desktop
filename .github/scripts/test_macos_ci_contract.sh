@@ -13,9 +13,32 @@ updater_workflow=".github/workflows/macos_updater_fixtures.yml"
 updater_runner=".github/scripts/run_teagram_updater_fixtures.sh"
 macos_libraries_image_script=".github/scripts/macos_libraries_image.sh"
 ccache_profile_script=".github/scripts/mac_ccache_profile.sh"
+macos_ci_only_diff_script=".github/scripts/macos_ci_only_diff.sh"
 
 temp_dir="$(mktemp -d)"
 trap 'rm -rf "$temp_dir"' EXIT
+
+assert_macos_ci_only_diff() {
+  local fixture_name="$1" expected="$2" actual fixture
+  shift 2
+  fixture="$temp_dir/$fixture_name.paths"
+  : > "$fixture"
+  if (($#)); then
+    printf '%s\0' "$@" > "$fixture"
+  fi
+  if ! actual="$(bash "$macos_ci_only_diff_script" < "$fixture")"; then
+    contract_fail "$fixture_name diff classification failed."
+  fi
+  expect_equal "$fixture_name diff classification" "$actual" "$expected"
+}
+
+assert_macos_ci_only_diff 'workflow-only labelled PR' 'true' \
+  '.github/workflows/mac.yml' '.github/scripts/test_macos_ci_contract.sh'
+assert_macos_ci_only_diff 'C++ labelled PR' 'false' \
+  '.github/workflows/mac.yml' 'Telegram/SourceFiles/main.cpp'
+assert_macos_ci_only_diff 'build-source labelled PR' 'false' \
+  '.github/scripts/macos_ci_only_diff.sh' 'Telegram/build/prepare/mac.sh'
+assert_macos_ci_only_diff 'empty labelled PR diff' 'false'
 
 PYTHONDONTWRITEBYTECODE=1 python3 "$scripts_dir/test_macos_timeout_capture.py"
 
@@ -264,6 +287,32 @@ require_step_field "$mac_workflow" build-macos 'Set macOS dependency image tag.'
   '.env.DEPENDENCY_HASH' \
   "\${{ hashFiles(format('{0}/Telegram/build/prepare/prepare.py', env.REPO_NAME), format('{0}/Telegram/build/prepare/mac.sh', env.REPO_NAME), format('{0}/Telegram/build/qt_version.py', env.REPO_NAME)) }}"
 require_step_field "$mac_workflow" build-macos 'Clone.' '.with.submodules' 'false'
+pr_diff_scope_step='Classify labelled PR diff scope.'
+expect_contains "$mac_workflow PR diff scope if" \
+  "$(step_field "$mac_workflow" build-macos "$pr_diff_scope_step" '.if')" \
+  "github.event_name == 'pull_request'" \
+  "github.event.label.name == 'macos-build'"
+require_step_script "$mac_workflow" build-macos "$pr_diff_scope_step" \
+  'PR_BASE_SHA' 'PR_HEAD_SHA' \
+  'cat-file -e' \
+  'diff --no-renames --name-only -z' \
+  'bash "$REPO_NAME/.github/scripts/macos_ci_only_diff.sh"' \
+  'ci_only=%s' \
+  'The PR changes code/build inputs or has no readable diff; labelled regressions remain blocking.'
+require_step_script "$mac_workflow" build-macos 'Report skipped labelled-only macOS regressions.' \
+  'Cache path watchdog and full chat info session regressions skipped' \
+  'code and build changes keep both regressions blocking'
+require_step_field "$mac_workflow" build-macos 'Report skipped labelled-only macOS regressions.' '.if' \
+  "\${{ !cancelled() && github.event_name == 'pull_request' && github.event.label.name == 'macos-build' && steps.build.outcome == 'success' && steps.pr-diff-scope.outputs.ci_only == 'true' }}"
+clone_step_index="$(job_field "$mac_workflow" build-macos \
+  '.steps | to_entries[] | select(.value.name == "Clone.") | .key')"
+pr_diff_scope_step_index="$(job_field "$mac_workflow" build-macos \
+  '.steps | to_entries[] | select(.value.name == "Classify labelled PR diff scope.") | .key')"
+build_step_index="$(job_field "$mac_workflow" build-macos \
+  '.steps | to_entries[] | select(.value.id == "build") | .key')"
+if ((pr_diff_scope_step_index <= clone_step_index || pr_diff_scope_step_index >= build_step_index)); then
+  contract_fail "$mac_workflow must classify the labelled PR diff after checkout and before the build."
+fi
 merge_dev_step='Merge current dev for dispatched branches.'
 require_step_field "$mac_workflow" build-macos "$merge_dev_step" '.if' \
   "\${{ github.event_name == 'workflow_dispatch' && github.ref_name != 'dev' && !inputs.libiconv_only }}"
@@ -1371,7 +1420,7 @@ cache_watchdog_step='Verify cache path watchdog regression.'
 require_step_field "$mac_workflow" build-macos "$cache_watchdog_step" '.id' 'cache-watchdog'
 require_step_field "$mac_workflow" build-macos "$cache_watchdog_step" '.timeout-minutes' '5'
 require_step_field "$mac_workflow" build-macos "$cache_watchdog_step" '.if' \
-  "\${{ !cancelled() && github.event_name == 'pull_request' && steps.build.outcome == 'success' && steps.font-startup.outcome == 'success' }}"
+  "\${{ !cancelled() && github.event_name == 'pull_request' && steps.build.outcome == 'success' && steps.font-startup.outcome == 'success' && steps.pr-diff-scope.outputs.ci_only != 'true' }}"
 require_step_script "$mac_workflow" build-macos "$cache_watchdog_step" \
   'rm -rf "$diagnostics"' \
   'state="$diagnostics/state"' \
@@ -1695,7 +1744,7 @@ fi
 expect_equal 'DWARF probe skips the compile-unit low_pc' \
   "$dwarf_probe_address" '0x0000000100002100'
 require_step_field "$mac_workflow" build-macos "$regression_step" '.if' \
-  "\${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'macos-build')) }}"
+  "\${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'macos-build' && steps.pr-diff-scope.outputs.ci_only != 'true')) }}"
 regression_timeout_minutes="$(step_field "$mac_workflow" build-macos \
   "$regression_step" '.timeout-minutes')"
 [[ "$regression_timeout_minutes" == 20 ]] \

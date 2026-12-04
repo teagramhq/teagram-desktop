@@ -465,6 +465,33 @@ jobs:
       - name: Update submodules.
         run: git -C "$REPO_NAME" submodule update --init --recursive
 
+      - name: Classify labelled PR diff scope.
+        id: pr-diff-scope
+        if: ${{ github.event_name == 'pull_request' && github.event.label.name == 'macos-build' }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -Eeuo pipefail
+          if [[ ! "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Cannot classify a malformed pull request base or head SHA."
+            exit 1
+          fi
+          git -C "$REPO_NAME" cat-file -e "${PR_BASE_SHA}^{commit}"
+          git -C "$REPO_NAME" cat-file -e "${PR_HEAD_SHA}^{commit}"
+          ci_only="$(git -C "$REPO_NAME" diff --no-renames --name-only -z "$PR_BASE_SHA" "$PR_HEAD_SHA" \
+            | bash "$REPO_NAME/.github/scripts/macos_ci_only_diff.sh")"
+          if [[ "$ci_only" != true && "$ci_only" != false ]]; then
+            echo "::error::The pull request diff classifier returned an invalid result."
+            exit 1
+          fi
+          printf 'ci_only=%s\n' "$ci_only" >> "$GITHUB_OUTPUT"
+          if [[ "$ci_only" == true ]]; then
+            echo 'Only .github/ CI configuration changed; labelled-only regressions will be skipped.'
+          else
+            echo 'The PR changes code/build inputs or has no readable diff; labelled regressions remain blocking.'
+          fi
+
       - name: Set macOS dependency image tag.
         env:
           DEPENDENCY_HASH: ${{ hashFiles(format('{0}/Telegram/build/prepare/prepare.py', env.REPO_NAME), format('{0}/Telegram/build/prepare/mac.sh', env.REPO_NAME), format('{0}/Telegram/build/qt_version.py', env.REPO_NAME)) }}
@@ -706,7 +733,7 @@ jobs:
       - name: Verify cache path watchdog regression.
         id: cache-watchdog
         timeout-minutes: 5
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.build.outcome == 'success' && steps.font-startup.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.build.outcome == 'success' && steps.font-startup.outcome == 'success' && steps.pr-diff-scope.outputs.ci_only != 'true' }}
         run: |
           set -Eeuo pipefail
           diagnostics="$RUNNER_TEMP/macos-regression-diagnostics/cache-watchdog"
@@ -991,10 +1018,17 @@ jobs:
             cp "$build_log" "$evidence/build-${BUILD_VARIANT}.log"
           fi
 
+      - name: Report skipped labelled-only macOS regressions.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.label.name == 'macos-build' && steps.build.outcome == 'success' && steps.pr-diff-scope.outputs.ci_only == 'true' }}
+        run: |
+          set -Eeuo pipefail
+          printf 'Cache path watchdog and full chat info session regressions skipped: this labelled PR changes only .github/ CI configuration; code and build changes keep both regressions blocking.\n' \
+            >> "$GITHUB_STEP_SUMMARY"
+
       - name: Full chat info session regression.
         id: lifecycle-regression
         timeout-minutes: 20
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'macos-build')) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'macos-build' && steps.pr-diff-scope.outputs.ci_only != 'true')) }}
         run: |
           set -Eeuo pipefail
           report_lifecycle_failure() {
