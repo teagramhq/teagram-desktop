@@ -575,8 +575,8 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 	// completion callback ran. Every clear attempt must persist both records.
 	_prefsChanged = true;
 	_mapChanged = true;
-	auto failClearForTest = false;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	auto failClearForTest = false;
 	static auto failedClearInjected = false;
 	if (qEnvironmentVariableIsSet("TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_ONCE")
 		&& !failedClearInjected) {
@@ -587,6 +587,7 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 	{
 		details::WriteBatchScope scope(batch, nullptr);
 		writePref<bool>(kMtpAuthorizationWriteFailedPref, false);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
 		if (failClearForTest) {
 			// Simulate failed writes after the dirty state was consumed by the
 			// first queued attempt. The retry must make both records dirty
@@ -595,11 +596,14 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 			_mapChanged = false;
 			accepted = false;
 		} else {
+#endif
 			accepted = writePrefs(false);
 			if (_mapChanged) {
 				accepted = writeMap(false) && accepted;
 			}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
 		}
+#endif
 		details::QueueFileRemovals(std::move(paths));
 	}
 	batch->finish(

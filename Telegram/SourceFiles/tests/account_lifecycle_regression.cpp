@@ -21783,9 +21783,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"reentrant logout did not cancel session publication");
 	}
 	Storage::details::Sync();
+	// The write-ahead intent and reentrant cancellation each record a marker.
 	if (!reentrantLogoutAccount->local().mtpAuthorizationWriteFailed()
 		|| GetLifecycleWriteCountsForRegressionTest().authorizationFailureMarker
-			   != 1) {
+			   != 2) {
 		return failAccountLifecycle(
 			"reentrant logout skipped the authorization failure marker");
 	}
