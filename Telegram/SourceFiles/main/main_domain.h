@@ -72,9 +72,8 @@ public:
 	void notifyUnreadBadgeChanged();
 
 	[[nodiscard]] not_null<Main::Account*> add(MTP::Environment environment);
-	bool addLinkedServerActivated(
-		MTP::Environment environment,
-		PendingLinkedServer linkedServer);
+	bool addLinkedServerActivated(MTP::Environment environment,
+								  PendingLinkedServer linkedServer);
 	void maybeActivate(not_null<Main::Account*> account);
 	void activate(not_null<Main::Account*> account);
 	bool addActivated(MTP::Environment environment, bool newWindow = false,
@@ -91,41 +90,40 @@ public:
 	[[nodiscard]] int activeForStorage() const;
 
 private:
-	[[nodiscard]] not_null<Main::Account*> addWithConfig(
-		MTP::Environment environment,
-		bool linkedServer,
-		const MTP::CustomServer *pinnedServer);
-	void activateAfterStarting();
-	void closeAccountWindows(not_null<Main::Account*> account);
-	bool removePasscodeIfEmpty();
-	void watchSession(not_null<Account*> account);
-	void scheduleWriteAccounts();
-	void checkForLastProductionConfig(not_null<Main::Account*> account);
-	void updateUnreadBadge();
-	void scheduleUpdateUnreadBadge();
-	void suggestExportIfNeeded();
+  [[nodiscard]] not_null<Main::Account *>
+  addWithConfig(MTP::Environment environment, bool linkedServer,
+				const MTP::CustomServer *pinnedServer);
+  void activateAfterStarting();
+  void closeAccountWindows(not_null<Main::Account *> account);
+  bool removePasscodeIfEmpty();
+  void watchSession(not_null<Account *> account);
+  void scheduleWriteAccounts();
+  void checkForLastProductionConfig(not_null<Main::Account *> account);
+  void updateUnreadBadge();
+  void scheduleUpdateUnreadBadge();
+  void suggestExportIfNeeded();
 
-	const QString _dataName;
-	const std::unique_ptr<Storage::Domain> _local;
+  const QString _dataName;
+  const std::unique_ptr<Storage::Domain> _local;
 
-	std::vector<AccountWithIndex> _accounts;
-	rpl::event_stream<> _accountsChanges;
-	rpl::variable<Account*> _active = nullptr;
-	int _accountToActivate = -1;
-	int _lastActiveIndex = -1;
-	bool _writeAccountsScheduled = false;
+  std::vector<AccountWithIndex> _accounts;
+  rpl::event_stream<> _accountsChanges;
+  rpl::variable<Account *> _active = nullptr;
+  int _accountToActivate = -1;
+  int _lastActiveIndex = -1;
+  bool _writeAccountsScheduled = false;
 
-	rpl::event_stream<Session*> _activeSessions;
+  rpl::event_stream<Session *> _activeSessions;
 
-	rpl::event_stream<> _unreadBadgeChanges;
-	int _unreadBadge = 0;
-	bool _unreadBadgeMuted = true;
-	bool _unreadBadgeUpdateScheduled = false;
+  rpl::event_stream<> _unreadBadgeChanges;
+  int _unreadBadge = 0;
+  bool _unreadBadgeMuted = true;
+  bool _unreadBadgeUpdateScheduled = false;
 
-	rpl::variable<int> _lastMaxAccounts;
+  rpl::variable<int> _lastMaxAccounts;
 
-	rpl::lifetime _activeLifetime;
-	rpl::lifetime _lifetime;
+  rpl::lifetime _activeLifetime;
+  rpl::lifetime _lifetime;
 
 };
 

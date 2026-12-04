@@ -666,15 +666,16 @@ bool CanOpenOnDefaultServer(const Link &link) {
 	}
 	const auto selection = MTP::CheckServerSelection(link.host);
 	return selection.valid() && selection.host == kDefaultServerHost
-		&& selection.operationalPort == 443;
+		   && selection.operationalPort == 443;
 }
 
 std::optional<Type> AccountDispatchForClick(const Link &link,
 											const MTP::CustomServer &server) {
-	const auto matchesServer = CanOpenOnDefaultServer(link)
-		? MTP::IsDefaultTeagramServer(server)
-		: !link.host.isEmpty()
-			&& MTP::CustomServerMatchesSelection(link.host, server);
+	const auto matchesServer
+		= CanOpenOnDefaultServer(link)
+			  ? MTP::IsDefaultTeagramServer(server)
+			  : !link.host.isEmpty()
+					&& MTP::CustomServerMatchesSelection(link.host, server);
 	if (!matchesServer) {
 		return std::nullopt;
 	}

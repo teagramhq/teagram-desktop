@@ -1787,17 +1787,15 @@ void CancelCrossServerConfirmation() {
 	state.box = nullptr;
 }
 
-bool OpenFragmentLinkInController(
-		const FragmentLinkV1::Link &link,
-		Window::SessionController *controller,
-		const ClickHandlerContext &click) {
+bool OpenFragmentLinkInController(const FragmentLinkV1::Link &link,
+								  Window::SessionController *controller,
+								  const ClickHandlerContext &click) {
 	if (!controller || link.type == FragmentLinkV1::Type::SignUpInvite) {
 		return false;
 	}
 	const auto clickFromMessageId = click.itemId;
 	const auto routed = FragmentLinkV1::RouteClick(
-		link,
-		controller->session().mtp().config().customServer(),
+		link, controller->session().mtp().config().customServer(),
 		[&](FragmentLinkV1::Type dispatch, const FragmentLinkV1::Link &target) {
 			const auto messageId = MsgId(static_cast<qint64>(target.messageId));
 			switch (dispatch) {
@@ -1824,9 +1822,9 @@ bool OpenFragmentLinkInController(
 				break;
 			case FragmentLinkV1::Type::JoinChat:
 				Api::CheckChatInvite(controller,
-					QString::fromLatin1(target.hash.toBase64(
-						QByteArray::Base64UrlEncoding
-						| QByteArray::OmitTrailingEquals)));
+									 QString::fromLatin1(target.hash.toBase64(
+										 QByteArray::Base64UrlEncoding
+										 | QByteArray::OmitTrailingEquals)));
 				controller->window().activate();
 				break;
 			case FragmentLinkV1::Type::StickerSet:
@@ -1873,8 +1871,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 			return true;
 		}
 		const auto environment = controller
-			? controller->session().mtp().environment()
-			: primary->account().mtp().environment();
+									 ? controller->session().mtp().environment()
+									 : primary->account().mtp().environment();
 		auto &state = CrossServerConfirmation();
 		state.gate.request(
 			*decoded,
@@ -1882,13 +1880,12 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 				std::function<void(bool)> confirmed) {
 				auto box = Ui::MakeConfirmBox({
 					.text = tr::lng_fragment_link_other_server_text(
-						tr::now,
-						lt_server,
-						link.host),
-					.confirmed = [=](Fn<void()> close) {
-						close();
-						confirmed(true);
-					},
+						tr::now, lt_server, link.host),
+					.confirmed =
+						[=](Fn<void()> close) {
+							close();
+							confirmed(true);
+						},
 					.confirmText = tr::lng_intro_server_continue(),
 					.cancelText = tr::lng_cancel(),
 					.title = tr::lng_fragment_link_other_server_title(),
@@ -1904,26 +1901,24 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 				if (!selection.valid()) {
 					const auto message
 						= (selection.status
-							== MTP::ServerSelectionStatus::PublicIpLiteral)
-						? tr::lng_intro_server_use_domain(tr::now)
-						: tr::lng_intro_server_address_invalid(tr::now);
+						   == MTP::ServerSelectionStatus::PublicIpLiteral)
+							  ? tr::lng_intro_server_use_domain(tr::now)
+							  : tr::lng_intro_server_address_invalid(tr::now);
 					Ui::Toast::Show(message);
 					return;
 				}
 				auto pending = Main::PendingLinkedServer{
 					.selection = selection.normalizedSelection,
-					.link = (link.type
-								== FragmentLinkV1::Type::SignUpInvite)
-						? std::nullopt
-						: std::optional<FragmentLinkV1::Link>(link),
-					.inviteSecret = (link.type
-									 == FragmentLinkV1::Type::SignUpInvite)
-						? QString::fromLatin1(link.secret.toHex())
-						: QString(),
+					.link = (link.type == FragmentLinkV1::Type::SignUpInvite)
+								? std::nullopt
+								: std::optional<FragmentLinkV1::Link>(link),
+					.inviteSecret
+					= (link.type == FragmentLinkV1::Type::SignUpInvite)
+						  ? QString::fromLatin1(link.secret.toHex())
+						  : QString(),
 				};
 				if (!Core::App().domain().addLinkedServerActivated(
-						environment,
-						std::move(pending))) {
+						environment, std::move(pending))) {
 					const auto message = tr::lng_accounts_limit_title(tr::now);
 					Ui::Toast::Show(message);
 				}
@@ -1968,9 +1963,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	return true;
 }
 
-bool OpenConfirmedFragmentLinkV1(
-		const FragmentLinkV1::Link &link,
-		Window::SessionController *controller) {
+bool OpenConfirmedFragmentLinkV1(const FragmentLinkV1::Link &link,
+								 Window::SessionController *controller) {
 	return OpenFragmentLinkInController(link, controller, {});
 }
 

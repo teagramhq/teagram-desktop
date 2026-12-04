@@ -112,14 +112,12 @@ void InviteWidget::submit() {
 	}
 	const auto pin = account().mtp().config().customServer();
 	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
-	const auto inviteServerMatches = linkedServer
-		? MTP::CustomServerMatchesSelection(
-			getData()->linkedServerSelection,
-			pin)
-		: (getData()->signupInviteOrigin.isEmpty()
-			|| MTP::IsDefaultTeagramServerForOrigin(
-				getData()->signupInviteOrigin,
-				pin));
+	const auto inviteServerMatches
+		= linkedServer ? MTP::CustomServerMatchesSelection(
+							 getData()->linkedServerSelection, pin)
+					   : (getData()->signupInviteOrigin.isEmpty()
+						  || MTP::IsDefaultTeagramServerForOrigin(
+							  getData()->signupInviteOrigin, pin));
 	if (!inviteServerMatches) {
 		getData()->signupInviteSecret.clear();
 		getData()->signupInviteOrigin.clear();

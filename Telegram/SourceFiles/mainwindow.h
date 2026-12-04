@@ -152,5 +152,4 @@ private:
 
 	object_ptr<Window::Theme::WarningWidget> _testingThemeWarning = { nullptr };
 	std::optional<Core::FragmentLinkV1::Link> _pendingLinkedFragmentLink;
-
 };

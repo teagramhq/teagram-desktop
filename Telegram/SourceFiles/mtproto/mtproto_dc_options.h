@@ -51,9 +51,8 @@ struct CustomServer {
 [[nodiscard]] bool
 IsDefaultTeagramServerForOrigin(const QString &expectedOrigin,
 								const CustomServer &server);
-[[nodiscard]] bool CustomServerMatchesSelection(
-	const QString &selection,
-	const CustomServer &server);
+[[nodiscard]] bool CustomServerMatchesSelection(const QString &selection,
+												const CustomServer &server);
 
 enum class CustomServerEndpointRefreshIdentityFailure {
 	None,
@@ -224,8 +223,8 @@ public:
 	// Copy a pin from an account that already trusts this exact server into
 	// a fresh linked-server account. This accepts restored pin metadata only
 	// while the destination is still unenrolled and has no authorization.
-	[[nodiscard]] bool setCustomServerFromExistingAccount(
-		const CustomServer &server);
+	[[nodiscard]] bool
+	setCustomServerFromExistingAccount(const CustomServer &server);
 	[[nodiscard]] bool
 	refreshCustomServerEndpoint(const CustomServer &original,
 								const CustomServer &candidate);
@@ -262,10 +261,9 @@ private:
 	void applyCustomServerUnlocked(
 		const CustomServer &server,
 		bool allowRestoredPreviouslyAllowedLiteral = false);
-	[[nodiscard]] bool setCustomServer(
-		const CustomServer &server,
-		bool allowRestoredMetadata,
-		bool requireFreshUnenrolled);
+	[[nodiscard]] bool setCustomServer(const CustomServer &server,
+									   bool allowRestoredMetadata,
+									   bool requireFreshUnenrolled);
 	[[nodiscard]] bool hasCustomServerUnlocked() const;
 	[[nodiscard]] bool isAuthorizedUnlocked(DcId dcId) const;
 	[[nodiscard]] bool isCustomServerPinnedUnlocked(DcId dcId) const;

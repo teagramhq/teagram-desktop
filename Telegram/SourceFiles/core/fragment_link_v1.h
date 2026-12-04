@@ -55,24 +55,22 @@ struct UrlResult {
 };
 
 class ConfirmationGate final {
-public:
+  public:
 	template <typename Show, typename Confirmed>
 	void request(const Link &link, Show &&show, Confirmed &&confirmed) {
 		const auto generation = ++_generation;
 		show(link, [this, generation, link,
-				confirmed = std::forward<Confirmed>(confirmed)](
-					bool accepted) mutable {
+					confirmed = std::forward<Confirmed>(confirmed)](
+					   bool accepted) mutable {
 			if (accepted && generation == _generation) {
 				confirmed(link);
 			}
 		});
 	}
 
-	void cancel() {
-		++_generation;
-	}
+	void cancel() { ++_generation; }
 
-private:
+  private:
 	std::uint64_t _generation = 0;
 };
 

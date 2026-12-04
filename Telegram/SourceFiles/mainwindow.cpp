@@ -368,8 +368,7 @@ void MainWindow::setupMain(
 		}
 		if (_pendingLinkedFragmentLink) {
 			const auto opened = Core::OpenConfirmedFragmentLinkV1(
-				*_pendingLinkedFragmentLink,
-				sessionController());
+				*_pendingLinkedFragmentLink, sessionController());
 			if (opened) {
 				_pendingLinkedFragmentLink.reset();
 			}

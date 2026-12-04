@@ -272,10 +272,9 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 	return addWithConfig(environment, false, nullptr);
 }
 
-not_null<Main::Account*> Domain::addWithConfig(
-		MTP::Environment environment,
-		bool linkedServer,
-		const MTP::CustomServer *pinnedServer) {
+not_null<Main::Account *>
+Domain::addWithConfig(MTP::Environment environment, bool linkedServer,
+					  const MTP::CustomServer *pinnedServer) {
 	Expects(started());
 	Expects(_accounts.size() < kPremiumMaxAccounts);
 
@@ -318,8 +317,8 @@ not_null<Main::Account*> Domain::addWithConfig(
 				}
 			}
 			return (environment == MTP::Environment::Production)
-				? cloneConfig(Core::App().fallbackProductionConfig())
-				: std::make_unique<MTP::Config>(environment);
+					   ? cloneConfig(Core::App().fallbackProductionConfig())
+					   : std::make_unique<MTP::Config>(environment);
 		}();
 	}
 	auto index = 0;
@@ -345,9 +344,8 @@ not_null<Main::Account*> Domain::addWithConfig(
 	return account;
 }
 
-bool Domain::addLinkedServerActivated(
-		MTP::Environment environment,
-		PendingLinkedServer linkedServer) {
+bool Domain::addLinkedServerActivated(MTP::Environment environment,
+									  PendingLinkedServer linkedServer) {
 	Expects(started());
 	if (accounts().size() >= maxAccounts()
 		|| linkedServer.selection.isEmpty()) {
@@ -356,17 +354,14 @@ bool Domain::addLinkedServerActivated(
 	auto pinnedServer = std::optional<MTP::CustomServer>();
 	for (const auto &[index, account] : _accounts) {
 		const auto candidate = account->mtp().config().customServer();
-		if (MTP::CustomServerMatchesSelection(
-				linkedServer.selection,
-				candidate)) {
+		if (MTP::CustomServerMatchesSelection(linkedServer.selection,
+											  candidate)) {
 			pinnedServer = candidate;
 			break;
 		}
 	}
-	const auto account = addWithConfig(
-		environment,
-		true,
-		pinnedServer ? &*pinnedServer : nullptr);
+	const auto account = addWithConfig(environment, true,
+									   pinnedServer ? &*pinnedServer : nullptr);
 	account->setPendingLinkedServer(std::move(linkedServer));
 	Core::App().ensureSeparateWindowFor(account);
 	return true;

@@ -49,9 +49,9 @@ struct LocalUrlHandler {
 
 [[nodiscard]] bool TryOpenFragmentLinkV1(const QString &url,
 										 const QVariant &context);
-[[nodiscard]] bool OpenConfirmedFragmentLinkV1(
-	const FragmentLinkV1::Link &link,
-	Window::SessionController *controller);
+[[nodiscard]] bool
+OpenConfirmedFragmentLinkV1(const FragmentLinkV1::Link &link,
+							Window::SessionController *controller);
 
 [[nodiscard]] QString TryConvertUrlToLocal(
 	QString url,

@@ -1761,8 +1761,7 @@ TEST_CASE(FragmentLinkV1CrossServerClickUsesItsMatchingPinnedServer) {
 	auto called = false;
 	auto receivedUsername = QString();
 	const auto routed = Core::FragmentLinkV1::RouteClick(
-		link,
-		pin,
+		link, pin,
 		[&](Core::FragmentLinkV1::Type type,
 			const Core::FragmentLinkV1::Link &dispatched) {
 			called = type == Core::FragmentLinkV1::Type::Profile;
@@ -1777,10 +1776,10 @@ TEST_CASE(FragmentLinkV1CrossServerClickUsesItsMatchingPinnedServer) {
 	pin.discoveryOrigin = PublicDiscoveryUrl(other).toStdString();
 	called = false;
 	CHECK(!Core::FragmentLinkV1::RouteClick(
-		link,
-		pin,
-		[&](Core::FragmentLinkV1::Type,
-			const Core::FragmentLinkV1::Link &) { called = true; }));
+		link, pin,
+		[&](Core::FragmentLinkV1::Type, const Core::FragmentLinkV1::Link &) {
+			called = true;
+		}));
 	CHECK(!called);
 }
 

@@ -431,8 +431,7 @@ void Widget::setSignupInviteSecret(QString secret, QString discoveryOrigin) {
 	}
 }
 
-std::optional<Core::FragmentLinkV1::Link>
-Widget::takeLinkedFragmentLink() {
+std::optional<Core::FragmentLinkV1::Link> Widget::takeLinkedFragmentLink() {
 	return base::take(_data.linkedFragmentLink);
 }
 

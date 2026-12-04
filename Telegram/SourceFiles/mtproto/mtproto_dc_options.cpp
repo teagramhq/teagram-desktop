@@ -275,10 +275,10 @@ bool CustomServerMatchesSelection(const QString &selection,
 	}
 	const auto requested = CheckServerSelection(selection);
 	auto storedSelection = server.serverSelection.empty()
-		? QString::fromStdString(server.hostname.empty()
-			? server.ip
-			: server.hostname)
-		: QString::fromStdString(server.serverSelection);
+							   ? QString::fromStdString(server.hostname.empty()
+															? server.ip
+															: server.hostname)
+							   : QString::fromStdString(server.serverSelection);
 	if (server.serverSelection.empty()) {
 		if (server.hostname.empty() && server.ipv6) {
 			storedSelection = u"["_q + storedSelection + u"]"_q;
@@ -286,9 +286,8 @@ bool CustomServerMatchesSelection(const QString &selection,
 		storedSelection += u":"_q + QString::number(server.port);
 	}
 	const auto stored = CheckServerSelection(storedSelection);
-	return requested.valid() && stored.valid()
-		&& requested.host == stored.host
-		&& requested.operationalPort == stored.operationalPort;
+	return requested.valid() && stored.valid() && requested.host == stored.host
+		   && requested.operationalPort == stored.operationalPort;
 }
 
 bool SameCustomServerEndpoint(const CustomServer &left,
@@ -1536,16 +1535,15 @@ bool DcOptions::setCustomServer(
 	return setCustomServer(server, false, false);
 }
 
-bool DcOptions::setCustomServerFromExistingAccount(
-		const CustomServer &server) {
+bool DcOptions::setCustomServerFromExistingAccount(const CustomServer &server) {
 	return setCustomServer(server, true, true);
 }
 
-bool DcOptions::setCustomServer(
-		const CustomServer &server,
-		bool allowRestoredMetadata,
-		bool requireFreshUnenrolled) {
-	if (const auto problem = CustomServerProblem(server, allowRestoredMetadata)) {
+bool DcOptions::setCustomServer(const CustomServer &server,
+								bool allowRestoredMetadata,
+								bool requireFreshUnenrolled) {
+	if (const auto problem
+		= CustomServerProblem(server, allowRestoredMetadata)) {
 		LOG(("MTP Error: setCustomServer called with %1."
 			).arg(QString::fromUtf8(problem)));
 		return false;

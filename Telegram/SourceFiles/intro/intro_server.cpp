@@ -101,16 +101,12 @@ ServerWidget::ServerWidget(
 	});
 
 	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
-	setTitleText(linkedServer
-		? tr::lng_intro_server_linked_title()
-		: _readOnly
-			? tr::lng_intro_server_saved_title()
-			: tr::lng_intro_server_title());
-	setDescriptionText(linkedServer
-		? tr::lng_intro_server_linked_desc()
-		: _readOnly
-			? tr::lng_intro_server_saved_desc()
-			: tr::lng_intro_server_desc());
+	setTitleText(linkedServer ? tr::lng_intro_server_linked_title()
+				 : _readOnly  ? tr::lng_intro_server_saved_title()
+							  : tr::lng_intro_server_title());
+	setDescriptionText(linkedServer ? tr::lng_intro_server_linked_desc()
+					   : _readOnly	? tr::lng_intro_server_saved_desc()
+									: tr::lng_intro_server_desc());
 
 	_content = _scroll->setOwnedWidget(
 		object_ptr<Ui::VerticalLayout>(_scroll));
@@ -339,12 +335,10 @@ void ServerWidget::setupBound() {
 void ServerWidget::switchToBound() {
 	_readOnly = true;
 	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
-	setTitleText(linkedServer
-		? tr::lng_intro_server_linked_title()
-		: tr::lng_intro_server_saved_title());
-	setDescriptionText(linkedServer
-		? tr::lng_intro_server_linked_desc()
-		: tr::lng_intro_server_saved_desc());
+	setTitleText(linkedServer ? tr::lng_intro_server_linked_title()
+							  : tr::lng_intro_server_saved_title());
+	setDescriptionText(linkedServer ? tr::lng_intro_server_linked_desc()
+									: tr::lng_intro_server_saved_desc());
 	_addressLabel->hide();
 	_address->hide();
 	_status->hide();
@@ -369,12 +363,10 @@ void ServerWidget::switchToBound() {
 void ServerWidget::switchToSelection() {
 	_readOnly = false;
 	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
-	setTitleText(linkedServer
-		? tr::lng_intro_server_linked_title()
-		: tr::lng_intro_server_title());
-	setDescriptionText(linkedServer
-		? tr::lng_intro_server_linked_desc()
-		: tr::lng_intro_server_desc());
+	setTitleText(linkedServer ? tr::lng_intro_server_linked_title()
+							  : tr::lng_intro_server_title());
+	setDescriptionText(linkedServer ? tr::lng_intro_server_linked_desc()
+									: tr::lng_intro_server_desc());
 	_addressLabel->show();
 	_address->show();
 	_address->rawTextEdit()->setReadOnly(linkedServer);
@@ -499,11 +491,10 @@ QWidget *ServerWidget::firstTabWidget() const {
 }
 
 QWidget *ServerWidget::lastTabWidget() const {
-	return _readOnly
-		? (!getData()->linkedServerSelection.isEmpty()
-				? static_cast<QWidget*>(_savedContinue)
-				: static_cast<QWidget*>(_addAccount))
-		: static_cast<QWidget*>(_continue);
+	return _readOnly ? (!getData()->linkedServerSelection.isEmpty()
+							? static_cast<QWidget *>(_savedContinue)
+							: static_cast<QWidget *>(_addAccount))
+					 : static_cast<QWidget *>(_continue);
 }
 
 QWidget *ServerWidget::nextButtonFocusWidget() const {
@@ -563,58 +554,60 @@ void ServerWidget::submitSelection() {
 		return;
 	}
 	const auto selection = getData()->linkedServerSelection.isEmpty()
-		? _address->getLastText()
-		: getData()->linkedServerSelection;
+							   ? _address->getLastText()
+							   : getData()->linkedServerSelection;
 	if (!SubmitServerSelection(
-		selection,
-		[=](MTP::ServerSelectionStatus status) {
-			_address->showError();
-			showStatus(selectionError(status), true);
-			_address->setFocusFast();
-		},
-		[=](const MTP::ServerSelectionCheck &checked) {
-			auto acquisition = _localDiscovery->acquireAttempt();
-			if (!acquisition.token) {
-				const auto error = tr::lng_intro_server_connect_failed(tr::now);
+			selection,
+			[=](MTP::ServerSelectionStatus status) {
 				_address->showError();
-				_address->rawTextEdit()->setReadOnly(
-					!getData()->linkedServerSelection.isEmpty()
-					|| !acquisition.fieldEditable);
-				_continue->setDisabled(!acquisition.retryable);
-				if (acquisition.retryable) {
-					_continue->setText(tr::lng_intro_server_try_again());
-				}
-				_address->setAccessibleDescription(error);
-				showStatus(error, true);
+				showStatus(selectionError(status), true);
 				_address->setFocusFast();
-				_scroll->scrollToWidget(_continue);
-				return;
-			}
-			_selection = checked;
-			getData()->serverSelection = _selection.normalizedSelection;
-			_discoveryAttempt = std::move(acquisition.token);
-			_connecting = true;
-			++_attempt;
-			_address->rawTextEdit()->setReadOnly(true);
-			_continue->setDisabled(true);
-			_continue->setText(tr::lng_intro_server_connecting());
-			_address->setAccessibleDescription(
-				tr::lng_intro_server_connecting(tr::now));
-			showStatus(tr::lng_intro_server_connecting(tr::now), false);
-			_deadline->start(kDiscoveryTimeout);
-			const auto started = _discoveryFlow.start(
-				_selection,
-				{
-					.publicHttps = [=] { beginPublicDiscovery(); },
-					.localDirect = [=] { beginLocalDiscovery(); },
-					.failed = [=](bool connectionFailure) {
-						resetAfterDiscoveryFailure(connectionFailure);
-					},
-				});
-			if (!started) {
-				return;
-			}
-		})) {
+			},
+			[=](const MTP::ServerSelectionCheck &checked) {
+				auto acquisition = _localDiscovery->acquireAttempt();
+				if (!acquisition.token) {
+					const auto error
+						= tr::lng_intro_server_connect_failed(tr::now);
+					_address->showError();
+					_address->rawTextEdit()->setReadOnly(
+						!getData()->linkedServerSelection.isEmpty()
+						|| !acquisition.fieldEditable);
+					_continue->setDisabled(!acquisition.retryable);
+					if (acquisition.retryable) {
+						_continue->setText(tr::lng_intro_server_try_again());
+					}
+					_address->setAccessibleDescription(error);
+					showStatus(error, true);
+					_address->setFocusFast();
+					_scroll->scrollToWidget(_continue);
+					return;
+				}
+				_selection = checked;
+				getData()->serverSelection = _selection.normalizedSelection;
+				_discoveryAttempt = std::move(acquisition.token);
+				_connecting = true;
+				++_attempt;
+				_address->rawTextEdit()->setReadOnly(true);
+				_continue->setDisabled(true);
+				_continue->setText(tr::lng_intro_server_connecting());
+				_address->setAccessibleDescription(
+					tr::lng_intro_server_connecting(tr::now));
+				showStatus(tr::lng_intro_server_connecting(tr::now), false);
+				_deadline->start(kDiscoveryTimeout);
+				const auto started = _discoveryFlow.start(
+					_selection,
+					{
+						.publicHttps = [=] { beginPublicDiscovery(); },
+						.localDirect = [=] { beginLocalDiscovery(); },
+						.failed =
+							[=](bool connectionFailure) {
+								resetAfterDiscoveryFailure(connectionFailure);
+							},
+					});
+				if (!started) {
+					return;
+				}
+			})) {
 		return;
 	}
 }
