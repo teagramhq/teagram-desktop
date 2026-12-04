@@ -21199,6 +21199,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	// same authorization and self user restore from durable storage.
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
+	if (!account->local().writeMtpAuthorizationFailure()) {
+		return failAccountLifecycle(
+			"could not seed the authorization failure marker for retry coverage");
+	}
+	const auto clearFailureVariable
+		= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_ONCE");
+	qputenv(clearFailureVariable.constData(), "1");
+	const auto resetClearFailureVariable = gsl::finally([&] {
+		qunsetenv(clearFailureVariable.constData());
+	});
 	Storage::details::PauseWriteSchedulingForTest();
 	auto successfulWritesPaused = true;
 	const auto resumeSuccessfulWrites = gsl::finally([&] {
@@ -21250,8 +21260,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!WaitForRegressionCondition(
 			[&] { return !account->local().mtpAuthorizationWriteFailed(); })) {
 		return failAccountLifecycle(
-			"successful async authorization did not clear its failure marker");
+			"failed authorization marker clear was not retried");
 	}
+	qunsetenv(clearFailureVariable.constData());
 	const auto storedAuthorizationUserId
 		= account->local().storedMtpAuthorizationUserIdForRegressionTest();
 	if (!storedAuthorizationUserId || *storedAuthorizationUserId != 4242) {

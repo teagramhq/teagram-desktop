@@ -571,12 +571,34 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 		paths.push_back(base + suffix);
 	}
 	const auto markerPaths = paths.join(u", "_q);
+	// A previous failed batch may have consumed these dirty flags before its
+	// completion callback ran. Every clear attempt must persist both records.
+	_prefsChanged = true;
+	_mapChanged = true;
+	auto failClearForTest = false;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	static auto failedClearInjected = false;
+	if (qEnvironmentVariableIsSet(
+			"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_ONCE")
+		&& !failedClearInjected) {
+		failedClearInjected = true;
+		failClearForTest = true;
+	}
+#endif
 	{
 		details::WriteBatchScope scope(batch, nullptr);
 		writePref<bool>(kMtpAuthorizationWriteFailedPref, false);
-		accepted = writePrefs(false);
-		if (_mapChanged) {
-			accepted = writeMap(false) && accepted;
+		if (failClearForTest) {
+			// Simulate failed writes after the dirty state was consumed by the
+			// first queued attempt. The retry must make both records dirty again.
+			_prefsChanged = false;
+			_mapChanged = false;
+			accepted = false;
+		} else {
+			accepted = writePrefs(false);
+			if (_mapChanged) {
+				accepted = writeMap(false) && accepted;
+			}
 		}
 		details::QueueFileRemovals(std::move(paths));
 	}
