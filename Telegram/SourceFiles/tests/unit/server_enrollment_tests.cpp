@@ -1392,6 +1392,13 @@ TEST_CASE(ServerReenrollmentConfirmationLeavesBlockedPinUnchanged) {
 	}
 }
 
+TEST_CASE(InheritedPinTrustAllowsReenrollmentWithoutSessionAuthorization) {
+	CHECK(Main::details::CanReenrollServerPin(true, false, true));
+	CHECK(Main::details::CanReenrollServerPin(true, true, false));
+	CHECK(!Main::details::CanReenrollServerPin(true, false, false));
+	CHECK(!Main::details::CanReenrollServerPin(false, false, true));
+}
+
 TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

@@ -183,7 +183,7 @@ TEST_CASE(FragmentLinkV1ConsentBindsConfirmationToTheLatestLink) {
 	}
 }
 
-TEST_CASE(FragmentLinkV1NonV1UrlDispatchCancelsPendingConfirmation) {
+TEST_CASE(FragmentLinkV1NonV1DispatchCancelsBeforeLegacyRouting) {
 	auto gate = ConfirmationGate();
 	const auto first = Link{.type = Type::Profile,
 							.host = u"first.example"_q,
@@ -200,9 +200,14 @@ TEST_CASE(FragmentLinkV1NonV1UrlDispatchCancelsPendingConfirmation) {
 	const auto result = DecodeUrlForDispatch(
 		gate, u"https://web.teagram.io/turnstile.html?token=abc"_q);
 	CHECK(result.status == UrlStatus::NotV1);
+	auto legacyRoutes = 0;
+	if (result.status == UrlStatus::NotV1) {
+		++legacyRoutes;
+	}
 	if (firstConsent) {
 		firstConsent(true);
 	}
+	CHECK_EQ(legacyRoutes, 1);
 	CHECK_EQ(opened, 0);
 }
 

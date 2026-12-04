@@ -300,10 +300,10 @@ void Controller::showAccount(
 			return;
 		}
 		const auto pin = account->mtp().dcOptions().customServer();
+		const auto &dcOptions = account->mtp().dcOptions();
 		if (MTP::ShouldShowPinnedServerIdentityChange(
-			*report,
-			pin.key != nullptr,
-			account->mtp().dcOptions().isAuthorized(pin.dcId))) {
+				*report, pin.key != nullptr, dcOptions.isAuthorized(pin.dcId),
+				dcOptions.hasInheritedPinTrust())) {
 			if (_serverIdentityDialogShown) {
 				return;
 			}

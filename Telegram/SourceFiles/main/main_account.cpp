@@ -827,8 +827,11 @@ bool Account::beginServerReenrollment(
 		if (!_mtp) {
 			return false;
 		}
-		const auto pin = _mtp->dcOptions().customServer();
-		if (!pin.key || !_mtp->dcOptions().isAuthorized(pin.dcId)) {
+		const auto &dcOptions = _mtp->dcOptions();
+		const auto pin = dcOptions.customServer();
+		if (!details::CanReenrollServerPin(pin.key != nullptr,
+										   dcOptions.isAuthorized(pin.dcId),
+										   dcOptions.hasInheritedPinTrust())) {
 			return false;
 		}
 		if (!_local->writeServerReenrollmentTombstone()) {

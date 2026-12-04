@@ -20,7 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace MTP {
 namespace {
 
-constexpr auto kVersion = 9;
+constexpr auto kVersion = 10;
 
 using namespace details;
 
@@ -607,6 +607,7 @@ DcOptions::DcOptions(const DcOptions &other)
 	_cdnPublicKeys = other._cdnPublicKeys;
 	_customServer = other._customServer;
 	_authorizedDcIds = other._authorizedDcIds;
+	_inheritedPinTrust = other._inheritedPinTrust;
 	_immutable = other._immutable;
 	_blocked = other._blocked;
 	_unenrolled = other._unenrolled;
@@ -966,7 +967,8 @@ QByteArray DcOptions::serialize() const {
 
 	// Pinned custom server. Literal endpoint identity (dcId, ip, port)
 	// and the key bytes are persisted here; v7 adds the hostname, v8 adds the
-	// optional WebSocket endpoint, and v9 adds its transport mode.
+	// optional WebSocket endpoint, v9 adds its transport mode, and v10 adds
+	// inherited pin trust.
 	// The fingerprint is recomputed on load.
 	// Without dcId the CDN-shadowing control cannot match and the pin is
 	// silently ineffective.
@@ -1013,6 +1015,7 @@ QByteArray DcOptions::serialize() const {
 	size += sizeof(qint32) + customHostname.size();
 	size += sizeof(qint32) + customWebSocketEndpoint.size();
 	size += sizeof(qint32);
+	size += sizeof(qint32); // inherited pin trust
 
 	auto result = QByteArray();
 	result.reserve(size);
@@ -1084,6 +1087,7 @@ QByteArray DcOptions::serialize() const {
 		stream.writeRawData(customWebSocketEndpoint.data(),
 							customWebSocketEndpoint.size());
 		stream << qint32(customWebSocketOnly ? 1 : 0);
+		stream << qint32(_inheritedPinTrust ? 1 : 0);
 	}
 	return result;
 }
@@ -1120,6 +1124,7 @@ bool DcOptions::constructFromSerialized(const QByteArray &serialized) {
 	readBuiltInPublicKeys();
 	_customServer = CustomServer();
 	_authorizedDcIds.clear();
+	_inheritedPinTrust = false;
 	_unenrolled = false;
 	for (auto i = 0; i != count; ++i) {
 		qint32 id = 0, flags = 0, port = 0, ipSize = 0;
@@ -1404,6 +1409,23 @@ bool DcOptions::constructFromSerialized(const QByteArray &serialized) {
 		}
 		_customServer.webSocketOnly = (webSocketOnly != 0);
 	}
+	if (version > 9) {
+		qint32 inheritedPinTrust = 0;
+		if (stream.atEnd()) {
+			LOG(("MTP Error: Missing inherited pin trust in "
+				 "DcOptions::constructFromSerialized()"));
+			return false;
+		}
+		stream >> inheritedPinTrust;
+		if (inheritedPinTrust < 0 || inheritedPinTrust > 1
+			|| stream.status() != QDataStream::Ok
+			|| (!_customServer.key && inheritedPinTrust)) {
+			LOG(("MTP Error: Bad inherited pin trust in "
+				 "DcOptions::constructFromSerialized()"));
+			return false;
+		}
+		_inheritedPinTrust = (inheritedPinTrust != 0);
+	}
 	if (_customServer.key) {
 		if (const auto problem = CustomServerProblem(
 				_customServer,
@@ -1535,15 +1557,14 @@ bool DcOptions::setCustomServer(
 	return setCustomServer(server, false, false, false);
 }
 
-bool DcOptions::setCustomServerFromExistingAccount(const CustomServer &server,
-												   bool pinAuthorized) {
-	return setCustomServer(server, true, true, pinAuthorized);
+bool DcOptions::setCustomServerFromExistingAccount(const CustomServer &server) {
+	return setCustomServer(server, true, true, true);
 }
 
 bool DcOptions::setCustomServer(const CustomServer &server,
 								bool allowRestoredMetadata,
 								bool requireFreshUnenrolled,
-								bool authorizePinnedServer) {
+								bool inheritedPinTrust) {
 	if (const auto problem
 		= CustomServerProblem(server, allowRestoredMetadata)) {
 		LOG(("MTP Error: setCustomServer called with %1."
@@ -1593,9 +1614,7 @@ bool DcOptions::setCustomServer(const CustomServer &server,
 			return false;
 		}
 		applyCustomServerUnlocked(server, allowRestoredMetadata);
-		if (authorizePinnedServer) {
-			_authorizedDcIds.emplace(server.dcId);
-		}
+		_inheritedPinTrust = inheritedPinTrust;
 	}
 	// Main::Account::startMtp() writes the config to tdata on this, and
 	// that write is what puts the pinned key in the serialized blob.
@@ -1679,6 +1698,11 @@ bool DcOptions::isCustomServerPinned(DcId dcId) const {
 	return isCustomServerPinnedUnlocked(dcId);
 }
 
+bool DcOptions::hasInheritedPinTrust() const {
+	ReadLocker lock(this);
+	return _inheritedPinTrust;
+}
+
 void DcOptions::constructBlocked() {
 	WriteLocker lock(this);
 	_blocked = true;
@@ -1687,6 +1711,7 @@ void DcOptions::constructBlocked() {
 	_publicKeys.clear();
 	_cdnPublicKeys.clear();
 	_customServer = CustomServer();
+	_inheritedPinTrust = false;
 }
 
 bool DcOptions::blocked() const {
@@ -1703,6 +1728,7 @@ void DcOptions::constructUnenrolled() {
 	_cdnPublicKeys.clear();
 	_customServer = CustomServer();
 	_authorizedDcIds.clear();
+	_inheritedPinTrust = false;
 }
 
 bool DcOptions::unenrolled() const {

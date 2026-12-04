@@ -593,30 +593,32 @@ TEST_CASE(PinnedCustomServerSurvivesSerialization) {
 TEST_CASE(ExistingServerPinCopiesOnlyIntoFreshUnenrolledOptions) {
 	const auto server = MakeCustomServer();
 	auto ordinary = DcOptions(Environment::Production);
-	CHECK(!ordinary.setCustomServerFromExistingAccount(server, false));
+	CHECK(!ordinary.setCustomServerFromExistingAccount(server));
 
 	auto linked = DcOptions(Environment::Production);
 	linked.constructUnenrolled();
-	CHECK(linked.setCustomServerFromExistingAccount(server, false));
+	CHECK(linked.setCustomServerFromExistingAccount(server));
 	CHECK(linked.hasCustomServer());
 	CHECK(linked.isCustomServerPinned(server.dcId));
 	CHECK(MTP::SameCustomServerPin(linked.customServer(), server));
 	CHECK(!linked.isAuthorized(server.dcId));
+	CHECK(linked.hasInheritedPinTrust());
 }
 
-TEST_CASE(ExistingServerPinCopyCarriesItsAuthorizedTrustState) {
+TEST_CASE(ExistingServerPinTrustPersistsIndependentlyOfAuthorization) {
 	const auto server = MakeCustomServer();
-	auto existing = DcOptions(Environment::Production);
-	CHECK(existing.setCustomServer(server));
-	CHECK(existing.markAuthorized(server.dcId));
-
 	auto linked = DcOptions(Environment::Production);
 	linked.constructUnenrolled();
-	CHECK(linked.setCustomServerFromExistingAccount(
-		existing.customServer(), existing.isAuthorized(server.dcId)));
-	CHECK(linked.isAuthorized(server.dcId));
+	CHECK(linked.setCustomServerFromExistingAccount(server));
+	CHECK(linked.hasInheritedPinTrust());
+	CHECK(!linked.isAuthorized(server.dcId));
 	CHECK(linked.hasCustomServer());
 	CHECK(MTP::SameCustomServerPin(linked.customServer(), server));
+
+	auto restored = DcOptions(Environment::Production);
+	CHECK(restored.constructFromSerialized(linked.serialize()));
+	CHECK(restored.hasInheritedPinTrust());
+	CHECK(!restored.isAuthorized(server.dcId));
 }
 
 // Authorization state is server-scoped. A copied key-destruction state may
@@ -705,7 +707,7 @@ TEST_CASE(VersionEightWebSocketBindingRestoresWithTcpFirstMode) {
 	CHECK(options.setCustomServer(server));
 
 	auto versionEight = options.serialize();
-	versionEight.chop(sizeof(qint32));
+	versionEight.chop(sizeof(qint32) * 2);
 	QDataStream stream(&versionEight, QIODevice::ReadWrite);
 	stream.setVersion(QDataStream::Qt_5_1);
 	CHECK(stream.device()->seek(0));
@@ -717,6 +719,22 @@ TEST_CASE(VersionEightWebSocketBindingRestoresWithTcpFirstMode) {
 	CHECK(!restored.customServer().webSocketOnly);
 	CHECK_EQ(restored.customServer().webSocketEndpoint,
 			 server.webSocketEndpoint);
+}
+
+TEST_CASE(VersionNineDefaultsInheritedPinTrustToFalse) {
+	auto options = DcOptions(Environment::Production);
+	CHECK(options.setCustomServer(MakeCustomServer()));
+	auto versionNine = options.serialize();
+	versionNine.chop(sizeof(qint32));
+	QDataStream stream(&versionNine, QIODevice::ReadWrite);
+	stream.setVersion(QDataStream::Qt_5_1);
+	CHECK(stream.device()->seek(0));
+	stream << qint32(-9);
+	CHECK(stream.status() == QDataStream::Ok);
+
+	auto restored = DcOptions(Environment::Production);
+	CHECK(restored.constructFromSerialized(versionNine));
+	CHECK(!restored.hasInheritedPinTrust());
 }
 
 TEST_CASE(WebSocketFallbackWaitsForTcpExhaustion) {
@@ -1590,7 +1608,7 @@ TEST_CASE(HistoricalLiteralBindingsRestoreUnchanged) {
 
 	const auto serialized = options.serialize();
 	const auto historicalTail
-		= int(sizeof(qint32) * 7 + server.serverSelection.size()
+		= int(sizeof(qint32) * 9 + server.serverSelection.size()
 			  + server.discoveryOrigin.size());
 	const auto customBlockEnd = serialized.size() - historicalTail;
 	for (const auto &[version, tail] : {

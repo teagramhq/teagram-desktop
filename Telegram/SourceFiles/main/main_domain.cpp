@@ -269,13 +269,12 @@ void Domain::scheduleUpdateUnreadBadge() {
 }
 
 not_null<Main::Account*> Domain::add(MTP::Environment environment) {
-	return addWithConfig(environment, false, nullptr, false);
+	return addWithConfig(environment, false, nullptr);
 }
 
 not_null<Main::Account *>
 Domain::addWithConfig(MTP::Environment environment, bool linkedServer,
-					  const MTP::CustomServer *pinnedServer,
-					  bool pinnedServerAuthorized) {
+					  const MTP::CustomServer *pinnedServer) {
 	Expects(started());
 	Expects(_accounts.size() < kPremiumMaxAccounts);
 
@@ -302,7 +301,7 @@ Domain::addWithConfig(MTP::Environment environment, bool linkedServer,
 		config->dcOptions().constructUnenrolled();
 		if (pinnedServer) {
 			if (!config->dcOptions().setCustomServerFromExistingAccount(
-					*pinnedServer, pinnedServerAuthorized)) {
+					*pinnedServer)) {
 				Unexpected("Failed to copy an existing linked-server pin.");
 			}
 			mainDcId = pinnedServer->dcId;
@@ -353,20 +352,16 @@ bool Domain::addLinkedServerActivated(MTP::Environment environment,
 		return false;
 	}
 	auto pinnedServer = std::optional<MTP::CustomServer>();
-	auto pinnedServerAuthorized = false;
 	for (const auto &[index, account] : _accounts) {
 		const auto candidate = account->mtp().config().customServer();
 		if (MTP::CustomServerMatchesSelection(linkedServer.selection,
 											  candidate)) {
 			pinnedServer = candidate;
-			pinnedServerAuthorized
-				= account->mtp().dcOptions().isAuthorized(candidate.dcId);
 			break;
 		}
 	}
 	const auto account = addWithConfig(environment, true,
-									   pinnedServer ? &*pinnedServer : nullptr,
-									   pinnedServerAuthorized);
+									   pinnedServer ? &*pinnedServer : nullptr);
 	account->setPendingLinkedServer(std::move(linkedServer));
 	Core::App().ensureSeparateWindowFor(account);
 	return true;

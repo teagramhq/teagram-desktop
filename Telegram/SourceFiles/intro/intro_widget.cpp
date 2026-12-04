@@ -184,10 +184,10 @@ Widget::Widget(
 			return;
 		}
 		const auto pin = _account->mtp().dcOptions().customServer();
+		const auto &dcOptions = _account->mtp().dcOptions();
 		if (MTP::ShouldShowPinnedServerIdentityChange(
-			*report,
-			pin.key != nullptr,
-			_account->mtp().dcOptions().isAuthorized(pin.dcId))) {
+				*report, pin.key != nullptr, dcOptions.isAuthorized(pin.dcId),
+				dcOptions.hasInheritedPinTrust())) {
 			showServerIdentityChange(*report);
 			return;
 		}
