@@ -3475,7 +3475,8 @@ PrepareSyntheticStockAccountForRegression(not_null<Main::Account *> account) {
 RestartDomain(Main::Domain &domain,
 			  LifecycleWriteCountsForRegressionTest *teardownWriteCounts
 			  = nullptr,
-			  bool pauseWritesOnStart = false, bool *writesPaused = nullptr) {
+			  bool pauseWritesOnStart = false, bool *writesPaused = nullptr,
+			  const QByteArray &passcode = QByteArray()) {
 	auto &app = Core::App();
 	const auto applicationWindows = [&] {
 		auto result = std::vector<Window::Controller *>();
@@ -3508,7 +3509,7 @@ RestartDomain(Main::Domain &domain,
 			*writesPaused = true;
 		}
 	}
-	if (domain.start(QByteArray()) != Storage::StartResult::Success
+	if (domain.start(passcode) != Storage::StartResult::Success
 		|| domain.accounts().empty()) {
 		return false;
 	}
@@ -21267,13 +21268,26 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("durable authorization snapshot did not "
 									"include its pending user id");
 	}
+	const auto systemUnlockWasEnabled
+		= Core::App().settings().systemUnlockEnabled();
+	const auto restorePasscodeState = gsl::finally([&] {
+		if (domain.started() && domain.local().hasLocalPasscode()) {
+			domain.local().setPasscode(QByteArray());
+		}
+		Core::App().settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
+	});
+	// Startup must keep protection intact while the restored session is hidden.
+	const auto restorePasscode = QByteArray("lifecycle-passcode");
+	domain.local().setPasscode(restorePasscode);
+	Core::App().settings().setSystemUnlockEnabled(true);
 	auto restoreWritesPaused = false;
 	const auto resumeRestoreWrites = gsl::finally([&] {
 		if (restoreWritesPaused) {
 			Storage::details::ResumeWriteSchedulingForTest();
 		}
 	});
-	if (!RestartDomain(domain, nullptr, true, &restoreWritesPaused)) {
+	if (!RestartDomain(domain, nullptr, true, &restoreWritesPaused,
+					   restorePasscode)) {
 		return failAccountLifecycle(
 			"could not restart after successful async session creation");
 	}
@@ -21281,10 +21295,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	if (account->sessionExists()
 		|| Tests::AccountLifecycleRegressionAccess::restoredSession(*account)
-		|| account->mtp().isServerEnrollmentNetworkAllowed()) {
+		|| account->mtp().isServerEnrollmentNetworkAllowed()
+		|| !domain.local().hasLocalPasscode()
+		|| !Core::App().settings().systemUnlockEnabled()) {
 		return failAccountLifecycle(
-			"startup published the stored session before its async "
-			"authorization write committed");
+			"startup published too early or cleared passcode protection "
+			"while restoring the stored session");
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	restoreWritesPaused = false;
@@ -21293,15 +21309,26 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"startup did not publish the restored session after its "
 			"authorization write committed");
 	}
+	if (!WaitForRegressionCondition(
+			[&] { return !account->local().mtpAuthorizationWriteFailed(); })) {
+		return failAccountLifecycle(
+			"startup did not clear the authorization failure marker after "
+			"restoring the session");
+	}
 	if (!account->sessionExists()
 		|| !account->local().mtpAuthorizationDataExistsForRegressionTest()
 		|| account->local().mtpAuthorizationWriteFailed()
 		|| !account->mtp().dcOptions().isAuthorized(2)
 		|| account->local().checkServerCacheBinding(originalFingerprint, 4242)
-			   != Storage::ServerCacheBindingStatus::Match) {
+			   != Storage::ServerCacheBindingStatus::Match
+		|| !domain.local().hasLocalPasscode()
+		|| !Core::App().settings().systemUnlockEnabled()) {
 		return failAccountLifecycle(
-			"successful async authorization did not restore after restart");
+			"successful async authorization did not restore after the "
+			"passcode-protected restart");
 	}
+	domain.local().setPasscode(QByteArray());
+	Core::App().settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
 	account->forcedLogOut();
 	if (account->sessionExists() || !HasNoAuthorizationState(account)) {
 		return failAccountLifecycle(

@@ -780,6 +780,8 @@ void Account::cancelPendingSessionCreation() {
 	const auto current = isCurrent(pending);
 	const auto authorizationWriteStarted
 		= pending->state == PendingSessionCreation::State::Writing;
+	const auto sessionWasPublished
+		= _session && (_sessionValue.current() == _session.get());
 	_pendingSessionCreation = nullptr;
 	pending->cancellation->cancel();
 	rollbackPendingServerCacheBinding(pending);
@@ -788,7 +790,9 @@ void Account::cancelPendingSessionCreation() {
 			pending->previousOptions)) {
 		pending->mtp->dcOptions().constructBlocked();
 	}
-	_session.reset();
+	if (!sessionWasPublished) {
+		_session.reset();
+	}
 	pending->state = PendingSessionCreation::State::Completed;
 	if (authorizationWriteStarted) {
 		_local->writeMtpAuthorizationFailureAsync([](bool written) {

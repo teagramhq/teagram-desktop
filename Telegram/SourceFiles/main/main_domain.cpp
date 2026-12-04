@@ -449,7 +449,13 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 }
 
 bool Domain::removePasscodeIfEmpty() {
-	if (_accounts.size() != 1 || _active.current()->sessionExists()) {
+	if (_accounts.size() != 1) {
+		return false;
+	}
+	const auto account = _active.current();
+	// The stored identity remains an account while async startup restore runs.
+	if (!account || account->sessionExists()
+		|| account->willHaveSessionUniqueId(nullptr) != 0) {
 		return false;
 	}
 	Local::reset();
