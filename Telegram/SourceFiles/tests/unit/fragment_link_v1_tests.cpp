@@ -176,7 +176,7 @@ TEST_CASE(FragmentLinkV1ConsentBindsConfirmationToTheLatestLink) {
 	if (secondConsent) {
 		secondConsent(true);
 	}
-	CHECK_EQ(opened.size(), 1U);
+	CHECK_EQ(int(opened.size()), 1);
 	if (!opened.empty()) {
 		CHECK(opened.front() == second);
 	}
