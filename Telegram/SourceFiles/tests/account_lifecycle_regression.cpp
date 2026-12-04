@@ -21677,6 +21677,153 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"confirmed identity change did not discard the old cache binding");
 	}
 
+	// Resetting authorization from a session-value observer must tear down the
+	// session that has just been published and remain fail-closed after
+	// restart.
+	const auto observerResetUser = UserId(5253);
+	const auto observerResetBinding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = originalFingerprint,
+		.userIdKnown = true,
+		.userId = observerResetUser.bare,
+	};
+	auto observerResetAccount
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!ConfigurePinnedServer(observerResetAccount, originalKey)
+		|| !observerResetAccount->local().ensureServerCacheBinding(
+			observerResetBinding)) {
+		return failAccountLifecycle(
+			"could not prepare observer-driven key-reset cancellation");
+	}
+	observerResetAccount->mtp().dcPersistentKeyChanged(2,
+													   RegressionAuthKey(0x5D));
+	Storage::details::Sync();
+	observerResetAccount->setSessionUserId(observerResetUser);
+	auto observerResetStarted = false;
+	auto observerResetCompletion = false;
+	auto observerResetResult = true;
+	auto observerResetSubscription = rpl::lifetime();
+	observerResetAccount->sessionValue()
+		| rpl::filter([](Main::Session *session) { return session != nullptr; })
+		| rpl::take(1)
+		| rpl::on_next(
+			[&](Main::Session *) {
+				observerResetStarted = true;
+				Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
+					*observerResetAccount);
+			},
+			observerResetSubscription);
+	const auto observerResetAccepted = observerResetAccount->createSessionAsync(
+		RegressionUser(observerResetUser, true, QString()),
+		std::make_unique<Main::SessionSettings>(), [&](bool created) {
+			observerResetResult = created;
+			observerResetCompletion = true;
+		});
+	if (!observerResetAccepted
+		|| !WaitForRegressionCondition([&] { return observerResetCompletion; })
+		|| !observerResetStarted || observerResetResult
+		|| observerResetAccount->sessionExists()) {
+		return failAccountLifecycle(
+			"observer-driven key reset retained the published session");
+	}
+	Storage::details::Sync();
+	if (!observerResetAccount->local().mtpAuthorizationWriteFailed()) {
+		return failAccountLifecycle(
+			"observer-driven key reset did not persist its fail-closed marker");
+	}
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after observer-driven key reset");
+	}
+	observerResetAccount
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (observerResetAccount->sessionExists()
+		|| !HasNoAuthorizationState(observerResetAccount)
+		|| !observerResetAccount->local().mtpAuthorizationWriteFailed()
+		|| !observerResetAccount->mtp().config().blocked()) {
+		return failAccountLifecycle(
+			"observer-driven key reset restored a live or unblocked account");
+	}
+	if (!Main::details::CommitServerForget(&observerResetAccount->local(),
+										   observerResetBinding, [] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not clear the observer-driven key-reset fixture");
+	}
+
+	// Re-enrollment keeps the same MTP and pin during the notification, so its
+	// cancellation flag must prevent the publish tail from clearing the marker.
+	const auto observerReenrollmentUser = observerResetUser;
+	const auto observerReenrollmentBinding = observerResetBinding;
+	auto observerReenrollmentAccount
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!ConfigurePinnedServer(observerReenrollmentAccount, originalKey)
+		|| !observerReenrollmentAccount->local().ensureServerCacheBinding(
+			observerReenrollmentBinding)) {
+		return failAccountLifecycle(
+			"could not prepare observer-driven re-enrollment cancellation");
+	}
+	observerReenrollmentAccount->mtp().dcPersistentKeyChanged(
+		2, RegressionAuthKey(0x5F));
+	Storage::details::Sync();
+	observerReenrollmentAccount->setSessionUserId(observerReenrollmentUser);
+	auto observerReenrollmentStarted = false;
+	auto observerReenrollmentCompletion = false;
+	auto observerReenrollmentResult = true;
+	auto observerReenrollmentSubscription = rpl::lifetime();
+	observerReenrollmentAccount->sessionValue()
+		| rpl::filter([](Main::Session *session) { return session != nullptr; })
+		| rpl::take(1)
+		| rpl::on_next(
+			[&](Main::Session *) {
+				observerReenrollmentStarted
+					= observerReenrollmentAccount->beginServerReenrollment(
+						Main::details::ServerReenrollmentPrompt::
+							DestructiveConfirmation,
+						true);
+			},
+			observerReenrollmentSubscription);
+	const auto observerReenrollmentAccepted
+		= observerReenrollmentAccount->createSessionAsync(
+			RegressionUser(observerReenrollmentUser, true, QString()),
+			std::make_unique<Main::SessionSettings>(), [&](bool created) {
+				observerReenrollmentResult = created;
+				observerReenrollmentCompletion = true;
+			});
+	if (!observerReenrollmentAccepted || !WaitForRegressionCondition([&] {
+			return observerReenrollmentCompletion;
+		})
+		|| !observerReenrollmentStarted || observerReenrollmentResult
+		|| observerReenrollmentAccount->sessionExists()) {
+		return failAccountLifecycle(
+			"observer-driven re-enrollment retained the published session");
+	}
+	Storage::details::Sync();
+	if (!observerReenrollmentAccount->local().mtpAuthorizationWriteFailed()
+		|| !observerReenrollmentAccount->local().serverReenrollmentPending()) {
+		return failAccountLifecycle("observer-driven re-enrollment did not "
+									"retain its fail-closed state");
+	}
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after observer-driven re-enrollment");
+	}
+	observerReenrollmentAccount
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (observerReenrollmentAccount->sessionExists()
+		|| !HasNoAuthorizationState(observerReenrollmentAccount)
+		|| !observerReenrollmentAccount->mtp().dcOptions().unenrolled()
+		|| observerReenrollmentAccount->local().hasStoredCustomServer()
+		|| observerReenrollmentAccount->local().mtpAuthorizationWriteFailed()
+		|| observerReenrollmentAccount->local().checkServerCacheBinding(
+			   originalFingerprint, observerReenrollmentUser.bare)
+			   != Storage::ServerCacheBindingStatus::None) {
+		return failAccountLifecycle("observer-driven re-enrollment restored "
+									"authorization or its old pin");
+	}
+
+	unenrolled
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	unenrolled->local().writeCustomServerBlocked(false);
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle(

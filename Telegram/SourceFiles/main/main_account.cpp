@@ -862,7 +862,8 @@ void Account::finishPendingSessionCreation(
 			}
 			if (!strong->_session
 				|| strong->_sessionValue.current() != strong->_session.get()
-				|| strong->_loggingOut || !strong->isCurrent(pending)) {
+				|| strong->_loggingOut || !strong->isCurrent(pending)
+				|| pending->cancellation->cancelled()) {
 				const auto reason
 					= (!strong->_session)
 						  ? u"logout destroyed the new session during publication"_q
@@ -871,11 +872,17 @@ void Account::finishPendingSessionCreation(
 						  ? u"a session-value observer replaced the publication"_q
 					  : strong->_loggingOut
 						  ? u"logout began during publication"_q
+					  : pending->cancellation->cancelled()
+						  ? u"session creation was canceled during publication"_q
 						  : u"the MTP instance or server pin changed during publication"_q;
 				LOG(("MTP Error: discarded the durable authorization because "
 					 "%1.")
 						.arg(reason));
-				if (auto done = base::take(pending->done)) {
+				auto done = base::take(pending->done);
+				if (strong->sessionExists()) {
+					strong->destroySession(DestroyReason::Quitting);
+				}
+				if (done) {
 					done(false);
 				}
 				return;
