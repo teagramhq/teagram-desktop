@@ -583,7 +583,7 @@ TEST_CASE(SessionPrivateGzipRespectsRemainingUnpackedBudget) {
 	CHECK(!encoded.empty());
 
 	const auto fits = SessionPrivateTestAccess::Ungzip(*session, encoded, 1024);
-	CHECK_EQ(fits.size() * sizeof(mtpPrime), size_t(1024));
+	CHECK_EQ(int(fits.size() * sizeof(mtpPrime)), 1024);
 
 	const auto exceeds
 		= SessionPrivateTestAccess::Ungzip(*session, encoded, 1020);
