@@ -346,7 +346,11 @@ void ServerWidget::switchToBound() {
 	_savedAddressLabel->show();
 	_savedAddress->show();
 	_savedContinue->show();
-	_addAccount->toggle(!linkedServer, anim::type::instant);
+	if (linkedServer) {
+		_addAccount->hide();
+	} else {
+		_addAccount->show();
+	}
 	const auto custom = account().mtp().dcOptions().customServer();
 	_savedAddress->setText(custom.serverSelection.empty()
 		? CustomServerEndpoint(custom)
