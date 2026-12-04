@@ -18,6 +18,7 @@ enum class UpdateEntryPoint {
 	CrashWindowRetry,
 	CrashWindowGetApp,
 	Manual,
+	ProtectedInstall,
 };
 
 // The client is enrolled against an operator-selected server and has no

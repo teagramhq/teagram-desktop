@@ -234,6 +234,19 @@ public:
 	crl::time getDurationMs() const;
 	float64 getWaitingSoundPeakValue() const;
 
+	[[nodiscard]] bool ratingRequested() const {
+		return _ratingRequested;
+	}
+	[[nodiscard]] bool ratingInPanel() const {
+		return _ratingInPanel;
+	}
+	[[nodiscard]] int discardedDuration() const {
+		return _discardedDuration;
+	}
+	void takeRatingToPanel();
+	void setRating(int rating);
+	void finishRating();
+
 	void applyUserConfirmation();
 	void answer();
 	void hangup(

@@ -40,6 +40,7 @@ TEST_CASE(EveryUpdaterEntryPointIsDenied) {
 	CHECK(!UpdateNetworkAllowed(UpdateEntryPoint::CrashWindowRetry));
 	CHECK(!UpdateNetworkAllowed(UpdateEntryPoint::CrashWindowGetApp));
 	CHECK(!UpdateNetworkAllowed(UpdateEntryPoint::Manual));
+	CHECK(!UpdateNetworkAllowed(UpdateEntryPoint::ProtectedInstall));
 }
 
 TEST_CASE(ServerCannotChooseAnUpdateOrigin) {
