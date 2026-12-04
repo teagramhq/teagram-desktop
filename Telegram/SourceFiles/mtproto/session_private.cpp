@@ -1594,6 +1594,7 @@ void SessionPrivate::handleReceived() {
 			if (needAck) {
 				_ackRequestData.push_back(MTP_long(msgId));
 			}
+			auto unpackedBudget = kMaxUnpackedMessageLength;
 			res = handleOneReceived(
 				from, end, msgId,
 				{
@@ -1602,7 +1603,9 @@ void SessionPrivate::handleReceived() {
 					.serverTime = serverTime,
 					.badTime = badTime,
 					.sessionSaltChanged = &sessionSaltChanged,
-				});
+				},
+				unpackedBudget,
+				0);
 		}
 		if (!duplicate) {
 			_receivedMessageIds.shrink();

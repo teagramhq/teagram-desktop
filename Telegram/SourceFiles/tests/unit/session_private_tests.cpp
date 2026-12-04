@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "tests/unit/server_endpoint_refresh_test_support.h"
 
 #include <openssl/sha.h>
+#include <zlib.h>
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
@@ -28,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace {
@@ -362,6 +364,16 @@ class SessionPrivateTestAccess final {
 		session.handleReceived();
 	}
 
+	static mtpBuffer Ungzip(
+			const SessionPrivate &session,
+			const mtpBuffer &encoded,
+			int sizeLimit) {
+		return session.ungzip(
+			encoded.constData(),
+			encoded.constData() + encoded.size(),
+			sizeLimit);
+	}
+
 	static mtpMsgId SentMessageId(SessionPrivate &session,
 								  mtpRequestId requestId) {
 		QReadLocker locker(session._sessionData->haveSentMutex());
@@ -532,6 +544,38 @@ MakeAuthenticatedServerPacket(const AuthKeyPtr &key, uint64 salt,
 	return packet;
 }
 
+[[nodiscard]] mtpBuffer MakeGzipString(const QByteArray &data) {
+	auto stream = z_stream();
+	if (deflateInit2(
+			&stream,
+			Z_BEST_COMPRESSION,
+			Z_DEFLATED,
+			MAX_WBITS + 16,
+			8,
+			Z_DEFAULT_STRATEGY)
+		!= Z_OK) {
+		return {};
+	}
+	auto compressed = QByteArray(
+		int(deflateBound(&stream, uLong(data.size()))),
+		'\0');
+	stream.next_in = reinterpret_cast<Bytef *>(
+		const_cast<char *>(data.constData()));
+	stream.avail_in = uInt(data.size());
+	stream.next_out = reinterpret_cast<Bytef *>(compressed.data());
+	stream.avail_out = uInt(compressed.size());
+	const auto status = deflate(&stream, Z_FINISH);
+	compressed.resize(qsizetype(stream.total_out));
+	deflateEnd(&stream);
+	if (status != Z_STREAM_END) {
+		return {};
+	}
+	auto result = mtpBuffer();
+	MTP_string(std::string(compressed.constData(), compressed.size()))
+		.write(result);
+	return result;
+}
+
 [[nodiscard]] mtpBuffer MakeUntrackedPong() {
 	auto body = mtpBuffer();
 	MTPPong(MTP_pong(MTP_long(mtpMsgId(1)), MTP_long(mtpPingId(2))))
@@ -540,6 +584,22 @@ MakeAuthenticatedServerPacket(const AuthKeyPtr &key, uint64 salt,
 }
 
 [[nodiscard]] mtpBuffer MakeMalformedPong() { return {mtpPrime(0x347773c5)}; }
+
+TEST_CASE(SessionPrivateGzipRespectsRemainingUnpackedBudget) {
+	auto data = std::make_shared<SessionData>(
+		not_null<Session *>(reinterpret_cast<Session *>(quintptr(1))));
+	auto session = SessionPrivateTestAccess::Create(data);
+	const auto encoded = MakeGzipString(QByteArray(1024, 'x'));
+	CHECK(!encoded.empty());
+
+	const auto fits = SessionPrivateTestAccess::Ungzip(
+		*session, encoded, 1024);
+	CHECK_EQ(fits.size() * sizeof(mtpPrime), size_t(1024));
+
+	const auto exceeds = SessionPrivateTestAccess::Ungzip(
+		*session, encoded, 1020);
+	CHECK(exceeds.empty());
+}
 
 [[nodiscard]] mtpBuffer MakeUsernameCheckReply(mtpMsgId requestMsgId) {
 	auto body = mtpBuffer{mtpPrime(0xf35c6d01)};

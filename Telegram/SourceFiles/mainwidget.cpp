@@ -3316,23 +3316,13 @@ void MainWidget::activate() {
 	_controller->widget()->fixOrder();
 }
 
-void MainWidget::handleStartFiles(
-		QStringList interprets,
-		QStringList paths) {
+void MainWidget::handleStartFiles(QStringList paths) {
 	auto guardedPaths = QStringList();
 	for (const auto &path : paths) {
 		if (Core::MacProtectedPath::CheckExternalPath(
 				Core::MacProtectedPath::Operation::Open, path,
 				"main-widget.start-file")) {
 			guardedPaths.push_back(path);
-		}
-	}
-	for (const auto &interpret : interprets) {
-		const auto error = Support::InterpretSendPath(
-			_controller,
-			interpret);
-		if (!error.isEmpty()) {
-			_controller->show(Ui::MakeInformBox(error));
 		}
 	}
 	if (!guardedPaths.isEmpty()) {
