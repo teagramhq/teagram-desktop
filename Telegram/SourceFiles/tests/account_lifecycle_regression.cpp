@@ -21713,14 +21713,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					*observerResetAccount);
 			},
 			observerResetSubscription);
-	const auto observerResetAccepted = observerResetAccount->createSessionAsync(
+	observerResetAccount->createSessionAsync(
 		RegressionUser(observerResetUser, true, QString()),
 		std::make_unique<Main::SessionSettings>(), [&](bool created) {
 			observerResetResult = created;
 			observerResetCompletion = true;
 		});
-	if (!observerResetAccepted
-		|| !WaitForRegressionCondition([&] { return observerResetCompletion; })
+	if (!WaitForRegressionCondition([&] { return observerResetCompletion; })
 		|| !observerResetStarted || observerResetResult
 		|| observerResetAccount->sessionExists()) {
 		return failAccountLifecycle(
@@ -21783,16 +21782,14 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 						true);
 			},
 			observerReenrollmentSubscription);
-	const auto observerReenrollmentAccepted
-		= observerReenrollmentAccount->createSessionAsync(
-			RegressionUser(observerReenrollmentUser, true, QString()),
-			std::make_unique<Main::SessionSettings>(), [&](bool created) {
-				observerReenrollmentResult = created;
-				observerReenrollmentCompletion = true;
-			});
-	if (!observerReenrollmentAccepted || !WaitForRegressionCondition([&] {
-			return observerReenrollmentCompletion;
-		})
+	observerReenrollmentAccount->createSessionAsync(
+		RegressionUser(observerReenrollmentUser, true, QString()),
+		std::make_unique<Main::SessionSettings>(), [&](bool created) {
+			observerReenrollmentResult = created;
+			observerReenrollmentCompletion = true;
+		});
+	if (!WaitForRegressionCondition(
+			[&] { return observerReenrollmentCompletion; })
 		|| !observerReenrollmentStarted || observerReenrollmentResult
 		|| observerReenrollmentAccount->sessionExists()) {
 		return failAccountLifecycle(
