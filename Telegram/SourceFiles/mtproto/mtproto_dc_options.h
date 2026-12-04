@@ -222,9 +222,11 @@ public:
 	[[nodiscard]] bool setCustomServer(const CustomServer &server);
 	// Copy a pin from an account that already trusts this exact server into
 	// a fresh linked-server account. This accepts restored pin metadata only
-	// while the destination is still unenrolled and has no authorization.
+	// while the destination is still unenrolled and has no authorization,
+	// and carries the source pin's trust state without copying auth keys.
 	[[nodiscard]] bool
-	setCustomServerFromExistingAccount(const CustomServer &server);
+	setCustomServerFromExistingAccount(const CustomServer &server,
+									   bool pinAuthorized);
 	[[nodiscard]] bool
 	refreshCustomServerEndpoint(const CustomServer &original,
 								const CustomServer &candidate);
@@ -263,7 +265,8 @@ private:
 		bool allowRestoredPreviouslyAllowedLiteral = false);
 	[[nodiscard]] bool setCustomServer(const CustomServer &server,
 									   bool allowRestoredMetadata,
-									   bool requireFreshUnenrolled);
+									   bool requireFreshUnenrolled,
+									   bool authorizePinnedServer);
 	[[nodiscard]] bool hasCustomServerUnlocked() const;
 	[[nodiscard]] bool isAuthorizedUnlocked(DcId dcId) const;
 	[[nodiscard]] bool isCustomServerPinnedUnlocked(DcId dcId) const;

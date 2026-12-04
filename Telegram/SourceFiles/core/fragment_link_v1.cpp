@@ -656,6 +656,11 @@ UrlResult DecodeUrl(const QString &url) {
 				   : UrlResult{UrlStatus::Invalid, {}};
 }
 
+UrlResult DecodeUrlForDispatch(ConfirmationGate &gate, const QString &url) {
+	gate.cancel();
+	return DecodeUrl(url);
+}
+
 bool IsV1UrlCandidate(const QString &url) {
 	return DecodeUrl(url).status != UrlStatus::NotV1;
 }

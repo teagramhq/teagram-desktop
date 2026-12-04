@@ -593,13 +593,29 @@ TEST_CASE(PinnedCustomServerSurvivesSerialization) {
 TEST_CASE(ExistingServerPinCopiesOnlyIntoFreshUnenrolledOptions) {
 	const auto server = MakeCustomServer();
 	auto ordinary = DcOptions(Environment::Production);
-	CHECK(!ordinary.setCustomServerFromExistingAccount(server));
+	CHECK(!ordinary.setCustomServerFromExistingAccount(server, false));
 
 	auto linked = DcOptions(Environment::Production);
 	linked.constructUnenrolled();
-	CHECK(linked.setCustomServerFromExistingAccount(server));
+	CHECK(linked.setCustomServerFromExistingAccount(server, false));
 	CHECK(linked.hasCustomServer());
 	CHECK(linked.isCustomServerPinned(server.dcId));
+	CHECK(MTP::SameCustomServerPin(linked.customServer(), server));
+	CHECK(!linked.isAuthorized(server.dcId));
+}
+
+TEST_CASE(ExistingServerPinCopyCarriesItsAuthorizedTrustState) {
+	const auto server = MakeCustomServer();
+	auto existing = DcOptions(Environment::Production);
+	CHECK(existing.setCustomServer(server));
+	CHECK(existing.markAuthorized(server.dcId));
+
+	auto linked = DcOptions(Environment::Production);
+	linked.constructUnenrolled();
+	CHECK(linked.setCustomServerFromExistingAccount(
+		existing.customServer(), existing.isAuthorized(server.dcId)));
+	CHECK(linked.isAuthorized(server.dcId));
+	CHECK(linked.hasCustomServer());
 	CHECK(MTP::SameCustomServerPin(linked.customServer(), server));
 }
 

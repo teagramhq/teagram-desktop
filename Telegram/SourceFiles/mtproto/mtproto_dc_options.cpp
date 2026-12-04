@@ -1532,16 +1532,18 @@ void DcOptions::applyCustomServerUnlocked(
 
 bool DcOptions::setCustomServer(
 		const CustomServer &server) {
-	return setCustomServer(server, false, false);
+	return setCustomServer(server, false, false, false);
 }
 
-bool DcOptions::setCustomServerFromExistingAccount(const CustomServer &server) {
-	return setCustomServer(server, true, true);
+bool DcOptions::setCustomServerFromExistingAccount(const CustomServer &server,
+												   bool pinAuthorized) {
+	return setCustomServer(server, true, true, pinAuthorized);
 }
 
 bool DcOptions::setCustomServer(const CustomServer &server,
 								bool allowRestoredMetadata,
-								bool requireFreshUnenrolled) {
+								bool requireFreshUnenrolled,
+								bool authorizePinnedServer) {
 	if (const auto problem
 		= CustomServerProblem(server, allowRestoredMetadata)) {
 		LOG(("MTP Error: setCustomServer called with %1."
@@ -1591,6 +1593,9 @@ bool DcOptions::setCustomServer(const CustomServer &server,
 			return false;
 		}
 		applyCustomServerUnlocked(server, allowRestoredMetadata);
+		if (authorizePinnedServer) {
+			_authorizedDcIds.emplace(server.dcId);
+		}
 	}
 	// Main::Account::startMtp() writes the config to tdata on this, and
 	// that write is what puts the pinned key in the serialized blob.

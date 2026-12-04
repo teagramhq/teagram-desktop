@@ -1778,9 +1778,8 @@ struct CrossServerConfirmationState {
 	return state;
 }
 
-void CancelCrossServerConfirmation() {
+void CloseCrossServerConfirmationBox() {
 	auto &state = CrossServerConfirmation();
-	state.gate.cancel();
 	if (const auto box = state.box.get()) {
 		box->closeBox();
 	}
@@ -1851,11 +1850,13 @@ bool OpenFragmentLinkInController(const FragmentLinkV1::Link &link,
 } // namespace
 
 bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
-	const auto urlResult = FragmentLinkV1::DecodeUrl(url);
+	auto &state = CrossServerConfirmation();
+	const auto urlResult
+		= FragmentLinkV1::DecodeUrlForDispatch(state.gate, url);
+	CloseCrossServerConfirmationBox();
 	if (urlResult.status == FragmentLinkV1::UrlStatus::NotV1) {
 		return false;
 	}
-	CancelCrossServerConfirmation();
 	if (urlResult.status == FragmentLinkV1::UrlStatus::Invalid) {
 		return true;
 	}
@@ -1873,7 +1874,6 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 		const auto environment = controller
 									 ? controller->session().mtp().environment()
 									 : primary->account().mtp().environment();
-		auto &state = CrossServerConfirmation();
 		state.gate.request(
 			*decoded,
 			[&](const FragmentLinkV1::Link &link,

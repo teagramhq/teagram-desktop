@@ -76,6 +76,10 @@ class ConfirmationGate final {
 
 [[nodiscard]] std::optional<Link> Decode(const QString &fragment);
 [[nodiscard]] UrlResult DecodeUrl(const QString &url);
+// Every incoming URL dispatch invalidates an older cross-server consent,
+// including URLs that are not v1 links.
+[[nodiscard]] UrlResult DecodeUrlForDispatch(ConfirmationGate &gate,
+											 const QString &url);
 [[nodiscard]] bool IsV1UrlCandidate(const QString &url);
 [[nodiscard]] std::optional<QString> Encode(const Link &link);
 [[nodiscard]] bool CanOpenOnDefaultServer(const Link &link);

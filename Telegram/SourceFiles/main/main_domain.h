@@ -90,7 +90,8 @@ class Domain final : public base::has_weak_ptr {
   private:
 	[[nodiscard]] not_null<Main::Account *>
 	addWithConfig(MTP::Environment environment, bool linkedServer,
-				  const MTP::CustomServer *pinnedServer);
+				  const MTP::CustomServer *pinnedServer,
+				  bool pinnedServerAuthorized);
 	void activateAfterStarting();
 	void closeAccountWindows(not_null<Main::Account *> account);
 	bool removePasscodeIfEmpty();

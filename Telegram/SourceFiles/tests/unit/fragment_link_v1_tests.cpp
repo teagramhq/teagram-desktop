@@ -26,6 +26,7 @@ using Core::FragmentLinkV1::CanOpenOnDefaultServer;
 using Core::FragmentLinkV1::ConfirmationGate;
 using Core::FragmentLinkV1::Decode;
 using Core::FragmentLinkV1::DecodeUrl;
+using Core::FragmentLinkV1::DecodeUrlForDispatch;
 using Core::FragmentLinkV1::Encode;
 using Core::FragmentLinkV1::IsV1UrlCandidate;
 using Core::FragmentLinkV1::Link;
@@ -180,6 +181,29 @@ TEST_CASE(FragmentLinkV1ConsentBindsConfirmationToTheLatestLink) {
 	if (!opened.empty()) {
 		CHECK(opened.front() == second);
 	}
+}
+
+TEST_CASE(FragmentLinkV1NonV1UrlDispatchCancelsPendingConfirmation) {
+	auto gate = ConfirmationGate();
+	const auto first = Link{.type = Type::Profile,
+							.host = u"first.example"_q,
+							.username = u"alice"_q};
+	auto firstConsent = std::function<void(bool)>();
+	auto opened = 0;
+	gate.request(
+		first,
+		[&](const Link &, std::function<void(bool)> callback) {
+			firstConsent = std::move(callback);
+		},
+		[&](const Link &) { ++opened; });
+
+	const auto result = DecodeUrlForDispatch(
+		gate, u"https://web.teagram.io/turnstile.html?token=abc"_q);
+	CHECK(result.status == UrlStatus::NotV1);
+	if (firstConsent) {
+		firstConsent(true);
+	}
+	CHECK_EQ(opened, 0);
 }
 
 TEST_CASE(FragmentLinkV1UrlGateRejectsMalformedAndHostedUrls) {
