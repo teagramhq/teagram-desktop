@@ -135,12 +135,11 @@ enum class EnterPoint : uchar {
 	Qr,
 };
 
-void ShowServerIdentityChange(
-	not_null<Main::Account*> account,
-	const MTP::PinnedServerFailureReport &report,
-	std::shared_ptr<Ui::Show> show,
-	Fn<void()> resetDialog,
-	Fn<void()> failed);
+void ShowServerIdentityChange(not_null<Main::Account *> account,
+							  const MTP::PinnedServerFailureReport &report,
+							  std::shared_ptr<Ui::Show> show,
+							  Fn<void()> resetDialog, Fn<void()> failed,
+							  Fn<bool()> completeInPlace = {});
 
 class Widget
 	: public Ui::RpWidget
