@@ -3,8 +3,11 @@ name: MacOS.
 run-name: ${{ inputs.issue && format('{0} [{1}]', github.workflow, inputs.issue) || '' }}
 
 on:
-  # The PR build runs once the approved head is labeled macos-build; a later push
-  # cancels it and clears the label in mac_pr_approval.yml.
+  # mac_pr_approval.yml handles same-repository head pushes, rolls out only
+  # approvals whose PR heads lack that fallback during the trigger migration,
+  # and sweeps conflicted PRs whose labeled events GitHub suppresses.
+  # macos-build acts as a request: validate the current head before building,
+  # then remove the label when that head lacks the push cleanup fallback.
   pull_request:
     branches: [dev]
     types: [labeled]
@@ -196,9 +199,157 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/macos_libraries_image.sh prune-legacy-cache
 
+  check-macos-pr-approval:
+    name: 'check: macos-pr-approval'
+    if: >-
+      github.event_name == 'pull_request'
+        && github.event.label.name == 'macos-build'
+        && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      eligible: ${{ steps.approval.outputs.eligible }}
+
+    steps:
+      - name: Require the push cleanup fallback on the PR head.
+        id: approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ || ! "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Refusing to verify a malformed PR number or head SHA."
+            exit 1
+          fi
+
+          approval_workflow_has_push_cleanup() {
+            local workflow_file="$1"
+            local push_branches push_branch_count push_branches_ignore push_paths push_paths_ignore
+            local job_runner job_runner_type job_if actions_permission pull_requests_permission
+            local cleanup_step_count cleanup_step_if cleanup_run required_fragment
+            local input value expression expected
+
+            push_branches="$(yq -r '.on.push.branches[]? // ""' "$workflow_file")" || return 1
+            push_branch_count="$(yq -r '.on.push.branches | length' "$workflow_file")" || return 1
+            [[ "$push_branch_count" == 1 ]] || return 1
+            grep -Fxq '**' <<< "$push_branches" || return 1
+            push_branches_ignore="$(yq -r '.on.push["branches-ignore"][]? // ""' "$workflow_file")" || return 1
+            [[ -z "$push_branches_ignore" ]] || return 1
+            push_paths="$(yq -r '.on.push.paths[]? // ""' "$workflow_file")" || return 1
+            [[ -z "$push_paths" ]] || return 1
+            push_paths_ignore="$(yq -r '.on.push["paths-ignore"][]? // ""' "$workflow_file")" || return 1
+            [[ -z "$push_paths_ignore" ]] || return 1
+
+            job_runner="$(yq -r '.jobs["ops-clear-macos-approval"]["runs-on"] // ""' "$workflow_file")" || return 1
+            job_runner_type="$(yq -r '.jobs["ops-clear-macos-approval"]["runs-on"] | tag' "$workflow_file")" || return 1
+            [[ "$job_runner_type" == '!!str' ]] || return 1
+            [[ "$job_runner" == ubuntu-26.04 ]] || return 1
+            job_if="$(yq -r '.jobs["ops-clear-macos-approval"].if // ""' "$workflow_file")" || return 1
+            if [[ "$job_if" != "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository" \
+                && "$job_if" != "github.event_name == 'push' || github.event_name == 'schedule' || github.event.pull_request.head.repo.full_name == github.repository" ]]; then
+              return 1
+            fi
+            actions_permission="$(yq -r '.jobs["ops-clear-macos-approval"].permissions.actions // ""' "$workflow_file")" || return 1
+            [[ "$actions_permission" == write ]] || return 1
+            pull_requests_permission="$(yq -r '.jobs["ops-clear-macos-approval"].permissions["pull-requests"] // ""' "$workflow_file")" || return 1
+            [[ "$pull_requests_permission" == write ]] || return 1
+
+            cleanup_step_count="$(yq -r '[.jobs["ops-clear-macos-approval"].steps[]? | select(.name == "Cancel superseded MacOS. builds and clear their approval.")] | length' "$workflow_file")" || return 1
+            [[ "$cleanup_step_count" == 1 ]] || return 1
+            cleanup_step_if="$(yq -r '[.jobs["ops-clear-macos-approval"].steps[]? | select(.name == "Cancel superseded MacOS. builds and clear their approval.")][0].if // ""' "$workflow_file")" || return 1
+            [[ "$cleanup_step_if" == "github.event_name != 'push' || github.ref_name != 'dev'" ]] || return 1
+            for input in GH_TOKEN HEAD_REF HEAD_REPOSITORY HEAD_SHA PR_NUMBER; do
+              value="$(WORKFLOW_ENV_KEY="$input" yq -r '[.jobs["ops-clear-macos-approval"].steps[]? | select(.name == "Cancel superseded MacOS. builds and clear their approval.")][0].env[strenv(WORKFLOW_ENV_KEY)] // ""' "$workflow_file")" || return 1
+              case "$input" in
+                GH_TOKEN) expression='{{ github.token }}' ;;
+                HEAD_REF) expression='{{ github.event.pull_request.head.ref || github.ref_name }}' ;;
+                HEAD_REPOSITORY) expression='{{ github.event.pull_request.head.repo.full_name || github.repository }}' ;;
+                HEAD_SHA) expression='{{ github.event.pull_request.head.sha || github.sha }}' ;;
+                PR_NUMBER) expression="{{ github.event.pull_request.number || '' }}" ;;
+              esac
+              expected="$(printf '%s%s' '$' "$expression")"
+              [[ "$value" == "$expected" ]] || return 1
+            done
+            cleanup_run="$(yq -r '[.jobs["ops-clear-macos-approval"].steps[]? | select(.name == "Cancel superseded MacOS. builds and clear their approval.")][0].run // ""' "$workflow_file")" || return 1
+            for required_fragment in \
+              'gh api -X GET "repos/$GITHUB_REPOSITORY/pulls"' \
+              'head="${HEAD_REPOSITORY%%/*}:$HEAD_REF"' \
+              '.head.repo.full_name == $repo' \
+              '.head.ref == $ref' \
+              '.base.ref == "dev"' \
+              'actions/workflows/mac.yml/runs' \
+              'gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel"' \
+              'gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/macos-build"'; do
+              grep -Fq -- "$required_fragment" <<< "$cleanup_run" || return 1
+            done
+          }
+
+          if ! live_head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)" \
+              || [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not read the live head of PR $PR_NUMBER."
+            exit 1
+          fi
+          if [[ "$live_head_sha" != "$HEAD_SHA" ]]; then
+            echo "PR $PR_NUMBER moved from event head $HEAD_SHA to $live_head_sha; this label event cannot build a different head."
+            echo 'eligible=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          head_sha="$HEAD_SHA"
+
+          approval_file="$RUNNER_TEMP/mac_pr_approval.yml"
+          approval_error="$RUNNER_TEMP/mac_pr_approval_api.err"
+          has_push_cleanup=false
+          if approval_file_base64="$(gh api \
+              "repos/$GITHUB_REPOSITORY/contents/.github/workflows/mac_pr_approval.yml?ref=$head_sha" \
+              --jq .content 2>"$approval_error")"; then
+            if ! printf '%s' "$approval_file_base64" | base64 --decode > "$approval_file"; then
+              echo "::error::Could not decode the approval workflow from PR $PR_NUMBER."
+              exit 1
+            fi
+            if approval_workflow_has_push_cleanup "$approval_file"; then
+              has_push_cleanup=true
+            fi
+          elif ! grep -Fq '(HTTP 404)' "$approval_error"; then
+            cat "$approval_error" >&2
+            echo "::error::Could not read the approval workflow from PR $PR_NUMBER."
+            exit 1
+          fi
+
+          if ! live_head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha)" \
+              || [[ ! "$live_head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not re-read the live head of PR $PR_NUMBER after checking its workflow."
+            exit 1
+          fi
+          if [[ "$live_head_sha" != "$HEAD_SHA" ]]; then
+            echo "PR $PR_NUMBER advanced during eligibility verification; this label event cannot build a different head."
+            echo 'eligible=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$has_push_cleanup" == true ]]; then
+            echo "PR $PR_NUMBER event head has the push cleanup fallback."
+            echo 'eligible=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "::error::PR $PR_NUMBER must include the push cleanup fallback before its macos-build request can start a build."
+          echo 'eligible=false' >> "$GITHUB_OUTPUT"
+          if ! remove_output="$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/macos-build" 2>&1)"; then
+            if [[ "$remove_output" != *"(HTTP 404)"* ]]; then
+              printf '%s\n' "$remove_output" >&2
+              echo "::error::Could not remove the rejected macos-build request from PR $PR_NUMBER."
+              exit 1
+            fi
+            echo "PR $PR_NUMBER no longer has the rejected macos-build request."
+          fi
+          exit 1
+
   build-macos:
     name: MacOS
-    needs: [check-macos-deps-artifact, build-macos-deps-artifact, ops-prune-macos-libraries]
+    needs: [check-macos-deps-artifact, build-macos-deps-artifact, ops-prune-macos-libraries, check-macos-pr-approval]
     if: >-
       !cancelled()
         && !inputs.libiconv_only
@@ -206,9 +357,12 @@ jobs:
         && (needs.check-macos-deps-artifact.result == 'success' || needs.check-macos-deps-artifact.result == 'skipped')
         && (needs.build-macos-deps-artifact.result == 'success' || needs.build-macos-deps-artifact.result == 'skipped')
         && (needs.ops-prune-macos-libraries.result == 'success' || needs.ops-prune-macos-libraries.result == 'skipped')
+        && (needs.check-macos-pr-approval.result == 'success' || needs.check-macos-pr-approval.result == 'skipped')
+        && needs.check-macos-pr-approval.outputs.eligible != 'false'
     permissions:
       contents: read
       packages: read
+      pull-requests: read
     # GitHub-hosted macos-latest is Apple Silicon, which is what we ship.
     runs-on: macos-latest
     timeout-minutes: 240
@@ -231,6 +385,29 @@ jobs:
       CCACHE_COMPILERCHECK: content
 
     steps:
+      - name: Confirm the approved PR head is still current.
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ || ! "$EVENT_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Refusing to build with a malformed pull request number or event head SHA."
+            exit 1
+          fi
+          pull_request="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          if ! jq -e --arg sha "$EVENT_HEAD_SHA" '
+              .state == "open"
+                and .base.ref == "dev"
+                and .head.sha == $sha
+                and any(.labels[]?; .name == "macos-build")
+            ' <<< "$pull_request" >/dev/null; then
+            echo "::error::The approved event head is stale or no longer labeled macos-build; refusing to build its merge commit."
+            exit 1
+          fi
+
       - name: Get repository name.
         run: echo "REPO_NAME=${GITHUB_REPOSITORY##*/}" >> $GITHUB_ENV
 
@@ -287,6 +464,33 @@ jobs:
 
       - name: Update submodules.
         run: git -C "$REPO_NAME" submodule update --init --recursive
+
+      - name: Classify labelled PR diff scope.
+        id: pr-diff-scope
+        if: ${{ github.event_name == 'pull_request' && github.event.label.name == 'macos-build' }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -Eeuo pipefail
+          if [[ ! "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ || ! "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Cannot classify a malformed pull request base or head SHA."
+            exit 1
+          fi
+          git -C "$REPO_NAME" cat-file -e "${PR_BASE_SHA}^{commit}"
+          git -C "$REPO_NAME" cat-file -e "${PR_HEAD_SHA}^{commit}"
+          ci_only="$(git -C "$REPO_NAME" diff --no-renames --name-only -z "$PR_BASE_SHA" "$PR_HEAD_SHA" \
+            | bash "$REPO_NAME/.github/scripts/macos_ci_only_diff.sh")"
+          if [[ "$ci_only" != true && "$ci_only" != false ]]; then
+            echo "::error::The pull request diff classifier returned an invalid result."
+            exit 1
+          fi
+          printf 'ci_only=%s\n' "$ci_only" >> "$GITHUB_OUTPUT"
+          if [[ "$ci_only" == true ]]; then
+            echo 'Only .github/ CI configuration changed; labelled-only regressions will be skipped.'
+          else
+            echo 'The PR changes code/build inputs or has no readable diff; labelled regressions remain blocking.'
+          fi
 
       - name: Set macOS dependency image tag.
         env:
@@ -529,7 +733,7 @@ jobs:
       - name: Verify cache path watchdog regression.
         id: cache-watchdog
         timeout-minutes: 5
-        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.build.outcome == 'success' && steps.font-startup.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.build.outcome == 'success' && steps.font-startup.outcome == 'success' && steps.pr-diff-scope.outputs.ci_only != 'true' }}
         run: |
           set -Eeuo pipefail
           diagnostics="$RUNNER_TEMP/macos-regression-diagnostics/cache-watchdog"
@@ -814,10 +1018,17 @@ jobs:
             cp "$build_log" "$evidence/build-${BUILD_VARIANT}.log"
           fi
 
+      - name: Report skipped labelled-only macOS regressions.
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.label.name == 'macos-build' && steps.build.outcome == 'success' && steps.pr-diff-scope.outputs.ci_only == 'true' }}
+        run: |
+          set -Eeuo pipefail
+          printf 'Cache path watchdog and full chat info session regressions skipped: this labelled PR changes only .github/ CI configuration; code and build changes keep both regressions blocking.\n' \
+            >> "$GITHUB_STEP_SUMMARY"
+
       - name: Full chat info session regression.
         id: lifecycle-regression
         timeout-minutes: 20
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'macos-build')) }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'macos-build' && steps.pr-diff-scope.outputs.ci_only != 'true')) }}
         run: |
           set -Eeuo pipefail
           report_lifecycle_failure() {
