@@ -320,7 +320,6 @@ bool CheckAppTranslocation() {
 	}
 	ShowTranslocationError();
 	return false;
-
 	}
 #endif // !OS_MAC_STORE
 }
