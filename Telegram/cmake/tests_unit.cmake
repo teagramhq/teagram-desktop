@@ -286,7 +286,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         test_unit_td_ui
         tdesktop::td_lang
         desktop-app::lib_lottie
-        desktop-app::external_rlottie
+        desktop-app::external_tlottie
         Qt${QT_VERSION_MAJOR}::QOffscreenIntegrationPlugin
     )
     if (QT_VERSION_MAJOR GREATER_EQUAL 6)
