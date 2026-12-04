@@ -513,7 +513,11 @@ void Controller::setupIntro(
 		Core::App().domain().maybeLastOrSomeAuthedAccount() != nullptr)
 		? Intro::EnterPoint::Qr
 		: Intro::EnterPoint::Start;
-	_widget.setupIntro(point, accountBeforeIntro, std::move(oldContentCache));
+	_widget.setupIntro(account().hasPendingLinkedServer()
+			? Intro::EnterPoint::Qr
+			: point,
+		accountBeforeIntro,
+		std::move(oldContentCache));
 }
 
 void Controller::setupMain(

@@ -1175,6 +1175,14 @@ PendingSignupInvite Account::takePendingSignupInvite() {
 	return base::take(_pendingSignupInvite);
 }
 
+void Account::setPendingLinkedServer(PendingLinkedServer linkedServer) {
+	_pendingLinkedServer = std::move(linkedServer);
+}
+
+PendingLinkedServer Account::takePendingLinkedServer() {
+	return base::take(_pendingLinkedServer);
+}
+
 MTP::ServerEndpointRefreshEligibility
 Account::serverEndpointRefreshEligibility(const MTP::CustomServer &pin) const {
 	if (!sessionExists() || !_mtp) {

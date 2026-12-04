@@ -7,11 +7,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/weak_ptr.h"
+#include "core/fragment_link_v1.h"
 #include "mtproto/mtproto_auth_key.h"
 #include "mtproto/mtproto_dc_options.h"
 #include "mtproto/mtproto_server_enrollment.h"
 #include "mtproto/mtp_instance.h"
-#include "base/weak_ptr.h"
 
 #include <optional>
 
@@ -52,6 +53,12 @@ class AppConfig;
 struct PendingSignupInvite {
 	QString secret;
 	QString discoveryOrigin;
+};
+
+struct PendingLinkedServer {
+	QString selection;
+	std::optional<Core::FragmentLinkV1::Link> link;
+	QString inviteSecret;
 };
 
 class Account final : public base::has_weak_ptr {
@@ -152,6 +159,11 @@ public:
 	void handleLoginCode(const QString &code) const;
 	void setPendingSignupInvite(PendingSignupInvite invite);
 	[[nodiscard]] PendingSignupInvite takePendingSignupInvite();
+	void setPendingLinkedServer(PendingLinkedServer linkedServer);
+	[[nodiscard]] PendingLinkedServer takePendingLinkedServer();
+	[[nodiscard]] bool hasPendingLinkedServer() const {
+		return !_pendingLinkedServer.selection.isEmpty();
+	}
 
 #ifdef TDESKTOP_UNIT_TESTS
 	[[nodiscard]] static QString storageBasePathForTest(
@@ -244,6 +256,7 @@ private:
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
 	PendingSignupInvite _pendingSignupInvite;
+	PendingLinkedServer _pendingLinkedServer;
 
 	UserId _sessionUserId = 0;
 	QByteArray _sessionUserSerialized;

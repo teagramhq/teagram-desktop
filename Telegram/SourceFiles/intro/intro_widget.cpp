@@ -115,6 +115,14 @@ Widget::Widget(
 	const auto pendingInvite = _account->takePendingSignupInvite();
 	getData()->signupInviteSecret = pendingInvite.secret;
 	getData()->signupInviteOrigin = pendingInvite.discoveryOrigin;
+	const auto linkedServer = _account->takePendingLinkedServer();
+	getData()->serverSelection = linkedServer.selection;
+	getData()->linkedServerSelection = linkedServer.selection;
+	getData()->linkedFragmentLink = std::move(linkedServer.link);
+	if (!linkedServer.inviteSecret.isEmpty()) {
+		getData()->signupInviteSecret = linkedServer.inviteSecret;
+		getData()->signupInviteOrigin.clear();
+	}
 
 	_account->mtpValue(
 	) | rpl::on_next([=](not_null<MTP::Instance*> instance) {
@@ -421,6 +429,11 @@ void Widget::setSignupInviteSecret(QString secret, QString discoveryOrigin) {
 		moveToStep(new details::InviteWidget(this, _account, getData()),
 				   details::StackAction::Forward, details::Animate::Forward);
 	}
+}
+
+std::optional<Core::FragmentLinkV1::Link>
+Widget::takeLinkedFragmentLink() {
+	return base::take(_data.linkedFragmentLink);
 }
 
 void Widget::setupStep() {

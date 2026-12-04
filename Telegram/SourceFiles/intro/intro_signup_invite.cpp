@@ -110,10 +110,17 @@ void InviteWidget::submit() {
 	if (_sentRequest) {
 		return;
 	}
-	if (!getData()->signupInviteOrigin.isEmpty()
-		&& !MTP::IsDefaultTeagramServerForOrigin(
-			getData()->signupInviteOrigin,
-			account().mtp().config().customServer())) {
+	const auto pin = account().mtp().config().customServer();
+	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
+	const auto inviteServerMatches = linkedServer
+		? MTP::CustomServerMatchesSelection(
+			getData()->linkedServerSelection,
+			pin)
+		: (getData()->signupInviteOrigin.isEmpty()
+			|| MTP::IsDefaultTeagramServerForOrigin(
+				getData()->signupInviteOrigin,
+				pin));
+	if (!inviteServerMatches) {
 		getData()->signupInviteSecret.clear();
 		getData()->signupInviteOrigin.clear();
 		_invite->setText(QString());

@@ -100,12 +100,17 @@ ServerWidget::ServerWidget(
 		discoveryTimeout();
 	});
 
-	setTitleText(_readOnly
-		? tr::lng_intro_server_saved_title()
-		: tr::lng_intro_server_title());
-	setDescriptionText(_readOnly
-		? tr::lng_intro_server_saved_desc()
-		: tr::lng_intro_server_desc());
+	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
+	setTitleText(linkedServer
+		? tr::lng_intro_server_linked_title()
+		: _readOnly
+			? tr::lng_intro_server_saved_title()
+			: tr::lng_intro_server_title());
+	setDescriptionText(linkedServer
+		? tr::lng_intro_server_linked_desc()
+		: _readOnly
+			? tr::lng_intro_server_saved_desc()
+			: tr::lng_intro_server_desc());
 
 	_content = _scroll->setOwnedWidget(
 		object_ptr<Ui::VerticalLayout>(_scroll));
@@ -129,6 +134,10 @@ ServerWidget::ServerWidget(
 		}
 	}, lifetime());
 	layoutContent();
+}
+
+bool ServerWidget::hasBack() const {
+	return getData()->linkedServerSelection.isEmpty();
 }
 
 bool ServerWidget::readOnly() const {
@@ -230,11 +239,17 @@ void ServerWidget::setupSelection() {
 		_address->setText(selection);
 		_suppressChanges = false;
 	}
+	if (!getData()->linkedServerSelection.isEmpty()) {
+		_address->rawTextEdit()->setReadOnly(true);
+		_address->setAccessibleDescription(
+			tr::lng_intro_server_linked_desc(tr::now));
+	}
 }
 
 void ServerWidget::setupBound() {
 	const auto blocked = account().mtp().dcOptions().blocked();
 	const auto authorized = account().sessionExists();
+	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
 	const auto custom = account().mtp().dcOptions().customServer();
 	const auto endpoint = custom.serverSelection.empty()
 		? (custom.empty() ? QString() : CustomServerEndpoint(custom))
@@ -308,20 +323,28 @@ void ServerWidget::setupBound() {
 	} else if (authorized) {
 		_savedContinue->hide();
 	}
-	if (!endpoint.isEmpty()) {
+	if (linkedServer) {
+		_addAccount->hide();
+	}
+	if (!endpoint.isEmpty() && !linkedServer) {
 		QWidget::setTabOrder(_savedAddress, (!blocked && !authorized)
 			? static_cast<QWidget*>(_savedContinue)
 			: static_cast<QWidget*>(_addAccount));
 	}
-	if (!blocked && !authorized) {
+	if (!blocked && !authorized && !linkedServer) {
 		QWidget::setTabOrder(_savedContinue, _addAccount);
 	}
 }
 
 void ServerWidget::switchToBound() {
 	_readOnly = true;
-	setTitleText(tr::lng_intro_server_saved_title());
-	setDescriptionText(tr::lng_intro_server_saved_desc());
+	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
+	setTitleText(linkedServer
+		? tr::lng_intro_server_linked_title()
+		: tr::lng_intro_server_saved_title());
+	setDescriptionText(linkedServer
+		? tr::lng_intro_server_linked_desc()
+		: tr::lng_intro_server_saved_desc());
 	_addressLabel->hide();
 	_address->hide();
 	_status->hide();
@@ -329,7 +352,7 @@ void ServerWidget::switchToBound() {
 	_savedAddressLabel->show();
 	_savedAddress->show();
 	_savedContinue->show();
-	_addAccount->show();
+	_addAccount->toggle(!linkedServer, anim::type::instant);
 	const auto custom = account().mtp().dcOptions().customServer();
 	_savedAddress->setText(custom.serverSelection.empty()
 		? CustomServerEndpoint(custom)
@@ -345,11 +368,16 @@ void ServerWidget::switchToBound() {
 
 void ServerWidget::switchToSelection() {
 	_readOnly = false;
-	setTitleText(tr::lng_intro_server_title());
-	setDescriptionText(tr::lng_intro_server_desc());
+	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
+	setTitleText(linkedServer
+		? tr::lng_intro_server_linked_title()
+		: tr::lng_intro_server_title());
+	setDescriptionText(linkedServer
+		? tr::lng_intro_server_linked_desc()
+		: tr::lng_intro_server_desc());
 	_addressLabel->show();
 	_address->show();
-	_address->rawTextEdit()->setReadOnly(false);
+	_address->rawTextEdit()->setReadOnly(linkedServer);
 	_address->hideError();
 	_address->setAccessibleDescription(
 		tr::lng_intro_server_address_ph(tr::now));
@@ -472,7 +500,9 @@ QWidget *ServerWidget::firstTabWidget() const {
 
 QWidget *ServerWidget::lastTabWidget() const {
 	return _readOnly
-		? static_cast<QWidget*>(_addAccount)
+		? (!getData()->linkedServerSelection.isEmpty()
+				? static_cast<QWidget*>(_savedContinue)
+				: static_cast<QWidget*>(_addAccount))
 		: static_cast<QWidget*>(_continue);
 }
 
@@ -492,7 +522,8 @@ rpl::producer<QString> ServerWidget::nextButtonText() const {
 }
 
 void ServerWidget::selectionChanged() {
-	if (_suppressChanges || !_address || _connecting) {
+	if (_suppressChanges || !_address || _connecting
+		|| !getData()->linkedServerSelection.isEmpty()) {
 		return;
 	}
 	getData()->serverSelection = _address->getLastText();
@@ -531,8 +562,11 @@ void ServerWidget::submitSelection() {
 	if (_readOnly || _connecting || !_address) {
 		return;
 	}
+	const auto selection = getData()->linkedServerSelection.isEmpty()
+		? _address->getLastText()
+		: getData()->linkedServerSelection;
 	if (!SubmitServerSelection(
-		_address->getLastText(),
+		selection,
 		[=](MTP::ServerSelectionStatus status) {
 			_address->showError();
 			showStatus(selectionError(status), true);
@@ -544,7 +578,8 @@ void ServerWidget::submitSelection() {
 				const auto error = tr::lng_intro_server_connect_failed(tr::now);
 				_address->showError();
 				_address->rawTextEdit()->setReadOnly(
-					!acquisition.fieldEditable);
+					!getData()->linkedServerSelection.isEmpty()
+					|| !acquisition.fieldEditable);
 				_continue->setDisabled(!acquisition.retryable);
 				if (acquisition.retryable) {
 					_continue->setText(tr::lng_intro_server_try_again());
@@ -972,7 +1007,9 @@ void ServerWidget::resetAfterDiscoveryFailure(
 		reply->abort();
 		reply->deleteLater();
 	}
-	_address->rawTextEdit()->setReadOnly(!presentation.selectionEditable);
+	_address->rawTextEdit()->setReadOnly(
+		!getData()->linkedServerSelection.isEmpty()
+		|| !presentation.selectionEditable);
 	_continue->setDisabled(!presentation.continueEnabled);
 	_continue->setText(tr::lng_intro_server_try_again());
 	_address->setAccessibleDescription(presentation.message);
@@ -1002,7 +1039,8 @@ void ServerWidget::cancelDiscovery() {
 		reply->abort();
 		reply->deleteLater();
 	}
-	_address->rawTextEdit()->setReadOnly(false);
+	_address->rawTextEdit()->setReadOnly(
+		!getData()->linkedServerSelection.isEmpty());
 	_continue->setDisabled(false);
 	_continue->setText(tr::lng_intro_server_continue());
 	_address->hideError();
@@ -1100,7 +1138,8 @@ void ServerWidget::commitBinding(
 		_address->show();
 		_status->show();
 		_continue->show();
-		_address->rawTextEdit()->setReadOnly(false);
+		_address->rawTextEdit()->setReadOnly(
+			!getData()->linkedServerSelection.isEmpty());
 		_continue->setDisabled(false);
 		_continue->setText(tr::lng_intro_server_try_again());
 		showStatus(tr::lng_intro_server_save_failed(tr::now), true);

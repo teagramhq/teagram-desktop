@@ -7,9 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "core/fragment_link_v1.h"
 #include "platform/platform_main_window.h"
 #include "ui/layers/layer_widget.h"
 
+#include <optional>
 #include <QtCore/QStringList>
 
 class MainWidget;
@@ -149,5 +151,6 @@ private:
 	object_ptr<Window::MediaPreviewWidget> _mediaPreview = { nullptr };
 
 	object_ptr<Window::Theme::WarningWidget> _testingThemeWarning = { nullptr };
+	std::optional<Core::FragmentLinkV1::Link> _pendingLinkedFragmentLink;
 
 };

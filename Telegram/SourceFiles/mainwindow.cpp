@@ -21,8 +21,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/ui_utility.h"
 #include "lang/lang_cloud_manager.h"
 #include "lang/lang_instance.h"
-#include "core/sandbox.h"
 #include "core/application.h"
+#include "core/local_url_handlers.h"
+#include "core/sandbox.h"
 #include "export/export_manager.h"
 #include "inline_bots/bot_attach_web_view.h" // AttachWebView::cancel.
 #include "intro/intro_widget.h"
@@ -328,6 +329,9 @@ void MainWindow::setupMain(
 		MsgId singlePeerShowAtMsgId,
 		QPixmap oldContentCache) {
 	Expects(account().sessionExists());
+	if (_intro) {
+		_pendingLinkedFragmentLink = _intro->takeLinkedFragmentLink();
+	}
 
 	const auto animated = _intro
 		|| (_passcodeLock && !Core::App().passcodeLocked())
@@ -361,6 +365,14 @@ void MainWindow::setupMain(
 			_main->showAnimated(std::move(oldContentCache));
 		} else {
 			_main->activate();
+		}
+		if (_pendingLinkedFragmentLink) {
+			const auto opened = Core::OpenConfirmedFragmentLinkV1(
+				*_pendingLinkedFragmentLink,
+				sessionController());
+			if (opened) {
+				_pendingLinkedFragmentLink.reset();
+			}
 		}
 		Core::App().checkStartUrls();
 	}

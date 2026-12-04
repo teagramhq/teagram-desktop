@@ -10,7 +10,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QByteArray>
 #include <QtCore/QString>
 
+#include <cstdint>
 #include <optional>
+#include <utility>
 
 namespace MTP {
 struct CustomServer;
@@ -50,6 +52,28 @@ enum class UrlStatus {
 struct UrlResult {
 	UrlStatus status = UrlStatus::NotV1;
 	Link link;
+};
+
+class ConfirmationGate final {
+public:
+	template <typename Show, typename Confirmed>
+	void request(const Link &link, Show &&show, Confirmed &&confirmed) {
+		const auto generation = ++_generation;
+		show(link, [this, generation, link,
+				confirmed = std::forward<Confirmed>(confirmed)](
+					bool accepted) mutable {
+			if (accepted && generation == _generation) {
+				confirmed(link);
+			}
+		});
+	}
+
+	void cancel() {
+		++_generation;
+	}
+
+private:
+	std::uint64_t _generation = 0;
 };
 
 [[nodiscard]] std::optional<Link> Decode(const QString &fragment);

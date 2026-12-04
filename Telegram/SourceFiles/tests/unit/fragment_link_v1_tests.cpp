@@ -16,12 +16,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 
+#include <functional>
 #include <utility>
 #include <vector>
 
 namespace {
 
 using Core::FragmentLinkV1::CanOpenOnDefaultServer;
+using Core::FragmentLinkV1::ConfirmationGate;
 using Core::FragmentLinkV1::Decode;
 using Core::FragmentLinkV1::DecodeUrl;
 using Core::FragmentLinkV1::Encode;
@@ -105,6 +107,81 @@ TEST_CASE(FragmentLinkV1RejectsHostedLinksForOpening) {
 	}
 	CHECK(sawDefault);
 	CHECK(sawHosted);
+	CHECK(CanOpenOnDefaultServer(Link{
+		.type = Type::Profile,
+		.host = u"server.teagram.io:443"_q,
+		.username = u"alice"_q}));
+	CHECK(!CanOpenOnDefaultServer(Link{
+		.type = Type::Profile,
+		.host = u"server.teagram.io:8443"_q,
+		.username = u"alice"_q}));
+}
+
+TEST_CASE(FragmentLinkV1ConsentDoesNotStartBeforeTheHostIsShownAndAccepted) {
+	auto gate = ConfirmationGate();
+	auto link = Link{.type = Type::Profile,
+		.host = u"xn--bcher-kva.example"_q,
+		.username = u"alice"_q};
+	auto shownHost = QString();
+	auto accepted = std::function<void(bool)>();
+	auto enrollments = 0;
+	gate.request(
+		link,
+		[&](const Link &shown, std::function<void(bool)> callback) {
+			shownHost = shown.host;
+			accepted = std::move(callback);
+		},
+		[&](const Link &confirmed) {
+			CHECK(confirmed == link);
+			++enrollments;
+		});
+
+	CHECK_EQ(shownHost, u"xn--bcher-kva.example"_q);
+	CHECK_EQ(enrollments, 0);
+	CHECK(accepted != nullptr);
+	if (accepted) {
+		accepted(true);
+	}
+	CHECK_EQ(enrollments, 1);
+}
+
+TEST_CASE(FragmentLinkV1ConsentBindsConfirmationToTheLatestLink) {
+	auto gate = ConfirmationGate();
+	const auto first = Link{.type = Type::Profile,
+		.host = u"first.example"_q,
+		.username = u"alice"_q};
+	const auto second = Link{.type = Type::Profile,
+		.host = u"second.example"_q,
+		.username = u"bob"_q};
+	auto firstConsent = std::function<void(bool)>();
+	auto secondConsent = std::function<void(bool)>();
+	auto opened = std::vector<Link>();
+	gate.request(
+		first,
+		[&](const Link &, std::function<void(bool)> callback) {
+			firstConsent = std::move(callback);
+		},
+		[&](const Link &confirmed) { opened.push_back(confirmed); });
+	gate.cancel();
+	gate.request(
+		second,
+		[&](const Link &, std::function<void(bool)> callback) {
+			secondConsent = std::move(callback);
+		},
+		[&](const Link &confirmed) { opened.push_back(confirmed); });
+
+	CHECK(opened.empty());
+	if (firstConsent) {
+		firstConsent(true);
+	}
+	CHECK(opened.empty());
+	if (secondConsent) {
+		secondConsent(true);
+	}
+	CHECK_EQ(opened.size(), 1U);
+	if (!opened.empty()) {
+		CHECK(opened.front() == second);
+	}
 }
 
 TEST_CASE(FragmentLinkV1UrlGateRejectsMalformedAndHostedUrls) {

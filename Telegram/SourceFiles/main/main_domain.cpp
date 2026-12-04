@@ -269,6 +269,13 @@ void Domain::scheduleUpdateUnreadBadge() {
 }
 
 not_null<Main::Account*> Domain::add(MTP::Environment environment) {
+	return addWithConfig(environment, false, nullptr);
+}
+
+not_null<Main::Account*> Domain::addWithConfig(
+		MTP::Environment environment,
+		bool linkedServer,
+		const MTP::CustomServer *pinnedServer) {
 	Expects(started());
 	Expects(_accounts.size() < kPremiumMaxAccounts);
 
@@ -280,29 +287,41 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 		mainDcId = account->mtp().mainDcId();
 		return cloneConfig(account->mtp().config());
 	};
-	// A new account never inherits another one's pinned custom server:
-	// the endpoint and key are per-account state the user has to enter
-	// and verify, and copying them would silently point an account the
-	// user meant for Telegram at a private server.
+	// Ordinary new accounts never inherit another account's custom server.
+	// Linked-server accounts take a separate fresh-config path below and
+	// copy a pin only when its saved selection matches the confirmed link.
 	const auto usable = [&](not_null<Account*> account) {
 		const auto &config = account->mtp().config();
 		return (account->mtp().environment() == environment)
 			&& !config.hasCustomServer()
 			&& !config.blocked();
 	};
-	auto config = [&] {
-		if (usable(_active.current())) {
-			return accountConfig(_active.current());
-		}
-		for (const auto &[index, account] : _accounts) {
-			if (usable(account.get())) {
-				return accountConfig(account.get());
+	auto config = std::unique_ptr<MTP::Config>();
+	if (linkedServer) {
+		config = std::make_unique<MTP::Config>(environment);
+		config->dcOptions().constructUnenrolled();
+		if (pinnedServer) {
+			if (!config->dcOptions().setCustomServerFromExistingAccount(
+					*pinnedServer)) {
+				Unexpected("Failed to copy an existing linked-server pin.");
 			}
+			mainDcId = pinnedServer->dcId;
 		}
-		return (environment == MTP::Environment::Production)
-			? cloneConfig(Core::App().fallbackProductionConfig())
-			: std::make_unique<MTP::Config>(environment);
-	}();
+	} else {
+		config = [&] {
+			if (usable(_active.current())) {
+				return accountConfig(_active.current());
+			}
+			for (const auto &[index, account] : _accounts) {
+				if (usable(account.get())) {
+					return accountConfig(account.get());
+				}
+			}
+			return (environment == MTP::Environment::Production)
+				? cloneConfig(Core::App().fallbackProductionConfig())
+				: std::make_unique<MTP::Config>(environment);
+		}();
+	}
 	auto index = 0;
 	while (ranges::contains(_accounts, index, &AccountWithIndex::index)) {
 		++index;
@@ -324,6 +343,33 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 	}
 
 	return account;
+}
+
+bool Domain::addLinkedServerActivated(
+		MTP::Environment environment,
+		PendingLinkedServer linkedServer) {
+	Expects(started());
+	if (accounts().size() >= maxAccounts()
+		|| linkedServer.selection.isEmpty()) {
+		return false;
+	}
+	auto pinnedServer = std::optional<MTP::CustomServer>();
+	for (const auto &[index, account] : _accounts) {
+		const auto candidate = account->mtp().config().customServer();
+		if (MTP::CustomServerMatchesSelection(
+				linkedServer.selection,
+				candidate)) {
+			pinnedServer = candidate;
+			break;
+		}
+	}
+	const auto account = addWithConfig(
+		environment,
+		true,
+		pinnedServer ? &*pinnedServer : nullptr);
+	account->setPendingLinkedServer(std::move(linkedServer));
+	Core::App().ensureSeparateWindowFor(account);
+	return true;
 }
 
 bool Domain::addActivated(MTP::Environment environment, bool newWindow,

@@ -74,9 +74,7 @@ public:
 		not_null<Main::Account*> account,
 		not_null<Data*> data);
 
-	bool hasBack() const override {
-		return true;
-	}
+	[[nodiscard]] bool hasBack() const override;
 
 	[[nodiscard]] int nextButtonTop() const override;
 

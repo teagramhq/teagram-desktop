@@ -590,6 +590,19 @@ TEST_CASE(PinnedCustomServerSurvivesSerialization) {
 	}
 }
 
+TEST_CASE(ExistingServerPinCopiesOnlyIntoFreshUnenrolledOptions) {
+	const auto server = MakeCustomServer();
+	auto ordinary = DcOptions(Environment::Production);
+	CHECK(!ordinary.setCustomServerFromExistingAccount(server));
+
+	auto linked = DcOptions(Environment::Production);
+	linked.constructUnenrolled();
+	CHECK(linked.setCustomServerFromExistingAccount(server));
+	CHECK(linked.hasCustomServer());
+	CHECK(linked.isCustomServerPinned(server.dcId));
+	CHECK(MTP::SameCustomServerPin(linked.customServer(), server));
+}
+
 // Authorization state is server-scoped. A copied key-destruction state may
 // only be reused when the endpoint and verified key are exactly unchanged.
 TEST_CASE(AuthorizationStateCannotCrossServerPin) {

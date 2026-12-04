@@ -259,12 +259,36 @@ bool IsDefaultTeagramServerForOrigin(const QString &expectedOrigin,
 		= CheckServerSelection(QString::fromStdString(server.serverSelection));
 	const auto pinnedOrigin = QString::fromStdString(server.discoveryOrigin);
 	return expected.valid() && selection.valid()
+		   && selection.host == expected.host
+		   && selection.operationalPort == expected.operationalPort
 		   && server.discoveryPolicy == ServerDiscoveryPolicy::PublicHttps
 		   && selection.policy == server.discoveryPolicy
-		   && selection.normalizedSelection == expected.normalizedSelection
 		   && IsPublicDiscoveryOrigin(expected, expectedOrigin)
 		   && IsPublicDiscoveryOrigin(selection, pinnedOrigin)
 		   && SamePublicDiscoveryOrigin(expectedOrigin, pinnedOrigin);
+}
+
+bool CustomServerMatchesSelection(const QString &selection,
+								  const CustomServer &server) {
+	if (!server.key || !server.key->valid()) {
+		return false;
+	}
+	const auto requested = CheckServerSelection(selection);
+	auto storedSelection = server.serverSelection.empty()
+		? QString::fromStdString(server.hostname.empty()
+			? server.ip
+			: server.hostname)
+		: QString::fromStdString(server.serverSelection);
+	if (server.serverSelection.empty()) {
+		if (server.hostname.empty() && server.ipv6) {
+			storedSelection = u"["_q + storedSelection + u"]"_q;
+		}
+		storedSelection += u":"_q + QString::number(server.port);
+	}
+	const auto stored = CheckServerSelection(storedSelection);
+	return requested.valid() && stored.valid()
+		&& requested.host == stored.host
+		&& requested.operationalPort == stored.operationalPort;
 }
 
 bool SameCustomServerEndpoint(const CustomServer &left,
@@ -1509,7 +1533,19 @@ void DcOptions::applyCustomServerUnlocked(
 
 bool DcOptions::setCustomServer(
 		const CustomServer &server) {
-	if (const auto problem = CustomServerProblem(server)) {
+	return setCustomServer(server, false, false);
+}
+
+bool DcOptions::setCustomServerFromExistingAccount(
+		const CustomServer &server) {
+	return setCustomServer(server, true, true);
+}
+
+bool DcOptions::setCustomServer(
+		const CustomServer &server,
+		bool allowRestoredMetadata,
+		bool requireFreshUnenrolled) {
+	if (const auto problem = CustomServerProblem(server, allowRestoredMetadata)) {
 		LOG(("MTP Error: setCustomServer called with %1."
 			).arg(QString::fromUtf8(problem)));
 		return false;
@@ -1526,6 +1562,11 @@ bool DcOptions::setCustomServer(
 		// callers each observe an unpinned account and both proceed,
 		// the later write replacing the first pin.
 		WriteLocker lock(this);
+		if (requireFreshUnenrolled
+			&& (_blocked || !_unenrolled || hasCustomServerUnlocked()
+				|| !_authorizedDcIds.empty())) {
+			return false;
+		}
 		if (hasCustomServerUnlocked()
 			&& isAuthorizedUnlocked(_customServer.dcId)
 			&& !SameCustomServerPin(_customServer, server)) {
@@ -1551,7 +1592,7 @@ bool DcOptions::setCustomServer(
 				).arg(server.port));
 			return false;
 		}
-		applyCustomServerUnlocked(server);
+		applyCustomServerUnlocked(server, allowRestoredMetadata);
 	}
 	// Main::Account::startMtp() writes the config to tdata on this, and
 	// that write is what puts the pinned key in the serialized blob.

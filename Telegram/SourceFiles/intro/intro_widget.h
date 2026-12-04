@@ -7,13 +7,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "mtproto/sender.h"
-#include "intro/intro_username_validation.h"
-#include "ui/rp_widget.h"
-#include "ui/effects/animations.h"
-#include "window/window_lock_widgets.h"
 #include "core/core_cloud_password.h"
+#include "core/fragment_link_v1.h"
+#include "intro/intro_username_validation.h"
 #include "media/player/media_player_float.h"
+#include "mtproto/sender.h"
+#include "ui/effects/animations.h"
+#include "ui/rp_widget.h"
+#include "window/window_lock_widgets.h"
 
 #include <memory>
 #include <optional>
@@ -88,6 +89,8 @@ struct Data {
 	// sent to MTProto and is cleared by the account lifecycle.
 	QString serverSelection;
 	QString serverEndpoint;
+	QString linkedServerSelection;
+	std::optional<Core::FragmentLinkV1::Link> linkedFragmentLink;
 
 	// The phone_code_hash UsernameWidget obtained for its username, so
 	// a back-and-forward loop reuses it instead of burning another
@@ -155,6 +158,8 @@ public:
 
 	void setInnerFocus();
 	void setSignupInviteSecret(QString secret, QString discoveryOrigin);
+	[[nodiscard]] std::optional<Core::FragmentLinkV1::Link>
+	takeLinkedFragmentLink();
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	// Test-only entry point that uses the same history/animation wiring as

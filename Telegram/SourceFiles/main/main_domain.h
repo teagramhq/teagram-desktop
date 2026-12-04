@@ -17,12 +17,14 @@ enum class StartResult : uchar;
 
 namespace MTP {
 enum class Environment : uchar;
+struct CustomServer;
 } // namespace MTP
 
 namespace Main {
 
 class Account;
 class Session;
+struct PendingLinkedServer;
 
 class Domain final : public base::has_weak_ptr {
 public:
@@ -70,6 +72,9 @@ public:
 	void notifyUnreadBadgeChanged();
 
 	[[nodiscard]] not_null<Main::Account*> add(MTP::Environment environment);
+	bool addLinkedServerActivated(
+		MTP::Environment environment,
+		PendingLinkedServer linkedServer);
 	void maybeActivate(not_null<Main::Account*> account);
 	void activate(not_null<Main::Account*> account);
 	bool addActivated(MTP::Environment environment, bool newWindow = false,
@@ -86,6 +91,10 @@ public:
 	[[nodiscard]] int activeForStorage() const;
 
 private:
+	[[nodiscard]] not_null<Main::Account*> addWithConfig(
+		MTP::Environment environment,
+		bool linkedServer,
+		const MTP::CustomServer *pinnedServer);
 	void activateAfterStarting();
 	void closeAccountWindows(not_null<Main::Account*> account);
 	bool removePasscodeIfEmpty();

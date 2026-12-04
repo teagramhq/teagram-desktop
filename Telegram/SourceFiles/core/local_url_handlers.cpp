@@ -87,6 +87,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtGui/QGuiApplication>
 
+#include <functional>
+
 namespace Core {
 namespace {
 
@@ -1766,6 +1768,88 @@ bool ResolveOAuth(
 	return true;
 }
 
+struct CrossServerConfirmationState {
+	FragmentLinkV1::ConfirmationGate gate;
+	base::weak_qptr<Ui::BoxContent> box;
+};
+
+[[nodiscard]] CrossServerConfirmationState &CrossServerConfirmation() {
+	static auto state = CrossServerConfirmationState();
+	return state;
+}
+
+void CancelCrossServerConfirmation() {
+	auto &state = CrossServerConfirmation();
+	state.gate.cancel();
+	if (const auto box = state.box.get()) {
+		box->closeBox();
+	}
+	state.box = nullptr;
+}
+
+bool OpenFragmentLinkInController(
+		const FragmentLinkV1::Link &link,
+		Window::SessionController *controller,
+		const ClickHandlerContext &click) {
+	if (!controller || link.type == FragmentLinkV1::Type::SignUpInvite) {
+		return false;
+	}
+	const auto clickFromMessageId = click.itemId;
+	const auto routed = FragmentLinkV1::RouteClick(
+		link,
+		controller->session().mtp().config().customServer(),
+		[&](FragmentLinkV1::Type dispatch, const FragmentLinkV1::Link &target) {
+			const auto messageId = MsgId(static_cast<qint64>(target.messageId));
+			switch (dispatch) {
+			case FragmentLinkV1::Type::Profile:
+			case FragmentLinkV1::Type::PublicMessage:
+				controller->showPeerByLink(Window::PeerByLinkInfo{
+					.usernameOrId = target.username,
+					.messageId = (dispatch == FragmentLinkV1::Type::Profile)
+									 ? ShowAtUnreadMsgId
+									 : messageId,
+					.clickFromMessageId = clickFromMessageId,
+					.clickFromBotWebviewContext = click.botWebviewContext,
+				});
+				controller->window().activate();
+				break;
+			case FragmentLinkV1::Type::PrivateChannelMessage:
+				controller->showPeerByLink(Window::PeerByLinkInfo{
+					.usernameOrId = ChannelId(BareId(target.channelId)),
+					.messageId = messageId,
+					.clickFromMessageId = clickFromMessageId,
+					.clickFromBotWebviewContext = click.botWebviewContext,
+				});
+				controller->window().activate();
+				break;
+			case FragmentLinkV1::Type::JoinChat:
+				Api::CheckChatInvite(controller,
+					QString::fromLatin1(target.hash.toBase64(
+						QByteArray::Base64UrlEncoding
+						| QByteArray::OmitTrailingEquals)));
+				controller->window().activate();
+				break;
+			case FragmentLinkV1::Type::StickerSet:
+			case FragmentLinkV1::Type::EmojiSet:
+				Core::App().hideMediaView();
+				controller->show(Box<StickerSetBox>(
+					controller->uiShow(),
+					StickerSetIdentifier{.shortName = target.shortName},
+					dispatch == FragmentLinkV1::Type::EmojiSet
+						? Data::StickersType::Emoji
+						: Data::StickersType::Stickers));
+				controller->window().activate();
+				break;
+			case FragmentLinkV1::Type::SignUpInvite:
+				break;
+			}
+		});
+	if (!routed) {
+		controller->showFeatureUnavailableOnServerToast();
+	}
+	return true;
+}
+
 } // namespace
 
 bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
@@ -1773,18 +1857,78 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	if (urlResult.status == FragmentLinkV1::UrlStatus::NotV1) {
 		return false;
 	}
+	CancelCrossServerConfirmation();
 	if (urlResult.status == FragmentLinkV1::UrlStatus::Invalid) {
 		return true;
 	}
 	const auto decoded = &urlResult.link;
-	if (!FragmentLinkV1::CanOpenOnDefaultServer(*decoded)) {
-		return true;
-	}
 	const auto click = context.value<ClickHandlerContext>();
 	auto controller = click.sessionWindow.get();
 	auto primary = Core::App().activePrimaryWindow();
 	if (!controller && primary) {
 		controller = primary->sessionController();
+	}
+	if (!FragmentLinkV1::CanOpenOnDefaultServer(*decoded)) {
+		if (!controller && !primary) {
+			return true;
+		}
+		const auto environment = controller
+			? controller->session().mtp().environment()
+			: primary->account().mtp().environment();
+		auto &state = CrossServerConfirmation();
+		state.gate.request(
+			*decoded,
+			[&](const FragmentLinkV1::Link &link,
+				std::function<void(bool)> confirmed) {
+				auto box = Ui::MakeConfirmBox({
+					.text = tr::lng_fragment_link_other_server_text(
+						tr::now,
+						lt_server,
+						link.host),
+					.confirmed = [=](Fn<void()> close) {
+						close();
+						confirmed(true);
+					},
+					.confirmText = tr::lng_intro_server_continue(),
+					.cancelText = tr::lng_cancel(),
+					.title = tr::lng_fragment_link_other_server_title(),
+				});
+				if (controller) {
+					state.box = controller->show(std::move(box));
+				} else {
+					state.box = primary->show(std::move(box));
+				}
+			},
+			[environment](const FragmentLinkV1::Link &link) {
+				const auto selection = MTP::CheckServerSelection(link.host);
+				if (!selection.valid()) {
+					const auto message
+						= (selection.status
+							== MTP::ServerSelectionStatus::PublicIpLiteral)
+						? tr::lng_intro_server_use_domain(tr::now)
+						: tr::lng_intro_server_address_invalid(tr::now);
+					Ui::Toast::Show(message);
+					return;
+				}
+				auto pending = Main::PendingLinkedServer{
+					.selection = selection.normalizedSelection,
+					.link = (link.type
+								== FragmentLinkV1::Type::SignUpInvite)
+						? std::nullopt
+						: std::optional<FragmentLinkV1::Link>(link),
+					.inviteSecret = (link.type
+									 == FragmentLinkV1::Type::SignUpInvite)
+						? QString::fromLatin1(link.secret.toHex())
+						: QString(),
+				};
+				if (!Core::App().domain().addLinkedServerActivated(
+						environment,
+						std::move(pending))) {
+					const auto message = tr::lng_accounts_limit_title(tr::now);
+					Ui::Toast::Show(message);
+				}
+			});
+		return true;
 	}
 	if (decoded->type == FragmentLinkV1::Type::SignUpInvite) {
 		const auto secret = QString::fromLatin1(decoded->secret.toHex());
@@ -1820,62 +1964,14 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 		}
 		return true;
 	}
-	if (!controller) {
-		return true;
-	}
-	const auto clickFromMessageId = click.itemId;
-	const auto routed = FragmentLinkV1::RouteClick(
-		*decoded, controller->session().mtp().config().customServer(),
-		[&](FragmentLinkV1::Type dispatch, const FragmentLinkV1::Link &link) {
-			const auto messageId = MsgId(static_cast<qint64>(link.messageId));
-			switch (dispatch) {
-			case FragmentLinkV1::Type::Profile:
-			case FragmentLinkV1::Type::PublicMessage:
-				controller->showPeerByLink(Window::PeerByLinkInfo{
-					.usernameOrId = link.username,
-					.messageId = (dispatch == FragmentLinkV1::Type::Profile)
-									 ? ShowAtUnreadMsgId
-									 : messageId,
-					.clickFromMessageId = clickFromMessageId,
-					.clickFromBotWebviewContext = click.botWebviewContext,
-				});
-				controller->window().activate();
-				break;
-			case FragmentLinkV1::Type::PrivateChannelMessage:
-				controller->showPeerByLink(Window::PeerByLinkInfo{
-					.usernameOrId = ChannelId(BareId(link.channelId)),
-					.messageId = messageId,
-					.clickFromMessageId = clickFromMessageId,
-					.clickFromBotWebviewContext = click.botWebviewContext,
-				});
-				controller->window().activate();
-				break;
-			case FragmentLinkV1::Type::JoinChat:
-				Api::CheckChatInvite(controller,
-									 QString::fromLatin1(link.hash.toBase64(
-										 QByteArray::Base64UrlEncoding
-										 | QByteArray::OmitTrailingEquals)));
-				controller->window().activate();
-				break;
-			case FragmentLinkV1::Type::StickerSet:
-			case FragmentLinkV1::Type::EmojiSet:
-				Core::App().hideMediaView();
-				controller->show(Box<StickerSetBox>(
-					controller->uiShow(),
-					StickerSetIdentifier{.shortName = link.shortName},
-					dispatch == FragmentLinkV1::Type::EmojiSet
-						? Data::StickersType::Emoji
-						: Data::StickersType::Stickers));
-				controller->window().activate();
-				break;
-			case FragmentLinkV1::Type::SignUpInvite:
-				break;
-			}
-		});
-	if (!routed) {
-		controller->showFeatureUnavailableOnServerToast();
-	}
+	OpenFragmentLinkInController(*decoded, controller, click);
 	return true;
+}
+
+bool OpenConfirmedFragmentLinkV1(
+		const FragmentLinkV1::Link &link,
+		Window::SessionController *controller) {
+	return OpenFragmentLinkInController(link, controller, {});
 }
 
 bool TryRouterForLocalUrl(
