@@ -1167,7 +1167,7 @@ jq -n --arg patch $'@@ -15,1 +15,1 @@\n-# Previous workflow note\n+# Updated wor
   '{files:[{filename:".github/workflows/mac_pr_approval.yml",patch:$patch}]}' \
   > "$temp_dir/approval/compare.json"
 : > "$temp_dir/approval/calls"
-if ! PATH="$temp_dir/approval:$PATH" \
+if PATH="$temp_dir/approval:$PATH" \
     FAKE_GH_LOG="$temp_dir/approval/calls" \
     FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
     FAKE_GH_PULLS_FILE="$temp_dir/approval/legacy_prs.json" \
@@ -1176,11 +1176,32 @@ if ! PATH="$temp_dir/approval:$PATH" \
     GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME=push GITHUB_REF_NAME=dev \
     EVENT_BEFORE=old GITHUB_SHA=new \
     bash -c "$approval_rollout_step" >/dev/null 2>&1; then
-  printf 'A later comment-only workflow edit must exit cleanly.\n' >&2
+  printf 'A workflow diff that misses the migration patterns must fail closed.\n' >&2
   exit 1
 fi
 if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
-  printf 'A later workflow edit must preserve valid approvals and active MacOS. runs.\n' >&2
+  printf 'An unrecognized workflow diff must not partially invalidate approvals.\n' >&2
+  exit 1
+fi
+
+jq -n \
+  '{files:[{filename:".github/workflows/mac_pr_approval.yml",status:"modified"}]}' \
+  > "$temp_dir/approval/compare.json"
+: > "$temp_dir/approval/calls"
+if PATH="$temp_dir/approval:$PATH" \
+    FAKE_GH_LOG="$temp_dir/approval/calls" \
+    FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
+    FAKE_GH_PULLS_FILE="$temp_dir/approval/legacy_prs.json" \
+    FAKE_GH_COMPARE_FILE="$temp_dir/approval/compare.json" \
+    FAKE_GH_CANCEL=ok FAKE_GH_LABEL=present \
+    GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME=push GITHUB_REF_NAME=dev \
+    EVENT_BEFORE=old GITHUB_SHA=new \
+    bash -c "$approval_rollout_step" >/dev/null 2>&1; then
+  printf 'A listed workflow file without a patch must fail closed.\n' >&2
+  exit 1
+fi
+if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+  printf 'A listed workflow file without a patch must not partially invalidate approvals.\n' >&2
   exit 1
 fi
 

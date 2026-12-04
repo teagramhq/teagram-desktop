@@ -360,20 +360,36 @@ jobs:
             echo "::error::Could not inspect the dev push for the approval-workflow migration."
             exit 1
           fi
+          if ! workflow_file_count="$(jq -r '
+              if (.files | type) != "array" then error("missing compare files list")
+              else [.files[] | select(.filename == ".github/workflows/mac_pr_approval.yml")] | length
+              end
+            ' <<< "$comparison")"; then
+            echo "::error::Could not parse the dev-push comparison for the approval-workflow migration."
+            exit 1
+          fi
+          if [[ "$workflow_file_count" == 0 ]]; then
+            echo "The dev push did not change this workflow; no rollout is needed."
+            exit 0
+          fi
+          if [[ "$workflow_file_count" != 1 ]]; then
+            echo "::error::The dev-push comparison returned an ambiguous approval-workflow change."
+            exit 1
+          fi
           workflow_patch="$(jq -r '
-            .files[]?
+            .files[]
             | select(.filename == ".github/workflows/mac_pr_approval.yml")
             | .patch // empty
           ' <<< "$comparison")"
           if [[ -z "$workflow_patch" ]]; then
-            echo "The dev push did not change this workflow; no rollout is needed."
-            exit 0
+            echo "::error::The dev-push comparison listed the approval workflow without a patch; refusing to complete the rollout."
+            exit 1
           fi
           if ! grep -Eq '^-  pull_request_target:' <<< "$workflow_patch" \
               || ! grep -Eq '^\+  pull_request:' <<< "$workflow_patch" \
               || ! grep -Eq '^\+  push:' <<< "$workflow_patch"; then
-            echo "This workflow edit does not migrate pull_request_target to pull_request plus push; keeping current approvals."
-            exit 0
+            echo "::error::The approval-workflow patch did not match the expected trigger migration; refusing to complete the rollout."
+            exit 1
           fi
 
           if ! open_pr_pages="$(gh api --paginate --slurp -X GET "repos/$GITHUB_REPOSITORY/pulls" \
