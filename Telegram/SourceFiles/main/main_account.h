@@ -239,8 +239,7 @@ private:
 	void destroySession(DestroyReason reason);
 	void finishPendingSessionCreation(
 		const std::shared_ptr<details::PendingSessionCreation> &pending,
-		bool committed,
-		bool cacheBindingFailed = false);
+		bool committed, bool cacheBindingFailed = false);
 
 	const not_null<Domain*> _domain;
 	const std::unique_ptr<Storage::Account> _local;

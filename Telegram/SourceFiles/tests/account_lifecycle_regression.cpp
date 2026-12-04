@@ -3475,8 +3475,7 @@ PrepareSyntheticStockAccountForRegression(not_null<Main::Account *> account) {
 RestartDomain(Main::Domain &domain,
 			  LifecycleWriteCountsForRegressionTest *teardownWriteCounts
 			  = nullptr,
-			  bool pauseWritesOnStart = false,
-			  bool *writesPaused = nullptr) {
+			  bool pauseWritesOnStart = false, bool *writesPaused = nullptr) {
 	auto &app = Core::App();
 	const auto applicationWindows = [&] {
 		auto result = std::vector<Window::Controller *>();
@@ -21200,15 +21199,14 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
 	if (!account->local().writeMtpAuthorizationFailure()) {
-		return failAccountLifecycle(
-			"could not seed the authorization failure marker for retry coverage");
+		return failAccountLifecycle("could not seed the authorization failure "
+									"marker for retry coverage");
 	}
 	const auto clearFailureVariable
 		= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_ONCE");
 	qputenv(clearFailureVariable.constData(), "1");
-	const auto resetClearFailureVariable = gsl::finally([&] {
-		qunsetenv(clearFailureVariable.constData());
-	});
+	const auto resetClearFailureVariable
+		= gsl::finally([&] { qunsetenv(clearFailureVariable.constData()); });
 	Storage::details::PauseWriteSchedulingForTest();
 	auto successfulWritesPaused = true;
 	const auto resumeSuccessfulWrites = gsl::finally([&] {
@@ -21285,13 +21283,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| Tests::AccountLifecycleRegressionAccess::restoredSession(*account)
 		|| account->mtp().isServerEnrollmentNetworkAllowed()) {
 		return failAccountLifecycle(
-			"startup published the stored session before its async authorization write committed");
+			"startup published the stored session before its async "
+			"authorization write committed");
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	restoreWritesPaused = false;
 	if (!WaitForRegressionCondition([&] { return account->sessionExists(); })) {
 		return failAccountLifecycle(
-			"startup did not publish the restored session after its authorization write committed");
+			"startup did not publish the restored session after its "
+			"authorization write committed");
 	}
 	if (!account->sessionExists()
 		|| !account->local().mtpAuthorizationDataExistsForRegressionTest()
@@ -21745,7 +21745,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		std::make_unique<MTP::Config>(MTP::Environment::Production));
 	reentrantLogoutAccount->mtp().stopForServerEnrollment();
 	if (!ConfigurePinnedServer(
-			not_null<Main::Account *>(reentrantLogoutAccount.get()), originalKey)
+			not_null<Main::Account *>(reentrantLogoutAccount.get()),
+			originalKey)
 		|| !reentrantLogoutAccount->local().ensureServerCacheBinding(
 			Storage::ServerCacheBinding{
 				.fingerprintKnown = true,
@@ -21768,9 +21769,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		| rpl::filter([](Main::Session *session) { return session != nullptr; })
 		| rpl::take(1)
 		| rpl::on_next(
-			[&](Main::Session *) {
-				reentrantLogoutAccount->forcedLogOut();
-			},
+			[&](Main::Session *) { reentrantLogoutAccount->forcedLogOut(); },
 			reentrantLogoutSubscription);
 	reentrantLogoutAccount->createSessionAsync(
 		RegressionUser(UserId(4252), true, QString()),
@@ -21778,8 +21777,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			reentrantLogoutResult = created;
 			reentrantLogoutCompletion = true;
 		});
-	if (!WaitForRegressionCondition(
-			[&] { return reentrantLogoutCompletion; })
+	if (!WaitForRegressionCondition([&] { return reentrantLogoutCompletion; })
 		|| reentrantLogoutResult || reentrantLogoutAccount->sessionExists()) {
 		return failAccountLifecycle(
 			"reentrant logout did not cancel session publication");
@@ -21787,7 +21785,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Storage::details::Sync();
 	if (!reentrantLogoutAccount->local().mtpAuthorizationWriteFailed()
 		|| GetLifecycleWriteCountsForRegressionTest().authorizationFailureMarker
-			!= 1) {
+			   != 1) {
 		return failAccountLifecycle(
 			"reentrant logout skipped the authorization failure marker");
 	}

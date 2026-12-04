@@ -578,8 +578,7 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 	auto failClearForTest = false;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	static auto failedClearInjected = false;
-	if (qEnvironmentVariableIsSet(
-			"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_ONCE")
+	if (qEnvironmentVariableIsSet("TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_ONCE")
 		&& !failedClearInjected) {
 		failedClearInjected = true;
 		failClearForTest = true;
@@ -590,7 +589,8 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 		writePref<bool>(kMtpAuthorizationWriteFailedPref, false);
 		if (failClearForTest) {
 			// Simulate failed writes after the dirty state was consumed by the
-			// first queued attempt. The retry must make both records dirty again.
+			// first queued attempt. The retry must make both records dirty
+			// again.
 			_prefsChanged = false;
 			_mapChanged = false;
 			accepted = false;
@@ -602,16 +602,17 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 		}
 		details::QueueFileRemovals(std::move(paths));
 	}
-	batch->finish(accepted, crl::guard(this, [=](bool cleared) mutable {
-					  if (cleared) {
-						  _mtpAuthorizationWriteFailed = false;
-					  } else {
-						  LOG(("Storage Error: could not clear the MTP authorization "
-							   "failure marker at %1.")
-								  .arg(markerPaths));
-					  }
-					  done(cleared);
-				  }));
+	batch->finish(
+		accepted, crl::guard(this, [=](bool cleared) mutable {
+			if (cleared) {
+				_mtpAuthorizationWriteFailed = false;
+			} else {
+				LOG(("Storage Error: could not clear the MTP authorization "
+					 "failure marker at %1.")
+						.arg(markerPaths));
+			}
+			done(cleared);
+		}));
 }
 
 bool Account::writeMtpAuthorizationFailure() {
