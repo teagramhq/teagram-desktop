@@ -8,6 +8,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "iv/editor/iv_editor_clipboard_import.h"
 
 #include "core/mac_protected_path_runtime.h"
+#include "core/mime_type.h"
+#include "iv/editor/iv_editor_page_blocks.h"
+#include "iv/editor/iv_editor_session.h"
 #include "iv/editor/iv_editor_text_entities.h"
 #include "platform/platform_file_utilities.h"
 #include "storage/storage_media_prepare.h"
