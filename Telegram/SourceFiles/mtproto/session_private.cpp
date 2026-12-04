@@ -1604,8 +1604,7 @@ void SessionPrivate::handleReceived() {
 					.badTime = badTime,
 					.sessionSaltChanged = &sessionSaltChanged,
 				},
-				unpackedBudget,
-				0);
+				unpackedBudget, 0);
 		}
 		if (!duplicate) {
 			_receivedMessageIds.shrink();

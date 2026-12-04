@@ -177,10 +177,9 @@ QImage FileLoader::imageData() const {
 }
 
 void FileLoader::readImage() const {
-	const auto buffer = _loadSize
-		? QByteArray::fromRawData(_data.data(), _loadSize)
-		: _data;
-	auto read = Images::Read({ .content = buffer });
+	const auto buffer
+		= _loadSize ? QByteArray::fromRawData(_data.data(), _loadSize) : _data;
+	auto read = Images::Read({.content = buffer});
 	if (!read.image.isNull()) {
 		_imageData = std::move(read.image);
 		_imageFormat = read.format;

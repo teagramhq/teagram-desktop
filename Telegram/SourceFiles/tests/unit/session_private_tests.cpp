@@ -364,14 +364,10 @@ class SessionPrivateTestAccess final {
 		session.handleReceived();
 	}
 
-	static mtpBuffer Ungzip(
-			const SessionPrivate &session,
-			const mtpBuffer &encoded,
-			int sizeLimit) {
-		return session.ungzip(
-			encoded.constData(),
-			encoded.constData() + encoded.size(),
-			sizeLimit);
+	static mtpBuffer Ungzip(const SessionPrivate &session,
+							const mtpBuffer &encoded, int sizeLimit) {
+		return session.ungzip(encoded.constData(),
+							  encoded.constData() + encoded.size(), sizeLimit);
 	}
 
 	static mtpMsgId SentMessageId(SessionPrivate &session,
@@ -546,21 +542,15 @@ MakeAuthenticatedServerPacket(const AuthKeyPtr &key, uint64 salt,
 
 [[nodiscard]] mtpBuffer MakeGzipString(const QByteArray &data) {
 	auto stream = z_stream();
-	if (deflateInit2(
-			&stream,
-			Z_BEST_COMPRESSION,
-			Z_DEFLATED,
-			MAX_WBITS + 16,
-			8,
-			Z_DEFAULT_STRATEGY)
+	if (deflateInit2(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8,
+					 Z_DEFAULT_STRATEGY)
 		!= Z_OK) {
 		return {};
 	}
-	auto compressed = QByteArray(
-		int(deflateBound(&stream, uLong(data.size()))),
-		'\0');
-	stream.next_in = reinterpret_cast<Bytef *>(
-		const_cast<char *>(data.constData()));
+	auto compressed
+		= QByteArray(int(deflateBound(&stream, uLong(data.size()))), '\0');
+	stream.next_in
+		= reinterpret_cast<Bytef *>(const_cast<char *>(data.constData()));
 	stream.avail_in = uInt(data.size());
 	stream.next_out = reinterpret_cast<Bytef *>(compressed.data());
 	stream.avail_out = uInt(compressed.size());
@@ -592,12 +582,11 @@ TEST_CASE(SessionPrivateGzipRespectsRemainingUnpackedBudget) {
 	const auto encoded = MakeGzipString(QByteArray(1024, 'x'));
 	CHECK(!encoded.empty());
 
-	const auto fits = SessionPrivateTestAccess::Ungzip(
-		*session, encoded, 1024);
+	const auto fits = SessionPrivateTestAccess::Ungzip(*session, encoded, 1024);
 	CHECK_EQ(fits.size() * sizeof(mtpPrime), size_t(1024));
 
-	const auto exceeds = SessionPrivateTestAccess::Ungzip(
-		*session, encoded, 1020);
+	const auto exceeds
+		= SessionPrivateTestAccess::Ungzip(*session, encoded, 1020);
 	CHECK(exceeds.empty());
 }
 
