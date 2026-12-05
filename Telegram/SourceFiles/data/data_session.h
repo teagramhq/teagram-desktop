@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/invoke_queued.h"
 #include "core/mac_protected_path_runtime.h"
 #include "storage/storage_databases.h"
 #include "dialogs/dialogs_main_list.h"
@@ -1333,6 +1334,7 @@ private:
 	Dialogs::MainList _chatsList;
 	Dialogs::IndexedList _contactsList;
 	Dialogs::IndexedList _contactsNoChatsList;
+	bool _dialogsUnreadOnTop = false;
 	base::Timer _contactsIndexTimer;
 
 	MsgId _localMessageIdCounter = StartClientMsgId;
