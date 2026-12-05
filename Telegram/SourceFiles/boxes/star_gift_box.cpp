@@ -4410,21 +4410,25 @@ void SubmitStarsForm(
 }
 
 void SubmitTonForm(
-		std::shared_ptr<Main::SessionShow> show,
-		MTPInputInvoice invoice,
-		uint64 formId,
-		CreditsAmount ton,
-		Fn<void(Payments::CheckoutResult, const MTPUpdates *)> done) {
+	std::shared_ptr<Main::SessionShow> show, MTPInputInvoice invoice,
+	uint64 formId, CreditsAmount ton,
+	Fn<void(Payments::CheckoutResult, const MTPUpdates *)> done) {
 	if (RefuseStarsForm(show, done)) {
 		return;
 	}
-	const auto ready = [=] {
-		SendStarsFormRequest(
-			show,
-			Settings::SmallBalanceResult::Already,
-			formId,
-			invoice,
-			done);
+	struct State {
+		rpl::lifetime lifetime;
+		bool completed = false;
+	};
+	const auto state = std::make_shared<State>();
+	const auto submit = [=] {
+		if (state->completed) {
+			return;
+		}
+		state->completed = true;
+		state->lifetime.destroy();
+		SendStarsFormRequest(show, Settings::SmallBalanceResult::Already,
+							 formId, invoice, done);
 	};
 	const auto cancel = [=] {
 		if (state->completed) {
@@ -4437,29 +4441,28 @@ void SubmitTonForm(
 
 	const auto session = &show->session();
 	session->credits().tonLoad();
-	session->credits().tonLoadedValue(
-	) | rpl::filter(rpl::mappers::_1) | rpl::on_next([=] {
-		if (session->credits().tonBalance() < ton) {
-			state->lifetime.destroy();
-			if (!show->valid()) {
-				cancel();
-				return;
-			}
-			const auto weak = show->show(Box(
-				Ui::InsufficientTonBox,
-				session,
-				ton));
-			if (const auto strong = weak.get()) {
-				strong->boxClosing() | rpl::on_next(
-					cancel,
-					strong->lifetime());
-			} else {
-				cancel();
-			}
-		} else {
-			submit();
-		}
-	}, state->lifetime);
+	session->credits().tonLoadedValue() | rpl::filter(rpl::mappers::_1)
+		| rpl::on_next(
+			[=] {
+				if (session->credits().tonBalance() < ton) {
+					state->lifetime.destroy();
+					if (!show->valid()) {
+						cancel();
+						return;
+					}
+					const auto weak
+						= show->show(Box(Ui::InsufficientTonBox, session, ton));
+					if (const auto strong = weak.get()) {
+						strong->boxClosing()
+							| rpl::on_next(cancel, strong->lifetime());
+					} else {
+						cancel();
+					}
+				} else {
+					submit();
+				}
+			},
+			state->lifetime);
 }
 
 void RequestOurForm(
