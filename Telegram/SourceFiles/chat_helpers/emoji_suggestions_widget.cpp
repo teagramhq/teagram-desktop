@@ -54,6 +54,7 @@ public:
 	void showWithQuery(SuggestionsQuery query, bool force = false);
 	void selectFirstResult();
 	bool handleKeyEvent(int key);
+	[[nodiscard]] bool consumesEnter() const;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] int customEmojiScansForRegressionTest() const {
 		return _customEmojiScansForRegressionTest;
