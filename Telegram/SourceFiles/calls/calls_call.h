@@ -380,6 +380,10 @@ private:
 
   CallId _id = 0;
   uint64 _accessHash = 0;
+  int _rating = 0;
+  int _discardedDuration = 0;
+  bool _ratingRequested = false;
+  bool _ratingInPanel = false;
   uint64 _keyFingerprint = 0;
 
   CallId _conferenceId = 0;

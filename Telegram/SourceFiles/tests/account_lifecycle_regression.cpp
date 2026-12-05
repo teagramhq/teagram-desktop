@@ -19708,12 +19708,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	nativeLifecycleResults->StartCase("call-session-fixtures");
 	nativeLifecycleResults->Report("call-session-fixtures", true);
 	nativeLifecycleResults->StartCase("calls-instance-start");
+	const auto callRatingStateInitialized
+		= !stockCall->ratingRequested() && !stockCall->ratingInPanel()
+		  && (stockCall->discardedDuration() == 0);
 	const auto stockCallStartPassed
 		= RunCallsInstanceStartRegression(stock, stockWindow, stockCall, true);
 	const auto pinnedCallStartPassed = RunCallsInstanceStartRegression(
 		pinned, pinnedWindow, stockCall, false);
 	const auto callsInstanceStartPassed
-		= stockCallStartPassed && pinnedCallStartPassed
+		= callRatingStateInitialized && stockCallStartPassed
+		  && pinnedCallStartPassed
 		  && !shouldInjectFailure("calls-instance-start");
 	nativeLifecycleResults->Report("calls-instance-start",
 								   callsInstanceStartPassed);
