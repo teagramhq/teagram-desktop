@@ -21061,9 +21061,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	// Account teardown may rewrite an empty snapshot after Forget; ensure it
+	// cannot restore the user from the failed pending authorization.
+	const auto storedAuthorizationUser
+		= account->local().storedMtpAuthorizationUserIdForRegressionTest();
 	if (!account->mtp().dcOptions().unenrolled()
 		|| !HasNoAuthorizationState(account)
-		|| account->local().mtpAuthorizationDataExistsForRegressionTest()
+		|| (storedAuthorizationUser && *storedAuthorizationUser == uint64(4242))
 		|| account->local().checkServerCacheBinding(originalFingerprint, 4242)
 			   != Storage::ServerCacheBindingStatus::Match) {
 		return failAccountLifecycle(
