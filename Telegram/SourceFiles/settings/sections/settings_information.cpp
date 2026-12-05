@@ -56,6 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_domain_policy.h"
 #include "main/session_feature_support.h"
 #include "mtproto/mtproto_dc_options.h"
+#include "storage/storage_account.h"
 #include "window/window_session_controller.h"
 #include "window/window_controller.h"
 #include "window/window_peer_menu.h"
