@@ -165,6 +165,12 @@ public:
 	// Test-only entry point that uses the same history/animation wiring as
 	// the production intro flow before the signup steps are driven.
 	void startSignupControlsRegressionStep();
+	[[nodiscard]] bool startReenrollmentBackNavigationRegression(
+		std::shared_ptr<int> signInCallbacks);
+	[[nodiscard]] bool completeLinkedServerReenrollmentForRegressionTest();
+	[[nodiscard]] bool retainedStepApisClearedForRegressionTest() const;
+	[[nodiscard]] bool backToRetainedInviteForRegressionTest();
+	[[nodiscard]] bool retainedInviteApiUsesCurrentMtpForRegressionTest();
 #endif
 
 	[[nodiscard]] rpl::producer<> showSettingsRequested() const;
@@ -215,6 +221,7 @@ private:
 		const MTP::PinnedServerFailureReport &report);
 	void showServerCacheBindingMismatch();
 	[[nodiscard]] bool completeLinkedServerReenrollmentInPlace();
+	void releaseStepApisBeforeMtpDestroy();
 
 	// FloatDelegate
 	[[nodiscard]] auto floatPlayerDelegate()
@@ -269,6 +276,12 @@ private:
 	bool _serverReenrollmentDialogShown = false;
 	Ui::Animations::Simple _nextShownAnimation;
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool _stepApisReleasedBeforeMtpDestroyForRegressionTest = false;
+	MTP::Instance *_reenrollmentMtpForRegressionTest = nullptr;
+	bool _firstReenrollmentMtpValueForRegressionTest = true;
+	bool _reenrollmentMtpReplacedForRegressionTest = false;
+#endif
 };
 
 } // namespace Intro

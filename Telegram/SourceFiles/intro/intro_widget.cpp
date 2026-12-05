@@ -15,6 +15,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_signup_invite.h"
 #include "intro/intro_signup_terms.h"
 #include "intro/intro_password_check.h"
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "intro/intro_username.h"
+#include "mtproto/facade.h"
+#endif
 #include "lang/lang_keys.h"
 #include "lang/lang_instance.h"
 #include "lang/lang_cloud_manager.h"
@@ -263,6 +267,74 @@ void Widget::startSignupControlsRegressionStep() {
 		details::StackAction::Forward,
 		details::Animate::Forward);
 }
+
+bool Widget::startReenrollmentBackNavigationRegression(
+	std::shared_ptr<int> signInCallbacks) {
+	if (getData()->linkedServerSelection.isEmpty()) {
+		const auto pin = _account->mtp().dcOptions().customServer();
+		if (pin.key == nullptr) {
+			return false;
+		}
+		getData()->linkedServerSelection
+			= QString::fromStdString(pin.serverSelection);
+	}
+	_reenrollmentMtpForRegressionTest = &_account->mtp();
+	_account->mtpValue()
+		| rpl::on_next(
+			[=](not_null<MTP::Instance *>) {
+				if (_firstReenrollmentMtpValueForRegressionTest) {
+					_firstReenrollmentMtpValueForRegressionTest = false;
+				} else {
+					_reenrollmentMtpReplacedForRegressionTest = true;
+				}
+			},
+			lifetime());
+	moveToStep(new details::InviteWidget(this, _account, getData()),
+			   details::StackAction::Forward, details::Animate::Forward);
+	getStep()->api();
+	moveToStep(new details::SignUpNameWidget(this, _account, getData()),
+			   details::StackAction::Forward, details::Animate::Forward);
+	getStep()->api();
+	moveToStep(new details::UsernameWidget(this, _account, getData()),
+			   details::StackAction::Forward, details::Animate::Forward);
+	auto request = getStep()->api().request(MTPauth_SignIn(
+		MTP_flags(0), MTP_string(u"reenrollment-test-user"_q),
+		MTP_bytes(QByteArray("reenrollment-test-hash")), MTP_string(QString()),
+		MTP_emailVerificationCode(MTP_string(QString()))));
+	const auto requestId
+		= request
+			  .done([signInCallbacks](const MTPauth_Authorization &) {
+				  ++*signInCallbacks;
+			  })
+			  .fail(
+				  [signInCallbacks](const MTP::Error &) { ++*signInCallbacks; })
+			  .handleAllErrors()
+			  .send();
+	return getStep()->api().pending(requestId);
+}
+
+bool Widget::completeLinkedServerReenrollmentForRegressionTest() {
+	return completeLinkedServerReenrollmentInPlace();
+}
+
+bool Widget::retainedStepApisClearedForRegressionTest() const {
+	return _stepApisReleasedBeforeMtpDestroyForRegressionTest;
+}
+
+bool Widget::backToRetainedInviteForRegressionTest() {
+	while (!dynamic_cast<details::InviteWidget *>(getStep())) {
+		if (getStep()->animating() || (_stepHistory.size() < 2)) {
+			return false;
+		}
+		backRequested();
+	}
+	return true;
+}
+
+bool Widget::retainedInviteApiUsesCurrentMtpForRegressionTest() {
+	const auto invite = dynamic_cast<details::InviteWidget *>(getStep());
+	return invite && (&invite->api().instance() == &_account->mtp());
+}
 #endif
 
 not_null<Media::Player::FloatDelegate*> Widget::floatPlayerDelegate() {
@@ -270,8 +342,8 @@ not_null<Media::Player::FloatDelegate*> Widget::floatPlayerDelegate() {
 }
 
 auto Widget::floatPlayerSectionDelegate()
--> not_null<Media::Player::FloatSectionDelegate*> {
-	return static_cast<Media::Player::FloatSectionDelegate*>(this);
+	-> not_null<Media::Player::FloatSectionDelegate *> {
+	return static_cast<Media::Player::FloatSectionDelegate *>(this);
 }
 
 not_null<Ui::RpWidget*> Widget::floatPlayerWidget() {
@@ -864,10 +936,7 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 			if (!weak) {
 				return;
 			}
-			// Release the active intro step's sender after durable cleanup and
-			// immediately before the account replaces its MTProto instance.
-			weak->getStep()->finished();
-			weak->getStep()->apiClear();
+			weak->releaseStepApisBeforeMtpDestroy();
 		},
 		[weak](bool completed) {
 			if (!weak) {
@@ -885,6 +954,25 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 			weak->setEnabled(true);
 		});
 	return true;
+}
+
+void Widget::releaseStepApisBeforeMtpDestroy() {
+	// Hidden history steps can retain senders too. Release every sender after
+	// durable cleanup and immediately before the account replaces MTProto.
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	auto allReleased = (&_account->mtp() == _reenrollmentMtpForRegressionTest)
+					   && !_reenrollmentMtpReplacedForRegressionTest;
+#endif
+	getStep()->finished();
+	for (const auto step : _stepHistory) {
+		step->apiClear();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		allReleased = allReleased && !step->hasApiSenderForRegressionTest();
+#endif
+	}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	_stepApisReleasedBeforeMtpDestroyForRegressionTest = allReleased;
+#endif
 }
 
 void Widget::showServerCacheBindingMismatch() {

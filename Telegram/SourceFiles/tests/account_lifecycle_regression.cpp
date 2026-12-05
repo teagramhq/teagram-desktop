@@ -107,10 +107,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_wrap_widget.h"
 #include "inline_bots/bot_attach_web_view.h"
 #include "intro/intro_server_discovery.h"
+#include "intro/intro_widget.h"
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
 #include "lang/translate_provider.h"
 #include "logs.h"
+#include "mainwindow.h"
 #include "main/main_account.h"
 #include "main/main_app_config.h"
 #include "main/main_account_persistence.h"
@@ -3864,66 +3866,65 @@ class RegressionAccountCleanup final {
 		  && sourceOptions.isAuthorized(pin.dcId)
 		  && !sourceOptions.hasInheritedPinTrust()
 		  && MTP::SameCustomServerPin(sourceOptions.customServer(), sourcePin);
-	const auto oldMtp = &linked->mtp();
-	auto signInSender = std::make_unique<MTP::Sender>(oldMtp);
-	auto signInCompleted = 0;
-	const auto signInRequest
-		= signInSender
-			  ->request(MTPauth_SignIn(
-				  MTP_flags(0), MTP_string(u"reenrollment-test-user"_q),
-				  MTP_bytes(QByteArray("reenrollment-test-hash")),
-				  MTP_string(QString()),
-				  MTP_emailVerificationCode(MTP_string(QString()))))
-			  .done([&](const MTPauth_Authorization &) { ++signInCompleted; })
-			  .fail([&](const MTP::Error &) { ++signInCompleted; })
-			  .handleAllErrors()
-			  .send();
-	if (!signInSender->pending(signInRequest)) {
+	const auto controller = Core::App().separateWindowFor(linked);
+	if (!controller || !controller->widget()->hasIntro()) {
 		return false;
 	}
+	auto intro = static_cast<Intro::Widget *>(nullptr);
+	for (const auto child : controller->widget()->findChildren<QWidget *>()) {
+		if (const auto found = dynamic_cast<Intro::Widget *>(child)) {
+			intro = found;
+			break;
+		}
+	}
+	if (!intro) {
+		return false;
+	}
+	auto signInCallbacks = std::make_shared<int>(0);
+	if (!intro->startReenrollmentBackNavigationRegression(signInCallbacks)) {
+		return false;
+	}
+	QCoreApplication::processEvents();
+	const auto oldMtp = &linked->mtp();
 	const auto reenrollmentStarted = linked->beginServerReenrollment(
 		Main::details::ServerReenrollmentPrompt::DestructiveConfirmation, true);
-	auto reenrollmentCompleted = std::optional<bool>();
 	auto cleanupWasAsynchronous = false;
-	auto releasedSenderBeforeDestroy = false;
 	auto pausedUntilCleanup = false;
 	auto reenrollmentLoop = QEventLoop();
 	QTimer::singleShot(30'000, &reenrollmentLoop, &QEventLoop::quit);
 	if (reenrollmentStarted) {
-		linked->completeServerReenrollmentInPlace(
-			[&] {
-				releasedSenderBeforeDestroy
-					= (&linked->mtp() == oldMtp) && (mtpValues == 1);
-				signInSender.reset();
-			},
-			[&](bool result) {
-				reenrollmentCompleted = result;
-				reenrollmentLoop.quit();
-			});
-		cleanupWasAsynchronous = !reenrollmentCompleted.has_value();
+		const auto started
+			= intro->completeLinkedServerReenrollmentForRegressionTest();
+		cleanupWasAsynchronous
+			= started && (mtpValues == 1) && (&linked->mtp() == oldMtp);
 		pausedUntilCleanup
 			= (&linked->mtp() == oldMtp)
 			  && !linked->mtp().isServerEnrollmentNetworkAllowed();
-		if (!reenrollmentCompleted) {
+		if (started && (mtpValues == 1)) {
 			reenrollmentLoop.exec();
 		}
-		reenrollmentCompleted = reenrollmentCompleted
-									? std::optional<bool>(*reenrollmentCompleted
-														  && pausedUntilCleanup)
-									: std::nullopt;
 	}
-	const auto signInCancelled = signInCompleted == 0;
-	const auto reenrolled = reenrollmentCompleted && *reenrollmentCompleted
-							&& !linked->sessionExists() && signInCancelled
-							&& releasedSenderBeforeDestroy && mtpValues == 2
-							&& cleanupWasAsynchronous
-							&& &*latestMtp == &linked->mtp()
-							&& linked->mtp().isTestMode()
-							&& linked->mtp().dcOptions().unenrolled()
-							&& !linked->mtp().dcOptions().hasCustomServer()
-							&& !linked->mtp().dcOptions().hasInheritedPinTrust()
-							&& linked->mtp().getKeysForWrite().empty()
-							&& !linked->local().serverReenrollmentPending();
+	const auto stepApisClearedBeforeDestroy
+		= intro->retainedStepApisClearedForRegressionTest();
+	auto backNavigationPassed = false;
+	for (auto i = 0; i != 20 && !backNavigationPassed; ++i) {
+		QCoreApplication::processEvents(
+			QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 50);
+		backNavigationPassed = intro->backToRetainedInviteForRegressionTest();
+	}
+	backNavigationPassed
+		= backNavigationPassed
+		  && intro->retainedInviteApiUsesCurrentMtpForRegressionTest();
+	const auto reenrolled
+		= cleanupWasAsynchronous && pausedUntilCleanup && mtpValues == 2
+		  && &*latestMtp == &linked->mtp() && linked->mtp().isTestMode()
+		  && linked->mtp().dcOptions().unenrolled()
+		  && !linked->mtp().dcOptions().hasCustomServer()
+		  && !linked->mtp().dcOptions().hasInheritedPinTrust()
+		  && linked->mtp().getKeysForWrite().empty()
+		  && !linked->local().serverReenrollmentPending()
+		  && *signInCallbacks == 0 && stepApisClearedBeforeDestroy
+		  && backNavigationPassed;
 	const auto cleaned = cleanup.cleanup();
 	const auto sourceResetSucceeded = restoreSource();
 	const auto sourceStateReset
@@ -20876,7 +20877,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		std::fprintf(
 			stderr,
 			"Account lifecycle regression failed: linked server account "
-			"shared source authorization or failed in-place re-enrollment.\n");
+			"shared authorization, retained a stale invite sender, or failed "
+			"in-place re-enrollment.\n");
 		nativeLifecycleResults->SkipUnreported(
 			"dependency-linked-server-pin-isolation");
 		nativeLifecycleResults->finalized = true;
