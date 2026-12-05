@@ -600,6 +600,7 @@ void EditAdminBox::prepare() {
 		.isCommunity = (channel && channel->isCommunity()),
 		.anyoneCanAddMembers = anyoneCanAddMembers,
 		.canProcessJoinRequests = canProcessJoinRequests,
+		.isBot = user()->isBot(),
 		.storiesSupported = storiesSupported,
 		.callsSupported = callsSupported,
 	};

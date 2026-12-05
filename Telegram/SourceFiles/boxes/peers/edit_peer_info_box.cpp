@@ -1766,6 +1766,11 @@ void Controller::fillManageSection() {
 	const auto canEditDirectMessages
 		= isChannel && channel->session().paidFeaturesSupported()
 		  && (channel->isBroadcast() && channel->canEditInformation());
+	const auto canEditWelcomeMessages
+		= isChannel ? ((channel->isMegagroup()
+						|| (channel->isBroadcast() && channel->amIn()))
+					   && _peer->canManageWelcomeMessages())
+					: _peer->canManageWelcomeMessages();
 	const auto communityEligible = isChannel
 		&& (channel->isMegagroup() || channel->isBroadcast())
 		&& !channel->isMonoforum()
