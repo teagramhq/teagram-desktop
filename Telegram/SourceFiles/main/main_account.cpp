@@ -849,6 +849,7 @@ bool Account::completeServerReenrollmentInPlace() {
 		|| !_local->serverReenrollmentPending()) {
 		return false;
 	}
+	const auto environment = _mtp->environment();
 	cancelServerEndpointRefresh();
 	_mtp->stopForServerEnrollment();
 	auto previous = base::take(_mtp);
@@ -865,13 +866,12 @@ bool Account::completeServerReenrollmentInPlace() {
 	_restoredSession = false;
 	_serverCacheBindingMismatchPending = false;
 	if (!_local->completeServerReenrollment()) {
-		auto blocked
-			= std::make_unique<MTP::Config>(MTP::Environment::Production);
+		auto blocked = std::make_unique<MTP::Config>(environment);
 		blocked->dcOptions().constructBlocked();
 		static_cast<void>(startMtp(std::move(blocked), true));
 		return false;
 	}
-	auto config = std::make_unique<MTP::Config>(MTP::Environment::Production);
+	auto config = std::make_unique<MTP::Config>(environment);
 	config->dcOptions().constructUnenrolled();
 	return startMtp(std::move(config), true);
 }

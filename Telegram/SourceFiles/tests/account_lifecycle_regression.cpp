@@ -3783,7 +3783,8 @@ class RegressionAccountCleanup final {
 };
 
 [[nodiscard]] bool LinkedServerAccountKeepsAuthorizationIsolated(
-	Main::Domain &domain, not_null<Main::Account *> source) {
+	Main::Domain &domain, not_null<Main::Account *> source,
+	MTP::Environment linkedEnvironment) {
 	const auto accountsBefore = domain.accounts().size();
 	auto &sourceMtp = source->mtp();
 	auto &sourceOptions = source->mtp().dcOptions();
@@ -3826,7 +3827,7 @@ class RegressionAccountCleanup final {
 	const auto sourcePin = sourceOptions.customServer();
 	const auto sourceKeysBefore = sourceMtp.getKeysForWrite();
 	const auto added = domain.addLinkedServerActivated(
-		MTP::Environment::Production,
+		linkedEnvironment,
 		Main::PendingLinkedServer{
 			.selection = QString::fromStdString(pin.serverSelection),
 		});
@@ -3839,7 +3840,8 @@ class RegressionAccountCleanup final {
 	const auto &linkedOptions = linked->mtp().dcOptions();
 	const auto linkedPin = linkedOptions.customServer();
 	const auto isolated
-		= !linked->sessionExists() && linked->mtp().getKeysForWrite().empty()
+		= linked->mtp().isTestMode() && !linked->sessionExists()
+		  && linked->mtp().getKeysForWrite().empty()
 		  && !linkedOptions.isAuthorized(pin.dcId)
 		  && linkedOptions.hasInheritedPinTrust()
 		  && MTP::SameCustomServerPin(linkedPin, sourcePin)
@@ -3857,6 +3859,7 @@ class RegressionAccountCleanup final {
 	const auto reenrollmentCompleted
 		= reenrollmentStarted && linked->completeServerReenrollmentInPlace();
 	const auto reenrolled = reenrollmentCompleted && !linked->sessionExists()
+							&& linked->mtp().isTestMode()
 							&& linked->mtp().dcOptions().unenrolled()
 							&& !linked->mtp().dcOptions().hasCustomServer()
 							&& !linked->mtp().dcOptions().hasInheritedPinTrust()
@@ -20816,7 +20819,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	};
 	nativeLifecycleResults->StartCase("linked-server-pin-isolation");
 	const auto linkedServerPinIsolationPassed
-		= LinkedServerAccountKeepsAuthorizationIsolated(domain, account)
+		= LinkedServerAccountKeepsAuthorizationIsolated(domain, account,
+														MTP::Environment::Test)
 		  && !shouldInjectFailure("linked-server-pin-isolation");
 	nativeLifecycleResults->Report("linked-server-pin-isolation",
 								   linkedServerPinIsolationPassed);
