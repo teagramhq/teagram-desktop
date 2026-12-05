@@ -274,6 +274,12 @@ class AccountLifecycleRegressionAccess {
 		return account._restoredSession;
 	}
 	[[nodiscard]] static bool
+	initialRefreshAdmitted(const Main::Account &account) {
+		const auto &config = *account._appConfig;
+		return config._requestId
+			   && account._mtp->hasCallback(config._requestId);
+	}
+	[[nodiscard]] static bool
 	endpointVerificationPending(const Main::Account &account) {
 		return account._mtpForEndpointVerification != nullptr;
 	}
@@ -21356,6 +21362,124 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("successful-session fixture did not return "
 									"to a clean enrolled state");
 	}
+	// The saved active slot is empty and will be filtered on startup. Keep both
+	// authorized secondary accounts while their stored sessions are restoring.
+	const auto createStoredSession = [&](not_null<Main::Account *> stored,
+										 UserId userId) {
+		if (!ConfigurePinnedServer(stored, originalKey)) {
+			return false;
+		}
+		stored->setSessionUserId(userId);
+		auto completed = false;
+		auto committed = false;
+		stored->createSessionAsync(RegressionUser(userId, true, QString()),
+								   std::make_unique<Main::SessionSettings>(),
+								   [&](bool result) {
+									   committed = result;
+									   completed = true;
+								   });
+		return WaitForRegressionCondition([&] { return completed; })
+			   && committed && stored->sessionExists();
+	};
+	const auto secondary = domain.add(MTP::Environment::Production);
+	const auto tertiary = domain.add(MTP::Environment::Production);
+	if (domain.accounts().size() != 3
+		|| !createStoredSession(secondary, UserId(5250))
+		|| !createStoredSession(tertiary, UserId(6250))) {
+		return failAccountLifecycle(
+			"could not prepare stored secondary sessions for startup cleanup");
+	}
+	domain.activate(account);
+	if (domain.accounts().front().index != 0
+		|| domain.accounts().front().account.get() != account.get()) {
+		return failAccountLifecycle(
+			"could not keep the empty slot active for secondary restore");
+	}
+	auto multiRestoreWritesPaused = false;
+	const auto resumeMultiRestoreWrites = gsl::finally([&] {
+		if (multiRestoreWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &multiRestoreWritesPaused)) {
+		return failAccountLifecycle(
+			"could not restart with an unavailable active account slot");
+	}
+	QCoreApplication::processEvents();
+	auto restoredSecondary = static_cast<Main::Account *>(nullptr);
+	auto restoredTertiary = static_cast<Main::Account *>(nullptr);
+	for (const auto &[index, restored] : domain.accounts()) {
+		if (index == 1) {
+			restoredSecondary = restored.get();
+		} else if (index == 2) {
+			restoredTertiary = restored.get();
+		}
+	}
+	if (domain.accounts().size() != 2 || !restoredSecondary || !restoredTertiary
+		|| restoredSecondary->sessionExists()
+		|| restoredTertiary->sessionExists()
+		|| restoredSecondary->willHaveSessionUniqueId(nullptr) != 5250
+		|| restoredTertiary->willHaveSessionUniqueId(nullptr) != 6250) {
+		return failAccountLifecycle(
+			"startup cleanup removed a secondary account before its stored "
+			"session restore completed");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	multiRestoreWritesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			return restoredSecondary->sessionExists()
+				   && restoredTertiary->sessionExists()
+				   && Tests::AccountLifecycleRegressionAccess::
+					   initialRefreshAdmitted(*restoredSecondary)
+				   && Tests::AccountLifecycleRegressionAccess::
+					   initialRefreshAdmitted(*restoredTertiary);
+		})) {
+		return failAccountLifecycle("secondary stored sessions or their first "
+									"AppConfig refresh did not "
+									"complete after restart");
+	}
+	if (restoredSecondary->session().userId() != UserId(5250)
+		|| restoredTertiary->session().userId() != UserId(6250)) {
+		return failAccountLifecycle(
+			"secondary stored sessions restored the wrong users");
+	}
+	restoredSecondary->forcedLogOut();
+	restoredTertiary->forcedLogOut();
+	if (!Main::details::CommitServerForget(
+			&restoredSecondary->local(),
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 5250,
+			},
+			[] {})
+		|| !Main::details::CommitServerForget(
+			&restoredTertiary->local(),
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 6250,
+			},
+			[] {})) {
+		return failAccountLifecycle(
+			"could not clear the restored secondary cache bindings");
+	}
+	domain.activate(not_null<Main::Account *>(restoredSecondary));
+	domain.removeRedundantAccounts();
+	QCoreApplication::processEvents();
+	if (domain.accounts().size() != 1
+		|| domain.accounts().front().account.get() != restoredSecondary) {
+		return failAccountLifecycle(
+			"could not clean up the secondary restore fixture");
+	}
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after cleaning the secondary restore fixture");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
 
 	account->setSessionUserId(UserId(4242));
 	qputenv(failureVariable.constData(), "1");

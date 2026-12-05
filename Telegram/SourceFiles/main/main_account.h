@@ -82,6 +82,9 @@ public:
 	void start(std::unique_ptr<MTP::Config> config);
 
 	[[nodiscard]] uint64 willHaveSessionUniqueId(MTP::Config *config) const;
+	[[nodiscard]] bool storedSessionRestorePending() const {
+		return _storedSessionRestorePending;
+	}
 	bool createSession(
 		const MTPUser &user,
 		std::unique_ptr<SessionSettings> settings = nullptr);
@@ -270,6 +273,7 @@ private:
 	QByteArray _sessionUserSerialized;
 	int32 _sessionUserStreamVersion = 0;
 	Owned<SessionSettings> _storedSessionSettings;
+	bool _storedSessionRestorePending = false;
 	MTP::Instance::Fields _mtpFields;
 	MTP::AuthKeysList _mtpKeysToDestroy;
 	std::optional<MTP::CustomServer> _mtpKeysToDestroyPin;

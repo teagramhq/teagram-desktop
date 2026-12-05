@@ -19,6 +19,12 @@ using namespace ::Ui;
 struct StarsColoring;
 } // namespace Calls::Group::Ui
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+namespace Tests {
+class AccountLifecycleRegressionAccess;
+} // namespace Tests
+#endif
+
 namespace Main {
 
 class Account;
@@ -27,6 +33,10 @@ class AppConfig final {
 public:
 	explicit AppConfig(not_null<Account*> account);
 	~AppConfig();
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	friend class ::Tests::AccountLifecycleRegressionAccess;
+#endif
 
 	void start();
 

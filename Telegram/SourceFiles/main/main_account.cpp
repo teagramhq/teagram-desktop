@@ -970,6 +970,7 @@ void Account::destroySession(DestroyReason reason) {
 	_storedSessionSettings.reset();
 	_sessionUserId = 0;
 	_sessionUserSerialized = {};
+	_storedSessionRestorePending = false;
 	if (!sessionExists()) {
 		return;
 	}
@@ -1365,6 +1366,10 @@ bool Account::startMtp(
 	}
 
 	if (restoringSession) {
+		// Keep the stored identity in the account list until restore either
+		// publishes a session or its stored identity is cleared. Startup may
+		// activate a fallback while this account's durable write is pending.
+		_storedSessionRestorePending = true;
 		const auto instance = _mtp.get();
 		const auto weak = base::make_weak(this);
 		if (!createSession(
@@ -1390,7 +1395,15 @@ bool Account::startMtp(
 					strong->_sessionUserSerialized = {};
 					strong->_sessionUserStreamVersion = 0;
 					strong->_restoredSession = true;
-					if (const auto session = strong->maybeSession()) {
+					strong->_storedSessionRestorePending = false;
+					instance->resume();
+					const auto resumed = weak.get();
+					if (!resumed || resumed->_mtp.get() != instance
+						|| !resumed->sessionExists()
+						|| !instance->isServerEnrollmentNetworkAllowed()) {
+						return;
+					}
+					if (const auto session = resumed->maybeSession()) {
 						session->changes().sendNotifications();
 					}
 					const auto published = weak.get();
@@ -1399,11 +1412,6 @@ bool Account::startMtp(
 						return;
 					}
 					published->_appConfig->start();
-					const auto ready = weak.get();
-					if (ready && ready->_mtp.get() == instance
-						&& ready->sessionExists()) {
-						instance->resume();
-					}
 				})) {
 			// The instance was held behind the enrollment gate until the
 			// authorization snapshot committed. Do not publish it, resume
