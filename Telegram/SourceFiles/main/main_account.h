@@ -7,13 +7,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/weak_ptr.h"
+#include "core/fragment_link_v1.h"
 #include "mtproto/mtproto_auth_key.h"
 #include "mtproto/mtproto_dc_options.h"
 #include "mtproto/mtproto_server_enrollment.h"
 #include "mtproto/mtp_instance.h"
-#include "base/weak_ptr.h"
 
 #include <optional>
+#include <utility>
 
 class QTimer;
 
@@ -52,6 +54,12 @@ class AppConfig;
 struct PendingSignupInvite {
 	QString secret;
 	QString discoveryOrigin;
+};
+
+struct PendingLinkedServer {
+	QString selection;
+	std::optional<Core::FragmentLinkV1::Link> link;
+	QString inviteSecret;
 };
 
 class Account final : public base::has_weak_ptr {
@@ -139,11 +147,14 @@ public:
 	// Serialization.
 	[[nodiscard]] QByteArray serializeMtpAuthorization() const;
 	void setMtpAuthorization(const QByteArray &serialized);
-	// Write the wipe intent before stopping the pinned account. The next
-	// launch owns the destructive cleanup and only then returns to enrollment.
+	// Write the wipe intent before stopping the pinned account.
 	[[nodiscard]] bool beginServerReenrollment(
 		details::ServerReenrollmentPrompt prompt,
 		bool accepted);
+	// Fresh linked accounts can finish the durable wipe in place, preserving
+	// the intro flow's uncommitted link and invite data.
+	void completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
+										   Fn<void(bool)> done);
 
 	void suggestMainDcId(MTP::DcId mainDcId);
 	void destroyStaleAuthorizationKeys();
@@ -152,6 +163,11 @@ public:
 	void handleLoginCode(const QString &code) const;
 	void setPendingSignupInvite(PendingSignupInvite invite);
 	[[nodiscard]] PendingSignupInvite takePendingSignupInvite();
+	void setPendingLinkedServer(PendingLinkedServer linkedServer);
+	[[nodiscard]] PendingLinkedServer takePendingLinkedServer();
+	[[nodiscard]] bool hasPendingLinkedServer() const {
+		return !_pendingLinkedServer.selection.isEmpty();
+	}
 
 #ifdef TDESKTOP_UNIT_TESTS
 	[[nodiscard]] static QString storageBasePathForTest(
@@ -225,7 +241,8 @@ private:
 	const std::unique_ptr<Storage::Account> _local;
 
 	std::unique_ptr<MTP::Instance> _mtp;
-	rpl::variable<MTP::Instance*> _mtpValue;
+	rpl::variable<std::pair<MTP::Instance *, uint64>> _mtpValue;
+	uint64 _mtpValueGeneration = 0;
 	std::unique_ptr<MTP::Instance> _mtpForKeysDestroy;
 	std::unique_ptr<MTP::Instance> _mtpForEndpointVerification;
 	MTP::AuthKeyPtr _endpointRefreshProofKey;
@@ -244,6 +261,7 @@ private:
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
 	PendingSignupInvite _pendingSignupInvite;
+	PendingLinkedServer _pendingLinkedServer;
 
 	UserId _sessionUserId = 0;
 	QByteArray _sessionUserSerialized;

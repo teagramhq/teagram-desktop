@@ -107,10 +107,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_wrap_widget.h"
 #include "inline_bots/bot_attach_web_view.h"
 #include "intro/intro_server_discovery.h"
+#include "intro/intro_widget.h"
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
 #include "lang/translate_provider.h"
 #include "logs.h"
+#include "mainwindow.h"
 #include "main/main_account.h"
 #include "main/main_app_config.h"
 #include "main/main_account_persistence.h"
@@ -3480,7 +3482,7 @@ RestartDomain(Main::Domain &domain,
 	if (!applicationWindows().empty()) {
 		return false;
 	}
-	domain.local().writeAccounts();
+	static_cast<void>(domain.local().writeAccounts());
 	domain.finish();
 	if (teardownWriteCounts) {
 		*teardownWriteCounts = GetLifecycleWriteCountsForRegressionTest();
@@ -3781,6 +3783,370 @@ class RegressionAccountCleanup final {
 	bool _released = false;
 	bool _cacheCleanupPassed = true;
 };
+
+[[nodiscard]] bool LinkedAccountCleanupReservesSlot(
+	Main::Domain &domain, not_null<Main::Account *> source,
+	MTP::Environment environment, const MTP::CustomServer &pin) {
+	const auto added = domain.addLinkedServerActivated(
+		environment,
+		Main::PendingLinkedServer{
+			.selection = QString::fromStdString(pin.serverSelection),
+		});
+	if (!added || domain.accounts().empty()) {
+		return false;
+	}
+	const auto account
+		= not_null<Main::Account *>(domain.accounts().back().account.get());
+	RegressionAccountCleanup cleanup(domain, account, source);
+	const auto accountWeak = base::make_weak(account.get());
+	const auto accountIndex = [&] {
+		for (const auto &entry : domain.accounts()) {
+			if (entry.account.get() == account.get()) {
+				return entry.index;
+			}
+		}
+		return -1;
+	}();
+	const auto controller = Core::App().separateWindowFor(account);
+	if (accountIndex < 0 || !controller) {
+		return false;
+	}
+	account->local().failServerReenrollmentTombstoneWriteForTest();
+	if (!account->beginServerReenrollment(
+			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
+			true)
+		|| account->mtp().isServerEnrollmentNetworkAllowed()) {
+		return false;
+	}
+	auto entered = std::make_shared<QSemaphore>();
+	auto resume = std::make_shared<QSemaphore>();
+	auto workerFinished = std::make_shared<QSemaphore>();
+	account->local().setServerReenrollmentCleanupHooksForRegressionTest(
+		[entered, resume] {
+			entered->release();
+			resume->acquire();
+		},
+		[workerFinished] { workerFinished->release(); });
+	struct Completion final {
+		bool finished = false;
+		bool success = false;
+	};
+	const auto completion = std::make_shared<Completion>();
+	auto loop = std::make_unique<QEventLoop>();
+	const auto loopGuard = QPointer<QEventLoop>(loop.get());
+	QTimer::singleShot(30'000, loop.get(), &QEventLoop::quit);
+	account->completeServerReenrollmentInPlace(
+		{}, [completion, loopGuard](bool success) {
+			completion->finished = true;
+			completion->success = success;
+			if (loopGuard) {
+				loopGuard->quit();
+			}
+		});
+	if (!entered->tryAcquire(1, 10'000)) {
+		resume->release();
+		static_cast<void>(workerFinished->tryAcquire(1, 30'000));
+		return false;
+	}
+	Core::App().closeWindow(controller);
+	domain.activate(source);
+	domain.removeRedundantAccounts();
+	const auto markerRemovedBeforeCompletion
+		= accountWeak.get()
+		  && !account->local()
+				  .serverReenrollmentTombstoneExistsForRegressionTest()
+		  && account->local().serverReenrollmentPending()
+		  && account->local().serverReenrollmentCleanupInProgress();
+	const auto probe = domain.add(environment);
+	auto probeIndex = -1;
+	for (const auto &entry : domain.accounts()) {
+		if (entry.account.get() == probe.get()) {
+			probeIndex = entry.index;
+		}
+	}
+	domain.removeRedundantAccounts();
+	resume->release();
+	const auto workerFinishedInTime = workerFinished->tryAcquire(1, 30'000);
+	if (!workerFinishedInTime) {
+		return false;
+	}
+	if (accountWeak.get() && !completion->finished) {
+		loop->exec();
+	}
+	const auto cleanupFinishedBeforeRemoval
+		= accountWeak.get()
+		  && !account->local().serverReenrollmentCleanupInProgress();
+	const auto cachedPendingClearedAfterCompletion
+		= accountWeak.get() && !account->local().serverReenrollmentPending();
+	domain.removeRedundantAccounts();
+	const auto removedAfterCleanup = accountWeak.empty();
+	const auto reused = domain.add(environment);
+	auto reusedIndex = -1;
+	for (const auto &entry : domain.accounts()) {
+		if (entry.account.get() == reused.get()) {
+			reusedIndex = entry.index;
+		}
+	}
+	domain.removeRedundantAccounts();
+	return markerRemovedBeforeCompletion && probeIndex != accountIndex
+		   && workerFinishedInTime && completion->finished
+		   && completion->success && removedAfterCleanup
+		   && cleanupFinishedBeforeRemoval
+		   && cachedPendingClearedAfterCompletion && reusedIndex == accountIndex
+		   && cleanup.cleanup();
+}
+
+[[nodiscard]] bool LinkedAccountFailedCleanupReservesSlot(
+	Main::Domain &domain, not_null<Main::Account *> source,
+	MTP::Environment environment, const MTP::CustomServer &pin) {
+	const auto added = domain.addLinkedServerActivated(
+		environment,
+		Main::PendingLinkedServer{
+			.selection = QString::fromStdString(pin.serverSelection),
+		});
+	if (!added || domain.accounts().empty()) {
+		return false;
+	}
+	const auto account
+		= not_null<Main::Account *>(domain.accounts().back().account.get());
+	RegressionAccountCleanup cleanup(domain, account, source);
+	const auto accountWeak = base::make_weak(account.get());
+	const auto accountIndex = [&] {
+		for (const auto &entry : domain.accounts()) {
+			if (entry.account.get() == account.get()) {
+				return entry.index;
+			}
+		}
+		return -1;
+	}();
+	const auto controller = Core::App().separateWindowFor(account);
+	if (accountIndex < 0 || !controller
+		|| !account->beginServerReenrollment(
+			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
+			true)) {
+		return false;
+	}
+	auto workerFinished = std::make_shared<QSemaphore>();
+	account->local().setServerReenrollmentCleanupHooksForRegressionTest(
+		{}, [workerFinished] { workerFinished->release(); });
+	account->local().failServerReenrollmentCleanupForRegressionTest();
+	struct Completion final {
+		bool finished = false;
+		bool success = false;
+	};
+	const auto completion = std::make_shared<Completion>();
+	auto loop = std::make_unique<QEventLoop>();
+	const auto loopGuard = QPointer<QEventLoop>(loop.get());
+	QTimer::singleShot(30'000, loop.get(), &QEventLoop::quit);
+	account->completeServerReenrollmentInPlace(
+		{}, [completion, loopGuard](bool success) {
+			completion->finished = true;
+			completion->success = success;
+			if (loopGuard) {
+				loopGuard->quit();
+			}
+		});
+	const auto workerFinishedInTime = workerFinished->tryAcquire(1, 10'000);
+	if (workerFinishedInTime && accountWeak.get() && !completion->finished) {
+		loop->exec();
+	}
+	const auto cleanupFailedWithMarker
+		= workerFinishedInTime && completion->finished && !completion->success
+		  && accountWeak.get() && account->local().serverReenrollmentPending()
+		  && !account->local().serverReenrollmentCleanupInProgress();
+	if (!workerFinishedInTime) {
+		return false;
+	}
+	Core::App().closeWindow(controller);
+	domain.activate(source);
+	domain.removeRedundantAccounts();
+	const auto failedSlotRetained
+		= accountWeak.get() && account->local().serverReenrollmentPending();
+	const auto probe = domain.add(environment);
+	auto probeIndex = -1;
+	for (const auto &entry : domain.accounts()) {
+		if (entry.account.get() == probe.get()) {
+			probeIndex = entry.index;
+		}
+	}
+	domain.removeRedundantAccounts();
+	const auto failedSlotNotReused
+		= probeIndex != accountIndex && accountWeak.get();
+	const auto cleanupRetried
+		= accountWeak.get() && account->local().completeServerReenrollment();
+	domain.removeRedundantAccounts();
+	const auto failedAccountReleased = accountWeak.empty();
+	const auto reused = domain.add(environment);
+	auto reusedIndex = -1;
+	for (const auto &entry : domain.accounts()) {
+		if (entry.account.get() == reused.get()) {
+			reusedIndex = entry.index;
+		}
+	}
+	domain.removeRedundantAccounts();
+	return cleanupFailedWithMarker && failedSlotRetained && failedSlotNotReused
+		   && cleanupRetried && failedAccountReleased
+		   && reusedIndex == accountIndex && cleanup.cleanup();
+}
+
+[[nodiscard]] bool LinkedServerAccountKeepsAuthorizationIsolated(
+	Main::Domain &domain, not_null<Main::Account *> source,
+	MTP::Environment linkedEnvironment) {
+	const auto accountsBefore = domain.accounts().size();
+	auto &sourceMtp = source->mtp();
+	auto &sourceOptions = source->mtp().dcOptions();
+	if (source->sessionExists() || sourceOptions.hasCustomServer()
+		|| !sourceMtp.getKeysForWrite().empty()) {
+		return false;
+	}
+	const auto pin = MTP::CustomServer{
+		.dcId = 2,
+		.ip = "100.124.236.66",
+		.port = 2443,
+		.key = RegressionServerKey(),
+		.serverSelection = "100.124.236.66:2443",
+		.discoveryPolicy = MTP::ServerDiscoveryPolicy::LocalDirect,
+		.discoveryOrigin = "local:100.124.236.66:2443",
+	};
+	auto sourceRestored = false;
+	const auto restoreSource = [&] {
+		if (sourceRestored) {
+			return true;
+		}
+		sourceMtp.stopForServerEnrollment();
+		sourceMtp.dcPersistentKeyChanged(pin.dcId, nullptr);
+		static_cast<void>(sourceOptions.clearAuthorized());
+		sourceOptions.constructUnenrolled();
+		sourceRestored = source->local().writeMtpAuthorization()
+						 && source->local().writeMtpConfig(true);
+		return sourceRestored;
+	};
+	const auto restoreSourceOnExit
+		= gsl::finally([&] { static_cast<void>(restoreSource()); });
+	sourceMtp.stopForServerEnrollment();
+	if (!sourceOptions.setCustomServer(pin)) {
+		return false;
+	}
+	const auto sourceAuthKey = RegressionAuthKey(0x71);
+	sourceMtp.dcPersistentKeyChanged(pin.dcId, sourceAuthKey);
+	const auto sourceAuthorizationAdded
+		= sourceOptions.markAuthorized(pin.dcId);
+	const auto sourcePin = sourceOptions.customServer();
+	const auto sourceKeysBefore = sourceMtp.getKeysForWrite();
+	if (!LinkedAccountCleanupReservesSlot(domain, source, linkedEnvironment,
+										  pin)
+		|| !LinkedAccountFailedCleanupReservesSlot(domain, source,
+												   linkedEnvironment, pin)) {
+		return false;
+	}
+	const auto added = domain.addLinkedServerActivated(
+		linkedEnvironment,
+		Main::PendingLinkedServer{
+			.selection = QString::fromStdString(pin.serverSelection),
+		});
+	if (!added || domain.accounts().size() != accountsBefore + 1) {
+		return false;
+	}
+	auto linked
+		= not_null<Main::Account *>(domain.accounts().back().account.get());
+	RegressionAccountCleanup cleanup(domain, linked, source);
+	const auto &linkedOptions = linked->mtp().dcOptions();
+	const auto linkedPin = linkedOptions.customServer();
+	auto reenrollmentLoop = QEventLoop();
+	auto mtpValues = 0;
+	auto latestMtp = not_null<MTP::Instance *>(&linked->mtp());
+	rpl::lifetime mtpValueLifetime;
+	linked->mtpValue()
+		| rpl::on_next(
+			[&](not_null<MTP::Instance *> value) {
+				++mtpValues;
+				latestMtp = value;
+				if (mtpValues > 1) {
+					reenrollmentLoop.quit();
+				}
+			},
+			mtpValueLifetime);
+	const auto isolated
+		= linked->mtp().isTestMode() && !linked->sessionExists()
+		  && linked->mtp().getKeysForWrite().empty()
+		  && !linkedOptions.isAuthorized(pin.dcId)
+		  && linkedOptions.hasInheritedPinTrust()
+		  && MTP::SameCustomServerPin(linkedPin, sourcePin)
+		  && !source->sessionExists() && sourceAuthorizationAdded
+		  && sourceKeysBefore.size() == 1
+		  && sourceKeysBefore.front()->keyId() == sourceAuthKey->keyId()
+		  && sourceMtp.getKeysForWrite().size() == 1
+		  && sourceMtp.getKeysForWrite().front()->keyId()
+				 == sourceAuthKey->keyId()
+		  && sourceOptions.isAuthorized(pin.dcId)
+		  && !sourceOptions.hasInheritedPinTrust()
+		  && MTP::SameCustomServerPin(sourceOptions.customServer(), sourcePin);
+	const auto controller = Core::App().separateWindowFor(linked);
+	if (!controller || !controller->widget()->hasIntro()) {
+		return false;
+	}
+	auto intro = static_cast<Intro::Widget *>(nullptr);
+	for (const auto child : controller->widget()->findChildren<QWidget *>()) {
+		if (const auto found = dynamic_cast<Intro::Widget *>(child)) {
+			intro = found;
+			break;
+		}
+	}
+	if (!intro) {
+		return false;
+	}
+	linked->mtp().holdServerEnrollmentRefusalDeliveriesForRegressionTest();
+	auto signInCallbacks = std::make_shared<int>(0);
+	if (!intro->startReenrollmentBackNavigationRegression(signInCallbacks)) {
+		return false;
+	}
+	QTimer::singleShot(30'000, &reenrollmentLoop, &QEventLoop::quit);
+	const auto oldMtp = &linked->mtp();
+	const auto reenrollmentStarted = linked->beginServerReenrollment(
+		Main::details::ServerReenrollmentPrompt::DestructiveConfirmation, true);
+	auto cleanupWasAsynchronous = false;
+	auto pausedUntilCleanup = false;
+	if (reenrollmentStarted) {
+		const auto started
+			= intro->completeLinkedServerReenrollmentForRegressionTest();
+		cleanupWasAsynchronous
+			= started && (mtpValues == 1) && (&linked->mtp() == oldMtp);
+		pausedUntilCleanup
+			= (&linked->mtp() == oldMtp)
+			  && !linked->mtp().isServerEnrollmentNetworkAllowed();
+		if (started && (mtpValues == 1)) {
+			reenrollmentLoop.exec();
+		}
+	}
+	const auto stepApisClearedBeforeDestroy
+		= intro->retainedStepApisClearedForRegressionTest();
+	auto backNavigationPassed = false;
+	for (auto i = 0; i != 20 && !backNavigationPassed; ++i) {
+		QCoreApplication::processEvents(
+			QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 50);
+		backNavigationPassed = intro->backToRetainedInviteForRegressionTest();
+	}
+	backNavigationPassed
+		= backNavigationPassed
+		  && intro->retainedInviteApiUsesCurrentMtpForRegressionTest();
+	const auto reenrolled
+		= cleanupWasAsynchronous && pausedUntilCleanup && mtpValues == 2
+		  && &*latestMtp == &linked->mtp() && linked->mtp().isTestMode()
+		  && linked->mtp().dcOptions().unenrolled()
+		  && !linked->mtp().dcOptions().hasCustomServer()
+		  && !linked->mtp().dcOptions().hasInheritedPinTrust()
+		  && linked->mtp().getKeysForWrite().empty()
+		  && !linked->local().serverReenrollmentPending()
+		  && *signInCallbacks == 0 && stepApisClearedBeforeDestroy
+		  && intro->pendingSignInBeforeMtpDestroyForRegressionTest()
+		  && backNavigationPassed;
+	const auto cleaned = cleanup.cleanup();
+	const auto sourceResetSucceeded = restoreSource();
+	const auto sourceStateReset
+		= sourceOptions.unenrolled() && !sourceOptions.hasCustomServer();
+	return isolated && reenrolled && cleaned && sourceResetSucceeded
+		   && sourceStateReset && domain.accounts().size() == accountsBefore;
+}
 
 [[nodiscard]] bool WriteCachePayload(not_null<Main::Account *> account,
 									 const Storage::Cache::Key &key,
@@ -11526,6 +11892,7 @@ struct NativeLifecycleResults {
 			"account-lifecycle-prerequisites",
 			"legacy-cleanup-symlink",
 			"cache-callback-timeout",
+			"linked-server-pin-isolation",
 			"account-authorization-lifecycle",
 			"chat-participants-prerequisites",
 			"cache-concurrent-deletion",
@@ -21184,6 +21551,25 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 
 	nativeLifecycleResults->Report("account-authorization-lifecycle", true);
+	nativeLifecycleResults->StartCase("linked-server-pin-isolation");
+	const auto linkedServerPinIsolationPassed
+		= LinkedServerAccountKeepsAuthorizationIsolated(domain, restoredBlocked,
+														MTP::Environment::Test)
+		  && !shouldInjectFailure("linked-server-pin-isolation");
+	nativeLifecycleResults->Report("linked-server-pin-isolation",
+								   linkedServerPinIsolationPassed);
+	if (!linkedServerPinIsolationPassed) {
+		std::fprintf(
+			stderr,
+			"Account lifecycle regression failed: linked server account "
+			"shared authorization, lost a pending request, reused a cleanup "
+			"slot, or failed in-place re-enrollment.\n");
+		nativeLifecycleResults->SkipUnreported(
+			"dependency-linked-server-pin-isolation");
+		nativeLifecycleResults->finalized = true;
+		nativeLifecycleResults->ReportSummary();
+		return 1;
+	}
 	ReportCallRegressionCheckpoint("account lifecycle setup complete");
 	return StartChatParticipantsRegression(
 		domain, fixtures, std::move(nativeLifecycleResults), std::move(done));

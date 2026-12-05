@@ -656,15 +656,54 @@ UrlResult DecodeUrl(const QString &url) {
 				   : UrlResult{UrlStatus::Invalid, {}};
 }
 
+UrlResult DecodeUrlForDispatch(ConfirmationGate &gate, const QString &url) {
+	gate.cancel();
+	return DecodeUrl(url);
+}
+
+bool DispatchUrl(ConfirmationGate &gate, const QString &url,
+				 UrlDispatchHandlers handlers) {
+	const auto result = DecodeUrlForDispatch(gate, url);
+	if (result.status == UrlStatus::NotV1) {
+		return false;
+	} else if (result.status == UrlStatus::Invalid) {
+		return true;
+	}
+	if (RequiresCrossServerConsent(result.link)) {
+		gate.request(result.link, handlers.showOtherServerConfirmation,
+					 [open = std::move(handlers.openOtherServer)](
+						 const Link &confirmed) { open(confirmed); });
+	} else {
+		handlers.openDefaultServer(result.link);
+	}
+	return true;
+}
+
 bool IsV1UrlCandidate(const QString &url) {
 	return DecodeUrl(url).status != UrlStatus::NotV1;
 }
 
-bool CanOpenOnDefaultServer(const Link &link) { return link.host.isEmpty(); }
+bool CanOpenOnDefaultServer(const Link &link) {
+	if (link.host.isEmpty()) {
+		return true;
+	}
+	const auto selection = MTP::CheckServerSelection(link.host);
+	return selection.valid() && selection.host == kDefaultServerHost
+		   && selection.operationalPort == 443;
+}
+
+bool RequiresCrossServerConsent(const Link &link) {
+	return !CanOpenOnDefaultServer(link);
+}
 
 std::optional<Type> AccountDispatchForClick(const Link &link,
 											const MTP::CustomServer &server) {
-	if (!MTP::IsDefaultTeagramServer(server) || !CanOpenOnDefaultServer(link)) {
+	const auto matchesServer
+		= CanOpenOnDefaultServer(link)
+			  ? MTP::IsDefaultTeagramServer(server)
+			  : !link.host.isEmpty()
+					&& MTP::CustomServerMatchesSelection(link.host, server);
+	if (!matchesServer) {
 		return std::nullopt;
 	}
 	switch (link.type) {

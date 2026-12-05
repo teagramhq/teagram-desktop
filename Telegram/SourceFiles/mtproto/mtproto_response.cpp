@@ -109,10 +109,18 @@ bool ServerEnrollmentRefusalQueue::pending(mtpRequestId requestId) const {
 	return _failures.find(requestId) != _failures.end();
 }
 
+void ServerEnrollmentRefusalQueue::holdDeliveriesForRegressionTest() {
+	QMutexLocker locker(&_mutex);
+	_deliveriesHeldForRegressionTest = true;
+}
+
 void ServerEnrollmentRefusalQueue::deliver(mtpRequestId requestId) {
 	auto fail = FailHandler();
 	{
 		QMutexLocker locker(&_mutex);
+		if (_deliveriesHeldForRegressionTest) {
+			return;
+		}
 		const auto i = _failures.find(requestId);
 		if (i == _failures.end()) {
 			return;

@@ -168,7 +168,14 @@ public:
 	// removed and an empty account can be written back.
 	bool writeServerReenrollmentTombstone();
 	bool completeServerReenrollment();
+	void completeServerReenrollmentAsync(Fn<void(bool)> done);
+	// Refresh from disk only while loading an account. The getter is a cached
+	// value so account-list maintenance never probes storage on the UI thread.
+	[[nodiscard]] bool readServerReenrollmentPending();
 	[[nodiscard]] bool serverReenrollmentPending() const;
+	[[nodiscard]] bool serverReenrollmentCleanupInProgress() const {
+		return _serverReenrollmentCleanupInProgress;
+	}
 #ifdef TDESKTOP_UNIT_TESTS
 	void readMtpDataForTest();
 	void readMtpAuthorizationFailureMarkerForTest();
@@ -179,9 +186,17 @@ public:
 	void setServerReenrollmentInterruptionForTest(int point);
 	void setServerForgetInterruptionForTest(int point);
 #endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	void failServerReenrollmentTombstoneWriteForTest();
+#endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
+	[[nodiscard]] bool
+	serverReenrollmentTombstoneExistsForRegressionTest() const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
+	void setServerReenrollmentCleanupHooksForRegressionTest(Fn<void()> before,
+															Fn<void()> after);
+	void failServerReenrollmentCleanupForRegressionTest();
 #endif
 
 	void registerDraftSource(
@@ -365,6 +380,7 @@ private:
 	[[nodiscard]] std::unique_ptr<MTP::Config> startServerReenrollment();
 	[[nodiscard]] bool completeServerForget();
 	[[nodiscard]] std::optional<ServerCacheBinding> readServerCacheBinding() const;
+	void clearServerReenrollmentMemoryState();
 	bool clearMtpAuthorizationFailureMarker();
 	// Read the persisted pin marker before readMtpConfig(), so that a
 	// corrupted or truncated config blob on a pinned account still
@@ -433,6 +449,8 @@ private:
 	bool _customServerPinUnknown = false;
 	bool _mtpAuthorizationWriteFailed = false;
 	bool _serverForgetBlocked = false;
+	bool _serverReenrollmentPending = false;
+	bool _serverReenrollmentCleanupInProgress = false;
 
 	base::flat_map<PeerId, FileKey> _draftsMap;
 	base::flat_map<PeerId, FileKey> _draftCursorsMap;
@@ -456,6 +474,14 @@ private:
 	Fn<bool()> _writeMtpAuthorizationOverride;
 	int _serverReenrollmentInterruptionForTest = 0;
 	int _serverForgetInterruptionForTest = 0;
+#endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	bool _failServerReenrollmentTombstoneWriteForTest = false;
+#endif
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Fn<void()> _serverReenrollmentCleanupBeforeForRegressionTest;
+	Fn<void()> _serverReenrollmentCleanupAfterForRegressionTest;
+	bool _failServerReenrollmentCleanupForRegressionTest = false;
 #endif
 	Fn<QByteArray()> _serializeSelf;
 	Fn<void()> _queueMapWrite;

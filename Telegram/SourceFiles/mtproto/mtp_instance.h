@@ -153,13 +153,12 @@ CheckEndpointVerificationConfig(bool responseTestMode, bool expectedTestMode,
 	};
 }
 
-[[nodiscard]] inline bool ShouldShowPinnedServerIdentityChange(
-		const PinnedServerFailureReport &report,
-		bool hasPinnedKey,
-		bool pinAuthorized) {
-	return report.failure == PinnedServerFailure::KeyMismatch
-		&& hasPinnedKey
-		&& pinAuthorized;
+[[nodiscard]] inline bool
+ShouldShowPinnedServerIdentityChange(const PinnedServerFailureReport &report,
+									 bool hasPinnedKey, bool pinAuthorized,
+									 bool inheritedPinTrust) {
+	return report.failure == PinnedServerFailure::KeyMismatch && hasPinnedKey
+		   && (pinAuthorized || inheritedPinTrust);
 }
 
 // Channel state for the pinned-server failure: holds the last report
@@ -314,13 +313,15 @@ public:
 		ResponseHandler &callbacks);
 	void cancel(mtpRequestId requestId);
 	[[nodiscard]] bool pending(mtpRequestId requestId) const;
+	void holdDeliveriesForRegressionTest();
 
-private:
+  private:
 	void deliver(mtpRequestId requestId);
 
 	mutable QMutex _mutex;
 	std::map<mtpRequestId, FailHandler> _failures;
 	QObject _context;
+	bool _deliveriesHeldForRegressionTest = false;
 };
 
 template <typename Send>
@@ -446,6 +447,9 @@ public:
 	// A subsequent setCustomServer() followed by resume() lets the sessions
 	// try the newly confirmed endpoint again.
 	void stopForServerEnrollment();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void holdServerEnrollmentRefusalDeliveriesForRegressionTest();
+#endif
 	void pauseForServerEndpointRefresh();
 	void requestServerEndpointRefresh(ShiftedDcId shiftedDcId);
 	void restart(ShiftedDcId shiftedDcId);

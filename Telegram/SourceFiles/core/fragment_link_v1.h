@@ -10,7 +10,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QByteArray>
 #include <QtCore/QString>
 
+#include <cstdint>
+#include <functional>
 #include <optional>
+#include <utility>
 
 namespace MTP {
 struct CustomServer;
@@ -52,11 +55,47 @@ struct UrlResult {
 	Link link;
 };
 
+class ConfirmationGate final {
+  public:
+	template <typename Show, typename Confirmed>
+	void request(const Link &link, Show &&show, Confirmed &&confirmed) {
+		const auto generation = ++_generation;
+		show(link, [this, generation, link,
+					confirmed = std::forward<Confirmed>(confirmed)](
+					   bool accepted) mutable {
+			if (accepted && generation == _generation) {
+				confirmed(link);
+			}
+		});
+	}
+
+	void cancel() { ++_generation; }
+
+  private:
+	std::uint64_t _generation = 0;
+};
+
+using ConsentResult = std::function<void(bool)>;
+
+struct UrlDispatchHandlers {
+	std::function<void(const Link &, ConsentResult)>
+		showOtherServerConfirmation;
+	std::function<void(const Link &)> openOtherServer;
+	std::function<void(const Link &)> openDefaultServer;
+};
+
 [[nodiscard]] std::optional<Link> Decode(const QString &fragment);
 [[nodiscard]] UrlResult DecodeUrl(const QString &url);
+// Every incoming URL dispatch invalidates an older cross-server consent,
+// including URLs that are not v1 links.
+[[nodiscard]] UrlResult DecodeUrlForDispatch(ConfirmationGate &gate,
+											 const QString &url);
+[[nodiscard]] bool DispatchUrl(ConfirmationGate &gate, const QString &url,
+							   UrlDispatchHandlers handlers);
 [[nodiscard]] bool IsV1UrlCandidate(const QString &url);
 [[nodiscard]] std::optional<QString> Encode(const Link &link);
 [[nodiscard]] bool CanOpenOnDefaultServer(const Link &link);
+[[nodiscard]] bool RequiresCrossServerConsent(const Link &link);
 [[nodiscard]] std::optional<Type>
 AccountDispatchForClick(const Link &link, const MTP::CustomServer &server);
 template <typename Callback>

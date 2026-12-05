@@ -9,6 +9,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtCore/QString>
 
+#include <optional>
+
+namespace MTP {
+struct CustomServer;
+} // namespace MTP
+
 namespace Intro::details {
 
 enum class InviteSignInFailure {
@@ -20,6 +26,10 @@ enum class InviteSignInFailure {
 };
 
 [[nodiscard]] QString NormalizeInviteSecret(const QString &input);
+[[nodiscard]] std::optional<QString> SignupInviteInputForServer(
+	const QString &input, const QString &linkedServerSelection,
+	const MTP::CustomServer &pin, const QString &signupInviteDestination,
+	const QString &signupInviteOrigin);
 [[nodiscard]] bool ShouldStartInviteStep(bool inviteMode, bool inviteRejected,
 										 bool inviteProvided = false);
 [[nodiscard]] InviteSignInFailure

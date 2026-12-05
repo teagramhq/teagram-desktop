@@ -21,6 +21,11 @@ bool CommitServerReenrollment(
 	return commit();
 }
 
+bool CanReenrollServerPin(bool hasPinnedKey, bool pinAuthorized,
+						  bool inheritedPinTrust) {
+	return hasPinnedKey && (pinAuthorized || inheritedPinTrust);
+}
+
 bool ShouldBlockRestoredSessionWithoutServerPin(
 		bool hasRestoredUserId,
 		bool hasReadableServerPin) {

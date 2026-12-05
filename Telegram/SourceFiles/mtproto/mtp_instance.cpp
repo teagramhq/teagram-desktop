@@ -123,6 +123,9 @@ public:
 	void restart();
 	void restart(ShiftedDcId shiftedDcId);
 	void stopForServerEnrollment();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void holdServerEnrollmentRefusalDeliveriesForRegressionTest();
+#endif
 	void pauseForServerEndpointRefresh();
 	void pauseForServerEnrollment(bool preserveAcceptedRequests);
 	void requestServerEndpointRefresh(ShiftedDcId shiftedDcId);
@@ -470,6 +473,13 @@ void Instance::Private::resume() {
 void Instance::Private::stopForServerEnrollment() {
 	pauseForServerEnrollment(false);
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void Instance::Private::
+	holdServerEnrollmentRefusalDeliveriesForRegressionTest() {
+	_refusedRequests.holdDeliveriesForRegressionTest();
+}
+#endif
 
 void Instance::Private::pauseForServerEndpointRefresh() {
 	pauseForServerEnrollment(true);
@@ -2378,6 +2388,12 @@ bool Instance::isServerEnrollmentStopTokenCurrent(uint64 token) const {
 void Instance::stopForServerEnrollment() {
 	_private->stopForServerEnrollment();
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void Instance::holdServerEnrollmentRefusalDeliveriesForRegressionTest() {
+	_private->holdServerEnrollmentRefusalDeliveriesForRegressionTest();
+}
+#endif
 
 void Instance::pauseForServerEndpointRefresh() {
 	_private->pauseForServerEndpointRefresh();

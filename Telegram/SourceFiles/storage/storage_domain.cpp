@@ -57,7 +57,7 @@ StartResult Domain::start(const QByteArray &passcode) {
 	const auto modern = startModern(passcode);
 	if (modern == StartModernResult::Success) {
 		if (_oldVersion < AppVersion) {
-			writeAccounts();
+			static_cast<void>(writeAccounts());
 		}
 		return StartResult::Success;
 	} else if (modern == StartModernResult::IncorrectPasscode) {
@@ -100,7 +100,7 @@ void Domain::startWithSingleAccount(
 	_owner->accountAddedInStorage(Main::Domain::AccountWithIndex{
 		.account = std::move(account)
 	});
-	writeAccounts();
+	static_cast<void>(writeAccounts());
 }
 
 void Domain::generateLocalKey() {
@@ -191,7 +191,7 @@ Domain::StartModernResult Domain::startModern(
 			_dataName,
 			entry.index);
 		const auto pendingServerReenrollment
-			= account->local().serverReenrollmentPending();
+			= account->local().readServerReenrollmentPending();
 		auto config = account->prepareToStart(_localKey);
 		const auto sessionId = account->willHaveSessionUniqueId(
 			config.get());
@@ -225,21 +225,21 @@ Domain::StartModernResult Domain::startModern(
 	return StartModernResult::Success;
 }
 
-void Domain::writeAccounts() {
+bool Domain::writeAccounts(bool sync) {
 	Expects(!_owner->accounts().empty());
 
 	const auto path = BaseGlobalPath();
 	if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)) {
-		return;
+		return false;
 	}
 	if (!QDir().exists(path)) {
 		if (!CheckDomainPath(Operation::Mkdir, path, Q_FUNC_INFO)
 			|| !QDir().mkpath(path)) {
-			return;
+			return false;
 		}
 	}
 
-	FileWriteDescriptor key(ComputeKeyName(_dataName), path);
+	FileWriteDescriptor key(ComputeKeyName(_dataName), path, sync);
 	key.writeData(_passcodeKeySalt);
 	key.writeData(_passcodeKeyEncrypted);
 
@@ -254,6 +254,7 @@ void Domain::writeAccounts() {
 	}
 	keyData.stream << qint32(_owner->activeForStorage());
 	key.writeEncrypted(keyData, _localKey);
+	return key.finish();
 }
 
 void Domain::startFromScratch() {
@@ -275,7 +276,7 @@ void Domain::setPasscode(const QByteArray &passcode) {
 	Expects(_localKey != nullptr);
 
 	encryptLocalKey(passcode);
-	writeAccounts();
+	static_cast<void>(writeAccounts());
 
 	_passcodeKeyChanged.fire({});
 }

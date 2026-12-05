@@ -64,6 +64,11 @@ public:
 	// present and not changing.
 	[[nodiscard]] MTP::Sender &api() const;
 	void apiClear();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] bool hasApiSenderForRegressionTest() const {
+		return _api.has_value();
+	}
+#endif
 
 	virtual void finishInit() {
 	}

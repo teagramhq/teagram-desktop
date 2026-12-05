@@ -34,36 +34,43 @@ namespace details {
 
 class ServerWidgetDiscovery;
 
-inline void SubmitSavedServer(bool blocked, bool hasSession,
-							  bool browserOnlyServerRefused,
+struct ServerStepState {
+	bool blocked = false;
+	bool hasSession = false;
+	bool hasCustomServer = false;
+	bool browserOnlyServerRefused = false;
+	bool serverReenrollmentPending = false;
+};
+
+[[nodiscard]] inline bool CanResumeSavedServer(const ServerStepState &state) {
+	return !state.blocked && !state.hasSession
+		   && !state.serverReenrollmentPending
+		   && !state.browserOnlyServerRefused;
+}
+
+inline void SubmitSavedServer(const ServerStepState &state,
 							  Fn<void()> showBrowserOnlyError,
 							  Fn<void()> continueToUsername) {
-	if (blocked || hasSession) {
+	if (state.blocked || state.hasSession || state.serverReenrollmentPending) {
 		return;
 	}
-	if (browserOnlyServerRefused) {
+	if (state.browserOnlyServerRefused) {
 		showBrowserOnlyError();
 		return;
 	}
 	continueToUsername();
 }
 
-struct ServerStepState {
-	bool blocked = false;
-	bool hasSession = false;
-	bool hasCustomServer = false;
-	bool browserOnlyServerRefused = false;
-};
-
 [[nodiscard]] inline bool ServerStepIsReadOnly(const ServerStepState &state) {
-	return state.blocked
+	return state.blocked || state.serverReenrollmentPending
 		   || (state.hasCustomServer
 			   && (state.hasSession || !state.browserOnlyServerRefused));
 }
 
 [[nodiscard]] inline bool
 CanCommitServerSelection(const ServerStepState &state) {
-	return !state.blocked && !state.hasSession
+	return !state.blocked && !state.serverReenrollmentPending
+		   && !state.hasSession
 		   && (!state.hasCustomServer || state.browserOnlyServerRefused);
 }
 
@@ -74,9 +81,7 @@ public:
 		not_null<Main::Account*> account,
 		not_null<Data*> data);
 
-	bool hasBack() const override {
-		return true;
-	}
+	[[nodiscard]] bool hasBack() const override;
 
 	[[nodiscard]] int nextButtonTop() const override;
 
