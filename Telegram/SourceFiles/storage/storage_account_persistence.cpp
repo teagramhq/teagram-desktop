@@ -416,7 +416,7 @@ QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 }
 
 void Account::setServerReenrollmentCleanupHooksForRegressionTest(
-		Fn<void()> before, Fn<void()> after) {
+	Fn<void()> before, Fn<void()> after) {
 	_serverReenrollmentCleanupBeforeForRegressionTest = std::move(before);
 	_serverReenrollmentCleanupAfterForRegressionTest = std::move(after);
 }
@@ -877,10 +877,9 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 	auto beforeFinalSync = Fn<void()>();
 	auto afterWorker = Fn<void()>();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	beforeFinalSync = base::take(
-		_serverReenrollmentCleanupBeforeForRegressionTest);
-	afterWorker = base::take(
-		_serverReenrollmentCleanupAfterForRegressionTest);
+	beforeFinalSync
+		= base::take(_serverReenrollmentCleanupBeforeForRegressionTest);
+	afterWorker = base::take(_serverReenrollmentCleanupAfterForRegressionTest);
 #endif
 	crl::async([this, weak, dataNameKey, globalPath, basePath, databasePath,
 				tempPath, localKey, tombstone = *tombstone,

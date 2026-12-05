@@ -317,7 +317,7 @@ public:
 	void holdDeliveriesForRegressionTest();
 #endif
 
-private:
+  private:
 	void deliver(mtpRequestId requestId);
 
 	mutable QMutex _mutex;

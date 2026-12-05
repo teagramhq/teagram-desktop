@@ -1466,16 +1466,14 @@ TEST_CASE(StorageMapWriteCoalescingUsesFullDestination) {
 	CHECK(directory.isValid());
 	// Keep the signed-in map queued while the cleanup account writes its map.
 	Storage::details::PauseWritesForTest(true);
-	const auto resumeWrites = gsl::finally([] {
-		Storage::details::PauseWritesForTest(false);
-	});
+	const auto resumeWrites
+		= gsl::finally([] { Storage::details::PauseWritesForTest(false); });
 
-	const auto signedInPath
-		= QDir(directory.path()).filePath(u"signed-in/"_q);
+	const auto signedInPath = QDir(directory.path()).filePath(u"signed-in/"_q);
 	const auto reenrollmentPath
 		= QDir(directory.path()).filePath(u"reenrollment/"_q);
-	auto queued = Storage::details::FileWriteDescriptor(
-		u"map"_q, signedInPath, false);
+	auto queued
+		= Storage::details::FileWriteDescriptor(u"map"_q, signedInPath, false);
 	queued.writeData(QByteArray("signed-in-account-map"));
 	CHECK(queued.finish());
 
@@ -1494,8 +1492,7 @@ TEST_CASE(StorageMapWriteCoalescingUsesFullDestination) {
 	CHECK_EQ(signedInMap, QByteArray("signed-in-account-map"));
 
 	auto reenrollment = Storage::details::FileReadDescriptor();
-	CHECK(Storage::details::ReadFile(
-		reenrollment, u"map"_q, reenrollmentPath));
+	CHECK(Storage::details::ReadFile(reenrollment, u"map"_q, reenrollmentPath));
 	QByteArray reenrollmentMap;
 	reenrollment.stream >> reenrollmentMap;
 	CHECK(Storage::details::CheckStreamStatus(reenrollment.stream));

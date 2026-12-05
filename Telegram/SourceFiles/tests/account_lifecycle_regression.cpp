@@ -3808,7 +3808,8 @@ class RegressionAccountCleanup final {
 		return -1;
 	}();
 	const auto controller = Core::App().separateWindowFor(account);
-	if (accountIndex < 0 || !controller || !account->beginServerReenrollment(
+	if (accountIndex < 0 || !controller
+		|| !account->beginServerReenrollment(
 			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
 			true)) {
 		return false;
@@ -3870,9 +3871,9 @@ class RegressionAccountCleanup final {
 	}
 	domain.removeRedundantAccounts();
 	return reservedAfterTombstoneRemoval && probeIndex != accountIndex
-		&& workerFinishedInTime && completed && removedAfterCleanup
-		&& cleanupFinishedBeforeRemoval && reusedIndex == accountIndex
-		&& cleanup.cleanup();
+		   && workerFinishedInTime && completed && removedAfterCleanup
+		   && cleanupFinishedBeforeRemoval && reusedIndex == accountIndex
+		   && cleanup.cleanup();
 }
 
 [[nodiscard]] bool LinkedServerAccountKeepsAuthorizationIsolated(
@@ -3919,8 +3920,8 @@ class RegressionAccountCleanup final {
 		= sourceOptions.markAuthorized(pin.dcId);
 	const auto sourcePin = sourceOptions.customServer();
 	const auto sourceKeysBefore = sourceMtp.getKeysForWrite();
-	if (!LinkedAccountCleanupReservesSlot(
-			domain, source, linkedEnvironment, pin)) {
+	if (!LinkedAccountCleanupReservesSlot(domain, source, linkedEnvironment,
+										  pin)) {
 		return false;
 	}
 	const auto added = domain.addLinkedServerActivated(
@@ -21437,8 +21438,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	nativeLifecycleResults->Report("account-authorization-lifecycle", true);
 	nativeLifecycleResults->StartCase("linked-server-pin-isolation");
 	const auto linkedServerPinIsolationPassed
-		= LinkedServerAccountKeepsAuthorizationIsolated(
-			domain, restoredBlocked, MTP::Environment::Test)
+		= LinkedServerAccountKeepsAuthorizationIsolated(domain, restoredBlocked,
+														MTP::Environment::Test)
 		  && !shouldInjectFailure("linked-server-pin-isolation");
 	nativeLifecycleResults->Report("linked-server-pin-isolation",
 								   linkedServerPinIsolationPassed);

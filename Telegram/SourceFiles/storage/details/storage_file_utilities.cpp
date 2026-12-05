@@ -74,7 +74,7 @@ public:
 	void pauseScheduledWritesForTest(bool pause);
 #endif
 
-private:
+  private:
 	void scheduleWrite();
 	void writeScheduled();
 	bool writeOneScheduledNow();
@@ -93,7 +93,6 @@ private:
 #ifdef TDESKTOP_UNIT_TESTS
 	bool _pausedForTest = false;
 #endif
-
 };
 
 class AsyncWriteManager final {
@@ -106,7 +105,7 @@ public:
 	void pauseScheduledWritesForTest(bool pause);
 #endif
 
-private:
+  private:
 	std::optional<crl::object_on_thread<WriteManager>> _manager;
 	bool _finished = false;
 
@@ -117,10 +116,11 @@ WriteManager::WriteManager(crl::weak_on_thread<WriteManager> weak)
 }
 
 void WriteManager::write(WriteEntry &&entry) {
-	const auto i = ranges::find_if(_scheduled, [&](const WriteEntry &candidate) {
-		return (candidate.basePath == entry.basePath)
-			&& (candidate.destination == entry.destination);
-	});
+	const auto i
+		= ranges::find_if(_scheduled, [&](const WriteEntry &candidate) {
+			  return (candidate.basePath == entry.basePath)
+					 && (candidate.destination == entry.destination);
+		  });
 	if (i == end(_scheduled)) {
 		_scheduled.push_back(std::move(entry));
 	} else {
@@ -130,10 +130,11 @@ void WriteManager::write(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSync(WriteEntry &&entry) {
-	const auto i = ranges::find_if(_scheduled, [&](const WriteEntry &candidate) {
-		return (candidate.basePath == entry.basePath)
-			&& (candidate.destination == entry.destination);
-	});
+	const auto i
+		= ranges::find_if(_scheduled, [&](const WriteEntry &candidate) {
+			  return (candidate.basePath == entry.basePath)
+					 && (candidate.destination == entry.destination);
+		  });
 	if (i != end(_scheduled)) {
 		_scheduled.erase(i);
 	}
@@ -571,12 +572,11 @@ bool FileWriteDescriptor::finish() {
 
 	_buffer.close();
 
-	auto entry = WriteEntry{
-		.basePath = _basePath,
-		.destination = _destination,
-		.data = _safeData,
-		.md5 = QByteArray((const char*)_md5.result(), 0x10)
-	};
+	auto entry
+		= WriteEntry{.basePath = _basePath,
+					 .destination = _destination,
+					 .data = _safeData,
+					 .md5 = QByteArray((const char *)_md5.result(), 0x10)};
 	if (_sync) {
 		_success = Manager.writeSync(std::move(entry));
 	} else {

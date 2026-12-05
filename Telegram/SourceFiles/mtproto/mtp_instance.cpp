@@ -476,7 +476,7 @@ void Instance::Private::stopForServerEnrollment() {
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 void Instance::Private::
-holdServerEnrollmentRefusalDeliveriesForRegressionTest() {
+	holdServerEnrollmentRefusalDeliveriesForRegressionTest() {
 	_refusedRequests.holdDeliveriesForRegressionTest();
 }
 #endif

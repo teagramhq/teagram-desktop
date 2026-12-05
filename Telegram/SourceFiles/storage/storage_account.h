@@ -186,9 +186,8 @@ public:
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
-	void setServerReenrollmentCleanupHooksForRegressionTest(
-		Fn<void()> before,
-		Fn<void()> after);
+	void setServerReenrollmentCleanupHooksForRegressionTest(Fn<void()> before,
+															Fn<void()> after);
 #endif
 
 	void registerDraftSource(
