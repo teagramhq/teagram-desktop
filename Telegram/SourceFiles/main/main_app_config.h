@@ -197,6 +197,10 @@ private:
 	std::optional<MTP::Sender> _api;
 	bool _started = false;
 	mtpRequestId _requestId = 0;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool _initialRefreshAttemptedForRegressionTest = false;
+	bool _initialRefreshAdmittedForRegressionTest = false;
+#endif
 	int32 _hash = 0;
 	bool _pendingRefresh = false;
 	base::flat_map<QString, MTPJSONValue> _data;

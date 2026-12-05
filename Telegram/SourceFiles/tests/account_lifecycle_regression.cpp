@@ -276,8 +276,7 @@ class AccountLifecycleRegressionAccess {
 	[[nodiscard]] static bool
 	initialRefreshAdmitted(const Main::Account &account) {
 		const auto &config = *account._appConfig;
-		return config._requestId
-			   && account._mtp->hasCallback(config._requestId);
+		return config._initialRefreshAdmittedForRegressionTest;
 	}
 	[[nodiscard]] static bool
 	endpointVerificationPending(const Main::Account &account) {
@@ -21480,6 +21479,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle("could not restore the pinned server "
+									"before post-auth failure test");
+	}
 
 	account->setSessionUserId(UserId(4242));
 	qputenv(failureVariable.constData(), "1");
