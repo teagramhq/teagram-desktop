@@ -21408,8 +21408,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	// The saved active slot is empty and will be filtered on startup. Keep both
 	// authorized secondary accounts while their stored sessions are restoring.
 	const auto createStoredSession = [&](not_null<Main::Account *> stored,
-										 UserId userId) {
+										 UserId userId, const char *role) {
 		if (!ConfigurePinnedServer(stored, originalKey)) {
+			std::fprintf(
+				stderr,
+				"Stored session %s could not configure its pinned server.\n",
+				role);
 			return false;
 		}
 		stored->setSessionUserId(userId);
@@ -21424,8 +21428,20 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									   completion->committed = result;
 									   completion->completed = true;
 								   });
-		return WaitForRegressionCondition([&] { return completion->completed; })
-			   && completion->committed && stored->sessionExists();
+		const auto completed
+			= WaitForRegressionCondition([&] { return completion->completed; });
+		if (!completed || !completion->committed || !stored->sessionExists()) {
+			std::fprintf(stderr,
+						 "Stored session %s failed: completed=%d committed=%d "
+						 "published=%d user=%llu cacheBinding=%d.\n",
+						 role, completed, completion->committed,
+						 stored->sessionExists(),
+						 static_cast<unsigned long long>(userId.bare),
+						 int(stored->local().checkServerCacheBinding(
+							 originalFingerprint, userId.bare)));
+			return false;
+		}
+		return true;
 	};
 	// Slot 0 still owns the earlier user's cache binding. Reserve it so these
 	// two restored identities use never-enrolled storage slots.
@@ -21444,20 +21460,43 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	const auto reservedSlotIndex = accountIndex(reservedSlot.get());
 	const auto secondaryIndex = accountIndex(secondary.get());
 	const auto tertiaryIndex = accountIndex(tertiary.get());
-	if (domain.accounts().size() != 4 || activeSlotIndex < 0
-		|| reservedSlotIndex < 0 || secondaryIndex < 0 || tertiaryIndex < 0
-		|| activeSlotIndex == reservedSlotIndex
+	if (domain.accounts().size() != 4) {
+		std::fprintf(stderr, "Stored session fixture account count=%zu.\n",
+					 domain.accounts().size());
+		return failAccountLifecycle("could not prepare stored secondary "
+									"sessions for startup cleanup");
+	}
+	if (activeSlotIndex < 0 || reservedSlotIndex < 0 || secondaryIndex < 0
+		|| tertiaryIndex < 0 || activeSlotIndex == reservedSlotIndex
 		|| activeSlotIndex == secondaryIndex || activeSlotIndex == tertiaryIndex
 		|| reservedSlotIndex == secondaryIndex
-		|| reservedSlotIndex == tertiaryIndex || secondaryIndex == tertiaryIndex
-		|| secondary->local().checkServerCacheBinding(originalFingerprint, 4242)
-			   != Storage::ServerCacheBindingStatus::None
-		|| tertiary->local().checkServerCacheBinding(originalFingerprint, 6250)
-			   != Storage::ServerCacheBindingStatus::None
-		|| !createStoredSession(secondary, UserId(4242))
-		|| !createStoredSession(tertiary, UserId(6250))) {
-		return failAccountLifecycle(
-			"could not prepare stored secondary sessions for startup cleanup");
+		|| reservedSlotIndex == tertiaryIndex
+		|| secondaryIndex == tertiaryIndex) {
+		std::fprintf(stderr,
+					 "Stored session fixture indices: active=%d reserved=%d "
+					 "secondary=%d tertiary=%d.\n",
+					 activeSlotIndex, reservedSlotIndex, secondaryIndex,
+					 tertiaryIndex);
+		return failAccountLifecycle("could not prepare stored secondary "
+									"sessions for startup cleanup");
+	}
+	const auto secondaryBinding
+		= secondary->local().checkServerCacheBinding(originalFingerprint, 4242);
+	const auto tertiaryBinding
+		= tertiary->local().checkServerCacheBinding(originalFingerprint, 6250);
+	if (secondaryBinding != Storage::ServerCacheBindingStatus::None
+		|| tertiaryBinding != Storage::ServerCacheBindingStatus::None) {
+		std::fprintf(
+			stderr,
+			"Stored session fixture bindings: secondary=%d tertiary=%d.\n",
+			int(secondaryBinding), int(tertiaryBinding));
+		return failAccountLifecycle("could not prepare stored secondary "
+									"sessions for startup cleanup");
+	}
+	if (!createStoredSession(secondary, UserId(4242), "secondary")
+		|| !createStoredSession(tertiary, UserId(6250), "tertiary")) {
+		return failAccountLifecycle("could not prepare stored secondary "
+									"sessions for startup cleanup");
 	}
 	domain.activate(account);
 	if (&domain.active() != account.get()
