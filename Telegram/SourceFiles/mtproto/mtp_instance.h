@@ -313,6 +313,9 @@ public:
 		ResponseHandler &callbacks);
 	void cancel(mtpRequestId requestId);
 	[[nodiscard]] bool pending(mtpRequestId requestId) const;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void holdDeliveriesForRegressionTest();
+#endif
 
 private:
 	void deliver(mtpRequestId requestId);
@@ -320,6 +323,9 @@ private:
 	mutable QMutex _mutex;
 	std::map<mtpRequestId, FailHandler> _failures;
 	QObject _context;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool _deliveriesHeldForRegressionTest = false;
+#endif
 };
 
 template <typename Send>
@@ -445,6 +451,9 @@ public:
 	// A subsequent setCustomServer() followed by resume() lets the sessions
 	// try the newly confirmed endpoint again.
 	void stopForServerEnrollment();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void holdServerEnrollmentRefusalDeliveriesForRegressionTest();
+#endif
 	void pauseForServerEndpointRefresh();
 	void requestServerEndpointRefresh(ShiftedDcId shiftedDcId);
 	void restart(ShiftedDcId shiftedDcId);

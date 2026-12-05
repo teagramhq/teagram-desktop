@@ -170,6 +170,9 @@ public:
 	bool completeServerReenrollment();
 	void completeServerReenrollmentAsync(Fn<void(bool)> done);
 	[[nodiscard]] bool serverReenrollmentPending() const;
+	[[nodiscard]] bool serverReenrollmentCleanupInProgress() const {
+		return _serverReenrollmentCleanupInProgress;
+	}
 #ifdef TDESKTOP_UNIT_TESTS
 	void readMtpDataForTest();
 	void readMtpAuthorizationFailureMarkerForTest();
@@ -183,6 +186,9 @@ public:
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
+	void setServerReenrollmentCleanupHooksForRegressionTest(
+		Fn<void()> before,
+		Fn<void()> after);
 #endif
 
 	void registerDraftSource(
@@ -435,6 +441,7 @@ private:
 	bool _customServerPinUnknown = false;
 	bool _mtpAuthorizationWriteFailed = false;
 	bool _serverForgetBlocked = false;
+	bool _serverReenrollmentCleanupInProgress = false;
 
 	base::flat_map<PeerId, FileKey> _draftsMap;
 	base::flat_map<PeerId, FileKey> _draftCursorsMap;
@@ -458,6 +465,10 @@ private:
 	Fn<bool()> _writeMtpAuthorizationOverride;
 	int _serverReenrollmentInterruptionForTest = 0;
 	int _serverForgetInterruptionForTest = 0;
+#endif
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Fn<void()> _serverReenrollmentCleanupBeforeForRegressionTest;
+	Fn<void()> _serverReenrollmentCleanupAfterForRegressionTest;
 #endif
 	Fn<QByteArray()> _serializeSelf;
 	Fn<void()> _queueMapWrite;

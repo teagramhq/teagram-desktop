@@ -109,10 +109,22 @@ bool ServerEnrollmentRefusalQueue::pending(mtpRequestId requestId) const {
 	return _failures.find(requestId) != _failures.end();
 }
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void ServerEnrollmentRefusalQueue::holdDeliveriesForRegressionTest() {
+	QMutexLocker locker(&_mutex);
+	_deliveriesHeldForRegressionTest = true;
+}
+#endif
+
 void ServerEnrollmentRefusalQueue::deliver(mtpRequestId requestId) {
 	auto fail = FailHandler();
 	{
 		QMutexLocker locker(&_mutex);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		if (_deliveriesHeldForRegressionTest) {
+			return;
+		}
+#endif
 		const auto i = _failures.find(requestId);
 		if (i == _failures.end()) {
 			return;

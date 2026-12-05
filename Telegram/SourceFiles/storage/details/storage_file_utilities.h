@@ -10,10 +10,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/utils.h"
 #include "storage/storage_account.h"
 
+#include <memory>
+
 #include <QtCore/QBuffer>
 
 namespace Storage {
 namespace details {
+
+struct WriteOperationLease;
+using WriteOperation = std::shared_ptr<WriteOperationLease>;
+
+// Keeps the shared writer alive across an asynchronous file cleanup.
+[[nodiscard]] WriteOperation BeginWriteOperation();
 
 [[nodiscard]] QString ToFilePart(FileKey val);
 [[nodiscard]] bool KeyAlreadyUsed(QString &name);
@@ -78,7 +86,7 @@ private:
 	QBuffer _buffer;
 	QDataStream _stream;
 	QByteArray _safeData;
-	QString _base;
+	QString _destination;
 	HashMd5 _md5;
 	int _fullSize = 0;
 	bool _sync = false;
@@ -110,6 +118,9 @@ bool ReadEncryptedFile(
 
 void Sync();
 void Finish();
+#ifdef TDESKTOP_UNIT_TESTS
+void PauseWritesForTest(bool pause);
+#endif
 
 } // namespace details
 } // namespace Storage

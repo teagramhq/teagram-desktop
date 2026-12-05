@@ -3784,6 +3784,97 @@ class RegressionAccountCleanup final {
 	bool _cacheCleanupPassed = true;
 };
 
+[[nodiscard]] bool LinkedAccountCleanupReservesSlot(
+	Main::Domain &domain, not_null<Main::Account *> source,
+	MTP::Environment environment, const MTP::CustomServer &pin) {
+	const auto added = domain.addLinkedServerActivated(
+		environment,
+		Main::PendingLinkedServer{
+			.selection = QString::fromStdString(pin.serverSelection),
+		});
+	if (!added || domain.accounts().empty()) {
+		return false;
+	}
+	const auto account
+		= not_null<Main::Account *>(domain.accounts().back().account.get());
+	RegressionAccountCleanup cleanup(domain, account, source);
+	const auto accountWeak = base::make_weak(account.get());
+	const auto accountIndex = [&] {
+		for (const auto &entry : domain.accounts()) {
+			if (entry.account.get() == account.get()) {
+				return entry.index;
+			}
+		}
+		return -1;
+	}();
+	const auto controller = Core::App().separateWindowFor(account);
+	if (accountIndex < 0 || !controller || !account->beginServerReenrollment(
+			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
+			true)) {
+		return false;
+	}
+	auto entered = std::make_shared<QSemaphore>();
+	auto resume = std::make_shared<QSemaphore>();
+	auto workerFinished = std::make_shared<QSemaphore>();
+	account->local().setServerReenrollmentCleanupHooksForRegressionTest(
+		[entered, resume] {
+			entered->release();
+			resume->acquire();
+		},
+		[workerFinished] { workerFinished->release(); });
+	auto completed = false;
+	auto loop = QEventLoop();
+	QTimer::singleShot(30'000, &loop, &QEventLoop::quit);
+	account->completeServerReenrollmentInPlace({}, [&](bool success) {
+		completed = success;
+		loop.quit();
+	});
+	if (!entered->tryAcquire(1, 10'000)) {
+		resume->release();
+		static_cast<void>(workerFinished->tryAcquire(1, 30'000));
+		return false;
+	}
+	Core::App().closeWindow(controller);
+	domain.activate(source);
+	domain.removeRedundantAccounts();
+	const auto reservedAfterTombstoneRemoval
+		= accountWeak.get() && !account->local().serverReenrollmentPending()
+		  && account->local().serverReenrollmentCleanupInProgress();
+	const auto probe = domain.add(environment);
+	auto probeIndex = -1;
+	for (const auto &entry : domain.accounts()) {
+		if (entry.account.get() == probe.get()) {
+			probeIndex = entry.index;
+		}
+	}
+	domain.removeRedundantAccounts();
+	resume->release();
+	const auto workerFinishedInTime = workerFinished->tryAcquire(1, 30'000);
+	if (!workerFinishedInTime) {
+		return false;
+	}
+	if (accountWeak.get()) {
+		loop.exec();
+	}
+	const auto cleanupFinishedBeforeRemoval
+		= accountWeak.get()
+		  && !account->local().serverReenrollmentCleanupInProgress();
+	domain.removeRedundantAccounts();
+	const auto removedAfterCleanup = accountWeak.empty();
+	const auto reused = domain.add(environment);
+	auto reusedIndex = -1;
+	for (const auto &entry : domain.accounts()) {
+		if (entry.account.get() == reused.get()) {
+			reusedIndex = entry.index;
+		}
+	}
+	domain.removeRedundantAccounts();
+	return reservedAfterTombstoneRemoval && probeIndex != accountIndex
+		&& workerFinishedInTime && completed && removedAfterCleanup
+		&& cleanupFinishedBeforeRemoval && reusedIndex == accountIndex
+		&& cleanup.cleanup();
+}
+
 [[nodiscard]] bool LinkedServerAccountKeepsAuthorizationIsolated(
 	Main::Domain &domain, not_null<Main::Account *> source,
 	MTP::Environment linkedEnvironment) {
@@ -3828,6 +3919,10 @@ class RegressionAccountCleanup final {
 		= sourceOptions.markAuthorized(pin.dcId);
 	const auto sourcePin = sourceOptions.customServer();
 	const auto sourceKeysBefore = sourceMtp.getKeysForWrite();
+	if (!LinkedAccountCleanupReservesSlot(
+			domain, source, linkedEnvironment, pin)) {
+		return false;
+	}
 	const auto added = domain.addLinkedServerActivated(
 		linkedEnvironment,
 		Main::PendingLinkedServer{
@@ -3841,6 +3936,7 @@ class RegressionAccountCleanup final {
 	RegressionAccountCleanup cleanup(domain, linked, source);
 	const auto &linkedOptions = linked->mtp().dcOptions();
 	const auto linkedPin = linkedOptions.customServer();
+	auto reenrollmentLoop = QEventLoop();
 	auto mtpValues = 0;
 	auto latestMtp = not_null<MTP::Instance *>(&linked->mtp());
 	rpl::lifetime mtpValueLifetime;
@@ -3849,6 +3945,9 @@ class RegressionAccountCleanup final {
 			[&](not_null<MTP::Instance *> value) {
 				++mtpValues;
 				latestMtp = value;
+				if (mtpValues > 1) {
+					reenrollmentLoop.quit();
+				}
 			},
 			mtpValueLifetime);
 	const auto isolated
@@ -3880,18 +3979,17 @@ class RegressionAccountCleanup final {
 	if (!intro) {
 		return false;
 	}
+	linked->mtp().holdServerEnrollmentRefusalDeliveriesForRegressionTest();
 	auto signInCallbacks = std::make_shared<int>(0);
 	if (!intro->startReenrollmentBackNavigationRegression(signInCallbacks)) {
 		return false;
 	}
-	QCoreApplication::processEvents();
+	QTimer::singleShot(30'000, &reenrollmentLoop, &QEventLoop::quit);
 	const auto oldMtp = &linked->mtp();
 	const auto reenrollmentStarted = linked->beginServerReenrollment(
 		Main::details::ServerReenrollmentPrompt::DestructiveConfirmation, true);
 	auto cleanupWasAsynchronous = false;
 	auto pausedUntilCleanup = false;
-	auto reenrollmentLoop = QEventLoop();
-	QTimer::singleShot(30'000, &reenrollmentLoop, &QEventLoop::quit);
 	if (reenrollmentStarted) {
 		const auto started
 			= intro->completeLinkedServerReenrollmentForRegressionTest();
@@ -3924,6 +4022,7 @@ class RegressionAccountCleanup final {
 		  && linked->mtp().getKeysForWrite().empty()
 		  && !linked->local().serverReenrollmentPending()
 		  && *signInCallbacks == 0 && stepApisClearedBeforeDestroy
+		  && intro->pendingSignInBeforeMtpDestroyForRegressionTest()
 		  && backNavigationPassed;
 	const auto cleaned = cleanup.cleanup();
 	const auto sourceResetSucceeded = restoreSource();
@@ -20866,25 +20965,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		  && !shouldInjectFailure("cache-callback-timeout");
 	nativeLifecycleResults->Report("cache-callback-timeout",
 								   cacheCallbackTimeoutPassed);
-	nativeLifecycleResults->StartCase("linked-server-pin-isolation");
-	const auto linkedServerPinIsolationPassed
-		= LinkedServerAccountKeepsAuthorizationIsolated(domain, account,
-														MTP::Environment::Test)
-		  && !shouldInjectFailure("linked-server-pin-isolation");
-	nativeLifecycleResults->Report("linked-server-pin-isolation",
-								   linkedServerPinIsolationPassed);
-	if (!linkedServerPinIsolationPassed) {
-		std::fprintf(
-			stderr,
-			"Account lifecycle regression failed: linked server account "
-			"shared authorization, retained a stale invite sender, or failed "
-			"in-place re-enrollment.\n");
-		nativeLifecycleResults->SkipUnreported(
-			"dependency-linked-server-pin-isolation");
-		nativeLifecycleResults->finalized = true;
-		nativeLifecycleResults->ReportSummary();
-		return 1;
-	}
 	nativeLifecycleResults->StartCase("account-authorization-lifecycle");
 	const auto failAccountLifecycle = [&](const char *reason) {
 		std::fprintf(stderr, "Account lifecycle regression failed: %s\n",
@@ -21355,6 +21435,25 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 
 	nativeLifecycleResults->Report("account-authorization-lifecycle", true);
+	nativeLifecycleResults->StartCase("linked-server-pin-isolation");
+	const auto linkedServerPinIsolationPassed
+		= LinkedServerAccountKeepsAuthorizationIsolated(
+			domain, restoredBlocked, MTP::Environment::Test)
+		  && !shouldInjectFailure("linked-server-pin-isolation");
+	nativeLifecycleResults->Report("linked-server-pin-isolation",
+								   linkedServerPinIsolationPassed);
+	if (!linkedServerPinIsolationPassed) {
+		std::fprintf(
+			stderr,
+			"Account lifecycle regression failed: linked server account "
+			"shared authorization, lost a pending request, reused a cleanup "
+			"slot, or failed in-place re-enrollment.\n");
+		nativeLifecycleResults->SkipUnreported(
+			"dependency-linked-server-pin-isolation");
+		nativeLifecycleResults->finalized = true;
+		nativeLifecycleResults->ReportSummary();
+		return 1;
+	}
 	ReportCallRegressionCheckpoint("account lifecycle setup complete");
 	return StartChatParticipantsRegression(
 		domain, fixtures, std::move(nativeLifecycleResults), std::move(done));

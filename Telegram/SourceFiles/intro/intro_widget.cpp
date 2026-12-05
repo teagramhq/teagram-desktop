@@ -310,6 +310,7 @@ bool Widget::startReenrollmentBackNavigationRegression(
 				  [signInCallbacks](const MTP::Error &) { ++*signInCallbacks; })
 			  .handleAllErrors()
 			  .send();
+	_reenrollmentSignInRequestForRegressionTest = requestId;
 	return getStep()->api().pending(requestId);
 }
 
@@ -319,6 +320,10 @@ bool Widget::completeLinkedServerReenrollmentForRegressionTest() {
 
 bool Widget::retainedStepApisClearedForRegressionTest() const {
 	return _stepApisReleasedBeforeMtpDestroyForRegressionTest;
+}
+
+bool Widget::pendingSignInBeforeMtpDestroyForRegressionTest() const {
+	return _pendingSignInBeforeMtpDestroyForRegressionTest;
 }
 
 bool Widget::backToRetainedInviteForRegressionTest() {
@@ -962,6 +967,11 @@ void Widget::releaseStepApisBeforeMtpDestroy() {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	auto allReleased = (&_account->mtp() == _reenrollmentMtpForRegressionTest)
 					   && !_reenrollmentMtpReplacedForRegressionTest;
+	if (_reenrollmentSignInRequestForRegressionTest) {
+		_pendingSignInBeforeMtpDestroyForRegressionTest
+			= getStep()->api().pending(
+				_reenrollmentSignInRequestForRegressionTest);
+	}
 #endif
 	getStep()->finished();
 	for (const auto step : _stepHistory) {

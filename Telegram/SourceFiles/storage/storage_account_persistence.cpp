@@ -233,7 +233,8 @@ ReadServerForgetTombstone(
 	FileKey dataNameKey, const QString &globalPath, const QString &basePath,
 	const QString &databasePath, const QString &tempPath,
 	const MTP::AuthKeyPtr &localKey,
-	const std::pair<QString, QString> &webviewPaths) {
+	const std::pair<QString, QString> &webviewPaths,
+	const Fn<void()> &beforeFinalSync) {
 	const auto &[webviewBots, webviewOther] = webviewPaths;
 	if (!IsKnownWebviewPath(webviewBots, databasePath, globalPath)
 		|| !IsKnownWebviewPath(webviewOther, databasePath, globalPath)) {
@@ -266,6 +267,9 @@ ReadServerForgetTombstone(
 	if (!RemoveFileVariants(globalPath,
 							ServerReenrollmentTombstoneName(dataNameKey))) {
 		return false;
+	}
+	if (beforeFinalSync) {
+		beforeFinalSync();
 	}
 	details::Sync();
 	return true;
@@ -409,6 +413,12 @@ bool Account::mtpAuthorizationDataExistsForRegressionTest() const {
 QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 	const auto base = _basePath + kServerCacheBindingFile;
 	return {base + 's', base + '0', base + '1'};
+}
+
+void Account::setServerReenrollmentCleanupHooksForRegressionTest(
+		Fn<void()> before, Fn<void()> after) {
+	_serverReenrollmentCleanupBeforeForRegressionTest = std::move(before);
+	_serverReenrollmentCleanupAfterForRegressionTest = std::move(after);
 }
 #endif
 
@@ -848,6 +858,14 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 		}
 		return;
 	}
+	const auto writeOperation = details::BeginWriteOperation();
+	if (!writeOperation) {
+		if (done) {
+			done(false);
+		}
+		return;
+	}
+	_serverReenrollmentCleanupInProgress = true;
 
 	const auto weak = base::make_weak(_owner);
 	const auto dataNameKey = _dataNameKey;
@@ -856,13 +874,29 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 	const auto databasePath = _databasePath;
 	const auto tempPath = _tempPath;
 	const auto localKey = _localKey;
+	auto beforeFinalSync = Fn<void()>();
+	auto afterWorker = Fn<void()>();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	beforeFinalSync = base::take(
+		_serverReenrollmentCleanupBeforeForRegressionTest);
+	afterWorker = base::take(
+		_serverReenrollmentCleanupAfterForRegressionTest);
+#endif
 	crl::async([this, weak, dataNameKey, globalPath, basePath, databasePath,
 				tempPath, localKey, tombstone = *tombstone,
+				writeOperation = std::move(writeOperation),
+				beforeFinalSync = std::move(beforeFinalSync),
+				afterWorker = std::move(afterWorker),
 				done = std::move(done)]() mutable {
+		Expects(writeOperation != nullptr);
 		const auto completed = CompleteServerReenrollmentFiles(
 			dataNameKey, globalPath, basePath, databasePath, tempPath, localKey,
-			tombstone);
+			tombstone, beforeFinalSync);
+		if (afterWorker) {
+			afterWorker();
+		}
 		crl::on_main(weak, [this, completed, done = std::move(done)]() mutable {
+			_serverReenrollmentCleanupInProgress = false;
 			if (completed) {
 				clearServerReenrollmentMemoryState();
 				_mapChanged = false;

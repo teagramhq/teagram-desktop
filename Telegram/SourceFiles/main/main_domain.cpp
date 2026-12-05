@@ -517,7 +517,8 @@ void Domain::removeRedundantAccounts() {
 		// headless regression, but dropping it invalidates _active.
 		if (i->account.get() == _active.current()
 			|| Core::App().separateWindowFor(not_null(i->account.get()))
-			|| i->account->sessionExists()) {
+			|| i->account->sessionExists()
+			|| i->account->local().serverReenrollmentCleanupInProgress()) {
 			++i;
 			continue;
 		}

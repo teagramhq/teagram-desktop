@@ -1461,6 +1461,47 @@ TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 	CHECK(restored.isEmpty());
 }
 
+TEST_CASE(StorageMapWriteCoalescingUsesFullDestination) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	// Keep the signed-in map queued while the cleanup account writes its map.
+	Storage::details::PauseWritesForTest(true);
+	const auto resumeWrites = gsl::finally([] {
+		Storage::details::PauseWritesForTest(false);
+	});
+
+	const auto signedInPath
+		= QDir(directory.path()).filePath(u"signed-in/"_q);
+	const auto reenrollmentPath
+		= QDir(directory.path()).filePath(u"reenrollment/"_q);
+	auto queued = Storage::details::FileWriteDescriptor(
+		u"map"_q, signedInPath, false);
+	queued.writeData(QByteArray("signed-in-account-map"));
+	CHECK(queued.finish());
+
+	auto synchronous = Storage::details::FileWriteDescriptor(
+		u"map"_q, reenrollmentPath, true);
+	synchronous.writeData(QByteArray("reenrollment-account-map"));
+	CHECK(synchronous.finish());
+	Storage::details::PauseWritesForTest(false);
+	Storage::details::Sync();
+
+	auto signedIn = Storage::details::FileReadDescriptor();
+	CHECK(Storage::details::ReadFile(signedIn, u"map"_q, signedInPath));
+	QByteArray signedInMap;
+	signedIn.stream >> signedInMap;
+	CHECK(Storage::details::CheckStreamStatus(signedIn.stream));
+	CHECK_EQ(signedInMap, QByteArray("signed-in-account-map"));
+
+	auto reenrollment = Storage::details::FileReadDescriptor();
+	CHECK(Storage::details::ReadFile(
+		reenrollment, u"map"_q, reenrollmentPath));
+	QByteArray reenrollmentMap;
+	reenrollment.stream >> reenrollmentMap;
+	CHECK(Storage::details::CheckStreamStatus(reenrollment.stream));
+	CHECK_EQ(reenrollmentMap, QByteArray("reenrollment-account-map"));
+}
+
 TEST_CASE(ServerReenrollmentWipePreservesOtherAccountsLegacyStore) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

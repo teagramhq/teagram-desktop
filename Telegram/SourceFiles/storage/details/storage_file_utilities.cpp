@@ -18,11 +18,27 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QtEndian>
 #include <QtCore/QSaveFile>
 
+#include <condition_variable>
+#include <mutex>
+
 namespace Storage {
 namespace details {
 namespace {
 
 using Core::MacProtectedPath::Operation;
+
+struct WriteOperationGate final {
+	std::mutex mutex;
+	std::condition_variable changed;
+	int active = 0;
+	bool stopping = false;
+	bool stopped = false;
+};
+
+WriteOperationGate &WriteOperationState() {
+	static auto state = WriteOperationGate();
+	return state;
+}
 
 [[nodiscard]] bool CheckPath(Operation operation, const QString &path) {
 	return Core::MacProtectedPath::CheckPath(operation, path,
@@ -42,7 +58,7 @@ constexpr auto kStrongIterationsCount = 100'000;
 
 struct WriteEntry {
 	QString basePath;
-	QString base;
+	QString destination;
 	QByteArray data;
 	QByteArray md5;
 };
@@ -54,6 +70,9 @@ public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	void writeSyncAll();
+#ifdef TDESKTOP_UNIT_TESTS
+	void pauseScheduledWritesForTest(bool pause);
+#endif
 
 private:
 	void scheduleWrite();
@@ -71,6 +90,9 @@ private:
 
 	crl::weak_on_thread<WriteManager> _weak;
 	std::deque<WriteEntry> _scheduled;
+#ifdef TDESKTOP_UNIT_TESTS
+	bool _pausedForTest = false;
+#endif
 
 };
 
@@ -80,6 +102,9 @@ public:
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	void sync();
 	void stop();
+#ifdef TDESKTOP_UNIT_TESTS
+	void pauseScheduledWritesForTest(bool pause);
+#endif
 
 private:
 	std::optional<crl::object_on_thread<WriteManager>> _manager;
@@ -92,7 +117,10 @@ WriteManager::WriteManager(crl::weak_on_thread<WriteManager> weak)
 }
 
 void WriteManager::write(WriteEntry &&entry) {
-	const auto i = ranges::find(_scheduled, entry.base, &WriteEntry::base);
+	const auto i = ranges::find_if(_scheduled, [&](const WriteEntry &candidate) {
+		return (candidate.basePath == entry.basePath)
+			&& (candidate.destination == entry.destination);
+	});
 	if (i == end(_scheduled)) {
 		_scheduled.push_back(std::move(entry));
 	} else {
@@ -102,7 +130,10 @@ void WriteManager::write(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSync(WriteEntry &&entry) {
-	const auto i = ranges::find(_scheduled, entry.base, &WriteEntry::base);
+	const auto i = ranges::find_if(_scheduled, [&](const WriteEntry &candidate) {
+		return (candidate.basePath == entry.basePath)
+			&& (candidate.destination == entry.destination);
+	});
 	if (i != end(_scheduled)) {
 		_scheduled.erase(i);
 	}
@@ -202,7 +233,7 @@ bool WriteManager::writeHeader(const QString &basePath, QFileDevice &file) {
 }
 
 QString WriteManager::path(const WriteEntry &entry, char postfix) const {
-	return entry.base + postfix;
+	return entry.destination + postfix;
 }
 
 template <typename File>
@@ -223,10 +254,24 @@ void WriteManager::scheduleWrite() {
 }
 
 void WriteManager::writeScheduled() {
+#ifdef TDESKTOP_UNIT_TESTS
+	if (_pausedForTest) {
+		return;
+	}
+#endif
 	if (writeOneScheduledNow() && !_scheduled.empty()) {
 		scheduleWrite();
 	}
 }
+
+#ifdef TDESKTOP_UNIT_TESTS
+void WriteManager::pauseScheduledWritesForTest(bool pause) {
+	_pausedForTest = pause;
+	if (!pause) {
+		writeScheduled();
+	}
+}
+#endif
 
 void AsyncWriteManager::write(WriteEntry &&entry) {
 	Expects(!_finished);
@@ -268,9 +313,49 @@ void AsyncWriteManager::stop() {
 	_finished = true;
 }
 
+#ifdef TDESKTOP_UNIT_TESTS
+void AsyncWriteManager::pauseScheduledWritesForTest(bool pause) {
+	if (!_manager) {
+		_manager.emplace();
+	}
+	_manager->with_sync([pause](WriteManager &manager) {
+		manager.pauseScheduledWritesForTest(pause);
+	});
+}
+#endif
+
 AsyncWriteManager Manager;
 
 } // namespace
+
+struct WriteOperationLease final {
+	~WriteOperationLease() {
+		if (!active) {
+			return;
+		}
+		auto &gate = WriteOperationState();
+		{
+			const auto lock = std::lock_guard(gate.mutex);
+			Expects(gate.active > 0);
+			--gate.active;
+		}
+		gate.changed.notify_all();
+	}
+
+	bool active = false;
+};
+
+WriteOperation BeginWriteOperation() {
+	auto &gate = WriteOperationState();
+	const auto lock = std::lock_guard(gate.mutex);
+	if (gate.stopping) {
+		return {};
+	}
+	auto result = std::make_shared<WriteOperationLease>();
+	result->active = true;
+	++gate.active;
+	return result;
+}
 
 QString ToFilePart(FileKey val) {
 	QString result;
@@ -446,7 +531,7 @@ FileWriteDescriptor::~FileWriteDescriptor() {
 }
 
 void FileWriteDescriptor::init(const QString &name) {
-	_base = _basePath + name;
+	_destination = _basePath + name;
 	_buffer.setBuffer(&_safeData);
 	const auto opened = _buffer.open(QIODevice::WriteOnly);
 	Assert(opened);
@@ -488,7 +573,7 @@ bool FileWriteDescriptor::finish() {
 
 	auto entry = WriteEntry{
 		.basePath = _basePath,
-		.base = _base,
+		.destination = _destination,
 		.data = _safeData,
 		.md5 = QByteArray((const char*)_md5.result(), 0x10)
 	};
@@ -736,8 +821,32 @@ void Sync() {
 }
 
 void Finish() {
+	auto &gate = WriteOperationState();
+	{
+		auto lock = std::unique_lock(gate.mutex);
+		if (gate.stopped) {
+			return;
+		}
+		if (gate.stopping) {
+			gate.changed.wait(lock, [&] { return gate.stopped; });
+			return;
+		}
+		gate.stopping = true;
+		gate.changed.wait(lock, [&] { return (gate.active == 0); });
+	}
 	Manager.stop();
+	{
+		const auto lock = std::lock_guard(gate.mutex);
+		gate.stopped = true;
+	}
+	gate.changed.notify_all();
 }
+
+#ifdef TDESKTOP_UNIT_TESTS
+void PauseWritesForTest(bool pause) {
+	Manager.pauseScheduledWritesForTest(pause);
+}
+#endif
 
 } // namespace details
 } // namespace Storage

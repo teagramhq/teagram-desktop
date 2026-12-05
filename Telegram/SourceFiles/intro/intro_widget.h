@@ -169,6 +169,7 @@ public:
 		std::shared_ptr<int> signInCallbacks);
 	[[nodiscard]] bool completeLinkedServerReenrollmentForRegressionTest();
 	[[nodiscard]] bool retainedStepApisClearedForRegressionTest() const;
+	[[nodiscard]] bool pendingSignInBeforeMtpDestroyForRegressionTest() const;
 	[[nodiscard]] bool backToRetainedInviteForRegressionTest();
 	[[nodiscard]] bool retainedInviteApiUsesCurrentMtpForRegressionTest();
 #endif
@@ -278,6 +279,8 @@ private:
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	bool _stepApisReleasedBeforeMtpDestroyForRegressionTest = false;
+	bool _pendingSignInBeforeMtpDestroyForRegressionTest = false;
+	mtpRequestId _reenrollmentSignInRequestForRegressionTest = 0;
 	MTP::Instance *_reenrollmentMtpForRegressionTest = nullptr;
 	bool _firstReenrollmentMtpValueForRegressionTest = true;
 	bool _reenrollmentMtpReplacedForRegressionTest = false;
