@@ -6,6 +6,11 @@ self-hosted-runner:
   labels:
     - ubuntu-slim
     - ubuntu-26.04
+    # Depot-backed runner labels used by the upstream canary workflows.
+    - depot-ubuntu-latest
+    - depot-ubuntu-latest-32
+    - depot-windows-latest-32
+    - depot-macos-latest
 
 # actionlint 1.7.7 also predates the workflow-level cache-mode key.
 paths:

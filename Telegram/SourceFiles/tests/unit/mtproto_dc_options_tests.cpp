@@ -2498,6 +2498,16 @@ TEST_CASE(TelegramdPinnedSessionsRefuseCallLinksAndStarts) {
 	CHECK(!stockUnavailableShown);
 }
 
+TEST_CASE(TelegramdSessionsCannotUseWebProxy) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+
+	CHECK(!Main::details::webProxySupported(pinned));
+	CHECK(Main::details::webProxySupported(stock));
+}
+
 TEST_CASE(ConferenceCallLinkRequestsRequireCallSupport) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));

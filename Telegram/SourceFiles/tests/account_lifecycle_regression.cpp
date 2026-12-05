@@ -8293,6 +8293,9 @@ bool RegressionBoxCloseEventTrace::eventFilter(QObject *watched,
 					 sessionName, supported, what);
 		return false;
 	};
+	if (!currentVersionText().startsWith(u"Teagram "_q)) {
+		return fail("teagram_version_text");
+	}
 	auto &app = Core::App();
 	const auto targetWindow = &controller->window();
 	auto trace = std::make_shared<RegressionBoxCloseEventTrace>(
@@ -8367,6 +8370,28 @@ bool RegressionBoxCloseEventTrace::eventFilter(QObject *watched,
 		 .storiesSupported = supported,
 		 .callsSupported = callsSupported},
 	};
+	const auto hasWelcomeMessageLabel
+		= [](Data::AdminRightsSetOptions options, const QString &expected) {
+			  for (const auto &entry : AdminRightLabels(options)) {
+				  if ((entry.flags & Right::ManageWelcomeMessages)
+					  && entry.label == expected) {
+					  return true;
+				  }
+			  }
+			  return false;
+		  };
+	if (!hasWelcomeMessageLabel({.isBot = true},
+								tr::lng_rights_send_welcome_messages(tr::now))
+		|| !hasWelcomeMessageLabel(
+			{.isGroup = true, .isBot = true},
+			tr::lng_rights_group_send_welcome_messages(tr::now))
+		|| !hasWelcomeMessageLabel(
+			{}, tr::lng_rights_manage_welcome_messages(tr::now))
+		|| !hasWelcomeMessageLabel(
+			{.isGroup = true},
+			tr::lng_rights_manage_welcome_messages(tr::now))) {
+		return fail("admin_right_welcome_message_labels");
+	}
 	for (const auto &options : labelOptions) {
 		if (supported ? !labelsHaveStories(options)
 					  : !labelsHaveNoStories(options)) {
@@ -19683,12 +19708,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	nativeLifecycleResults->StartCase("call-session-fixtures");
 	nativeLifecycleResults->Report("call-session-fixtures", true);
 	nativeLifecycleResults->StartCase("calls-instance-start");
+	const auto callRatingStateInitialized
+		= !stockCall->ratingRequested() && !stockCall->ratingInPanel()
+		  && (stockCall->discardedDuration() == 0);
 	const auto stockCallStartPassed
 		= RunCallsInstanceStartRegression(stock, stockWindow, stockCall, true);
 	const auto pinnedCallStartPassed = RunCallsInstanceStartRegression(
 		pinned, pinnedWindow, stockCall, false);
 	const auto callsInstanceStartPassed
-		= stockCallStartPassed && pinnedCallStartPassed
+		= callRatingStateInitialized && stockCallStartPassed
+		  && pinnedCallStartPassed
 		  && !shouldInjectFailure("calls-instance-start");
 	nativeLifecycleResults->Report("calls-instance-start",
 								   callsInstanceStartPassed);

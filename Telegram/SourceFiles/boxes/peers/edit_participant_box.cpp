@@ -435,6 +435,7 @@ ChatAdminRightsInfo EditAdminBox::defaultRights() const {
 			| Flag::PinMessages
 			| Flag::ManageCall
 			| Flag::ManageRanks
+			| Flag::ManageWelcomeMessages
 			| (CanProcessJoinRequests(peer(), user())
 				? Flag::ProcessJoinRequests
 				: Flag())) }
@@ -448,6 +449,7 @@ ChatAdminRightsInfo EditAdminBox::defaultRights() const {
 			| Flag::InviteByLinkOrAdd
 			| Flag::ManageCall
 			| Flag::ManageDirect
+			| Flag::ManageWelcomeMessages
 			| Flag::BanUsers) };
 }
 
@@ -598,6 +600,7 @@ void EditAdminBox::prepare() {
 		.isCommunity = (channel && channel->isCommunity()),
 		.anyoneCanAddMembers = anyoneCanAddMembers,
 		.canProcessJoinRequests = canProcessJoinRequests,
+		.isBot = user()->isBot(),
 		.storiesSupported = storiesSupported,
 		.callsSupported = callsSupported,
 	};
