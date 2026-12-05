@@ -406,17 +406,15 @@ bool Account::writeMtpData(bool sync) {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 bool Account::mtpAuthorizationDataExistsForRegressionTest() const {
 	const auto base = BaseGlobalPath() + ToFilePart(_dataNameKey);
-	return QFileInfo::exists(base + 's')
-		|| QFileInfo::exists(base + '0')
-		|| QFileInfo::exists(base + '1');
+	return QFileInfo::exists(base + 's') || QFileInfo::exists(base + '0')
+		   || QFileInfo::exists(base + '1');
 }
 
 bool Account::serverReenrollmentTombstoneExistsForRegressionTest() const {
-	const auto base = BaseGlobalPath()
-		+ ServerReenrollmentTombstoneName(_dataNameKey);
-	return QFileInfo::exists(base + 's')
-		|| QFileInfo::exists(base + '0')
-		|| QFileInfo::exists(base + '1');
+	const auto base
+		= BaseGlobalPath() + ServerReenrollmentTombstoneName(_dataNameKey);
+	return QFileInfo::exists(base + 's') || QFileInfo::exists(base + '0')
+		   || QFileInfo::exists(base + '1');
 }
 
 QStringList Account::serverCacheBindingFilesForRegressionTest() const {
@@ -444,8 +442,8 @@ void Account::failServerReenrollmentTombstoneWriteForTest() {
 std::optional<ServerCacheBinding> Account::readServerCacheBinding() const {
 	const auto base = _basePath + kServerCacheBindingFile;
 	const auto exists = QFileInfo::exists(base + 's')
-		|| QFileInfo::exists(base + '0')
-		|| QFileInfo::exists(base + '1');
+						|| QFileInfo::exists(base + '0')
+						|| QFileInfo::exists(base + '1');
 	if (!exists) {
 		return std::nullopt;
 	}
@@ -659,10 +657,8 @@ bool Account::writeServerReenrollmentTombstone() {
 		+ Serialize::stringSize(webviewBots)
 		+ Serialize::stringSize(webviewOther));
 	marker.stream << quint32(2) << webviewBots << webviewOther;
-	FileWriteDescriptor file(
-		ServerReenrollmentTombstoneName(_dataNameKey),
-		BaseGlobalPath(),
-		true);
+	FileWriteDescriptor file(ServerReenrollmentTombstoneName(_dataNameKey),
+							 BaseGlobalPath(), true);
 	file.writeEncrypted(marker, _localKey);
 	auto written = file.finish();
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)

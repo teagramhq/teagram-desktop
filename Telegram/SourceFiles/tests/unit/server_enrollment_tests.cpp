@@ -1684,13 +1684,11 @@ TEST_CASE(ServerReenrollmentFailedWriteCachesLeftoverMarker) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	auto account = MakeEnrollmentStorageAccount(
-		directory.path() + u"/account/"_q,
-		MakeEnrollmentStorageKey());
+		directory.path() + u"/account/"_q, MakeEnrollmentStorageKey());
 	account->failServerReenrollmentTombstoneWriteForTest();
 	CHECK(!account->writeServerReenrollmentTombstone());
 	CHECK(account->serverReenrollmentPending());

@@ -1111,14 +1111,12 @@ not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupAdd() {
 					raw->sessionExists(),
 					raw->mtp().environment() == environment,
 					raw->local().serverReenrollmentPending(),
-					raw->local()
-						.serverReenrollmentCleanupInProgress())) {
+					raw->local().serverReenrollmentCleanupInProgress())) {
 				found = true;
 			}
 		}
 		if (!found && domain.accounts().size() >= domain.maxAccounts()) {
-			_controller->show(
-				Box(AccountsLimitBox, &_controller->session()));
+			_controller->show(Box(AccountsLimitBox, &_controller->session()));
 		} else if (newWindow) {
 			domain.addActivated(environment, true);
 		} else {

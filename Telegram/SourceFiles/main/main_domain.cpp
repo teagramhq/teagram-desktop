@@ -412,8 +412,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 					account->sessionExists(),
 					account->mtp().environment() == environment,
 					account->local().serverReenrollmentPending(),
-					account->local()
-						.serverReenrollmentCleanupInProgress())) {
+					account->local().serverReenrollmentCleanupInProgress())) {
 				added(account.get());
 				return true;
 			}
@@ -433,13 +432,12 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 				.hasSession = hasSession,
 				.sameEnvironment = sameEnvironment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
-				.blocked = config.blocked()
-					|| !details::CanReuseSessionlessAccount(
-						hasSession,
-						sameEnvironment,
-						account->local().serverReenrollmentPending(),
-						account->local()
-							.serverReenrollmentCleanupInProgress()),
+				.blocked
+				= config.blocked()
+				  || !details::CanReuseSessionlessAccount(
+					  hasSession, sameEnvironment,
+					  account->local().serverReenrollmentPending(),
+					  account->local().serverReenrollmentCleanupInProgress()),
 			});
 		}
 		if (const auto selected = details::SelectSignupInviteSlot(slots)) {

@@ -3854,7 +3854,7 @@ class RegressionAccountCleanup final {
 	const auto markerRemovedBeforeCompletion
 		= accountWeak.get()
 		  && !account->local()
-				 .serverReenrollmentTombstoneExistsForRegressionTest()
+				  .serverReenrollmentTombstoneExistsForRegressionTest()
 		  && account->local().serverReenrollmentPending()
 		  && account->local().serverReenrollmentCleanupInProgress();
 	const auto probe = domain.add(environment);
@@ -3892,8 +3892,7 @@ class RegressionAccountCleanup final {
 		   && workerFinishedInTime && completion->finished
 		   && completion->success && removedAfterCleanup
 		   && cleanupFinishedBeforeRemoval
-		   && cachedPendingClearedAfterCompletion
-		   && reusedIndex == accountIndex
+		   && cachedPendingClearedAfterCompletion && reusedIndex == accountIndex
 		   && cleanup.cleanup();
 }
 
