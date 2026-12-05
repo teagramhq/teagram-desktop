@@ -21703,9 +21703,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	auto active
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
-	if (!active->sessionExists()) {
+	if (!WaitForRegressionCondition([&] { return active->sessionExists(); })) {
 		return failAccountLifecycle(
 			"active teardown regression fixture did not restore its self user");
+	}
+	if (!WaitForRegressionCondition(
+			[&] { return !active->local().mtpAuthorizationWriteFailed(); })) {
+		return failAccountLifecycle(
+			"active teardown fixture did not clear the authorization failure "
+			"marker after restore");
 	}
 	if (!HasAuthKey(active, finalKeyId)
 		|| !active->local().mtpAuthorizationDataExistsForRegressionTest()) {
