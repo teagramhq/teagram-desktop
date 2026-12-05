@@ -21405,6 +21405,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("successful-session fixture did not return "
 									"to a clean enrolled state");
 	}
+	// The preceding forced logout queued redundant-account cleanup. Drain that
+	// callback before adding session-less fixture slots, or it can erase them
+	// while their asynchronous authorization writes are pending.
+	QCoreApplication::processEvents();
 	// The saved active slot is empty and will be filtered on startup. Keep both
 	// authorized secondary accounts while their stored sessions are restoring.
 	const auto createStoredSession = [&](not_null<Main::Account *> stored,
@@ -21430,6 +21434,19 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 								   });
 		const auto completed
 			= WaitForRegressionCondition([&] { return completion->completed; });
+		const auto stillInDomain
+			= ranges::any_of(domain.accounts(),
+							 [=](const Main::Domain::AccountWithIndex &entry) {
+								 return entry.account.get() == stored.get();
+							 });
+		if (!stillInDomain) {
+			std::fprintf(stderr,
+						 "Stored session %s account was removed before "
+						 "completion: "
+						 "completed=%d committed=%d.\n",
+						 role, completed, completion->committed);
+			return false;
+		}
 		if (!completed || !completion->committed || !stored->sessionExists()) {
 			std::fprintf(stderr,
 						 "Stored session %s failed: completed=%d committed=%d "
