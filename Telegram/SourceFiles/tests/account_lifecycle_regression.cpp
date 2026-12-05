@@ -21450,11 +21450,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| activeSlotIndex == secondaryIndex || activeSlotIndex == tertiaryIndex
 		|| reservedSlotIndex == secondaryIndex
 		|| reservedSlotIndex == tertiaryIndex || secondaryIndex == tertiaryIndex
-		|| secondary->local().checkServerCacheBinding(originalFingerprint, 5250)
+		|| secondary->local().checkServerCacheBinding(originalFingerprint, 4242)
 			   != Storage::ServerCacheBindingStatus::None
 		|| tertiary->local().checkServerCacheBinding(originalFingerprint, 6250)
 			   != Storage::ServerCacheBindingStatus::None
-		|| !createStoredSession(secondary, UserId(5250))
+		|| !createStoredSession(secondary, UserId(4242))
 		|| !createStoredSession(tertiary, UserId(6250))) {
 		return failAccountLifecycle(
 			"could not prepare stored secondary sessions for startup cleanup");
@@ -21488,7 +21488,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (domain.accounts().size() != 2 || !restoredSecondary || !restoredTertiary
 		|| restoredSecondary->sessionExists()
 		|| restoredTertiary->sessionExists()
-		|| restoredSecondary->willHaveSessionUniqueId(nullptr) != 5250
+		|| restoredSecondary->willHaveSessionUniqueId(nullptr) != 4242
 		|| restoredTertiary->willHaveSessionUniqueId(nullptr) != 6250) {
 		return failAccountLifecycle(
 			"startup cleanup removed a secondary account before its stored "
@@ -21508,7 +21508,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"AppConfig refresh did not "
 									"complete after restart");
 	}
-	if (restoredSecondary->session().userId() != UserId(5250)
+	if (restoredSecondary->session().userId() != UserId(4242)
 		|| restoredTertiary->session().userId() != UserId(6250)) {
 		return failAccountLifecycle(
 			"secondary stored sessions restored the wrong users");
@@ -21522,7 +21522,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				.fingerprintKnown = true,
 				.fingerprint = originalFingerprint,
 				.userIdKnown = true,
-				.userId = 5250,
+				.userId = 4242,
 			},
 			[] {})
 		|| !Main::details::CommitServerForget(
