@@ -311,6 +311,7 @@ private:
 			  = MTP_phoneCallDiscardReasonDisconnect(),
 			  Data::GroupCall *migrateCall = nullptr);
   void finishByMigration(const QString &slug);
+  void showRatingBox();
   void startOutgoing();
   void startIncoming();
   void startWaitingTrack();
