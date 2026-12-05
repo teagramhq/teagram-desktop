@@ -21369,16 +21369,19 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return false;
 		}
 		stored->setSessionUserId(userId);
-		auto completed = false;
-		auto committed = false;
+		struct Completion final {
+			bool completed = false;
+			bool committed = false;
+		};
+		const auto completion = std::make_shared<Completion>();
 		stored->createSessionAsync(RegressionUser(userId, true, QString()),
 								   std::make_unique<Main::SessionSettings>(),
-								   [&](bool result) {
-									   committed = result;
-									   completed = true;
+								   [completion](bool result) {
+									   completion->committed = result;
+									   completion->completed = true;
 								   });
-		return WaitForRegressionCondition([&] { return completed; })
-			   && committed && stored->sessionExists();
+		return WaitForRegressionCondition([&] { return completion->completed; })
+			   && completion->committed && stored->sessionExists();
 	};
 	const auto secondary = domain.add(MTP::Environment::Production);
 	const auto tertiary = domain.add(MTP::Environment::Production);
@@ -21482,6 +21485,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("could not restore the pinned server "
 									"before post-auth failure test");
+	}
+	if (!WriteCachePayload(account, cacheKey, cachePayload)
+		|| !PersistedCachePayloadMatches(account, cacheKey, cachePayload)) {
+		return failAccountLifecycle("could not seed the post-cleanup account "
+									"cache payload for Forget tests");
 	}
 
 	account->setSessionUserId(UserId(4242));
