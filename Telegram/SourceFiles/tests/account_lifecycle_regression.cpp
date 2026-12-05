@@ -20996,10 +20996,24 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"authorization write pending");
 	}
 	Storage::details::Sync();
-	QCoreApplication::processEvents();
-	if (GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot != 1) {
+	if (!WaitForRegressionCondition([&] {
+			return GetLifecycleWriteCountsForRegressionTest()
+					   .authorizationSnapshot
+				   >= 1;
+		})) {
 		return failAccountLifecycle(
 			"forced-logout fixture did not queue the authorization snapshot");
+	}
+	const auto forcedLogoutSnapshots
+		= GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot;
+	if (forcedLogoutSnapshots != 1) {
+		std::fprintf(
+			stderr,
+			"Forced-logout fixture queued %d authorization snapshots.\n",
+			forcedLogoutSnapshots);
+		return failAccountLifecycle("forced-logout fixture queued an "
+									"unexpected number of authorization "
+									"snapshots");
 	}
 	Storage::details::Sync();
 	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
