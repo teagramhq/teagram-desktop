@@ -1454,6 +1454,7 @@ void Application::checkStartUrls() {
 	if (!cRefStartUrls().isEmpty()
 		&& _lastActivePrimaryWindow
 		&& !_lastActivePrimaryWindow->locked()) {
+		auto interprets = QStringList();
 		auto paths = QStringList();
 		cRefStartUrls() = ranges::views::all(
 			cRefStartUrls()
@@ -1473,9 +1474,9 @@ void Application::checkStartUrls() {
 			}
 			return true;
 		}) | ranges::to<QList<QUrl>>;
-		if (!paths.isEmpty()) {
+		if (!interprets.isEmpty() || !paths.isEmpty()) {
 			_lastActivePrimaryWindow->widget()->handleStartFiles(
-				std::move(paths));
+				std::move(interprets), std::move(paths));
 		}
 	}
 }

@@ -152,6 +152,7 @@ public:
 
 	void activate();
 	void handleStartFiles(QStringList paths);
+	void handleStartFiles(QStringList interprets, QStringList paths);
 
 	void windowShown();
 

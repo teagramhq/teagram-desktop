@@ -101,6 +101,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_information.h"
 #include "settings/sections/settings_premium.h"
 #include "storage/storage_user_photos.h"
+#include "support/support_helper.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_chat.h"
 #include "styles/style_window.h"
@@ -3317,12 +3318,22 @@ void MainWidget::activate() {
 }
 
 void MainWidget::handleStartFiles(QStringList paths) {
+	handleStartFiles(QStringList(), std::move(paths));
+}
+
+void MainWidget::handleStartFiles(QStringList interprets, QStringList paths) {
 	auto guardedPaths = QStringList();
 	for (const auto &path : paths) {
 		if (Core::MacProtectedPath::CheckExternalPath(
 				Core::MacProtectedPath::Operation::Open, path,
 				"main-widget.start-file")) {
 			guardedPaths.push_back(path);
+		}
+	}
+	for (const auto &interpret : interprets) {
+		const auto error = Support::InterpretSendPath(_controller, interpret);
+		if (!error.isEmpty()) {
+			_controller->show(Ui::MakeInformBox(error));
 		}
 	}
 	if (!guardedPaths.isEmpty()) {
