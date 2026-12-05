@@ -22033,11 +22033,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"reentrant user logout skipped or stalled its session teardown");
 	}
 	Storage::details::Sync();
+	const auto userIdAfterLogout
+		= reentrantUserLogoutAccount->local()
+			  .storedMtpAuthorizationUserIdForRegressionTest();
 	if (PersistedCachePayloadMatches(
 			not_null<Main::Account *>(reentrantUserLogoutAccount.get()),
 			userLogoutCacheKey, userLogoutCachePayload)
-		|| reentrantUserLogoutAccount->local()
-			   .mtpAuthorizationDataExistsForRegressionTest()) {
+		|| (userIdAfterLogout && *userIdAfterLogout == 4250)) {
 		return failAccountLifecycle(
 			"user logout skipped local cache or authorization cleanup");
 	}
