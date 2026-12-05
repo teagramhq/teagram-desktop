@@ -21376,6 +21376,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	domain.local().setPasscode(QByteArray());
 	Core::App().settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
 	account->forcedLogOut();
+	Storage::details::Sync();
 	if (account->sessionExists() || !HasNoAuthorizationState(account)) {
 		return failAccountLifecycle(
 			"could not clear the successful async session fixture");
@@ -21395,9 +21396,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	const auto forgottenStoredUserId
+		= account->local().storedMtpAuthorizationUserIdForRegressionTest();
 	if (!account->mtp().dcOptions().unenrolled()
 		|| !HasNoAuthorizationState(account)
-		|| account->local().mtpAuthorizationDataExistsForRegressionTest()
+		|| (forgottenStoredUserId && *forgottenStoredUserId == uint64(4242))
 		|| !ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("successful-session fixture did not return "
 									"to a clean enrolled state");
@@ -21424,17 +21427,41 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return WaitForRegressionCondition([&] { return completion->completed; })
 			   && completion->committed && stored->sessionExists();
 	};
+	// Slot 0 still owns the earlier user's cache binding. Reserve it so these
+	// two restored identities use never-enrolled storage slots.
+	const auto reservedSlot = domain.add(MTP::Environment::Production);
 	const auto secondary = domain.add(MTP::Environment::Production);
 	const auto tertiary = domain.add(MTP::Environment::Production);
-	if (domain.accounts().size() != 3
+	const auto accountIndex = [&](const Main::Account *target) {
+		for (const auto &[index, candidate] : domain.accounts()) {
+			if (candidate.get() == target) {
+				return index;
+			}
+		}
+		return -1;
+	};
+	const auto activeSlotIndex = accountIndex(account.get());
+	const auto reservedSlotIndex = accountIndex(reservedSlot.get());
+	const auto secondaryIndex = accountIndex(secondary.get());
+	const auto tertiaryIndex = accountIndex(tertiary.get());
+	if (domain.accounts().size() != 4 || activeSlotIndex < 0
+		|| reservedSlotIndex < 0 || secondaryIndex < 0 || tertiaryIndex < 0
+		|| activeSlotIndex == reservedSlotIndex
+		|| activeSlotIndex == secondaryIndex || activeSlotIndex == tertiaryIndex
+		|| reservedSlotIndex == secondaryIndex
+		|| reservedSlotIndex == tertiaryIndex || secondaryIndex == tertiaryIndex
+		|| secondary->local().checkServerCacheBinding(originalFingerprint, 5250)
+			   != Storage::ServerCacheBindingStatus::None
+		|| tertiary->local().checkServerCacheBinding(originalFingerprint, 6250)
+			   != Storage::ServerCacheBindingStatus::None
 		|| !createStoredSession(secondary, UserId(5250))
 		|| !createStoredSession(tertiary, UserId(6250))) {
 		return failAccountLifecycle(
 			"could not prepare stored secondary sessions for startup cleanup");
 	}
 	domain.activate(account);
-	if (domain.accounts().front().index != 0
-		|| domain.accounts().front().account.get() != account.get()) {
+	if (&domain.active() != account.get()
+		|| domain.activeForStorage() != activeSlotIndex) {
 		return failAccountLifecycle(
 			"could not keep the empty slot active for secondary restore");
 	}
@@ -21452,9 +21479,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	auto restoredSecondary = static_cast<Main::Account *>(nullptr);
 	auto restoredTertiary = static_cast<Main::Account *>(nullptr);
 	for (const auto &[index, restored] : domain.accounts()) {
-		if (index == 1) {
+		if (index == secondaryIndex) {
 			restoredSecondary = restored.get();
-		} else if (index == 2) {
+		} else if (index == tertiaryIndex) {
 			restoredTertiary = restored.get();
 		}
 	}
@@ -21488,6 +21515,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	restoredSecondary->forcedLogOut();
 	restoredTertiary->forcedLogOut();
+	Storage::details::Sync();
 	if (!Main::details::CommitServerForget(
 			&restoredSecondary->local(),
 			Storage::ServerCacheBinding{
