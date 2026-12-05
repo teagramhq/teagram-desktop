@@ -14,7 +14,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/send_button.h"
 #include "ui/effects/animations.h"
 #include "ui/integration.h"
-#include "ui/main_queue_processor.h"
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_font.h"
 #include "ui/ui_utility.h"
@@ -125,7 +124,6 @@ class SendButtonIntegration final : public Ui::Integration {
 SendButtonIntegration &SetupSendButtonTests() {
 	static auto integration = SendButtonIntegration();
 	Ui::Integration::Set(&integration);
-	static auto mainQueue = Ui::MainQueueProcessor();
 	style::internal::StartFonts();
 	style::StartManager(style::kScaleDefault);
 	return integration;

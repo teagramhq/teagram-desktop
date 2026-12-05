@@ -19,6 +19,12 @@ using namespace ::Ui;
 struct StarsColoring;
 } // namespace Calls::Group::Ui
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+namespace Tests {
+class AccountLifecycleRegressionAccess;
+} // namespace Tests
+#endif
+
 namespace Main {
 
 class Account;
@@ -27,6 +33,10 @@ class AppConfig final {
 public:
 	explicit AppConfig(not_null<Account*> account);
 	~AppConfig();
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	friend class ::Tests::AccountLifecycleRegressionAccess;
+#endif
 
 	void start();
 
@@ -187,6 +197,10 @@ private:
 	std::optional<MTP::Sender> _api;
 	bool _started = false;
 	mtpRequestId _requestId = 0;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool _initialRefreshAttemptedForRegressionTest = false;
+	bool _initialRefreshAdmittedForRegressionTest = false;
+#endif
 	int32 _hash = 0;
 	bool _pendingRefresh = false;
 	base::flat_map<QString, MTPJSONValue> _data;

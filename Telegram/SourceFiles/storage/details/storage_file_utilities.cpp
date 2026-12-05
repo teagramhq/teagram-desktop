@@ -15,14 +15,39 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/random.h"
 
 #include <crl/crl_object_on_thread.h>
+#include <crl/crl_on_main.h>
 #include <QtCore/QtEndian>
 #include <QtCore/QSaveFile>
+#include <QtCore/QFileInfo>
+
+#include <algorithm>
+#include <utility>
 
 namespace Storage {
 namespace details {
+
 namespace {
 
 using Core::MacProtectedPath::Operation;
+
+thread_local std::shared_ptr<WriteBatch> ActiveWriteBatch;
+thread_local std::shared_ptr<WriteCancellation> ActiveWriteCancellation;
+
+#ifdef TDESKTOP_UNIT_TESTS
+std::mutex WriteBeforeCommitHookMutex;
+std::shared_ptr<Fn<void()>> WriteBeforeCommitHook;
+
+void RunWriteBeforeCommitHookForTest() {
+	auto hook = std::shared_ptr<Fn<void()>>();
+	{
+		const auto lock = std::lock_guard(WriteBeforeCommitHookMutex);
+		hook = WriteBeforeCommitHook;
+	}
+	if (hook) {
+		(*hook)();
+	}
+}
+#endif
 
 [[nodiscard]] bool CheckPath(Operation operation, const QString &path) {
 	return Core::MacProtectedPath::CheckPath(operation, path,
@@ -45,6 +70,11 @@ struct WriteEntry {
 	QString base;
 	QByteArray data;
 	QByteArray md5;
+	QStringList removePaths;
+	Fn<bool()> operation;
+	Fn<bool()> condition;
+	std::shared_ptr<WriteBatch> batch;
+	std::shared_ptr<WriteCancellation> cancellation;
 };
 
 class WriteManager final {
@@ -53,9 +83,15 @@ public:
 
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
-	void writeSyncAll();
+	[[nodiscard]] bool writeSyncAll();
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	void pauseWriteSchedulingForTest();
+	void resumeWriteSchedulingForTest();
+	// clang-format off
+#endif
 
 private:
+	// clang-format on
 	void scheduleWrite();
 	void writeScheduled();
 	bool writeOneScheduledNow();
@@ -71,7 +107,10 @@ private:
 
 	crl::weak_on_thread<WriteManager> _weak;
 	std::deque<WriteEntry> _scheduled;
-
+	bool _writeFailedSinceSync = false;
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	bool _writeSchedulingPausedForTest = false;
+#endif
 };
 
 class AsyncWriteManager final {
@@ -79,9 +118,16 @@ public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	void sync();
+	void syncAsync(Fn<void(bool)> done);
 	void stop();
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	void pauseWriteSchedulingForTest();
+	void resumeWriteSchedulingForTest();
+	// clang-format off
+#endif
 
 private:
+	// clang-format on
 	std::optional<crl::object_on_thread<WriteManager>> _manager;
 	bool _finished = false;
 
@@ -92,7 +138,23 @@ WriteManager::WriteManager(crl::weak_on_thread<WriteManager> weak)
 }
 
 void WriteManager::write(WriteEntry &&entry) {
-	const auto i = ranges::find(_scheduled, entry.base, &WriteEntry::base);
+	if (entry.batch) {
+		_scheduled.push_back(std::move(entry));
+		scheduleWrite();
+		return;
+	}
+	auto searchFrom = _scheduled.begin();
+	for (auto current = _scheduled.begin(); current != _scheduled.end();
+		 ++current) {
+		if (current->batch && current->base == entry.base) {
+			searchFrom = current;
+			++searchFrom;
+		}
+	}
+	const auto i = std::find_if(
+		searchFrom, _scheduled.end(), [&](const WriteEntry &scheduled) {
+			return !scheduled.batch && scheduled.base == entry.base;
+		});
 	if (i == end(_scheduled)) {
 		_scheduled.push_back(std::move(entry));
 	} else {
@@ -102,14 +164,66 @@ void WriteManager::write(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSync(WriteEntry &&entry) {
-	const auto i = ranges::find(_scheduled, entry.base, &WriteEntry::base);
-	if (i != end(_scheduled)) {
-		_scheduled.erase(i);
+	for (auto i = _scheduled.begin(); i != _scheduled.end();) {
+		if (i->base != entry.base) {
+			++i;
+			continue;
+		}
+		if (i->operation) {
+			auto queued = std::move(*i);
+			i = _scheduled.erase(i);
+			const auto batch = queued.batch;
+			const auto cancellation = queued.cancellation;
+			const auto written = writeNow(std::move(queued));
+			if (!written && !(cancellation && cancellation->cancelled())) {
+				_writeFailedSinceSync = true;
+			}
+			if (batch) {
+				batch->complete(written);
+			}
+			continue;
+		}
+		const auto batch = i->batch;
+		i = _scheduled.erase(i);
+		if (batch) {
+			batch->complete(false);
+		}
 	}
 	return writeNow(std::move(entry));
 }
 
 bool WriteManager::writeNow(WriteEntry &&entry) {
+	if (entry.cancellation && entry.cancellation->cancelled()) {
+		return false;
+	}
+	if (entry.condition && !entry.condition()) {
+		return false;
+	}
+	if (entry.operation) {
+		return entry.operation();
+	}
+	if (!entry.removePaths.isEmpty()) {
+		auto result = true;
+		for (const auto &path : entry.removePaths) {
+			if (entry.cancellation && entry.cancellation->cancelled()) {
+				return false;
+			} else if (!CheckPath(Operation::Stat, path)) {
+				result = false;
+			} else if (QFileInfo::exists(path)) {
+				if (!CheckPath(Operation::Unlink, path)) {
+					result = false;
+				} else {
+					QFile file(path);
+					if (!file.remove()) {
+						LOG(("Storage Error: could not remove %1: %2")
+								.arg(path, file.errorString()));
+						result = false;
+					}
+				}
+			}
+		}
+		return result;
+	}
 	const auto path = [&](char postfix) {
 		return this->path(entry, postfix);
 	};
@@ -125,21 +239,55 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 	const auto backup = path('1');
 	QSaveFile save;
 	if (open(save, 's') && write(save)) {
-		if (CheckPath(Operation::Rename, safe) && save.commit()) {
-			if (CheckPath(Operation::Unlink, simple)) {
-				QFile::remove(simple);
+		if (CheckPath(Operation::Rename, safe)) {
+			const auto commit = [&] {
+#ifdef TDESKTOP_UNIT_TESTS
+				RunWriteBeforeCommitHookForTest();
+#endif
+				// Cancellation never waits here. If it races with this final
+				// check, lifecycle cleanup is queued on this same writer after
+				// the current entry and therefore wins in FIFO order.
+				if (entry.cancellation && entry.cancellation->cancelled()) {
+					return false;
+				}
+				if (!save.commit()) {
+					return false;
+				}
+				if (CheckPath(Operation::Unlink, simple)) {
+					QFile::remove(simple);
+				}
+				if (CheckPath(Operation::Unlink, backup)) {
+					QFile::remove(backup);
+				}
+				return true;
+			};
+			const auto committed = commit();
+			if (committed) {
+				return true;
 			}
-			if (CheckPath(Operation::Unlink, backup)) {
-				QFile::remove(backup);
+			if (entry.cancellation && entry.cancellation->cancelled()) {
+				return false;
 			}
-			return true;
 		}
 		LOG(("Storage Error: Could not commit '%1'.").arg(safe));
 	}
-	QFile plain;
-	if (open(plain, '0') && write(plain)) {
+	const auto writeFallback = [&] {
+		QFile plain;
+		if (!open(plain, '0') || !write(plain)) {
+			return false;
+		}
 		base::Platform::FlushFileData(plain);
 		plain.close();
+
+#ifdef TDESKTOP_UNIT_TESTS
+		RunWriteBeforeCommitHookForTest();
+#endif
+		if (entry.cancellation && entry.cancellation->cancelled()) {
+			if (CheckPath(Operation::Unlink, simple)) {
+				QFile::remove(simple);
+			}
+			return false;
+		}
 
 		if (CheckPath(Operation::Unlink, backup)) {
 			QFile::remove(backup);
@@ -151,16 +299,21 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 		if (CheckPath(Operation::Unlink, simple)) {
 			QFile::remove(simple);
 		}
-		LOG(("Storage Error: Could not rename '%1' to '%2', removing temporary file.").arg(
-			simple,
-			safe));
-	}
-	return false;
+		LOG(("Storage Error: Could not rename '%1' to '%2', removing "
+			 "temporary file.")
+				.arg(simple, safe));
+		return false;
+	};
+	return writeFallback();
 }
 
-void WriteManager::writeSyncAll() {
+bool WriteManager::writeSyncAll() {
+	auto result = !std::exchange(_writeFailedSinceSync, false);
 	while (writeOneScheduledNow()) {
 	}
+	const auto failedWhileDraining
+		= std::exchange(_writeFailedSinceSync, false);
+	return result && !failedWhileDraining;
 }
 
 bool WriteManager::writeOneScheduledNow() {
@@ -171,7 +324,15 @@ bool WriteManager::writeOneScheduledNow() {
 	auto entry = std::move(_scheduled.front());
 	_scheduled.pop_front();
 
-	static_cast<void>(writeNow(std::move(entry)));
+	const auto batch = entry.batch;
+	const auto cancellation = entry.cancellation;
+	const auto written = writeNow(std::move(entry));
+	if (!written && !(cancellation && cancellation->cancelled())) {
+		_writeFailedSinceSync = true;
+	}
+	if (batch) {
+		batch->complete(written);
+	}
 	return true;
 }
 
@@ -217,6 +378,11 @@ bool WriteManager::open(File &file, const WriteEntry &entry, char postfix) {
 }
 
 void WriteManager::scheduleWrite() {
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	if (_writeSchedulingPausedForTest) {
+		return;
+	}
+#endif
 	_weak.with([](WriteManager &that) {
 		that.writeScheduled();
 	});
@@ -255,7 +421,21 @@ bool AsyncWriteManager::writeSync(WriteEntry &&entry) {
 void AsyncWriteManager::sync() {
 	if (_manager) {
 		_manager->with_sync([](WriteManager &manager) {
-			manager.writeSyncAll();
+			static_cast<void>(manager.writeSyncAll());
+		});
+	}
+}
+
+void AsyncWriteManager::syncAsync(Fn<void(bool)> done) {
+	if (_finished) {
+		crl::on_main([done = std::move(done)]() mutable { done(false); });
+	} else if (!_manager) {
+		crl::on_main([done = std::move(done)]() mutable { done(true); });
+	} else {
+		_manager->with([done = std::move(done)](WriteManager &manager) mutable {
+			const auto result = manager.writeSyncAll();
+			crl::on_main(
+				[done = std::move(done), result]() mutable { done(result); });
 		});
 	}
 }
@@ -268,9 +448,140 @@ void AsyncWriteManager::stop() {
 	_finished = true;
 }
 
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void WriteManager::pauseWriteSchedulingForTest() {
+	_writeSchedulingPausedForTest = true;
+}
+
+void WriteManager::resumeWriteSchedulingForTest() {
+	_writeSchedulingPausedForTest = false;
+	scheduleWrite();
+}
+
+void AsyncWriteManager::pauseWriteSchedulingForTest() {
+	Expects(!_finished);
+	if (!_manager) {
+		_manager.emplace();
+	}
+	_manager->with_sync(
+		[](WriteManager &manager) { manager.pauseWriteSchedulingForTest(); });
+}
+
+void AsyncWriteManager::resumeWriteSchedulingForTest() {
+	Expects(!_finished && _manager.has_value());
+	_manager->with_sync(
+		[](WriteManager &manager) { manager.resumeWriteSchedulingForTest(); });
+}
+#endif
+
 AsyncWriteManager Manager;
 
 } // namespace
+
+void WriteBatch::add() {
+	const auto guard = std::lock_guard(_mutex);
+	Expects(!_sealed);
+	++_pending;
+}
+
+void WriteBatch::complete(bool success) {
+	auto done = Fn<void(bool)>();
+	auto result = false;
+	{
+		const auto guard = std::lock_guard(_mutex);
+		Expects(_pending > 0);
+		--_pending;
+		_success = _success && success;
+		if (_sealed && !_pending) {
+			done = std::move(_done);
+			result = _success;
+		}
+	}
+	if (done) {
+		crl::on_main(
+			[done = std::move(done), result]() mutable { done(result); });
+	}
+}
+
+void WriteBatch::finish(bool accepted, Fn<void(bool)> done) {
+	Expects(bool(done));
+	auto callback = Fn<void(bool)>();
+	auto result = false;
+	{
+		const auto guard = std::lock_guard(_mutex);
+		Expects(!_sealed);
+		_sealed = true;
+		_success = _success && accepted;
+		if (!_pending) {
+			callback = std::move(done);
+			result = _success;
+		} else {
+			_done = std::move(done);
+		}
+	}
+	if (callback) {
+		crl::on_main([callback = std::move(callback), result]() mutable {
+			callback(result);
+		});
+	}
+}
+
+WriteBatchScope::WriteBatchScope(
+	std::shared_ptr<WriteBatch> batch,
+	std::shared_ptr<WriteCancellation> cancellation)
+	: _previousBatch(std::exchange(ActiveWriteBatch, std::move(batch))),
+	  _previousCancellation(
+		  std::exchange(ActiveWriteCancellation, std::move(cancellation))) {
+	Expects(ActiveWriteBatch != nullptr);
+}
+
+WriteBatchScope::~WriteBatchScope() {
+	ActiveWriteBatch = std::move(_previousBatch);
+	ActiveWriteCancellation = std::move(_previousCancellation);
+}
+
+void QueueFileRemovals(QStringList paths) {
+	Expects(ActiveWriteBatch != nullptr);
+	auto entry = WriteEntry{
+		.removePaths = std::move(paths),
+		.batch = ActiveWriteBatch,
+		.cancellation = ActiveWriteCancellation,
+	};
+	entry.batch->add();
+	Manager.write(std::move(entry));
+}
+
+void QueueFileOperation(const QString &name, const QString &basePath,
+						Fn<bool()> operation) {
+	Expects(ActiveWriteBatch != nullptr);
+	Expects(bool(operation));
+	auto entry = WriteEntry{
+		.basePath = basePath,
+		.base = basePath + name,
+		.operation = std::move(operation),
+		.batch = ActiveWriteBatch,
+		.cancellation = ActiveWriteCancellation,
+	};
+	entry.batch->add();
+	Manager.write(std::move(entry));
+}
+
+bool HasActiveWriteBatch() { return bool(ActiveWriteBatch); }
+
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void PauseWriteSchedulingForTest() { Manager.pauseWriteSchedulingForTest(); }
+
+void ResumeWriteSchedulingForTest() { Manager.resumeWriteSchedulingForTest(); }
+#endif
+
+#ifdef TDESKTOP_UNIT_TESTS
+void SetWriteBeforeCommitForTest(Fn<void()> callback) {
+	const auto lock = std::lock_guard(WriteBeforeCommitHookMutex);
+	WriteBeforeCommitHook
+		= callback ? std::make_shared<Fn<void()>>(std::move(callback))
+				   : nullptr;
+}
+#endif
 
 QString ToFilePart(FileKey val) {
 	QString result;
@@ -473,6 +784,12 @@ void FileWriteDescriptor::writeEncrypted(
 	writeData(PrepareEncrypted(data, key));
 }
 
+void FileWriteDescriptor::setCondition(Fn<bool()> condition) {
+	Expects(_stream.device() != nullptr);
+	Expects(bool(condition));
+	_condition = std::move(condition);
+}
+
 bool FileWriteDescriptor::finish() {
 	if (!_stream.device()) {
 		return _success;
@@ -490,10 +807,19 @@ bool FileWriteDescriptor::finish() {
 		.basePath = _basePath,
 		.base = _base,
 		.data = _safeData,
-		.md5 = QByteArray((const char*)_md5.result(), 0x10)
+		.md5 = QByteArray((const char *)_md5.result(), 0x10),
+		.condition = std::move(_condition),
 	};
+	entry.batch = ActiveWriteBatch;
+	entry.cancellation = ActiveWriteCancellation;
+	if (entry.batch) {
+		entry.batch->add();
+	}
 	if (_sync) {
 		_success = Manager.writeSync(std::move(entry));
+		if (ActiveWriteBatch) {
+			ActiveWriteBatch->complete(_success);
+		}
 	} else {
 		Manager.write(std::move(entry));
 	}
@@ -734,6 +1060,8 @@ bool ReadEncryptedFile(
 void Sync() {
 	Manager.sync();
 }
+
+void SyncAsync(Fn<void(bool)> done) { Manager.syncAsync(std::move(done)); }
 
 void Finish() {
 	Manager.stop();

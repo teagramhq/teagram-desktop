@@ -368,6 +368,10 @@ void sync() {
 	Storage::details::Sync();
 }
 
+void syncAsync(Fn<void(bool)> done) {
+	Storage::details::SyncAsync(std::move(done));
+}
+
 void finish() {
 	delete base::take(_localLoader);
 	Storage::details::Finish();

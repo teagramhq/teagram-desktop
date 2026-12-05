@@ -21,9 +21,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/serialize_peer.h"
 #include "settings.h"
 
+#include <crl/crl_on_main.h>
+
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+
+#include <algorithm>
+#include <mutex>
+#include <vector>
 
 namespace Storage {
 namespace {
@@ -85,6 +91,44 @@ const auto kServerReenrollmentTombstonePrefix
 	= u"server_reenrollment_"_q;
 const auto kServerForgetTombstonePrefix = u"server_forget_"_q;
 
+std::mutex PendingServerCacheBindingRollbacksMutex;
+std::vector<QString> PendingServerCacheBindingRollbacks;
+std::vector<QString> FailedServerCacheBindingRollbacks;
+
+void MarkServerCacheBindingRollbackPending(const QString &path) {
+	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
+	PendingServerCacheBindingRollbacks.push_back(path);
+}
+
+void CompleteServerCacheBindingRollback(const QString &path, bool success) {
+	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
+	const auto i = std::find(PendingServerCacheBindingRollbacks.begin(),
+							 PendingServerCacheBindingRollbacks.end(), path);
+	Expects(i != PendingServerCacheBindingRollbacks.end());
+	PendingServerCacheBindingRollbacks.erase(i);
+	if (success) {
+		std::erase(FailedServerCacheBindingRollbacks, path);
+	} else if (std::find(FailedServerCacheBindingRollbacks.begin(),
+						 FailedServerCacheBindingRollbacks.end(), path)
+			   == FailedServerCacheBindingRollbacks.end()) {
+		FailedServerCacheBindingRollbacks.push_back(path);
+	}
+}
+
+[[nodiscard]] bool ServerCacheBindingRollbackPending(const QString &path) {
+	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
+	return std::find(PendingServerCacheBindingRollbacks.begin(),
+					 PendingServerCacheBindingRollbacks.end(), path)
+		   != PendingServerCacheBindingRollbacks.end();
+}
+
+[[nodiscard]] bool ServerCacheBindingRollbackFailed(const QString &path) {
+	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
+	return std::find(FailedServerCacheBindingRollbacks.begin(),
+					 FailedServerCacheBindingRollbacks.end(), path)
+		   != FailedServerCacheBindingRollbacks.end();
+}
+
 [[nodiscard]] QString BaseGlobalPath() {
 #ifdef TDESKTOP_UNIT_TESTS
 	return QDir::currentPath() + u"/tdata/"_q;
@@ -118,6 +162,89 @@ const auto kServerForgetTombstonePrefix = u"server_forget_"_q;
 		}
 	}
 	return result;
+}
+
+[[nodiscard]] bool
+RemoveServerCacheBindingIfMatches(const QString &basePath,
+								  const MTP::AuthKeyPtr &localKey,
+								  ServerCacheBinding expected) {
+	const auto base = basePath + kServerCacheBindingFile;
+	auto exists = false;
+	for (const auto suffix : {'s', '0', '1'}) {
+		const auto path = base + suffix;
+		if (!CheckPersistencePath(Operation::Stat, path, Q_FUNC_INFO)) {
+			return false;
+		}
+		exists = QFileInfo::exists(path) || exists;
+	}
+	if (!exists) {
+		return true;
+	}
+	FileReadDescriptor marker;
+	if (!ReadEncryptedFile(marker, kServerCacheBindingFile, basePath,
+						   localKey)) {
+		return false;
+	}
+	quint32 version = 0;
+	quint8 fingerprintKnown = 0;
+	quint64 fingerprint = 0;
+	quint8 userIdKnown = 0;
+	quint64 userId = 0;
+	marker.stream >> version >> fingerprintKnown >> fingerprint >> userIdKnown
+		>> userId;
+	if (!CheckStreamStatus(marker.stream) || !marker.stream.atEnd()
+		|| version != 1 || fingerprintKnown > 1 || userIdKnown > 1) {
+		return false;
+	}
+	const auto matches = expected.fingerprintKnown == bool(fingerprintKnown)
+						 && expected.fingerprint == fingerprint
+						 && expected.userIdKnown == bool(userIdKnown)
+						 && expected.userId == userId;
+	return !matches || RemoveFileVariants(basePath, kServerCacheBindingFile);
+}
+
+[[nodiscard]] bool SameServerCacheBinding(const ServerCacheBinding &left,
+										  const ServerCacheBinding &right) {
+	return left.fingerprintKnown == right.fingerprintKnown
+		   && left.fingerprint == right.fingerprint
+		   && left.userIdKnown == right.userIdKnown
+		   && left.userId == right.userId;
+}
+
+[[nodiscard]] std::optional<ServerCacheBinding>
+ReadServerCacheBinding(const QString &basePath,
+					   const MTP::AuthKeyPtr &localKey) {
+	const auto base = basePath + kServerCacheBindingFile;
+	const auto exists = QFileInfo::exists(base + 's')
+						|| QFileInfo::exists(base + '0')
+						|| QFileInfo::exists(base + '1');
+	if (!exists) {
+		return std::nullopt;
+	}
+
+	FileReadDescriptor marker;
+	if (!ReadEncryptedFile(marker, kServerCacheBindingFile, basePath,
+						   localKey)) {
+		return ServerCacheBinding();
+	}
+
+	quint32 version = 0;
+	quint8 fingerprintKnown = 0;
+	quint64 fingerprint = 0;
+	quint8 userIdKnown = 0;
+	quint64 userId = 0;
+	marker.stream >> version >> fingerprintKnown >> fingerprint >> userIdKnown
+		>> userId;
+	if (!CheckStreamStatus(marker.stream) || !marker.stream.atEnd()
+		|| version != 1 || fingerprintKnown > 1 || userIdKnown > 1) {
+		return ServerCacheBinding();
+	}
+	return ServerCacheBinding{
+		.fingerprintKnown = bool(fingerprintKnown),
+		.fingerprint = fingerprint,
+		.userIdKnown = bool(userIdKnown),
+		.userId = userId,
+	};
 }
 
 [[nodiscard]] bool RemovePath(const QString &path) {
@@ -316,6 +443,182 @@ bool Account::writeMtpAuthorization() {
 	return true;
 }
 
+void Account::writeMtpAuthorizationAsync(
+	std::shared_ptr<details::WriteCancellation> cancellation,
+	Fn<void(bool)> done) {
+	writeMtpAuthorizationAsync(std::move(cancellation), Fn<QByteArray()>(),
+							   std::move(done));
+}
+
+void Account::writeMtpAuthorizationAsync(
+	std::shared_ptr<details::WriteCancellation> cancellation,
+	Fn<QByteArray()> serializeMtpAuthorization, Fn<void(bool)> done) {
+	Expects(bool(done));
+	Expects(cancellation != nullptr);
+	const auto completion = std::make_shared<Fn<void(bool)>>(std::move(done));
+	auto finish = [completion](bool result) mutable {
+		if (auto callback = base::take(*completion)) {
+			callback(result);
+		}
+	};
+	auto writeSnapshot = crl::guard(this, [=]() mutable {
+		if (cancellation->cancelled()) {
+			finish(false);
+			return;
+		}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		Tests::RecordLifecycleWriteForRegressionTest(
+			Tests::LifecycleWriteForRegressionTest::AuthorizationSnapshot);
+		if (qEnvironmentVariableIsSet(
+				"TDESKTOP_FAIL_MTP_AUTHORIZATION_AFTER_CONFIG")) {
+			auto batch = std::make_shared<details::WriteBatch>();
+			auto accepted = false;
+			{
+				details::WriteBatchScope scope(batch, cancellation);
+				accepted = writeMtpConfig(false);
+			}
+			batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
+							  if (written) {
+								  Tests::RecordLifecycleWriteForRegressionTest(
+									  Tests::LifecycleWriteForRegressionTest::
+										  AuthorizationFailureFixtureConfig);
+							  }
+							  finish(false);
+						  }));
+			return;
+		}
+		if (qEnvironmentVariableIsSet(
+				"TDESKTOP_FAIL_MTP_AUTHORIZATION_WRITE")) {
+			finish(false);
+			return;
+		}
+#endif
+#ifdef TDESKTOP_UNIT_TESTS
+		if (_writeMtpAuthorizationOverride) {
+			const auto result = _writeMtpAuthorizationOverride();
+			crl::on_main([finish, cancellation, result]() mutable {
+				finish(result && !cancellation->cancelled());
+			});
+			return;
+		}
+#endif
+		auto batch = std::make_shared<details::WriteBatch>();
+		auto accepted = true;
+		{
+			details::WriteBatchScope scope(batch, cancellation);
+			accepted = writeMtpConfig(false);
+			if (accepted) {
+				accepted
+					= serializeMtpAuthorization
+						  ? writeMtpData(false, serializeMtpAuthorization())
+						  : writeMtpData(false);
+			}
+		}
+		batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
+						  if (!written || cancellation->cancelled()) {
+							  finish(false);
+						  } else {
+							  finish(true);
+						  }
+					  }));
+	});
+	Expects(_localKey != nullptr);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Tests::RecordLifecycleWriteForRegressionTest(
+		Tests::LifecycleWriteForRegressionTest::AuthorizationFailureMarker);
+#endif
+	// Each intent transaction must include both records. A canceled queued
+	// batch may have already cleared these dirty flags before its callback
+	// runs.
+	_prefsChanged = true;
+	_mapChanged = true;
+	_mtpAuthorizationWriteFailed = true;
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = true;
+	{
+		details::WriteBatchScope scope(batch, cancellation);
+		writePref<bool>(kMtpAuthorizationWriteFailedPref, true);
+		accepted = writePrefs(false);
+		if (_mapChanged) {
+			accepted = writeMap(false) && accepted;
+		}
+		EncryptedDescriptor marker(sizeof(quint32));
+		marker.stream << quint32(1);
+		FileWriteDescriptor file(kMtpAuthorizationWriteFailedFile, _basePath,
+								 false);
+		file.writeEncrypted(marker, _localKey);
+		accepted = file.finish() && accepted;
+	}
+	batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
+					  if (!written || cancellation->cancelled()) {
+						  _prefsChanged = true;
+						  _mapChanged = true;
+						  finish(false);
+					  } else {
+						  writeSnapshot();
+					  }
+				  }));
+}
+
+void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(bool(done));
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = true;
+	const auto base = _basePath + kMtpAuthorizationWriteFailedFile;
+	auto paths = QStringList();
+	for (const auto suffix : {'s', '0', '1'}) {
+		paths.push_back(base + suffix);
+	}
+	const auto markerPaths = paths.join(u", "_q);
+	// A previous failed batch may have consumed these dirty flags before its
+	// completion callback ran. Every clear attempt must persist both records.
+	_prefsChanged = true;
+	_mapChanged = true;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	auto failClearForTest = false;
+	static auto failedClearInjected = false;
+	if (qEnvironmentVariableIsSet("TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_ONCE")
+		&& !failedClearInjected) {
+		failedClearInjected = true;
+		failClearForTest = true;
+	}
+#endif
+	{
+		details::WriteBatchScope scope(batch, nullptr);
+		writePref<bool>(kMtpAuthorizationWriteFailedPref, false);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		if (failClearForTest) {
+			// Simulate failed writes after the dirty state was consumed by the
+			// first queued attempt. The retry must make both records dirty
+			// again.
+			_prefsChanged = false;
+			_mapChanged = false;
+			accepted = false;
+		} else {
+#endif
+			accepted = writePrefs(false);
+			if (_mapChanged) {
+				accepted = writeMap(false) && accepted;
+			}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		}
+#endif
+		details::QueueFileRemovals(std::move(paths));
+	}
+	batch->finish(
+		accepted, crl::guard(this, [=](bool cleared) mutable {
+			if (cleared) {
+				_mtpAuthorizationWriteFailed = false;
+			} else {
+				LOG(("Storage Error: could not clear the MTP authorization "
+					 "failure marker at %1.")
+						.arg(markerPaths));
+			}
+			done(cleared);
+		}));
+}
+
 bool Account::writeMtpAuthorizationFailure() {
 	Expects(_localKey != nullptr);
 
@@ -337,6 +640,34 @@ bool Account::writeMtpAuthorizationFailure() {
 	return prefsWritten && markerWritten;
 }
 
+void Account::writeMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(bool(done));
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Tests::RecordLifecycleWriteForRegressionTest(
+		Tests::LifecycleWriteForRegressionTest::AuthorizationFailureMarker);
+#endif
+	_mtpAuthorizationWriteFailed = true;
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = true;
+	{
+		details::WriteBatchScope scope(batch, nullptr);
+		writePref<bool>(kMtpAuthorizationWriteFailedPref, true);
+		accepted = writePrefs(false);
+		EncryptedDescriptor marker(sizeof(quint32));
+		marker.stream << quint32(1);
+		FileWriteDescriptor file(kMtpAuthorizationWriteFailedFile, _basePath,
+								 false);
+		file.writeEncrypted(marker, _localKey);
+		accepted = file.finish() && accepted;
+	}
+	batch->finish(accepted, crl::guard(this, [done = std::move(done)](
+												 bool written) mutable {
+					  done(written);
+				  }));
+}
+
 bool Account::writeMtpData(bool sync) {
 	Expects(_localKey != nullptr);
 
@@ -348,12 +679,13 @@ bool Account::writeMtpData(bool sync) {
 		? _serializeMtpAuthorization()
 		: _owner->serializeMtpAuthorization();
 #endif
-	return WriteMtpAuthorizationData(
-		_dataNameKey,
-		BaseGlobalPath(),
-		_localKey,
-		serialized,
-		sync);
+	return writeMtpData(sync, serialized);
+}
+
+bool Account::writeMtpData(bool sync, const QByteArray &serialized) {
+	Expects(_localKey != nullptr);
+	return WriteMtpAuthorizationData(_dataNameKey, BaseGlobalPath(), _localKey,
+									 serialized, sync);
 }
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
@@ -364,6 +696,30 @@ bool Account::mtpAuthorizationDataExistsForRegressionTest() const {
 		|| QFileInfo::exists(base + '1');
 }
 
+std::optional<uint64>
+Account::storedMtpAuthorizationUserIdForRegressionTest() const {
+	FileReadDescriptor mtp;
+	if (!ReadEncryptedFile(mtp, ToFilePart(_dataNameKey), BaseGlobalPath(),
+						   _localKey)) {
+		return std::nullopt;
+	}
+	quint32 blockId = 0;
+	QByteArray serialized;
+	mtp.stream >> blockId >> serialized;
+	if (!CheckStreamStatus(mtp.stream) || blockId != dbiMtpAuthorization) {
+		return std::nullopt;
+	}
+	auto stream = QDataStream(serialized);
+	stream.setVersion(QDataStream::Qt_5_1);
+	quint64 tag = 0;
+	quint64 userId = 0;
+	stream >> tag >> userId;
+	if (!CheckStreamStatus(stream) || tag != ~uint64(0)) {
+		return std::nullopt;
+	}
+	return userId;
+}
+
 QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 	const auto base = _basePath + kServerCacheBindingFile;
 	return {base + 's', base + '0', base + '1'};
@@ -371,75 +727,104 @@ QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 #endif
 
 std::optional<ServerCacheBinding> Account::readServerCacheBinding() const {
-	const auto base = _basePath + kServerCacheBindingFile;
-	const auto exists = QFileInfo::exists(base + 's')
-		|| QFileInfo::exists(base + '0')
-		|| QFileInfo::exists(base + '1');
-	if (!exists) {
-		return std::nullopt;
-	}
-
-	FileReadDescriptor marker;
-	if (!ReadEncryptedFile(
-			marker,
-			kServerCacheBindingFile,
-			_basePath,
-			_localKey)) {
-		return ServerCacheBinding();
-	}
-
-	quint32 version = 0;
-	quint8 fingerprintKnown = 0;
-	quint64 fingerprint = 0;
-	quint8 userIdKnown = 0;
-	quint64 userId = 0;
-	marker.stream
-		>> version
-		>> fingerprintKnown
-		>> fingerprint
-		>> userIdKnown
-		>> userId;
-	if (!CheckStreamStatus(marker.stream)
-		|| !marker.stream.atEnd()
-		|| version != 1
-		|| fingerprintKnown > 1
-		|| userIdKnown > 1) {
-		return ServerCacheBinding();
-	}
-	return ServerCacheBinding{
-		.fingerprintKnown = bool(fingerprintKnown),
-		.fingerprint = fingerprint,
-		.userIdKnown = bool(userIdKnown),
-		.userId = userId,
-	};
+	return ReadServerCacheBinding(_basePath, _localKey);
 }
 
 bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 	Expects(_localKey != nullptr);
 
-	if (readServerCacheBinding()) {
-		return true;
+	const auto bindingPath = _basePath + kServerCacheBindingFile;
+	if (ServerCacheBindingRollbackPending(bindingPath)
+		|| ServerCacheBindingRollbackFailed(bindingPath)) {
+		return false;
 	}
-	EncryptedDescriptor marker(
-		sizeof(quint32)
-		+ sizeof(quint8)
-		+ sizeof(quint64)
-		+ sizeof(quint8)
-		+ sizeof(quint64));
-	marker.stream
-		<< quint32(1)
-		<< quint8(binding.fingerprintKnown)
-		<< quint64(binding.fingerprint)
-		<< quint8(binding.userIdKnown)
-		<< quint64(binding.userId);
+	if (const auto current = readServerCacheBinding()) {
+		return SameServerCacheBinding(*current, binding);
+	}
+	EncryptedDescriptor marker(sizeof(quint32) + sizeof(quint8)
+							   + sizeof(quint64) + sizeof(quint8)
+							   + sizeof(quint64));
+	marker.stream << quint32(1) << quint8(binding.fingerprintKnown)
+				  << quint64(binding.fingerprint) << quint8(binding.userIdKnown)
+				  << quint64(binding.userId);
 	FileWriteDescriptor file(kServerCacheBindingFile, _basePath, true);
 	file.writeEncrypted(marker, _localKey);
 	return file.finish();
 }
 
-ServerCacheBindingStatus Account::checkServerCacheBinding(
-		uint64 fingerprint,
-		uint64 userId) const {
+void Account::ensureServerCacheBindingAsync(
+	ServerCacheBinding binding,
+	std::shared_ptr<details::WriteCancellation> cancellation,
+	Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(cancellation != nullptr);
+	Expects(bool(done));
+	const auto basePath = _basePath;
+	const auto localKey = _localKey;
+	const auto bindingPath = basePath + kServerCacheBindingFile;
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = true;
+	{
+		details::WriteBatchScope scope(batch, cancellation);
+		EncryptedDescriptor marker(sizeof(quint32) + sizeof(quint8)
+								   + sizeof(quint64) + sizeof(quint8)
+								   + sizeof(quint64));
+		marker.stream << quint32(1) << quint8(binding.fingerprintKnown)
+					  << quint64(binding.fingerprint)
+					  << quint8(binding.userIdKnown) << quint64(binding.userId);
+		FileWriteDescriptor file(kServerCacheBindingFile, _basePath, false);
+		file.writeEncrypted(marker, _localKey);
+		file.setCondition([=] {
+			if (ServerCacheBindingRollbackPending(bindingPath)
+				|| ServerCacheBindingRollbackFailed(bindingPath)) {
+				return false;
+			}
+			const auto current = ReadServerCacheBinding(basePath, localKey);
+			return !current || SameServerCacheBinding(*current, binding);
+		});
+		accepted = file.finish();
+	}
+	batch->finish(accepted,
+				  crl::guard(this, [done = std::move(done),
+									cancellation](bool written) mutable {
+					  done(written && !cancellation->cancelled());
+				  }));
+}
+
+void Account::rollbackServerCacheBindingAsync(ServerCacheBinding binding) {
+	Expects(_localKey != nullptr);
+	const auto basePath = _basePath;
+	const auto localKey = _localKey;
+	const auto operationPath = basePath + kServerCacheBindingFile;
+	MarkServerCacheBindingRollbackPending(operationPath);
+	auto batch = std::make_shared<details::WriteBatch>();
+	{
+		details::WriteBatchScope scope(batch, nullptr);
+		details::QueueFileOperation(kServerCacheBindingFile, basePath, [=] {
+			const auto result = RemoveServerCacheBindingIfMatches(
+				basePath, localKey, binding);
+			CompleteServerCacheBindingRollback(operationPath, result);
+			return result;
+		});
+	}
+	batch->finish(
+		true, crl::guard(this, [](bool removed) {
+			if (!removed) {
+				LOG(("Storage Error: Could not roll back a provisional "
+					 "server cache binding."));
+			}
+		}));
+}
+
+ServerCacheBindingStatus Account::checkServerCacheBinding(uint64 fingerprint,
+														  uint64 userId) const {
+	const auto path = _basePath + kServerCacheBindingFile;
+	if (ServerCacheBindingRollbackPending(path)) {
+		return ServerCacheBindingStatus::RollbackPending;
+	}
+	if (ServerCacheBindingRollbackFailed(path)) {
+		return ServerCacheBindingStatus::RollbackFailed;
+	}
 	const auto binding = readServerCacheBinding();
 	if (!binding) {
 		return ServerCacheBindingStatus::None;
@@ -897,7 +1282,9 @@ void Account::writeMapDelayed() {
 
 void Account::writeMapQueued() {
 	_mapChanged = true;
-	if (_queueMapWrite) {
+	if (details::HasActiveWriteBatch()) {
+		writeMap();
+	} else if (_queueMapWrite) {
 		_queueMapWrite();
 	} else {
 		writeMap();

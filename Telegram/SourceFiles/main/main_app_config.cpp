@@ -372,6 +372,13 @@ void AppConfig::refresh(bool force) {
 		_requestId = 0;
 		refreshDelayed();
 	}).send();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	if (!_initialRefreshAttemptedForRegressionTest) {
+		_initialRefreshAttemptedForRegressionTest = true;
+		_initialRefreshAdmittedForRegressionTest
+			= _account->mtp().hasCallback(_requestId);
+	}
+#endif
 }
 
 void AppConfig::refreshDelayed() {

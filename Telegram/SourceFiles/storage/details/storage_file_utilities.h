@@ -11,9 +11,68 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 
 #include <QtCore/QBuffer>
+#include <QtCore/QStringList>
+
+#include <atomic>
+#include <memory>
+#include <mutex>
 
 namespace Storage {
 namespace details {
+
+class WriteCancellation final {
+  public:
+	// Publish cancellation without waiting for a writer that may be doing I/O.
+	void cancel() noexcept {
+		_cancelled.store(true, std::memory_order_release);
+	}
+	[[nodiscard]] bool cancelled() const noexcept {
+		return _cancelled.load(std::memory_order_acquire);
+	}
+
+  private:
+	std::atomic_bool _cancelled = false;
+};
+
+class WriteBatch final {
+  public:
+	void add();
+	void complete(bool success);
+	void finish(bool accepted, Fn<void(bool)> done);
+
+  private:
+	std::mutex _mutex;
+	int _pending = 0;
+	bool _sealed = false;
+	bool _success = true;
+	Fn<void(bool)> _done;
+};
+
+class WriteBatchScope final {
+  public:
+	WriteBatchScope(std::shared_ptr<WriteBatch> batch,
+					std::shared_ptr<WriteCancellation> cancellation);
+	~WriteBatchScope();
+
+	WriteBatchScope(const WriteBatchScope &) = delete;
+	WriteBatchScope &operator=(const WriteBatchScope &) = delete;
+
+  private:
+	std::shared_ptr<WriteBatch> _previousBatch;
+	std::shared_ptr<WriteCancellation> _previousCancellation;
+};
+
+void QueueFileRemovals(QStringList paths);
+void QueueFileOperation(const QString &name, const QString &basePath,
+						Fn<bool()> operation);
+[[nodiscard]] bool HasActiveWriteBatch();
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void PauseWriteSchedulingForTest();
+void ResumeWriteSchedulingForTest();
+#endif
+#ifdef TDESKTOP_UNIT_TESTS
+void SetWriteBeforeCommitForTest(Fn<void()> callback);
+#endif
 
 [[nodiscard]] QString ToFilePart(FileKey val);
 [[nodiscard]] bool KeyAlreadyUsed(QString &name);
@@ -69,6 +128,7 @@ public:
 	void writeEncrypted(
 		EncryptedDescriptor &data,
 		const MTP::AuthKeyPtr &key);
+	void setCondition(Fn<bool()> condition);
 	[[nodiscard]] bool finish();
 
 private:
@@ -80,6 +140,7 @@ private:
 	QByteArray _safeData;
 	QString _base;
 	HashMd5 _md5;
+	Fn<bool()> _condition;
 	int _fullSize = 0;
 	bool _sync = false;
 	bool _success = true;
@@ -109,6 +170,7 @@ bool ReadEncryptedFile(
 	const MTP::AuthKeyPtr &key);
 
 void Sync();
+void SyncAsync(Fn<void(bool)> done);
 void Finish();
 
 } // namespace details
