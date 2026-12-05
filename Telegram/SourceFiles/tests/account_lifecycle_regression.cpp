@@ -8293,6 +8293,9 @@ bool RegressionBoxCloseEventTrace::eventFilter(QObject *watched,
 					 sessionName, supported, what);
 		return false;
 	};
+	if (!currentVersionText().startsWith(u"Teagram "_q)) {
+		return fail("teagram_version_text");
+	}
 	auto &app = Core::App();
 	const auto targetWindow = &controller->window();
 	auto trace = std::make_shared<RegressionBoxCloseEventTrace>(

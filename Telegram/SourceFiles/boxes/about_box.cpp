@@ -98,7 +98,9 @@ void AboutBox(not_null<Ui::GenericBox *> box) {
 	box->setWidth(st::aboutWidth);
 }
 
-QString currentVersionText() {
+namespace {
+
+[[nodiscard]] QString CurrentVersionText(bool withCommit) {
 #ifdef TDESKTOP_TEAGRAM
 	auto result = QString("Teagram %1").arg(QString::fromLatin1(AppVersionStr));
 	if (Core::kTeagramUpdateBuild) {
@@ -139,6 +141,8 @@ QString currentVersionText() {
 #endif // TDESKTOP_TEAGRAM
 }
 
+} // namespace
+
 QString currentVersionReleaseLink() {
 #ifdef TDESKTOP_TEAGRAM
 	if (!Core::kTeagramUpdateBuild) {
@@ -150,8 +154,6 @@ QString currentVersionReleaseLink() {
 	return QString();
 #endif // TDESKTOP_TEAGRAM
 }
-
-} // namespace
 
 QString currentVersionText() {
 	return CurrentVersionText(true);
