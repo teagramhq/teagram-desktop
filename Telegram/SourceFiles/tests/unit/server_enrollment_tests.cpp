@@ -1645,6 +1645,39 @@ TEST_CASE(ServerReenrollmentStartupEntersEnrollment) {
 	}
 }
 
+TEST_CASE(ServerReenrollmentPendingStateIsCachedAfterLoad) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"/account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	{
+		auto account = MakeEnrollmentStorageAccount(basePath, key);
+		CHECK(!account->serverReenrollmentPending());
+		CHECK(account->writeServerReenrollmentTombstone());
+		CHECK(account->serverReenrollmentPending());
+	}
+
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(restarted->serverReenrollmentPending());
+	const auto markerFiles
+		= QDir(directory.path() + u"/tdata"_q)
+			  .entryList({u"server_reenrollment_*"_q}, QDir::Files);
+	CHECK(!markerFiles.isEmpty());
+	for (const auto &name : markerFiles) {
+		CHECK(QFile::remove(directory.path() + u"/tdata/"_q + name));
+	}
+	// The hot-path getter remains a snapshot. Startup or cleanup refreshes it.
+	CHECK(restarted->serverReenrollmentPending());
+	CHECK(!restarted->readServerReenrollmentPending());
+	CHECK(!restarted->serverReenrollmentPending());
+}
+
 TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

@@ -315,6 +315,7 @@ Account::Account(
 , _queueMapWrite(nullptr)
 , _writeMapTimer([this] { writeMap(); })
 , _writePrefsTimer([this] { writePrefs(); }) {
+	static_cast<void>(readServerReenrollmentPending());
 }
 
 #endif // TDESKTOP_UNIT_TESTS
@@ -649,20 +650,31 @@ bool Account::writeServerReenrollmentTombstone() {
 		BaseGlobalPath(),
 		true);
 	file.writeEncrypted(marker, _localKey);
-	return file.finish();
+	const auto written = file.finish();
+	if (written) {
+		_serverReenrollmentPending = true;
+	}
+	return written;
 }
 
-bool Account::serverReenrollmentPending() const {
+bool Account::readServerReenrollmentPending() {
 	const auto name = ServerReenrollmentTombstoneName(_dataNameKey);
 	const auto base = BaseGlobalPath() + name;
+	auto pending = false;
 	for (const auto suffix : {'s', '0', '1'}) {
 		const auto path = base + suffix;
 		if (!CheckPersistencePath(Operation::Stat, path, Q_FUNC_INFO)
 			|| QFileInfo::exists(path)) {
-			return true;
+			pending = true;
+			break;
 		}
 	}
-	return false;
+	_serverReenrollmentPending = pending;
+	return pending;
+}
+
+bool Account::serverReenrollmentPending() const {
+	return _serverReenrollmentPending;
 }
 
 void Account::clearServerReenrollmentMemoryState() {
@@ -831,6 +843,7 @@ bool Account::completeServerReenrollment() {
 		return false;
 	}
 	details::Sync();
+	_serverReenrollmentPending = false;
 	return true;
 }
 
@@ -906,6 +919,7 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 		crl::on_main(weak, [this, completed, done = std::move(done)]() mutable {
 			_serverReenrollmentCleanupInProgress = false;
 			if (completed) {
+				_serverReenrollmentPending = false;
 				clearServerReenrollmentMemoryState();
 				_mapChanged = false;
 			}

@@ -191,7 +191,7 @@ Domain::StartModernResult Domain::startModern(
 			_dataName,
 			entry.index);
 		const auto pendingServerReenrollment
-			= account->local().serverReenrollmentPending();
+			= account->local().readServerReenrollmentPending();
 		auto config = account->prepareToStart(_localKey);
 		const auto sessionId = account->willHaveSessionUniqueId(
 			config.get());
