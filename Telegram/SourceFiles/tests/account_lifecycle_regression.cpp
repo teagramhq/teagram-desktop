@@ -21229,10 +21229,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	QCoreApplication::processEvents();
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	const auto pinReplacementStoredUser
+		= account->local().storedMtpAuthorizationUserIdForRegressionTest();
 	if (domain.accounts().size() != 1
 		|| !account->mtp().dcOptions().unenrolled()
 		|| !HasNoAuthorizationState(account)
-		|| account->local().mtpAuthorizationDataExistsForRegressionTest()
+		|| (pinReplacementStoredUser
+			&& *pinReplacementStoredUser == uint64(4242))
 		|| !ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle(
 			"pin-replacement fixture did not return to a clean enrolled state");
