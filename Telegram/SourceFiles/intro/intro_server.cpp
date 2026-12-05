@@ -148,6 +148,9 @@ ServerStepState ServerWidget::serverStepState() const {
 	result.hasCustomServer = options.hasCustomServer();
 	result.browserOnlyServerRefused
 		= account().mtp().hasBrowserOnlyServerRefusal();
+	result.serverReenrollmentPending
+		= account().local().serverReenrollmentPending()
+		  || account().local().serverReenrollmentCleanupInProgress();
 	return result;
 }
 
@@ -245,6 +248,9 @@ void ServerWidget::setupSelection() {
 void ServerWidget::setupBound() {
 	const auto blocked = account().mtp().dcOptions().blocked();
 	const auto authorized = account().sessionExists();
+	const auto reenrollmentPending
+		= account().local().serverReenrollmentPending()
+		  || account().local().serverReenrollmentCleanupInProgress();
 	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
 	const auto custom = account().mtp().dcOptions().customServer();
 	const auto endpoint = custom.serverSelection.empty()
@@ -318,6 +324,8 @@ void ServerWidget::setupBound() {
 		_savedContinue->hide();
 	} else if (authorized) {
 		_savedContinue->hide();
+	} else if (reenrollmentPending) {
+		_savedContinue->setDisabled(true);
 	}
 	if (linkedServer) {
 		_addAccount->hide();
@@ -359,6 +367,9 @@ void ServerWidget::switchToBound() {
 		_savedStatus->setText(
 			tr::lng_intro_server_saved_settings_unreadable(tr::now));
 		_savedStatus->show();
+		_savedContinue->setDisabled(true);
+	} else if (account().local().serverReenrollmentPending()
+			   || account().local().serverReenrollmentCleanupInProgress()) {
 		_savedContinue->setDisabled(true);
 	}
 	layoutContent();
@@ -424,11 +435,12 @@ void ServerWidget::submit() {
 		submitSelection();
 		return;
 	}
-	const auto blocked = account().mtp().dcOptions().blocked();
-	const auto hasSession = account().sessionExists();
-	const auto refused = account().mtp().hasBrowserOnlyServerRefusal();
+	const auto state = serverStepState();
 	const auto show = [=] { showError(tr::lng_intro_server_browser_only()); };
 	const auto next = [=] {
+		if (!CanResumeSavedServer(serverStepState())) {
+			return;
+		}
 		// A freshly restarted account is intentionally paused until its
 		// stored binding is selected again. The binding was durably
 		// committed before this point, so resuming cannot send an unbound
@@ -438,7 +450,7 @@ void ServerWidget::submit() {
 			= CustomServerEndpoint(account().mtp().dcOptions().customServer());
 		goNext<UsernameWidget>();
 	};
-	SubmitSavedServer(blocked, hasSession, refused, show, next);
+	SubmitSavedServer(state, show, next);
 }
 
 void ServerWidget::cancelled() {
@@ -554,6 +566,10 @@ QString ServerWidget::selectionError(MTP::ServerSelectionStatus status) const {
 }
 
 void ServerWidget::submitSelection() {
+	if (serverStepState().serverReenrollmentPending) {
+		refreshMode();
+		return;
+	}
 	if (_readOnly || _connecting || !_address) {
 		return;
 	}
@@ -1080,8 +1096,8 @@ void ServerWidget::commitBinding(
 	_deadline->stop();
 	const auto state = serverStepState();
 	if (!CanCommitServerSelection(state)) {
-		// A concurrent authorization or binding won the race. The existing
-		// account remains immutable and this candidate is discarded.
+		// A concurrent authorization, binding or wipe won the race. The
+		// existing account remains immutable and this candidate is discarded.
 		discoveryFailed(false);
 		return;
 	}

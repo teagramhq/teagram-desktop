@@ -108,7 +108,18 @@ void Domain::accountAddedInStorage(AccountWithIndex accountWithIndex) {
 }
 
 void Domain::activateFromStorage(int index) {
-	_accountToActivate = index;
+	auto slots = std::vector<details::AccountActivationSlot>();
+	slots.reserve(_accounts.size());
+	for (const auto &[accountIndex, account] : _accounts) {
+		slots.push_back({
+			.index = accountIndex,
+			.reenrollmentPending = account->local().serverReenrollmentPending(),
+			.cleanupInProgress
+			= account->local().serverReenrollmentCleanupInProgress(),
+		});
+	}
+	_accountToActivate
+		= details::SelectAccountForActivation(index, slots).value_or(index);
 }
 
 int Domain::activeForStorage() const {
@@ -130,11 +141,19 @@ void Domain::activateAfterStarting() {
 	Expects(started());
 
 	auto toActivate = _accounts.front().account.get();
+	auto safeToActivate = (Account *)nullptr;
 	for (const auto &[index, account] : _accounts) {
-		if (index == _accountToActivate) {
-			toActivate = account.get();
+		if (details::CanActivateAccount(
+				account->local().serverReenrollmentPending(),
+				account->local().serverReenrollmentCleanupInProgress())) {
+			if (!safeToActivate || index == _accountToActivate) {
+				safeToActivate = account.get();
+			}
 		}
 		watchSession(account.get());
+	}
+	if (safeToActivate) {
+		toActivate = safeToActivate;
 	}
 
 	activate(toActivate);
@@ -490,8 +509,12 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 			if (that) {
 				that->close();
 			}
-		} else if (!another
-			|| (other->sessionExists() && !another->sessionExists())) {
+		} else if (details::CanActivateAccount(
+					   other->local().serverReenrollmentPending(),
+					   other->local().serverReenrollmentCleanupInProgress())
+				   && (!another
+					   || (other->sessionExists()
+						   && !another->sessionExists()))) {
 			another = other;
 		}
 	}

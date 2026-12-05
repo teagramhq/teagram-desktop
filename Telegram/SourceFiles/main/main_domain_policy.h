@@ -20,6 +20,36 @@ struct SignupInviteSlot {
 	bool blocked = false;
 };
 
+struct AccountActivationSlot {
+	int index = 0;
+	bool reenrollmentPending = false;
+	bool cleanupInProgress = false;
+};
+
+[[nodiscard]] constexpr bool CanActivateAccount(bool reenrollmentPending,
+												bool cleanupInProgress) {
+	return !reenrollmentPending && !cleanupInProgress;
+}
+
+[[nodiscard]] inline std::optional<int>
+SelectAccountForActivation(int preferred,
+						   const std::vector<AccountActivationSlot> &slots) {
+	for (const auto &slot : slots) {
+		if (slot.index == preferred
+			&& CanActivateAccount(slot.reenrollmentPending,
+								  slot.cleanupInProgress)) {
+			return slot.index;
+		}
+	}
+	for (const auto &slot : slots) {
+		if (CanActivateAccount(slot.reenrollmentPending,
+							   slot.cleanupInProgress)) {
+			return slot.index;
+		}
+	}
+	return std::nullopt;
+}
+
 [[nodiscard]] constexpr bool
 CanReuseSessionlessAccount(bool hasSession, bool sameEnvironment,
 						   bool reenrollmentPending,
