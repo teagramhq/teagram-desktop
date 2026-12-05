@@ -513,11 +513,15 @@ void Domain::removeRedundantAccounts() {
 
 	const auto was = _accounts.size();
 	for (auto i = _accounts.begin(); i != _accounts.end();) {
+		const auto reenrollmentPending
+			= i->account->local().serverReenrollmentPending();
 		// The active account may not have a window during startup or a
-		// headless regression, but dropping it invalidates _active.
+		// headless regression, but dropping it invalidates _active. A pending
+		// re-enrollment marker also reserves this account's index until its
+		// wipe completes.
 		if (i->account.get() == _active.current()
 			|| Core::App().separateWindowFor(not_null(i->account.get()))
-			|| i->account->sessionExists()
+			|| i->account->sessionExists() || reenrollmentPending
 			|| i->account->local().serverReenrollmentCleanupInProgress()) {
 			++i;
 			continue;
@@ -606,7 +610,7 @@ void Domain::scheduleWriteAccounts() {
 	_writeAccountsScheduled = true;
 	crl::on_main(&Core::App(), [=] {
 		_writeAccountsScheduled = false;
-		_local->writeAccounts();
+		static_cast<void>(_local->writeAccounts());
 	});
 }
 

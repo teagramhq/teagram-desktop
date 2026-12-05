@@ -1689,6 +1689,11 @@ TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 	CHECK(pending->writeMtpData(true));
 	CHECK(pending->writeServerReenrollmentTombstone());
 	CHECK(pending->serverReenrollmentPending());
+	// Keep the durable marker after a failed cleanup, then ensure startup
+	// still restores this account's index while replaying the wipe.
+	pending->setServerReenrollmentInterruptionForTest(1);
+	CHECK(!pending->completeServerReenrollment());
+	CHECK(pending->serverReenrollmentPending());
 
 	const auto indices = std::vector<int>{ 0, 1 };
 	CHECK(WriteEnrollmentAccountList(

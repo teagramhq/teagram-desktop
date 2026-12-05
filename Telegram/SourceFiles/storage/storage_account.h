@@ -188,6 +188,7 @@ public:
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
 	void setServerReenrollmentCleanupHooksForRegressionTest(Fn<void()> before,
 															Fn<void()> after);
+	void failServerReenrollmentCleanupForRegressionTest();
 #endif
 
 	void registerDraftSource(
@@ -468,6 +469,7 @@ private:
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	Fn<void()> _serverReenrollmentCleanupBeforeForRegressionTest;
 	Fn<void()> _serverReenrollmentCleanupAfterForRegressionTest;
+	bool _failServerReenrollmentCleanupForRegressionTest = false;
 #endif
 	Fn<QByteArray()> _serializeSelf;
 	Fn<void()> _queueMapWrite;

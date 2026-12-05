@@ -420,6 +420,10 @@ void Account::setServerReenrollmentCleanupHooksForRegressionTest(
 	_serverReenrollmentCleanupBeforeForRegressionTest = std::move(before);
 	_serverReenrollmentCleanupAfterForRegressionTest = std::move(after);
 }
+
+void Account::failServerReenrollmentCleanupForRegressionTest() {
+	_failServerReenrollmentCleanupForRegressionTest = true;
+}
 #endif
 
 std::optional<ServerCacheBinding> Account::readServerCacheBinding() const {
@@ -876,21 +880,26 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 	const auto localKey = _localKey;
 	auto beforeFinalSync = Fn<void()>();
 	auto afterWorker = Fn<void()>();
+	auto failCleanup = false;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	beforeFinalSync
 		= base::take(_serverReenrollmentCleanupBeforeForRegressionTest);
 	afterWorker = base::take(_serverReenrollmentCleanupAfterForRegressionTest);
+	failCleanup = _failServerReenrollmentCleanupForRegressionTest;
+	_failServerReenrollmentCleanupForRegressionTest = false;
 #endif
 	crl::async([this, weak, dataNameKey, globalPath, basePath, databasePath,
-				tempPath, localKey, tombstone = *tombstone,
+				tempPath, localKey, tombstone = *tombstone, failCleanup,
 				writeOperation = std::move(writeOperation),
 				beforeFinalSync = std::move(beforeFinalSync),
 				afterWorker = std::move(afterWorker),
 				done = std::move(done)]() mutable {
 		Expects(writeOperation != nullptr);
-		const auto completed = CompleteServerReenrollmentFiles(
-			dataNameKey, globalPath, basePath, databasePath, tempPath, localKey,
-			tombstone, beforeFinalSync);
+		const auto completed
+			= !failCleanup
+			  && CompleteServerReenrollmentFiles(
+				  dataNameKey, globalPath, basePath, databasePath, tempPath,
+				  localKey, tombstone, beforeFinalSync);
 		if (afterWorker) {
 			afterWorker();
 		}
