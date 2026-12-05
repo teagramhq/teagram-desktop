@@ -27,14 +27,6 @@ namespace {
 
 using Core::MacProtectedPath::Operation;
 
-struct WriteOperationGate final {
-	std::mutex mutex;
-	std::condition_variable changed;
-	int active = 0;
-	bool stopping = false;
-	bool stopped = false;
-};
-
 WriteOperationGate &WriteOperationState() {
 	static auto state = WriteOperationGate();
 	return state;
@@ -329,34 +321,63 @@ AsyncWriteManager Manager;
 
 } // namespace
 
-struct WriteOperationLease final {
-	~WriteOperationLease() {
-		if (!active) {
-			return;
-		}
-		auto &gate = WriteOperationState();
-		{
-			const auto lock = std::lock_guard(gate.mutex);
-			Expects(gate.active > 0);
-			--gate.active;
-		}
-		gate.changed.notify_all();
-	}
-
-	bool active = false;
+struct WriteOperationGate::State final {
+	std::mutex mutex;
+	std::condition_variable changed;
+	int active = 0;
+	bool stopping = false;
+	bool stopped = false;
 };
 
-WriteOperation BeginWriteOperation() {
-	auto &gate = WriteOperationState();
-	const auto lock = std::lock_guard(gate.mutex);
-	if (gate.stopping) {
+WriteOperationGate::Lease::Lease(std::shared_ptr<State> state)
+	: _state(std::move(state)) {}
+
+WriteOperationGate::Lease::~Lease() {
+	auto state = std::move(_state);
+	{
+		const auto lock = std::lock_guard(state->mutex);
+		Expects(state->active > 0);
+		--state->active;
+	}
+	state->changed.notify_all();
+}
+
+WriteOperationGate::WriteOperationGate() : _state(std::make_shared<State>()) {}
+
+WriteOperationGate::Operation WriteOperationGate::begin() {
+	const auto state = _state;
+	const auto lock = std::lock_guard(state->mutex);
+	if (state->stopping) {
 		return {};
 	}
-	auto result = std::make_shared<WriteOperationLease>();
-	result->active = true;
-	++gate.active;
+	auto result = Operation(new Lease(state));
+	++state->active;
 	return result;
 }
+
+void WriteOperationGate::stop(Fn<void()> stopAction) {
+	const auto state = _state;
+	{
+		auto lock = std::unique_lock(state->mutex);
+		if (state->stopped) {
+			return;
+		}
+		if (state->stopping) {
+			state->changed.wait(lock, [&] { return state->stopped; });
+			return;
+		}
+		state->stopping = true;
+		state->changed.wait(lock, [&] { return (state->active == 0); });
+	}
+	stopAction();
+	{
+		const auto lock = std::lock_guard(state->mutex);
+		state->stopped = true;
+	}
+	state->changed.notify_all();
+}
+
+WriteOperation BeginWriteOperation() { return WriteOperationState().begin(); }
 
 QString ToFilePart(FileKey val) {
 	QString result;
@@ -821,25 +842,7 @@ void Sync() {
 }
 
 void Finish() {
-	auto &gate = WriteOperationState();
-	{
-		auto lock = std::unique_lock(gate.mutex);
-		if (gate.stopped) {
-			return;
-		}
-		if (gate.stopping) {
-			gate.changed.wait(lock, [&] { return gate.stopped; });
-			return;
-		}
-		gate.stopping = true;
-		gate.changed.wait(lock, [&] { return (gate.active == 0); });
-	}
-	Manager.stop();
-	{
-		const auto lock = std::lock_guard(gate.mutex);
-		gate.stopped = true;
-	}
-	gate.changed.notify_all();
+	WriteOperationState().stop([] { Manager.stop(); });
 }
 
 #ifdef TDESKTOP_UNIT_TESTS

@@ -17,8 +17,37 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Storage {
 namespace details {
 
-struct WriteOperationLease;
-using WriteOperation = std::shared_ptr<WriteOperationLease>;
+class WriteOperationGate final {
+	struct State;
+
+  public:
+	class Lease final {
+	  public:
+		~Lease();
+		Lease(const Lease &) = delete;
+		Lease &operator=(const Lease &) = delete;
+
+	  private:
+		friend class WriteOperationGate;
+		explicit Lease(std::shared_ptr<State> state);
+
+		std::shared_ptr<State> _state;
+	};
+
+	using Operation = std::shared_ptr<Lease>;
+
+	WriteOperationGate();
+	WriteOperationGate(const WriteOperationGate &) = delete;
+	WriteOperationGate &operator=(const WriteOperationGate &) = delete;
+
+	[[nodiscard]] Operation begin();
+	void stop(Fn<void()> stopAction);
+
+  private:
+	std::shared_ptr<State> _state;
+};
+
+using WriteOperation = WriteOperationGate::Operation;
 
 // Keeps the shared writer alive across an asynchronous file cleanup.
 [[nodiscard]] WriteOperation BeginWriteOperation();

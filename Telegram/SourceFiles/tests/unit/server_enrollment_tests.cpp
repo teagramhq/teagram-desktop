@@ -46,6 +46,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -1459,6 +1460,52 @@ TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 		databasePath);
 	restarted->readMtpDataForTest();
 	CHECK(restored.isEmpty());
+}
+
+TEST_CASE(StorageWriteOperationGateRejectsAndWaitsForStop) {
+	auto gate = Storage::details::WriteOperationGate();
+	auto lease = gate.begin();
+	CHECK(lease != nullptr);
+	auto started = QSemaphore();
+	auto finished = QSemaphore();
+	auto stopCalls = std::atomic_int(0);
+	auto stopping = std::thread([&] {
+		started.release();
+		gate.stop([&] { stopCalls.fetch_add(1); });
+		finished.release();
+	});
+	const auto threadStarted = started.tryAcquire(1, 1'000);
+	auto rejectedDuringStop = false;
+	const auto deadline
+		= std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (!rejectedDuringStop && std::chrono::steady_clock::now() < deadline) {
+		auto probe = gate.begin();
+		if (!probe) {
+			rejectedDuringStop = true;
+		} else {
+			probe.reset();
+			std::this_thread::yield();
+		}
+	}
+	const auto waitedForLease
+		= !finished.tryAcquire(1, 0) && (stopCalls.load() == 0);
+	lease.reset();
+	const auto finishedAfterRelease = finished.tryAcquire(1, 5'000);
+	stopping.join();
+	CHECK(threadStarted);
+	CHECK(rejectedDuringStop);
+	CHECK(waitedForLease);
+	CHECK(finishedAfterRelease);
+	CHECK_EQ(stopCalls.load(), 1);
+}
+
+TEST_CASE(StorageWriteOperationGateStopsWriterOnlyOnce) {
+	auto gate = Storage::details::WriteOperationGate();
+	auto stopCalls = 0;
+	gate.stop([&] { ++stopCalls; });
+	CHECK(gate.begin() == nullptr);
+	gate.stop([&] { ++stopCalls; });
+	CHECK_EQ(stopCalls, 1);
 }
 
 TEST_CASE(StorageMapWriteCoalescingUsesFullDestination) {
