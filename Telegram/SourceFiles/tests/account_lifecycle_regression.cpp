@@ -21158,12 +21158,17 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"server-pin replacement allowed late authorization publication");
 	}
+	// Keep the blocked account active across restart. The other logged-out
+	// account is redundant and may be removed during startup cleanup.
+	domain.activate(replacementAccount);
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle(
 			"could not restart after pending pin replacement");
 	}
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	QCoreApplication::processEvents();
 	auto restoredReplacement = static_cast<Main::Account *>(nullptr);
-	auto cleanAccount = static_cast<Main::Account *>(nullptr);
 	for (const auto &accountWithIndex : domain.accounts()) {
 		const auto candidate = accountWithIndex.account.get();
 		if (candidate->local().hasStoredCustomServer()) {
@@ -21174,18 +21179,32 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					   == replacementKey->fingerprint()) {
 				restoredReplacement = candidate;
 			}
-		} else if (candidate->local().checkServerCacheBinding(
-					   originalFingerprint, 4242)
-				   == Storage::ServerCacheBindingStatus::Match) {
-			cleanAccount = candidate;
 		}
 	}
-	if (!restoredReplacement || !cleanAccount
-		|| restoredReplacement->sessionExists()
-		|| !HasNoAuthorizationState(not_null(restoredReplacement))
-		|| !restoredReplacement->local().mtpAuthorizationWriteFailed()
-		|| !restoredReplacement->mtp().config().blocked()
-		|| restoredReplacement->mtp().dcOptions().isAuthorized(2)) {
+	const auto replacementSession
+		= restoredReplacement && restoredReplacement->sessionExists();
+	const auto replacementHasAuthorization
+		= restoredReplacement
+		  && !HasNoAuthorizationState(not_null(restoredReplacement));
+	const auto replacementMarkerMissing
+		= !restoredReplacement
+		  || !restoredReplacement->local().mtpAuthorizationWriteFailed();
+	const auto replacementNotBlocked
+		= !restoredReplacement
+		  || !restoredReplacement->mtp().config().blocked();
+	const auto replacementDcAuthorized
+		= restoredReplacement
+		  && restoredReplacement->mtp().dcOptions().isAuthorized(2);
+	if (!restoredReplacement || replacementSession
+		|| replacementHasAuthorization || replacementMarkerMissing
+		|| replacementNotBlocked || replacementDcAuthorized) {
+		std::fprintf(stderr,
+					 "Pin replacement restore state: found=%d session=%d "
+					 "authorization=%d markerMissing=%d blockedMissing=%d "
+					 "dcAuthorized=%d.\n",
+					 bool(restoredReplacement), replacementSession,
+					 replacementHasAuthorization, replacementMarkerMissing,
+					 replacementNotBlocked, replacementDcAuthorized);
 		return failAccountLifecycle(
 			"pin replacement restored stale authorization on restart");
 	}
@@ -21201,16 +21220,17 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not clear the blocked pin-replacement account state");
 	}
-	domain.activate(not_null<Main::Account *>(cleanAccount));
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after clearing the pin-replacement account");
+	}
+	QCoreApplication::processEvents();
 	domain.removeRedundantAccounts();
 	QCoreApplication::processEvents();
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	if (domain.accounts().size() != 1
-		|| domain.accounts().front().account.get() != cleanAccount) {
-		return failAccountLifecycle(
-			"could not remove the blocked pin-replacement fixture account");
-	}
-	account = not_null<Main::Account *>(cleanAccount);
-	if (!account->mtp().dcOptions().unenrolled()
+		|| !account->mtp().dcOptions().unenrolled()
 		|| !HasNoAuthorizationState(account)
 		|| account->local().mtpAuthorizationDataExistsForRegressionTest()
 		|| !ConfigurePinnedServer(account, originalKey)) {
