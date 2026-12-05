@@ -408,8 +408,12 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 		return true;
 	} else if (signupInviteSecret.isEmpty()) {
 		for (auto &[index, account] : accounts()) {
-			if (!account->sessionExists()
-				&& account->mtp().environment() == environment) {
+			if (details::CanReuseSessionlessAccount(
+					account->sessionExists(),
+					account->mtp().environment() == environment,
+					account->local().serverReenrollmentPending(),
+					account->local()
+						.serverReenrollmentCleanupInProgress())) {
 				added(account.get());
 				return true;
 			}
@@ -422,11 +426,20 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			const auto account = item.account.get();
 			const auto &config = account->mtp().config();
 			const auto pin = config.customServer();
+			const auto hasSession = account->sessionExists();
+			const auto sameEnvironment
+				= account->mtp().environment() == environment;
 			slots.push_back({
-				.hasSession = account->sessionExists(),
-				.sameEnvironment = account->mtp().environment() == environment,
+				.hasSession = hasSession,
+				.sameEnvironment = sameEnvironment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
-				.blocked = config.blocked(),
+				.blocked = config.blocked()
+					|| !details::CanReuseSessionlessAccount(
+						hasSession,
+						sameEnvironment,
+						account->local().serverReenrollmentPending(),
+						account->local()
+							.serverReenrollmentCleanupInProgress()),
 			});
 		}
 		if (const auto selected = details::SelectSignupInviteSlot(slots)) {

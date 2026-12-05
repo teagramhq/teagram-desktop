@@ -26,6 +26,16 @@ TEST_CASE(SignupInviteSlotSelectionSkipsSessionedAccounts) {
 	}
 }
 
+TEST_CASE(ReenrollmentAccountsAreNotReusableAtTheAccountLimit) {
+	using Main::details::CanReuseSessionlessAccount;
+
+	CHECK(CanReuseSessionlessAccount(false, true, false, false));
+	CHECK(!CanReuseSessionlessAccount(false, true, true, false));
+	CHECK(!CanReuseSessionlessAccount(false, true, false, true));
+	CHECK(!CanReuseSessionlessAccount(true, true, false, false));
+	CHECK(!CanReuseSessionlessAccount(false, false, false, false));
+}
+
 TEST_CASE(SignupInviteSlotSelectionFailsWhenAllSlotsAreUnavailable) {
 	using Main::details::SelectSignupInviteSlot;
 	using Main::details::SignupInviteSlot;

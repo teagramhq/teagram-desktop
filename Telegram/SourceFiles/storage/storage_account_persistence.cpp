@@ -411,6 +411,14 @@ bool Account::mtpAuthorizationDataExistsForRegressionTest() const {
 		|| QFileInfo::exists(base + '1');
 }
 
+bool Account::serverReenrollmentTombstoneExistsForRegressionTest() const {
+	const auto base = BaseGlobalPath()
+		+ ServerReenrollmentTombstoneName(_dataNameKey);
+	return QFileInfo::exists(base + 's')
+		|| QFileInfo::exists(base + '0')
+		|| QFileInfo::exists(base + '1');
+}
+
 QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 	const auto base = _basePath + kServerCacheBindingFile;
 	return {base + 's', base + '0', base + '1'};
@@ -424,6 +432,12 @@ void Account::setServerReenrollmentCleanupHooksForRegressionTest(
 
 void Account::failServerReenrollmentCleanupForRegressionTest() {
 	_failServerReenrollmentCleanupForRegressionTest = true;
+}
+#endif
+
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void Account::failServerReenrollmentTombstoneWriteForTest() {
+	_failServerReenrollmentTombstoneWriteForTest = true;
 }
 #endif
 
@@ -650,9 +664,17 @@ bool Account::writeServerReenrollmentTombstone() {
 		BaseGlobalPath(),
 		true);
 	file.writeEncrypted(marker, _localKey);
-	const auto written = file.finish();
+	auto written = file.finish();
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	if (_failServerReenrollmentTombstoneWriteForTest) {
+		_failServerReenrollmentTombstoneWriteForTest = false;
+		written = false;
+	}
+#endif
 	if (written) {
 		_serverReenrollmentPending = true;
+	} else {
+		static_cast<void>(readServerReenrollmentPending());
 	}
 	return written;
 }

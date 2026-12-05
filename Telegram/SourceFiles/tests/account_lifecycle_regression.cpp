@@ -3808,10 +3808,14 @@ class RegressionAccountCleanup final {
 		return -1;
 	}();
 	const auto controller = Core::App().separateWindowFor(account);
-	if (accountIndex < 0 || !controller
-		|| !account->beginServerReenrollment(
+	if (accountIndex < 0 || !controller) {
+		return false;
+	}
+	account->local().failServerReenrollmentTombstoneWriteForTest();
+	if (!account->beginServerReenrollment(
 			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
-			true)) {
+			true)
+		|| account->mtp().isServerEnrollmentNetworkAllowed()) {
 		return false;
 	}
 	auto entered = std::make_shared<QSemaphore>();
@@ -3847,8 +3851,11 @@ class RegressionAccountCleanup final {
 	Core::App().closeWindow(controller);
 	domain.activate(source);
 	domain.removeRedundantAccounts();
-	const auto reservedAfterTombstoneRemoval
-		= accountWeak.get() && !account->local().serverReenrollmentPending()
+	const auto markerRemovedBeforeCompletion
+		= accountWeak.get()
+		  && !account->local()
+				 .serverReenrollmentTombstoneExistsForRegressionTest()
+		  && account->local().serverReenrollmentPending()
 		  && account->local().serverReenrollmentCleanupInProgress();
 	const auto probe = domain.add(environment);
 	auto probeIndex = -1;
@@ -3869,6 +3876,8 @@ class RegressionAccountCleanup final {
 	const auto cleanupFinishedBeforeRemoval
 		= accountWeak.get()
 		  && !account->local().serverReenrollmentCleanupInProgress();
+	const auto cachedPendingClearedAfterCompletion
+		= accountWeak.get() && !account->local().serverReenrollmentPending();
 	domain.removeRedundantAccounts();
 	const auto removedAfterCleanup = accountWeak.empty();
 	const auto reused = domain.add(environment);
@@ -3879,10 +3888,12 @@ class RegressionAccountCleanup final {
 		}
 	}
 	domain.removeRedundantAccounts();
-	return reservedAfterTombstoneRemoval && probeIndex != accountIndex
+	return markerRemovedBeforeCompletion && probeIndex != accountIndex
 		   && workerFinishedInTime && completion->finished
 		   && completion->success && removedAfterCleanup
-		   && cleanupFinishedBeforeRemoval && reusedIndex == accountIndex
+		   && cleanupFinishedBeforeRemoval
+		   && cachedPendingClearedAfterCompletion
+		   && reusedIndex == accountIndex
 		   && cleanup.cleanup();
 }
 

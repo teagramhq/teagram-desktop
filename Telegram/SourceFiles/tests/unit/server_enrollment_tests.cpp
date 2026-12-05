@@ -1678,6 +1678,26 @@ TEST_CASE(ServerReenrollmentPendingStateIsCachedAfterLoad) {
 	CHECK(!restarted->serverReenrollmentPending());
 }
 
+TEST_CASE(ServerReenrollmentFailedWriteCachesLeftoverMarker) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir = gsl::finally([&] {
+		QDir::setCurrent(previousWorkingDir);
+	});
+
+	auto account = MakeEnrollmentStorageAccount(
+		directory.path() + u"/account/"_q,
+		MakeEnrollmentStorageKey());
+	account->failServerReenrollmentTombstoneWriteForTest();
+	CHECK(!account->writeServerReenrollmentTombstone());
+	CHECK(account->serverReenrollmentPending());
+	CHECK(account->completeServerReenrollment());
+	CHECK(!account->serverReenrollmentPending());
+}
+
 TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

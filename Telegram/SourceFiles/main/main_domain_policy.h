@@ -20,6 +20,15 @@ struct SignupInviteSlot {
 	bool blocked = false;
 };
 
+[[nodiscard]] constexpr bool CanReuseSessionlessAccount(
+		bool hasSession,
+		bool sameEnvironment,
+		bool reenrollmentPending,
+		bool reenrollmentCleanupInProgress) {
+	return !hasSession && sameEnvironment && !reenrollmentPending
+		&& !reenrollmentCleanupInProgress;
+}
+
 template <typename ApplyToOpenIntro, typename QueueForIntro>
 void DeliverSignupInviteToIntro(bool newWindow, bool hasOpenIntro,
 								ApplyToOpenIntro &&applyToOpenIntro,

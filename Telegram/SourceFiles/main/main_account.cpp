@@ -835,8 +835,11 @@ bool Account::beginServerReenrollment(
 		}
 		// Persist this account's index before creating its durable wipe marker.
 		// A failed cleanup must still reserve the same slot after a restart.
-		if (!_domain->local().writeAccounts(true)
-			|| !_local->writeServerReenrollmentTombstone()) {
+		if (!_domain->local().writeAccounts(true)) {
+			return false;
+		}
+		if (!_local->writeServerReenrollmentTombstone()
+			&& !_local->serverReenrollmentPending()) {
 			return false;
 		}
 		cancelServerEndpointRefresh();

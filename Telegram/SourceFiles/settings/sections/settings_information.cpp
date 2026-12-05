@@ -53,6 +53,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_session.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "main/session_feature_support.h"
 #include "mtproto/mtproto_dc_options.h"
 #include "window/window_session_controller.h"
@@ -1106,8 +1107,12 @@ not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupAdd() {
 		auto found = false;
 		for (const auto &[index, account] : domain.accounts()) {
 			const auto raw = account.get();
-			if (!raw->sessionExists()
-				&& raw->mtp().environment() == environment) {
+			if (Main::details::CanReuseSessionlessAccount(
+					raw->sessionExists(),
+					raw->mtp().environment() == environment,
+					raw->local().serverReenrollmentPending(),
+					raw->local()
+						.serverReenrollmentCleanupInProgress())) {
 				found = true;
 			}
 		}

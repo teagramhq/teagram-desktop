@@ -186,8 +186,13 @@ public:
 	void setServerReenrollmentInterruptionForTest(int point);
 	void setServerForgetInterruptionForTest(int point);
 #endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	void failServerReenrollmentTombstoneWriteForTest();
+#endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
+	[[nodiscard]] bool
+	serverReenrollmentTombstoneExistsForRegressionTest() const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
 	void setServerReenrollmentCleanupHooksForRegressionTest(Fn<void()> before,
 															Fn<void()> after);
@@ -469,6 +474,9 @@ private:
 	Fn<bool()> _writeMtpAuthorizationOverride;
 	int _serverReenrollmentInterruptionForTest = 0;
 	int _serverForgetInterruptionForTest = 0;
+#endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	bool _failServerReenrollmentTombstoneWriteForTest = false;
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	Fn<void()> _serverReenrollmentCleanupBeforeForRegressionTest;
