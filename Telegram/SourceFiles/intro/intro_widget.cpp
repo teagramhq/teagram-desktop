@@ -291,10 +291,10 @@ bool Widget::startReenrollmentBackNavigationRegression(
 			lifetime());
 	moveToStep(new details::InviteWidget(this, _account, getData()),
 			   details::StackAction::Forward, details::Animate::Forward);
-	getStep()->api();
+	static_cast<void>(getStep()->api());
 	moveToStep(new details::SignUpNameWidget(this, _account, getData()),
 			   details::StackAction::Forward, details::Animate::Forward);
-	getStep()->api();
+	static_cast<void>(getStep()->api());
 	moveToStep(new details::UsernameWidget(this, _account, getData()),
 			   details::StackAction::Forward, details::Animate::Forward);
 	auto request = getStep()->api().request(MTPauth_SignIn(
