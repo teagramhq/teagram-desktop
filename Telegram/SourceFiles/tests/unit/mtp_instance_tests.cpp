@@ -417,6 +417,23 @@ TEST_CASE(LiveEnrollmentRefusalDeliversExactlyOnce) {
 	CHECK(!refusals.pending(62));
 }
 
+TEST_CASE(HeldEnrollmentRefusalRemainsPending) {
+	auto refusals = MTP::ServerEnrollmentRefusalQueue();
+	auto delivered = 0;
+	auto callbacks = MTP::ResponseHandler{
+		nullptr,
+		[&](const MTP::Error &, const MTP::Response &) {
+			++delivered;
+			return true;
+		},
+	};
+	refusals.holdDeliveriesForRegressionTest();
+	CHECK(refusals.reject(false, 64, callbacks));
+	QCoreApplication::processEvents();
+	CHECK(refusals.pending(64));
+	CHECK_EQ(delivered, 0);
+}
+
 TEST_CASE(DestroyedEnrollmentRefusalQueueDropsDelivery) {
 	auto delivered = 0;
 	{

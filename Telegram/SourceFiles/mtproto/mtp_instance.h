@@ -313,9 +313,7 @@ public:
 		ResponseHandler &callbacks);
 	void cancel(mtpRequestId requestId);
 	[[nodiscard]] bool pending(mtpRequestId requestId) const;
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void holdDeliveriesForRegressionTest();
-#endif
 
   private:
 	void deliver(mtpRequestId requestId);
@@ -323,9 +321,7 @@ public:
 	mutable QMutex _mutex;
 	std::map<mtpRequestId, FailHandler> _failures;
 	QObject _context;
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	bool _deliveriesHeldForRegressionTest = false;
-#endif
 };
 
 template <typename Send>
