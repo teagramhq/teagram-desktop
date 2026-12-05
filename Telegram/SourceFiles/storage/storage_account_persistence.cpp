@@ -229,6 +229,48 @@ ReadServerForgetTombstone(
 	};
 }
 
+[[nodiscard]] bool CompleteServerReenrollmentFiles(
+	FileKey dataNameKey, const QString &globalPath, const QString &basePath,
+	const QString &databasePath, const QString &tempPath,
+	const MTP::AuthKeyPtr &localKey,
+	const std::pair<QString, QString> &webviewPaths) {
+	const auto &[webviewBots, webviewOther] = webviewPaths;
+	if (!IsKnownWebviewPath(webviewBots, databasePath, globalPath)
+		|| !IsKnownWebviewPath(webviewOther, databasePath, globalPath)) {
+		return false;
+	}
+	// Flush queued writes before removing their destinations. The account is
+	// paused while this runs, so no new server-scoped data can be admitted.
+	details::Sync();
+	if (!RemovePath(basePath) || !RemovePath(databasePath)
+		|| !RemovePath(tempPath) || !RemovePath(webviewBots)
+		|| !RemovePath(webviewOther)
+		|| !RemoveFileVariants(globalPath, ToFilePart(dataNameKey))) {
+		return false;
+	}
+	if (!CheckPersistencePath(Operation::Mkdir, basePath, Q_FUNC_INFO)
+		|| !QDir().mkpath(basePath)) {
+		return false;
+	}
+	FileWriteDescriptor map(u"map"_q, basePath, true);
+	map.writeData(QByteArray());
+	map.writeData(QByteArray());
+	EncryptedDescriptor mapData(0);
+	map.writeEncrypted(mapData, localKey);
+	if (!map.finish()
+		|| !WriteMtpAuthorizationData(dataNameKey, globalPath, localKey,
+									  QByteArray(), true)) {
+		return false;
+	}
+	details::Sync();
+	if (!RemoveFileVariants(globalPath,
+							ServerReenrollmentTombstoneName(dataNameKey))) {
+		return false;
+	}
+	details::Sync();
+	return true;
+}
+
 } // namespace
 
 #ifdef TDESKTOP_UNIT_TESTS
@@ -609,6 +651,65 @@ bool Account::serverReenrollmentPending() const {
 	return false;
 }
 
+void Account::clearServerReenrollmentMemoryState() {
+	_draftsMap.clear();
+	_draftCursorsMap.clear();
+	_draftsNotReadMap.clear();
+	_botStoragesMap.clear();
+	_botStoragesNotReadMap.clear();
+	_fileLocations.clear();
+	_fileLocationPairs.clear();
+	_fileLocationAliases.clear();
+	_downloadsSerialized.clear();
+	_downloadsSerialize = nullptr;
+	_trustedPeers.clear();
+	_trustedPayPerMessage.clear();
+	_trustedPeersRead = false;
+	_readingUserSettings = false;
+	_recentHashtagsAndBotsWereRead = false;
+	_searchSuggestionsRead = false;
+	_inlineBotsDownloadsRead = false;
+	_mediaLastPlaybackPositionsRead = false;
+	_mediaLastPlaybackPosition.clear();
+	_roundPlaceholder = QImage();
+	_webviewStorageIdBots = {};
+	_webviewStorageIdOther = {};
+	_prefs.clear();
+	_prefsKey = 0;
+	_locationsKey = 0;
+	_trustedPeersKey = 0;
+	_installedStickersKey = 0;
+	_featuredStickersKey = 0;
+	_recentStickersKey = 0;
+	_favedStickersKey = 0;
+	_archivedStickersKey = 0;
+	_archivedMasksKey = 0;
+	_savedGifsKey = 0;
+	_recentStickersKeyOld = 0;
+	_legacyBackgroundKeyDay = 0;
+	_legacyBackgroundKeyNight = 0;
+	_settingsKey = 0;
+	_recentHashtagsAndBotsKey = 0;
+	_exportSettingsKey = 0;
+	_installedMasksKey = 0;
+	_recentMasksKey = 0;
+	_installedCustomEmojiKey = 0;
+	_featuredCustomEmojiKey = 0;
+	_archivedCustomEmojiKey = 0;
+	_searchSuggestionsKey = 0;
+	_roundPlaceholderKey = 0;
+	_inlineBotsDownloadsKey = 0;
+	_mediaLastPlaybackPositionsKey = 0;
+	_oldMapVersion = 0;
+	_prefsReadFailed = false;
+	_hasStoredCustomServer = false;
+	_customServerPinUnknown = false;
+	_mtpAuthorizationWriteFailed = false;
+	_mapChanged = true;
+	_prefsChanged = false;
+	_locationsChanged = false;
+}
+
 std::unique_ptr<MTP::Config> Account::startServerReenrollment() {
 	Expects(_localKey != nullptr);
 	// Do not read even the map or authorization file while the durable wipe
@@ -692,62 +793,7 @@ bool Account::completeServerReenrollment() {
 		return false;
 	}
 
-	_draftsMap.clear();
-	_draftCursorsMap.clear();
-	_draftsNotReadMap.clear();
-	_botStoragesMap.clear();
-	_botStoragesNotReadMap.clear();
-	_fileLocations.clear();
-	_fileLocationPairs.clear();
-	_fileLocationAliases.clear();
-	_downloadsSerialized.clear();
-	_downloadsSerialize = nullptr;
-	_trustedPeers.clear();
-	_trustedPayPerMessage.clear();
-	_trustedPeersRead = false;
-	_readingUserSettings = false;
-	_recentHashtagsAndBotsWereRead = false;
-	_searchSuggestionsRead = false;
-	_inlineBotsDownloadsRead = false;
-	_mediaLastPlaybackPositionsRead = false;
-	_mediaLastPlaybackPosition.clear();
-	_roundPlaceholder = QImage();
-	_webviewStorageIdBots = {};
-	_webviewStorageIdOther = {};
-	_prefs.clear();
-	_prefsKey = 0;
-	_locationsKey = 0;
-	_trustedPeersKey = 0;
-	_installedStickersKey = 0;
-	_featuredStickersKey = 0;
-	_recentStickersKey = 0;
-	_favedStickersKey = 0;
-	_archivedStickersKey = 0;
-	_archivedMasksKey = 0;
-	_savedGifsKey = 0;
-	_recentStickersKeyOld = 0;
-	_legacyBackgroundKeyDay = 0;
-	_legacyBackgroundKeyNight = 0;
-	_settingsKey = 0;
-	_recentHashtagsAndBotsKey = 0;
-	_exportSettingsKey = 0;
-	_installedMasksKey = 0;
-	_recentMasksKey = 0;
-	_installedCustomEmojiKey = 0;
-	_featuredCustomEmojiKey = 0;
-	_archivedCustomEmojiKey = 0;
-	_searchSuggestionsKey = 0;
-	_roundPlaceholderKey = 0;
-	_inlineBotsDownloadsKey = 0;
-	_mediaLastPlaybackPositionsKey = 0;
-	_oldMapVersion = 0;
-	_prefsReadFailed = false;
-	_hasStoredCustomServer = false;
-	_customServerPinUnknown = false;
-	_mtpAuthorizationWriteFailed = false;
-	_mapChanged = true;
-	_prefsChanged = false;
-	_locationsChanged = false;
+	clearServerReenrollmentMemoryState();
 
 	// Startup normally reaches this method before a map has populated the
 	// self callback. Clear it for the same-account test path as well, so a
@@ -772,6 +818,60 @@ bool Account::completeServerReenrollment() {
 	}
 	details::Sync();
 	return true;
+}
+
+void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(_owner != nullptr);
+	if (!serverReenrollmentPending()) {
+		if (done) {
+			done(true);
+		}
+		return;
+	}
+	_writeMapTimer.cancel();
+	_writePrefsTimer.cancel();
+	_writeLocationsTimer.cancel();
+	_writeSearchSuggestionsTimer.cancel();
+	_mapChanged = false;
+	_prefsChanged = false;
+	_locationsChanged = false;
+	const auto tombstone = ReadServerReenrollmentTombstone(
+		_dataNameKey, BaseGlobalPath(), _localKey);
+	if (!tombstone
+		|| !IsKnownWebviewPath(tombstone->first, _databasePath,
+							   BaseGlobalPath())
+		|| !IsKnownWebviewPath(tombstone->second, _databasePath,
+							   BaseGlobalPath())) {
+		if (done) {
+			done(false);
+		}
+		return;
+	}
+
+	const auto weak = base::make_weak(_owner);
+	const auto dataNameKey = _dataNameKey;
+	const auto globalPath = BaseGlobalPath();
+	const auto basePath = _basePath;
+	const auto databasePath = _databasePath;
+	const auto tempPath = _tempPath;
+	const auto localKey = _localKey;
+	crl::async([this, weak, dataNameKey, globalPath, basePath, databasePath,
+				tempPath, localKey, tombstone = *tombstone,
+				done = std::move(done)]() mutable {
+		const auto completed = CompleteServerReenrollmentFiles(
+			dataNameKey, globalPath, basePath, databasePath, tempPath, localKey,
+			tombstone);
+		crl::on_main(weak, [this, completed, done = std::move(done)]() mutable {
+			if (completed) {
+				clearServerReenrollmentMemoryState();
+				_mapChanged = false;
+			}
+			if (done) {
+				done(completed);
+			}
+		});
+	});
 }
 
 #ifdef TDESKTOP_UNIT_TESTS

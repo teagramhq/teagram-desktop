@@ -168,6 +168,7 @@ public:
 	// removed and an empty account can be written back.
 	bool writeServerReenrollmentTombstone();
 	bool completeServerReenrollment();
+	void completeServerReenrollmentAsync(Fn<void(bool)> done);
 	[[nodiscard]] bool serverReenrollmentPending() const;
 #ifdef TDESKTOP_UNIT_TESTS
 	void readMtpDataForTest();
@@ -365,6 +366,7 @@ private:
 	[[nodiscard]] std::unique_ptr<MTP::Config> startServerReenrollment();
 	[[nodiscard]] bool completeServerForget();
 	[[nodiscard]] std::optional<ServerCacheBinding> readServerCacheBinding() const;
+	void clearServerReenrollmentMemoryState();
 	bool clearMtpAuthorizationFailureMarker();
 	// Read the persisted pin marker before readMtpConfig(), so that a
 	// corrupted or truncated config blob on a pinned account still

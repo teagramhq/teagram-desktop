@@ -51,6 +51,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/qt/qt_common_adapters.h"
 
 #include <memory>
+#include <utility>
 
 namespace Intro {
 namespace {
@@ -178,28 +179,38 @@ Widget::Widget(
 	// send the user off to check their connection: a key mismatch in
 	// particular can be something on the path answering for the
 	// server, and retrying through it is the one wrong reaction.
-	_account->mtp().pinnedServerFailure(
-	) | rpl::on_next([=](
-			std::optional<MTP::PinnedServerFailureReport> report) {
-		if (!report) {
-			return;
-		}
-		const auto pin = _account->mtp().dcOptions().customServer();
-		const auto &dcOptions = _account->mtp().dcOptions();
-		if (MTP::ShouldShowPinnedServerIdentityChange(
-				*report, pin.key != nullptr, dcOptions.isAuthorized(pin.dcId),
-				dcOptions.hasInheritedPinTrust())) {
-			showServerIdentityChange(*report);
-			return;
-		}
-		const auto text = (
-			report->failure == MTP::PinnedServerFailure::KeyMismatch
-		)	? tr::lng_intro_server_key_mismatch(tr::now)
-		: tr::lng_intro_server_dc_mismatch(tr::now);
-		getStep()->showError(rpl::single(text));
-	}, lifetime());
+	_account->mtpValue() | rpl::map([](not_null<MTP::Instance *> instance) {
+		return instance->pinnedServerFailure() | rpl::map([=](auto report) {
+				   return std::make_pair(instance, std::move(report));
+			   });
+	}) | rpl::flatten_latest()
+		| rpl::on_next(
+			[=](const auto &value) {
+				const auto instance = value.first;
+				const auto &report = value.second;
+				if (!report) {
+					return;
+				}
+				const auto pin = instance->dcOptions().customServer();
+				const auto &dcOptions = instance->dcOptions();
+				if (MTP::ShouldShowPinnedServerIdentityChange(
+						*report, pin.key != nullptr,
+						dcOptions.isAuthorized(pin.dcId),
+						dcOptions.hasInheritedPinTrust())) {
+					showServerIdentityChange(*report);
+					return;
+				}
+				const auto text
+					= (report->failure == MTP::PinnedServerFailure::KeyMismatch)
+						  ? tr::lng_intro_server_key_mismatch(tr::now)
+						  : tr::lng_intro_server_dc_mismatch(tr::now);
+				getStep()->showError(rpl::single(text));
+			},
+			lifetime());
 
-	_account->mtp().browserOnlyServerRefused()
+	_account->mtpValue() | rpl::map([](not_null<MTP::Instance *> instance) {
+		return instance->browserOnlyServerRefused();
+	}) | rpl::flatten_latest()
 		| rpl::on_next(
 			[=] { getStep()->showError(tr::lng_intro_server_browser_only()); },
 			lifetime());
@@ -818,10 +829,15 @@ void Widget::showServerIdentityChange(
 }
 
 bool Widget::completeLinkedServerReenrollmentInPlace() {
-	if (getData()->linkedServerSelection.isEmpty() || _account->sessionExists()
-		|| !_account->completeServerReenrollmentInPlace()) {
+	if (getData()->linkedServerSelection.isEmpty()
+		|| _account->sessionExists()) {
 		return false;
 	}
+	setEnabled(false);
+	if (_api && _nearestDcRequestId) {
+		_api->request(base::take(_nearestDcRequestId)).cancel();
+	}
+	_api.reset();
 	getData()->phone.clear();
 	getData()->phoneHash.clear();
 	getData()->codeByFragmentUrl.clear();
@@ -842,9 +858,32 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 	getData()->termsLock = Window::TermsLock();
 	getData()->serverSelection = getData()->linkedServerSelection;
 	getData()->serverEndpoint.clear();
-	_serverReenrollmentDialogShown = false;
-	moveToStep(new details::ServerWidget(this, _account, getData()),
-			   details::StackAction::Replace, details::Animate::Back);
+	const auto weak = base::make_weak(this);
+	_account->completeServerReenrollmentInPlace(
+		[weak] {
+			if (!weak) {
+				return;
+			}
+			// Release the active intro step's sender after durable cleanup and
+			// immediately before the account replaces its MTProto instance.
+			weak->getStep()->finished();
+			weak->getStep()->apiClear();
+		},
+		[weak](bool completed) {
+			if (!weak) {
+				return;
+			}
+			weak->_serverReenrollmentDialogShown = false;
+			if (!completed) {
+				Core::Restart();
+				return;
+			}
+			weak->moveToStep(new details::ServerWidget(
+								 weak.get(), weak->_account, weak->getData()),
+							 details::StackAction::Replace,
+							 details::Animate::Back);
+			weak->setEnabled(true);
+		});
 	return true;
 }
 

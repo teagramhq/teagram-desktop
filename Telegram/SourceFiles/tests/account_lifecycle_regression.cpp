@@ -3839,6 +3839,16 @@ class RegressionAccountCleanup final {
 	RegressionAccountCleanup cleanup(domain, linked, source);
 	const auto &linkedOptions = linked->mtp().dcOptions();
 	const auto linkedPin = linkedOptions.customServer();
+	auto mtpValues = 0;
+	auto latestMtp = not_null<MTP::Instance *>(&linked->mtp());
+	rpl::lifetime mtpValueLifetime;
+	linked->mtpValue()
+		| rpl::on_next(
+			[&](not_null<MTP::Instance *> value) {
+				++mtpValues;
+				latestMtp = value;
+			},
+			mtpValueLifetime);
 	const auto isolated
 		= linked->mtp().isTestMode() && !linked->sessionExists()
 		  && linked->mtp().getKeysForWrite().empty()
@@ -3854,11 +3864,60 @@ class RegressionAccountCleanup final {
 		  && sourceOptions.isAuthorized(pin.dcId)
 		  && !sourceOptions.hasInheritedPinTrust()
 		  && MTP::SameCustomServerPin(sourceOptions.customServer(), sourcePin);
+	const auto oldMtp = &linked->mtp();
+	auto signInSender = std::make_unique<MTP::Sender>(oldMtp);
+	auto signInCompleted = 0;
+	const auto signInRequest
+		= signInSender
+			  ->request(MTPauth_SignIn(
+				  MTP_flags(0), MTP_string(u"reenrollment-test-user"_q),
+				  MTP_bytes(QByteArray("reenrollment-test-hash")),
+				  MTP_string(QString()),
+				  MTP_emailVerificationCode(MTP_string(QString()))))
+			  .done([&](const MTPauth_Authorization &) { ++signInCompleted; })
+			  .fail([&](const MTP::Error &) { ++signInCompleted; })
+			  .handleAllErrors()
+			  .send();
+	if (!signInSender->pending(signInRequest)) {
+		return false;
+	}
 	const auto reenrollmentStarted = linked->beginServerReenrollment(
 		Main::details::ServerReenrollmentPrompt::DestructiveConfirmation, true);
-	const auto reenrollmentCompleted
-		= reenrollmentStarted && linked->completeServerReenrollmentInPlace();
-	const auto reenrolled = reenrollmentCompleted && !linked->sessionExists()
+	auto reenrollmentCompleted = std::optional<bool>();
+	auto cleanupWasAsynchronous = false;
+	auto releasedSenderBeforeDestroy = false;
+	auto pausedUntilCleanup = false;
+	auto reenrollmentLoop = QEventLoop();
+	QTimer::singleShot(30'000, &reenrollmentLoop, &QEventLoop::quit);
+	if (reenrollmentStarted) {
+		linked->completeServerReenrollmentInPlace(
+			[&] {
+				releasedSenderBeforeDestroy
+					= (&linked->mtp() == oldMtp) && (mtpValues == 1);
+				signInSender.reset();
+			},
+			[&](bool result) {
+				reenrollmentCompleted = result;
+				reenrollmentLoop.quit();
+			});
+		cleanupWasAsynchronous = !reenrollmentCompleted.has_value();
+		pausedUntilCleanup
+			= (&linked->mtp() == oldMtp)
+			  && !linked->mtp().isServerEnrollmentNetworkAllowed();
+		if (!reenrollmentCompleted) {
+			reenrollmentLoop.exec();
+		}
+		reenrollmentCompleted = reenrollmentCompleted
+									? std::optional<bool>(*reenrollmentCompleted
+														  && pausedUntilCleanup)
+									: std::nullopt;
+	}
+	const auto signInCancelled = signInCompleted == 0;
+	const auto reenrolled = reenrollmentCompleted && *reenrollmentCompleted
+							&& !linked->sessionExists() && signInCancelled
+							&& releasedSenderBeforeDestroy && mtpValues == 2
+							&& cleanupWasAsynchronous
+							&& &*latestMtp == &linked->mtp()
 							&& linked->mtp().isTestMode()
 							&& linked->mtp().dcOptions().unenrolled()
 							&& !linked->mtp().dcOptions().hasCustomServer()
@@ -11617,6 +11676,7 @@ struct NativeLifecycleResults {
 			"account-lifecycle-prerequisites",
 			"legacy-cleanup-symlink",
 			"cache-callback-timeout",
+			"linked-server-pin-isolation",
 			"account-authorization-lifecycle",
 			"chat-participants-prerequisites",
 			"cache-concurrent-deletion",
@@ -20805,6 +20865,24 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		  && !shouldInjectFailure("cache-callback-timeout");
 	nativeLifecycleResults->Report("cache-callback-timeout",
 								   cacheCallbackTimeoutPassed);
+	nativeLifecycleResults->StartCase("linked-server-pin-isolation");
+	const auto linkedServerPinIsolationPassed
+		= LinkedServerAccountKeepsAuthorizationIsolated(domain, account,
+														MTP::Environment::Test)
+		  && !shouldInjectFailure("linked-server-pin-isolation");
+	nativeLifecycleResults->Report("linked-server-pin-isolation",
+								   linkedServerPinIsolationPassed);
+	if (!linkedServerPinIsolationPassed) {
+		std::fprintf(
+			stderr,
+			"Account lifecycle regression failed: linked server account "
+			"shared source authorization or failed in-place re-enrollment.\n");
+		nativeLifecycleResults->SkipUnreported(
+			"dependency-linked-server-pin-isolation");
+		nativeLifecycleResults->finalized = true;
+		nativeLifecycleResults->ReportSummary();
+		return 1;
+	}
 	nativeLifecycleResults->StartCase("account-authorization-lifecycle");
 	const auto failAccountLifecycle = [&](const char *reason) {
 		std::fprintf(stderr, "Account lifecycle regression failed: %s\n",
@@ -20817,18 +20895,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		nativeLifecycleResults->ReportSummary();
 		return 1;
 	};
-	nativeLifecycleResults->StartCase("linked-server-pin-isolation");
-	const auto linkedServerPinIsolationPassed
-		= LinkedServerAccountKeepsAuthorizationIsolated(domain, account,
-														MTP::Environment::Test)
-		  && !shouldInjectFailure("linked-server-pin-isolation");
-	nativeLifecycleResults->Report("linked-server-pin-isolation",
-								   linkedServerPinIsolationPassed);
-	if (!linkedServerPinIsolationPassed) {
-		return failAccountLifecycle("linked server account shared source "
-									"authorization or failed in-place "
-									"re-enrollment");
-	}
 	if (!IncompleteStoredSessionStartsPaused(domain)) {
 		return failAccountLifecycle(
 			"Account::start restored an incomplete stored session or did not "

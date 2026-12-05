@@ -625,9 +625,8 @@ rpl::producer<Session*> Account::sessionChanges() const {
 }
 
 rpl::producer<not_null<MTP::Instance*>> Account::mtpValue() const {
-	return _mtpValue.value() | rpl::map([](MTP::Instance *instance) {
-		return not_null{ instance };
-	});
+	return _mtpValue.value()
+		   | rpl::map([](const auto &value) { return not_null{value.first}; });
 }
 
 rpl::producer<not_null<MTP::Instance*>> Account::mtpMainSessionValue() const {
@@ -843,37 +842,53 @@ bool Account::beginServerReenrollment(
 	});
 }
 
-bool Account::completeServerReenrollmentInPlace() {
+void Account::completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
+												Fn<void(bool)> done) {
 	if (!_mtp || sessionExists() || _sessionUserId
 		|| !_mtp->dcOptions().hasInheritedPinTrust()
 		|| !_local->serverReenrollmentPending()) {
-		return false;
+		if (done) {
+			done(false);
+		}
+		return;
 	}
 	const auto environment = _mtp->environment();
 	cancelServerEndpointRefresh();
 	_mtp->stopForServerEnrollment();
-	auto previous = base::take(_mtp);
-	previous = nullptr;
-	_mtpForKeysDestroy = nullptr;
-	_mtpForKeysDestroyPin.reset();
-	_mtpFields = MTP::Instance::Fields();
-	_mtpKeysToDestroy.clear();
-	_mtpKeysToDestroyPin.reset();
-	_sessionUserId = 0;
-	_sessionUserSerialized = {};
-	_sessionUserStreamVersion = 0;
-	_storedSessionSettings.reset();
-	_restoredSession = false;
-	_serverCacheBindingMismatchPending = false;
-	if (!_local->completeServerReenrollment()) {
-		auto blocked = std::make_unique<MTP::Config>(environment);
-		blocked->dcOptions().constructBlocked();
-		static_cast<void>(startMtp(std::move(blocked), true));
-		return false;
-	}
-	auto config = std::make_unique<MTP::Config>(environment);
-	config->dcOptions().constructUnenrolled();
-	return startMtp(std::move(config), true);
+	const auto weak = base::make_weak(this);
+	_local->completeServerReenrollmentAsync(
+		[=, beforeMtpDestroy = std::move(beforeMtpDestroy),
+		 done = std::move(done)](bool completed) mutable {
+			if (!weak) {
+				return;
+			}
+			if (beforeMtpDestroy) {
+				beforeMtpDestroy();
+			}
+			auto previous = base::take(weak->_mtp);
+			previous = nullptr;
+			weak->_mtpForKeysDestroy = nullptr;
+			weak->_mtpForKeysDestroyPin.reset();
+			weak->_mtpFields = MTP::Instance::Fields();
+			weak->_mtpKeysToDestroy.clear();
+			weak->_mtpKeysToDestroyPin.reset();
+			weak->_sessionUserId = 0;
+			weak->_sessionUserSerialized = {};
+			weak->_sessionUserStreamVersion = 0;
+			weak->_storedSessionSettings.reset();
+			weak->_restoredSession = false;
+			weak->_serverCacheBindingMismatchPending = false;
+			auto config = std::make_unique<MTP::Config>(environment);
+			if (completed) {
+				config->dcOptions().constructUnenrolled();
+			} else {
+				config->dcOptions().constructBlocked();
+			}
+			const auto started = weak->startMtp(std::move(config), true);
+			if (done) {
+				done(completed && started);
+			}
+		});
 }
 
 bool Account::startMtp(
@@ -1012,7 +1027,7 @@ bool Account::startMtp(
 		session->changes().sendNotifications();
 	}
 
-	_mtpValue = _mtp.get();
+	_mtpValue = std::make_pair(_mtp.get(), ++_mtpValueGeneration);
 	return true;
 }
 

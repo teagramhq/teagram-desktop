@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtp_instance.h"
 
 #include <optional>
+#include <utility>
 
 class QTimer;
 
@@ -152,7 +153,8 @@ public:
 		bool accepted);
 	// Fresh linked accounts can finish the durable wipe in place, preserving
 	// the intro flow's uncommitted link and invite data.
-	[[nodiscard]] bool completeServerReenrollmentInPlace();
+	void completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
+										   Fn<void(bool)> done);
 
 	void suggestMainDcId(MTP::DcId mainDcId);
 	void destroyStaleAuthorizationKeys();
@@ -239,7 +241,8 @@ private:
 	const std::unique_ptr<Storage::Account> _local;
 
 	std::unique_ptr<MTP::Instance> _mtp;
-	rpl::variable<MTP::Instance*> _mtpValue;
+	rpl::variable<std::pair<MTP::Instance *, uint64>> _mtpValue;
+	uint64 _mtpValueGeneration = 0;
 	std::unique_ptr<MTP::Instance> _mtpForKeysDestroy;
 	std::unique_ptr<MTP::Instance> _mtpForEndpointVerification;
 	MTP::AuthKeyPtr _endpointRefreshProofKey;

@@ -38,6 +38,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QWindow>
 #include <QtGui/QScreen>
 
+#include <utility>
+
 namespace Window {
 namespace {
 
@@ -293,46 +295,52 @@ void Controller::showAccount(
 
 	}, _accountLifetime);
 
-	account->mtp().pinnedServerFailure(
-	) | rpl::on_next([=](
-			std::optional<MTP::PinnedServerFailureReport> report) {
-		if (!report || !account->sessionExists()) {
-			return;
-		}
-		const auto pin = account->mtp().dcOptions().customServer();
-		const auto &dcOptions = account->mtp().dcOptions();
-		if (MTP::ShouldShowPinnedServerIdentityChange(
-				*report, pin.key != nullptr, dcOptions.isAuthorized(pin.dcId),
-				dcOptions.hasInheritedPinTrust())) {
-			if (_serverIdentityDialogShown) {
-				return;
-			}
-			_serverIdentityDialogShown = true;
-			const auto weak = base::make_weak(this);
-			Intro::ShowServerIdentityChange(
-				account,
-				*report,
-				uiShow(),
-				[weak] {
-					if (weak) {
-						weak->_serverIdentityDialogShown = false;
+	account->mtpValue() | rpl::map([](not_null<MTP::Instance *> instance) {
+		return instance->pinnedServerFailure() | rpl::map([=](auto report) {
+				   return std::make_pair(instance, std::move(report));
+			   });
+	}) | rpl::flatten_latest()
+		| rpl::on_next(
+			[=](const auto &value) {
+				const auto instance = value.first;
+				const auto &report = value.second;
+				if (!report || !account->sessionExists()) {
+					return;
+				}
+				const auto pin = instance->dcOptions().customServer();
+				const auto &dcOptions = instance->dcOptions();
+				if (MTP::ShouldShowPinnedServerIdentityChange(
+						*report, pin.key != nullptr,
+						dcOptions.isAuthorized(pin.dcId),
+						dcOptions.hasInheritedPinTrust())) {
+					if (_serverIdentityDialogShown) {
+						return;
 					}
-				},
-				[weak] {
-					if (weak) {
-						weak->showToast(
-							tr::lng_intro_server_reenrollment_failed(
-								tr::now));
-					}
-				});
-			return;
-		}
-		const auto text = (report->failure
-			== MTP::PinnedServerFailure::KeyMismatch)
-			? tr::lng_intro_server_key_mismatch(tr::now)
-			: tr::lng_intro_server_dc_mismatch(tr::now);
-		showToast(text);
-	}, _accountLifetime);
+					_serverIdentityDialogShown = true;
+					const auto weak = base::make_weak(this);
+					Intro::ShowServerIdentityChange(
+						account, *report, uiShow(),
+						[weak] {
+							if (weak) {
+								weak->_serverIdentityDialogShown = false;
+							}
+						},
+						[weak] {
+							if (weak) {
+								weak->showToast(
+									tr::lng_intro_server_reenrollment_failed(
+										tr::now));
+							}
+						});
+					return;
+				}
+				const auto text
+					= (report->failure == MTP::PinnedServerFailure::KeyMismatch)
+						  ? tr::lng_intro_server_key_mismatch(tr::now)
+						  : tr::lng_intro_server_dc_mismatch(tr::now);
+				showToast(text);
+			},
+			_accountLifetime);
 }
 
 void Controller::setupSideBar() {
