@@ -4050,6 +4050,11 @@ class RegressionAccountCleanup final {
 	auto linked
 		= not_null<Main::Account *>(domain.accounts().back().account.get());
 	RegressionAccountCleanup cleanup(domain, linked, source);
+	// This lifecycle case checks that a pending sender is released before
+	// replacing MTProto. Keep the synthetic pin offline so endpoint discovery
+	// and connection retries cannot race the storage cleanup under test.
+	linked->mtp().holdServerEnrollmentRefusalDeliveriesForRegressionTest();
+	linked->mtp().stopForServerEnrollment();
 	const auto &linkedOptions = linked->mtp().dcOptions();
 	const auto linkedPin = linkedOptions.customServer();
 	auto reenrollmentLoop = QEventLoop();
@@ -4095,7 +4100,6 @@ class RegressionAccountCleanup final {
 	if (!intro) {
 		return false;
 	}
-	linked->mtp().holdServerEnrollmentRefusalDeliveriesForRegressionTest();
 	auto signInCallbacks = std::make_shared<int>(0);
 	if (!intro->startReenrollmentBackNavigationRegression(signInCallbacks)) {
 		return false;
