@@ -85,6 +85,9 @@ public:
 	[[nodiscard]] bool storedSessionRestorePending() const {
 		return _storedSessionRestorePending;
 	}
+	[[nodiscard]] bool sessionCreationPending() const {
+		return bool(_pendingSessionCreation);
+	}
 	bool createSession(
 		const MTPUser &user,
 		std::unique_ptr<SessionSettings> settings = nullptr);
