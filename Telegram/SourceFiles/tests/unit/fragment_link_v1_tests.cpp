@@ -141,6 +141,7 @@ TEST_CASE(FragmentLinkV1ProductionDispatchWaitsForConsentBeforeNetworkWork) {
 				[&](const Link &shown, std::function<void(bool)> callback) {
 					shownHost = shown.host;
 					accepted = std::move(callback);
+					return std::function<void()>([] {});
 				},
 			.openOtherServer =
 				[&](const Link &confirmed) {
@@ -193,6 +194,7 @@ TEST_CASE(FragmentLinkV1ConsentBindsConfirmationToTheLatestLink) {
 		first,
 		[&](const Link &, std::function<void(bool)> callback) {
 			firstConsent = std::move(callback);
+			return std::function<void()>([] {});
 		},
 		[&](const Link &confirmed) { opened.push_back(confirmed); });
 	gate.cancel();
@@ -200,6 +202,7 @@ TEST_CASE(FragmentLinkV1ConsentBindsConfirmationToTheLatestLink) {
 		second,
 		[&](const Link &, std::function<void(bool)> callback) {
 			secondConsent = std::move(callback);
+			return std::function<void()>([] {});
 		},
 		[&](const Link &confirmed) { opened.push_back(confirmed); });
 
@@ -224,21 +227,25 @@ TEST_CASE(FragmentLinkV1NonV1DispatchCancelsPendingConsent) {
 							.username = u"alice"_q};
 	auto firstConsent = std::function<void(bool)>();
 	auto opened = 0;
+	auto closedBoxes = 0;
 	gate.request(
 		first,
 		[&](const Link &, std::function<void(bool)> callback) {
 			firstConsent = std::move(callback);
+			return std::function<void()>([&] { ++closedBoxes; });
 		},
 		[&](const Link &) { ++opened; });
 
 	const auto handled = DispatchUrl(
 		gate, u"https://web.teagram.io/turnstile.html?token=abc"_q,
 		UrlDispatchHandlers{
-			.showOtherServerConfirmation = [](const Link &, auto) {},
+			.showOtherServerConfirmation
+			= [](const Link &, auto) { return std::function<void()>([] {}); },
 			.openOtherServer = [&](const Link &) { ++opened; },
 			.openDefaultServer = [&](const Link &) { ++opened; },
 		});
 	CHECK(!handled);
+	CHECK_EQ(closedBoxes, 1);
 	if (firstConsent) {
 		firstConsent(true);
 	}

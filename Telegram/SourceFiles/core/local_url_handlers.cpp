@@ -1770,20 +1770,11 @@ bool ResolveOAuth(
 
 struct CrossServerConfirmationState {
 	FragmentLinkV1::ConfirmationGate gate;
-	base::weak_qptr<Ui::BoxContent> box;
 };
 
 [[nodiscard]] CrossServerConfirmationState &CrossServerConfirmation() {
 	static auto state = CrossServerConfirmationState();
 	return state;
-}
-
-void CloseCrossServerConfirmationBox() {
-	auto &state = CrossServerConfirmation();
-	if (const auto box = state.box.get()) {
-		box->closeBox();
-	}
-	state.box = nullptr;
 }
 
 bool OpenFragmentLinkInController(const FragmentLinkV1::Link &link,
@@ -1851,7 +1842,6 @@ bool OpenFragmentLinkInController(const FragmentLinkV1::Link &link,
 
 bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	auto &state = CrossServerConfirmation();
-	CloseCrossServerConfirmationBox();
 	const auto click = context.value<ClickHandlerContext>();
 	auto controller = click.sessionWindow.get();
 	auto primary = Core::App().activePrimaryWindow();
@@ -1865,34 +1855,37 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	return FragmentLinkV1::DispatchUrl(
 		state.gate, url,
 		FragmentLinkV1::UrlDispatchHandlers{
-			.showOtherServerConfirmation =
-				[&](const FragmentLinkV1::Link &link,
-					std::function<void(bool)> confirmed) {
-					if (!controller && !primary) {
-						state.gate.cancel();
-						LOG(("Fragment Link Error: cannot "
-							 "show cross-server confirmation "
-							 "without an active window."));
-						return;
+			.showOtherServerConfirmation
+			= [&](const FragmentLinkV1::Link &link,
+				  std::function<void(bool)> confirmed)
+				-> std::function<void()> {
+				if (!controller && !primary) {
+					LOG(("Fragment Link Error: cannot "
+						 "show cross-server confirmation "
+						 "without an active window."));
+					return {};
+				}
+				auto box = Ui::MakeConfirmBox({
+					.text = tr::lng_fragment_link_other_server_text(
+						tr::now, lt_server, link.host),
+					.confirmed =
+						[=](Fn<void()> close) {
+							close();
+							confirmed(true);
+						},
+					.confirmText = tr::lng_intro_server_continue(),
+					.cancelText = tr::lng_cancel(),
+					.title = tr::lng_fragment_link_other_server_title(),
+				});
+				const auto weakBox = controller
+										 ? controller->show(std::move(box))
+										 : primary->show(std::move(box));
+				return [weakBox] {
+					if (const auto box = weakBox.get()) {
+						box->closeBox();
 					}
-					auto box = Ui::MakeConfirmBox({
-						.text = tr::lng_fragment_link_other_server_text(
-							tr::now, lt_server, link.host),
-						.confirmed =
-							[=](Fn<void()> close) {
-								close();
-								confirmed(true);
-							},
-						.confirmText = tr::lng_intro_server_continue(),
-						.cancelText = tr::lng_cancel(),
-						.title = tr::lng_fragment_link_other_server_title(),
-					});
-					if (controller) {
-						state.box = controller->show(std::move(box));
-					} else {
-						state.box = primary->show(std::move(box));
-					}
-				},
+				};
+			},
 			.openOtherServer =
 				[environment](const FragmentLinkV1::Link &link) {
 					const auto selection = MTP::CheckServerSelection(link.host);

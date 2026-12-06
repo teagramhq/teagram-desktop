@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -59,26 +60,45 @@ class ConfirmationGate final {
   public:
 	template <typename Show, typename Confirmed>
 	void request(const Link &link, Show &&show, Confirmed &&confirmed) {
+		cancel();
 		const auto generation = ++_generation;
-		show(link, [this, generation, link,
-					confirmed = std::forward<Confirmed>(confirmed)](
-					   bool accepted) mutable {
-			if (accepted && generation == _generation) {
+		const auto awaiting = std::make_shared<bool>(true);
+		auto close = show(link, [this, generation, link, awaiting,
+								 confirmed = std::forward<Confirmed>(
+									 confirmed)](bool accepted) mutable {
+			*awaiting = false;
+			if (generation != _generation) {
+				return;
+			}
+			_closePending = {};
+			if (accepted) {
 				confirmed(link);
 			}
 		});
+		if (generation == _generation && *awaiting) {
+			_closePending = std::move(close);
+		} else if (close) {
+			close();
+		}
 	}
 
-	void cancel() { ++_generation; }
+	void cancel() {
+		++_generation;
+		auto close = std::exchange(_closePending, {});
+		if (close) {
+			close();
+		}
+	}
 
   private:
 	std::uint64_t _generation = 0;
+	std::function<void()> _closePending;
 };
 
 using ConsentResult = std::function<void(bool)>;
 
 struct UrlDispatchHandlers {
-	std::function<void(const Link &, ConsentResult)>
+	std::function<std::function<void()>(const Link &, ConsentResult)>
 		showOtherServerConfirmation;
 	std::function<void(const Link &)> openOtherServer;
 	std::function<void(const Link &)> openDefaultServer;
