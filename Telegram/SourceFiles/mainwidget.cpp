@@ -224,6 +224,9 @@ public:
 	std::shared_ptr<Window::SectionMemento> takeMemento() {
 		return std::move(_memento);
 	}
+	[[nodiscard]] Window::SectionMemento *memento() const {
+		return _memento.get();
+	}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	const std::shared_ptr<Window::SectionMemento> &
 	mementoForRegressionTest() const {

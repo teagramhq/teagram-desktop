@@ -287,9 +287,7 @@ void Controller::showAccount(
 #endif
 		} else {
 			sideBarChanged();
-			setupIntro(
-				accountBeforeIntro.get(),
-				std::move(oldContentCache));
+			setupIntro(accountBeforeIntro, std::move(oldContentCache));
 			_widget.updateGlobalMenu();
 		}
 

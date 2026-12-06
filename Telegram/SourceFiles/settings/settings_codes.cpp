@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/mac_protected_path_access.h"
 #include "core/mac_protected_path_runtime.h"
 #include "mtproto/mtp_instance.h"
+#include "mtproto/web_proxy/web_proxy_transport.h"
 #include "mtproto/mtproto_dc_options.h"
 #include "core/file_utilities.h"
 #include "core/update_checker.h"

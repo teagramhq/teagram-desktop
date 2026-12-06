@@ -209,6 +209,8 @@ private:
 	void updateInnerVisibleArea();
 	void updateControlsGeometry();
 	void updateAdaptiveLayout();
+	[[nodiscard]] auto createIdentityMementoTyped()
+		-> std::shared_ptr<ScheduledMemento>;
 	void showScheduleBox(Fn<void(Api::SendOptions)> callback);
 	void saveState(not_null<ScheduledMemento*> memento);
 	void restoreState(not_null<ScheduledMemento*> memento);

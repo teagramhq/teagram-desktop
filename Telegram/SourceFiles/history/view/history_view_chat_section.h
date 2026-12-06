@@ -272,6 +272,18 @@ public:
 #endif
 
   private:
+	enum class Mode {
+		Sublist,
+		Replies,
+		History,
+	};
+	[[nodiscard]] Mode mode() const;
+	[[nodiscard]] bool unreadMessagesBelowBottom() const;
+
+	void setChooseReportMessagesDetails(Data::ReportInput reportInput,
+										Fn<void(std::vector<MsgId>)> callback);
+	void activateChooseForReport();
+
 	void resizeEvent(QResizeEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	[[nodiscard]] bool contentOverlapped(const QRect &globalRect) override;

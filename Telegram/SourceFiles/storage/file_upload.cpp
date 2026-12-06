@@ -33,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/mime_type.h"
 #include "media/media_video_encode.h"
+#include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "storage/storage_account.h"
 #include "apiwrap.h"
@@ -129,6 +130,8 @@ struct Uploader::Entry {
 	std::shared_ptr<FilePrepareResult> file;
 	not_null<std::vector<QByteArray>*> parts;
 	uint64 partsOfId = 0;
+	int maxPartCountLimit = 0;
+	int64 maxPartBytesLimit = 0;
 
 	int64 sentSize = 0;
 	ushort partsSent = 0;
@@ -173,7 +176,8 @@ Uploader::Entry::Entry(FullMsgId itemId,
 				 || file->type == SendMediaType::Secure
 				 || file->type == SendMediaType::SecondaryFile)
 					? file->id
-					: file->thumbId) {
+					: file->thumbId),
+	  maxPartCountLimit(maxPartCount), maxPartBytesLimit(maxPartBytes) {
 	if (file->type == SendMediaType::File
 		|| file->type == SendMediaType::ThemeFile
 		|| file->type == SendMediaType::Audio
@@ -652,7 +656,7 @@ void Uploader::finishTranscode(
 
 	entry.preparing = false;
 	entry.cancelPreparing = nullptr;
-	entry.setDocSize(size);
+	entry.setDocSize(size, entry.maxPartCountLimit, entry.maxPartBytesLimit);
 
 	_documentProgress.fire_copy(itemId);
 	if (!_nextTimer.isActive()) {

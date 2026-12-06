@@ -1486,14 +1486,35 @@ Section DetailsFiller::makeInfo() {
 					return;
 				}
 			}
-			label->fillContextMenu(request);
-			if (Ui::SkipTranslate(&peer->session(),
-								  state->labelText.current())) {
+			const auto selected = !request.selection.empty();
+			const auto full = state->labelText.current();
+			const auto about = state->aboutText.current();
+			const auto advanced = (about.text.size() < full.text.size());
+			if (selected || !advanced) {
+				label->fillContextMenu(request);
+			} else {
+				if (!about.empty()) {
+					request.menu->addAction(
+						tr::lng_context_copy_text(tr::now), [=] {
+							TextUtilities::SetClipboardText(
+								TextForMimeData::WithExpandedLinks(about));
+						});
+				}
+				if (const auto link = request.link) {
+					const auto copy = link->copyToClipboardContextItemText();
+					if (!copy.isEmpty()) {
+						request.menu->addAction(
+							copy, [text = link->copyToClipboardText()] {
+								TextUtilities::SetClipboardText({text});
+							});
+					}
+				}
+			}
+			if (Ui::SkipTranslate(&peer->session(), selected ? full : about)) {
 				return;
 			}
-			auto item = (selected
-				? tr::lng_context_translate_selected
-				: tr::lng_context_translate)(tr::now);
+			auto item = (selected ? tr::lng_context_translate_selected
+								  : tr::lng_context_translate)(tr::now);
 			request.menu->addAction(std::move(item), [=] {
 				controller->window().show(Box(
 					Ui::TranslateBox,

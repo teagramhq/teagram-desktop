@@ -242,6 +242,7 @@ private:
 
 	Owned<Session> _session;
 	rpl::variable<Session*> _sessionValue;
+	bool _destroyingSession = false;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
 	PendingSignupInvite _pendingSignupInvite;

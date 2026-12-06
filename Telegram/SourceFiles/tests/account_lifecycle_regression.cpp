@@ -22392,7 +22392,7 @@ RunDesktopScaleSearchAndUpdates(Main::Domain &domain, int dialogCount,
 				Data::MessagePosition{
 					.fullId = FullMsgId(offsetPeer, MsgId(1)),
 				},
-				[&](Api::GlobalMediaResult result) {
+				false, [&](Api::GlobalMediaResult result) {
 					searchResult = std::move(result);
 				});
 			const auto searchReply = DesktopScaleMessagesReply(

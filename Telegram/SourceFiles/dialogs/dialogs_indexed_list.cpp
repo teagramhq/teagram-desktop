@@ -220,7 +220,11 @@ Row *IndexedList::addByName(Key key) {
 
 void IndexedList::adjustByDate(const RowsByLetter &links) {
 	_list.adjustByDate(links.main);
-	++_dateVersion;
+	for (const auto &[ch, row] : links.letters) {
+		if (auto it = _index.find(ch); it != _index.cend()) {
+			it->second.adjustByDate(row);
+		}
+	}
 }
 
 bool IndexedList::updateHeights(float64 narrowRatio) {
@@ -344,7 +348,6 @@ void IndexedList::adjustNames(
 			history->addChatListEntryByLetter(filterId, ch, row);
 		}
 	}
-	++_dateVersion;
 }
 
 void IndexedList::freezeNewIndexList(List &list) {
@@ -420,20 +423,6 @@ void IndexedList::clear() {
 	_indexedLettersByRow.clear();
 	_indexCursor = 0;
 	updateSearchIndexReady();
-}
-
-const List *IndexedList::filtered(QChar ch) const {
-	const auto i = _index.find(ch);
-	if (i == _index.end()) {
-		return nullptr;
-	}
-	auto &list = i->second;
-	if (_sortMode == SortMode::Date
-		&& list.dateOrderVersion() != _dateVersion) {
-		list.sortByDate();
-		list.markDateOrderVersion(_dateVersion);
-	}
-	return &list;
 }
 
 std::vector<not_null<Row*>> IndexedList::filtered(
