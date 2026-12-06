@@ -899,7 +899,11 @@ void Account::finishPendingSessionCreation(
 				LOG(("MTP Error: discarded the durable authorization because "
 					 "%1.")
 						.arg(reason));
-				auto done = base::take(pending->done);
+				auto done = Fn<void(bool)>();
+				if (pending->state
+					!= PendingSessionCreation::State::RestoringIntent) {
+					done = base::take(pending->done);
+				}
 				if (!strong->_loggingOut && strong->sessionExists()) {
 					strong->destroySession(DestroyReason::Quitting);
 				}

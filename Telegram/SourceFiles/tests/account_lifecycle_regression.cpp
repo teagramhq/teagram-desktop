@@ -22517,13 +22517,24 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	reentrantLogoutAccount->setSessionUserId(UserId(4252));
 	auto reentrantLogoutCompletion = false;
 	auto reentrantLogoutResult = true;
+	auto reentrantLogoutObserved = false;
 	ResetLifecycleWriteCountsForRegressionTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto reentrantLogoutWritesPaused = true;
+	const auto resumeReentrantLogoutWrites = gsl::finally([&] {
+		if (reentrantLogoutWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
 	auto reentrantLogoutSubscription = rpl::lifetime();
 	reentrantLogoutAccount->sessionValue()
 		| rpl::filter([](Main::Session *session) { return session != nullptr; })
 		| rpl::take(1)
 		| rpl::on_next(
-			[&](Main::Session *) { reentrantLogoutAccount->forcedLogOut(); },
+			[&](Main::Session *) {
+				reentrantLogoutObserved = true;
+				reentrantLogoutAccount->forcedLogOut();
+			},
 			reentrantLogoutSubscription);
 	reentrantLogoutAccount->createSessionAsync(
 		RegressionUser(UserId(4252), true, QString()),
@@ -22531,6 +22542,20 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			reentrantLogoutResult = created;
 			reentrantLogoutCompletion = true;
 		});
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	if (!reentrantLogoutObserved || reentrantLogoutCompletion
+		|| reentrantLogoutAccount->sessionExists()) {
+		return failAccountLifecycle(
+			"reentrant logout completed before its failure marker was durable");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	reentrantLogoutWritesPaused = false;
+	Storage::details::Sync();
 	if (!WaitForRegressionCondition([&] { return reentrantLogoutCompletion; })
 		|| reentrantLogoutResult || reentrantLogoutAccount->sessionExists()) {
 		return failAccountLifecycle(
