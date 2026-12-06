@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history.h"
 #include "boxes/abstract_box.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/chat/attach/attach_prepare.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_entity.h"
 #include "ui/text/text_options.h"
@@ -747,7 +748,7 @@ QString InterpretSendPath(
 		forum->requestTopic(topicRootId, [=] {
 			if (const auto forum = history->asForum()) {
 				if (const auto topic = forum->topicFor(topicRootId)) {
-					sendTo(topic);
+					sendTo(not_null<Data::Thread *>(topic));
 				}
 			}
 		});
