@@ -1502,8 +1502,16 @@ void Account::loggedOut() {
 			_mtp->dcOptions().constructUnenrolled();
 		}
 		resetAuthorizationKeys();
-		if (clearedAuthorization || unbound) {
-			local().writeMtpConfig();
+		// A failed pending authorization can have reached disk before its
+		// server rejection is handled. The in-memory options are restored by
+		// then, so clearAuthorized() may report false even though the saved
+		// config still marks the server DC authorized.
+		if (clearedAuthorization || unbound
+			|| local().mtpAuthorizationWriteFailed()) {
+			if (!local().writeMtpConfig()) {
+				LOG(("MTP Error: could not persist the cleared authorization "
+					 "config during logout."));
+			}
 		}
 	} else {
 		discardStaleAuthorizationState();

@@ -21042,7 +21042,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	if (account->sessionExists() || !HasNoAuthorizationState(account)
-		|| account->mtp().dcOptions().isAuthorized(2)) {
+		|| account->mtp().dcOptions().isAuthorized(2)
+		|| !account->local().mtpAuthorizationWriteFailed()) {
 		return failAccountLifecycle(
 			"forced logout restored pending authorization on restart");
 	}
