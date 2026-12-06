@@ -12,9 +12,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QList>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QUrl>
 
 #include <functional>
 #include <utility>
@@ -22,7 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace {
 
-using Core::FragmentLinkV1::CancelPendingConsent;
+using Core::FragmentLinkV1::CancelPendingConsentForStartUrls;
 using Core::FragmentLinkV1::CanOpenOnDefaultServer;
 using Core::FragmentLinkV1::ConfirmationGate;
 using Core::FragmentLinkV1::Decode;
@@ -253,8 +255,7 @@ TEST_CASE(FragmentLinkV1NonV1DispatchCancelsPendingConsent) {
 	CHECK_EQ(opened, 0);
 }
 
-TEST_CASE(FragmentLinkV1StartUrlCancelsPendingConsent) {
-	CancelPendingConsent();
+TEST_CASE(FragmentLinkV1OsStartUrlCancelsPendingConsent) {
 	const auto link = Link{.type = Type::Profile,
 						   .host = u"first.example"_q,
 						   .username = u"alice"_q};
@@ -278,13 +279,13 @@ TEST_CASE(FragmentLinkV1StartUrlCancelsPendingConsent) {
 			.openDefaultServer = [&](const Link &) { ++opened; },
 		}));
 	CHECK_EQ(closedBoxes, 0);
-	CancelPendingConsent();
+	CancelPendingConsentForStartUrls(
+		QList<QUrl>{QUrl(u"tg://resolve?domain=bob"_q)});
 	CHECK_EQ(closedBoxes, 1);
 	if (firstConsent) {
 		firstConsent(true);
 	}
 	CHECK_EQ(opened, 0);
-	CancelPendingConsent();
 }
 
 TEST_CASE(FragmentLinkV1UrlGateRejectsMalformedAndHostedUrls) {

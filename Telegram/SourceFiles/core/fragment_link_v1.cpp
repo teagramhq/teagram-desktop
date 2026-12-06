@@ -665,7 +665,11 @@ namespace {
 
 } // namespace
 
-void CancelPendingConsent() { PendingConfirmationGate().cancel(); }
+void CancelPendingConsentForStartUrls(const QList<QUrl> &urls) {
+	if (!urls.isEmpty()) {
+		PendingConfirmationGate().cancel();
+	}
+}
 
 UrlResult DecodeUrlForDispatch(ConfirmationGate &gate, const QString &url) {
 	gate.cancel();

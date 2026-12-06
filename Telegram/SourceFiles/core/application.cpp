@@ -1361,9 +1361,7 @@ bool Application::canApplyLangPackWithoutRestart() const {
 }
 
 void Application::checkStartUrls() {
-	if (!cRefStartUrls().isEmpty()) {
-		FragmentLinkV1::CancelPendingConsent();
-	}
+	FragmentLinkV1::CancelPendingConsentForStartUrls(cRefStartUrls());
 	if (_setupEmailLock.current()) {
 		return;
 	}

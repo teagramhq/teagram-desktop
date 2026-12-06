@@ -8,7 +8,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include <QtCore/QByteArray>
+#include <QtCore/QList>
 #include <QtCore/QString>
+#include <QtCore/QUrl>
 
 #include <cstdint>
 #include <functional>
@@ -113,7 +115,7 @@ struct UrlDispatchHandlers {
 											 const QString &url);
 [[nodiscard]] bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 							   UrlDispatchHandlers handlers);
-void CancelPendingConsent();
+void CancelPendingConsentForStartUrls(const QList<QUrl> &urls);
 [[nodiscard]] bool DispatchUrl(const QString &url,
 							   UrlDispatchHandlers handlers);
 [[nodiscard]] bool IsV1UrlCandidate(const QString &url);
