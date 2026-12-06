@@ -113,6 +113,9 @@ struct UrlDispatchHandlers {
 											 const QString &url);
 [[nodiscard]] bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 							   UrlDispatchHandlers handlers);
+void CancelPendingConsent();
+[[nodiscard]] bool DispatchUrl(const QString &url,
+							   UrlDispatchHandlers handlers);
 [[nodiscard]] bool IsV1UrlCandidate(const QString &url);
 [[nodiscard]] std::optional<QString> Encode(const Link &link);
 [[nodiscard]] bool CanOpenOnDefaultServer(const Link &link);

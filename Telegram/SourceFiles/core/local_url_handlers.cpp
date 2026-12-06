@@ -1768,15 +1768,6 @@ bool ResolveOAuth(
 	return true;
 }
 
-struct CrossServerConfirmationState {
-	FragmentLinkV1::ConfirmationGate gate;
-};
-
-[[nodiscard]] CrossServerConfirmationState &CrossServerConfirmation() {
-	static auto state = CrossServerConfirmationState();
-	return state;
-}
-
 bool OpenFragmentLinkInController(const FragmentLinkV1::Link &link,
 								  Window::SessionController *controller,
 								  const ClickHandlerContext &click) {
@@ -1841,7 +1832,6 @@ bool OpenFragmentLinkInController(const FragmentLinkV1::Link &link,
 } // namespace
 
 bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
-	auto &state = CrossServerConfirmation();
 	const auto click = context.value<ClickHandlerContext>();
 	auto controller = click.sessionWindow.get();
 	auto primary = Core::App().activePrimaryWindow();
@@ -1853,7 +1843,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 							 : primary ? primary->account().mtp().environment()
 									   : MTP::Environment::Production;
 	return FragmentLinkV1::DispatchUrl(
-		state.gate, url,
+		url,
 		FragmentLinkV1::UrlDispatchHandlers{
 			.showOtherServerConfirmation
 			= [&](const FragmentLinkV1::Link &link,

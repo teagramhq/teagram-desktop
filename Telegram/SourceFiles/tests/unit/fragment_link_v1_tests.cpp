@@ -22,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace {
 
+using Core::FragmentLinkV1::CancelPendingConsent;
 using Core::FragmentLinkV1::CanOpenOnDefaultServer;
 using Core::FragmentLinkV1::ConfirmationGate;
 using Core::FragmentLinkV1::Decode;
@@ -250,6 +251,40 @@ TEST_CASE(FragmentLinkV1NonV1DispatchCancelsPendingConsent) {
 		firstConsent(true);
 	}
 	CHECK_EQ(opened, 0);
+}
+
+TEST_CASE(FragmentLinkV1StartUrlCancelsPendingConsent) {
+	CancelPendingConsent();
+	const auto link = Link{.type = Type::Profile,
+						   .host = u"first.example"_q,
+						   .username = u"alice"_q};
+	const auto code = Encode(link);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	auto firstConsent = std::function<void(bool)>();
+	auto closedBoxes = 0;
+	auto opened = 0;
+	CHECK(DispatchUrl(
+		u"https://web.teagram.io/"_q + *code,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const Link &, std::function<void(bool)> consent) {
+					firstConsent = std::move(consent);
+					return std::function<void()>([&] { ++closedBoxes; });
+				},
+			.openOtherServer = [&](const Link &) { ++opened; },
+			.openDefaultServer = [&](const Link &) { ++opened; },
+		}));
+	CHECK_EQ(closedBoxes, 0);
+	CancelPendingConsent();
+	CHECK_EQ(closedBoxes, 1);
+	if (firstConsent) {
+		firstConsent(true);
+	}
+	CHECK_EQ(opened, 0);
+	CancelPendingConsent();
 }
 
 TEST_CASE(FragmentLinkV1UrlGateRejectsMalformedAndHostedUrls) {

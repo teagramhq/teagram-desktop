@@ -656,6 +656,17 @@ UrlResult DecodeUrl(const QString &url) {
 				   : UrlResult{UrlStatus::Invalid, {}};
 }
 
+namespace {
+
+[[nodiscard]] ConfirmationGate &PendingConfirmationGate() {
+	static auto gate = ConfirmationGate();
+	return gate;
+}
+
+} // namespace
+
+void CancelPendingConsent() { PendingConfirmationGate().cancel(); }
+
 UrlResult DecodeUrlForDispatch(ConfirmationGate &gate, const QString &url) {
 	gate.cancel();
 	return DecodeUrl(url);
@@ -677,6 +688,10 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 		handlers.openDefaultServer(result.link);
 	}
 	return true;
+}
+
+bool DispatchUrl(const QString &url, UrlDispatchHandlers handlers) {
+	return DispatchUrl(PendingConfirmationGate(), url, std::move(handlers));
 }
 
 bool IsV1UrlCandidate(const QString &url) {
