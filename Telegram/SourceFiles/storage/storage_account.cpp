@@ -76,7 +76,7 @@ using Database = Cache::Database;
 constexpr auto kDelayedWriteTimeout = crl::time(1000);
 constexpr auto kWriteSearchSuggestionsDelay = 5 * crl::time(1000);
 constexpr auto kMaxSavedPlaybackPositions = 256;
-constexpr auto kMtpAuthorizationWriteFailedFilePrefix
+const auto kMtpAuthorizationWriteFailedFilePrefix
 	= u"mtp_authorization_write_failed"_q;
 
 constexpr auto kStickersVersionTag = quint32(-1);
