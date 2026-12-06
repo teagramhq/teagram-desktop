@@ -21035,6 +21035,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"forced logout allowed a late session or authorization snapshot");
 	}
+	Storage::details::Sync();
+	const auto savedLogoutConfig
+		= account->local().readMtpConfigForRegressionTest();
+	if (!savedLogoutConfig || savedLogoutConfig->dcOptions().isAuthorized(2)) {
+		return failAccountLifecycle(
+			"forced logout left the saved main DC authorized");
+	}
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle(
 			"could not restart after pending forced logout");
