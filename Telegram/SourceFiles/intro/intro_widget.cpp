@@ -328,8 +328,13 @@ bool Widget::pendingSignInBeforeMtpDestroyForRegressionTest() const {
 
 bool Widget::backToRetainedInviteForRegressionTest() {
 	while (!dynamic_cast<details::InviteWidget *>(getStep())) {
-		if (getStep()->animating() || (_stepHistory.size() < 2)) {
+		if (_stepHistory.size() < 2) {
 			return false;
+		}
+		// Finish transitions synchronously in this fixture so the regression
+		// exercises history navigation without depending on paint timing.
+		if (getStep()->animating()) {
+			getStep()->showFast();
 		}
 		backRequested();
 	}

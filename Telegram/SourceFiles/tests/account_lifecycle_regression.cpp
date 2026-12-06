@@ -4177,17 +4177,10 @@ class RegressionAccountCleanup final {
 	}
 	const auto stepApisClearedBeforeDestroy
 		= intro->retainedStepApisClearedForRegressionTest();
-	auto backNavigationPassed = false;
-	for (auto i = 0; i != 100 && !backNavigationPassed; ++i) {
-		backNavigationPassed = intro->backToRetainedInviteForRegressionTest();
-		if (!backNavigationPassed) {
-			auto transitionLoop = QEventLoop();
-			QTimer::singleShot(50, &transitionLoop, &QEventLoop::quit);
-			transitionLoop.exec(QEventLoop::AllEvents);
-		}
-	}
-	backNavigationPassed
-		= backNavigationPassed
+	const auto backNavigationReachedInvite
+		= intro->backToRetainedInviteForRegressionTest();
+	const auto retainedInviteApiUsesCurrentMtp
+		= backNavigationReachedInvite
 		  && intro->retainedInviteApiUsesCurrentMtpForRegressionTest();
 	const auto reenrollmentPassed
 		= ReportLinkedServerLifecycleCheck("cleanup ran asynchronously",
@@ -4236,7 +4229,10 @@ class RegressionAccountCleanup final {
 			  intro->pendingSignInBeforeMtpDestroyForRegressionTest())
 		  && ReportLinkedServerLifecycleCheck(
 			  "back navigation returned to retained invite",
-			  backNavigationPassed);
+			  backNavigationReachedInvite)
+		  && ReportLinkedServerLifecycleCheck(
+			  "retained invite sender uses replacement MTProto",
+			  retainedInviteApiUsesCurrentMtp);
 	const auto cleaned = cleanup.cleanup();
 	const auto sourceResetSucceeded = restoreSource();
 	const auto sourceStateReset
