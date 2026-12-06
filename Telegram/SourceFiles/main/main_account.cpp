@@ -1994,6 +1994,11 @@ void Account::cancelServerEndpointRefresh() {
 void Account::resetAuthorizationKeys() {
 	Expects(_mtp != nullptr);
 	cancelPendingSessionCreation();
+	if (sessionExists()) {
+		// A Session keeps senders bound to its MTP instance. Tear it down while
+		// that instance is still alive before replacing the instance below.
+		destroySession(DestroyReason::Quitting);
+	}
 	cancelServerEndpointRefresh();
 
 	{
