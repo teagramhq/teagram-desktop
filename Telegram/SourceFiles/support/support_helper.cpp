@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/dialogs_key.h"
 #include "data/data_drafts.h"
 #include "data/data_forum.h"
+#include "data/data_forum_topic.h"
 #include "data/data_user.h"
 #include "data/data_session.h"
 #include "data/data_changes.h"
@@ -748,7 +749,7 @@ QString InterpretSendPath(
 		forum->requestTopic(topicRootId, [=] {
 			if (const auto forum = history->asForum()) {
 				if (const auto topic = forum->topicFor(topicRootId)) {
-					sendTo(not_null<Data::Thread *>(topic));
+					sendTo(topic);
 				}
 			}
 		});
