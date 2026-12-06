@@ -2395,15 +2395,16 @@ void ChatWidget::send(Api::SendOptions options) {
 void ChatWidget::supportInitAutocomplete() {
 	_supportAutocomplete->hide();
 
-	_supportAutocomplete->insertRequests(
-	) | rpl::on_next([=](const QString &text) {
-		supportInsertText(text);
-	}, _supportAutocomplete->lifetime());
+	_supportAutocomplete->insertRequests()
+		| rpl::on_next([=](const QString &text) { supportInsertText(text); },
+					   _supportAutocomplete->lifetime());
 
-	_supportAutocomplete->shareContactRequests(
-	) | rpl::on_next([=](const Support::Contact &contact) {
-		supportShareContact(contact);
-	}, _supportAutocomplete->lifetime());
+	_supportAutocomplete->shareContactRequests()
+		| rpl::on_next(
+			[=](const Support::Contact &contact) {
+				supportShareContact(contact);
+			},
+			_supportAutocomplete->lifetime());
 }
 
 void ChatWidget::supportInsertText(const QString &text) {
@@ -2422,21 +2423,14 @@ void ChatWidget::supportShareContact(Support::Contact contact) {
 		send(options);
 		options.handleSupportSwitch = Support::HandleSwitch(modifiers);
 		action.options = options;
-		session().api().shareContact(
-			contact.phone,
-			contact.firstName,
-			contact.lastName,
-			action);
+		session().api().shareContact(contact.phone, contact.firstName,
+									 contact.lastName, action);
 	};
 	const auto box = controller()->show(Box<Support::ConfirmContactBox>(
-		controller(),
-		_history,
-		contact,
-		crl::guard(this, submit)));
-	box->boxClosing(
-	) | rpl::on_next([=] {
-		_composeControls->undoFieldChange();
-	}, lifetime());
+		controller(), _history, contact, crl::guard(this, submit)));
+	box->boxClosing()
+		| rpl::on_next([=] { _composeControls->undoFieldChange(); },
+					   lifetime());
 }
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
