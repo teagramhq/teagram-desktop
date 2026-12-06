@@ -61,8 +61,7 @@ PRIVATE
 )
 
 # mtproto_response implements the refusal queue used by the app's
-# lifecycle-regression hooks. Keep its conditional queue declaration aligned
-# with mtp_instance.cpp, which is compiled in the Telegram target.
+# lifecycle-regression hooks. Compile its test hook alongside mtp_instance.cpp.
 set_property(SOURCE ${src_loc}/mtproto/mtproto_response.cpp APPEND
     PROPERTY COMPILE_DEFINITIONS TDESKTOP_LIFECYCLE_REGRESSION)
 

@@ -306,12 +306,10 @@ private:
 // Keep refused failures cancelable until their queued main-thread delivery.
 // Serialized requests never enter this queue.
 class ServerEnrollmentRefusalQueue {
-public:
+  public:
 	~ServerEnrollmentRefusalQueue();
-	[[nodiscard]] bool reject(
-		bool networkAllowed,
-		mtpRequestId requestId,
-		ResponseHandler &callbacks);
+	[[nodiscard]] bool reject(bool networkAllowed, mtpRequestId requestId,
+							  ResponseHandler &callbacks);
 	void cancel(mtpRequestId requestId);
 	[[nodiscard]] bool pending(mtpRequestId requestId) const;
 
