@@ -973,14 +973,7 @@ void Widget::releaseStepApisBeforeMtpDestroy() {
 				_reenrollmentSignInRequestForRegressionTest);
 	}
 #endif
-	const auto activeStep = getStep();
-	activeStep->finished();
-	// Some finished() implementations clear their sender before calling
-	// cancelled(), which can lazily recreate it while cancelling the request.
-	activeStep->apiClear();
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	allReleased = allReleased && !activeStep->hasApiSenderForRegressionTest();
-#endif
+	getStep()->finished();
 	for (const auto step : _stepHistory) {
 		step->apiClear();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION

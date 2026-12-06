@@ -871,6 +871,7 @@ void Account::completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
 			if (beforeMtpDestroy) {
 				beforeMtpDestroy();
 			}
+			weak->_appConfig->beforeMtpDestroy();
 			auto previous = base::take(weak->_mtp);
 			previous = nullptr;
 			weak->_mtpForKeysDestroy = nullptr;

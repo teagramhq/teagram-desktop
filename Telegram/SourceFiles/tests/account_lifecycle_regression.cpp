@@ -4100,6 +4100,11 @@ class RegressionAccountCleanup final {
 	RegressionAccountCleanup cleanup(domain, linked, source);
 	// Keep the refused sign-in queued while re-enrollment replaces its sender.
 	linked->mtp().holdServerEnrollmentRefusalDeliveriesForRegressionTest();
+	linked->appConfig().start();
+	const auto appConfigSenderPrepared
+		= linked->appConfig().hasSenderForRegressionTest();
+	const auto appConfigRequestPrepared
+		= linked->appConfig().hasPendingRequestForRegressionTest();
 	const auto &linkedOptions = linked->mtp().dcOptions();
 	const auto linkedPin = linkedOptions.customServer();
 	auto reenrollmentLoop = QEventLoop();
@@ -4213,6 +4218,16 @@ class RegressionAccountCleanup final {
 		  && ReportLinkedServerLifecycleCheck(
 			  "pending sign-in callback stayed suppressed",
 			  *signInCallbacks == 0)
+		  && ReportLinkedServerLifecycleCheck(
+			  "app config sender was active before replacement",
+			  appConfigSenderPrepared)
+		  && ReportLinkedServerLifecycleCheck(
+			  "app config request was pending before replacement",
+			  appConfigRequestPrepared)
+		  && ReportLinkedServerLifecycleCheck(
+			  "app config sender was released before MTP destruction",
+			  linked->appConfig()
+				  .senderReleasedBeforeMtpDestroyForRegressionTest())
 		  && ReportLinkedServerLifecycleCheck(
 			  "all step APIs were cleared before destruction",
 			  stepApisClearedBeforeDestroy)
