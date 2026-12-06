@@ -249,6 +249,9 @@ private:
 	void clearPendingSessionCreationIntent(
 		const std::shared_ptr<details::PendingSessionCreation> &pending,
 		int retriesLeft);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void recordPendingAuthorizationFailureForRegressionTest();
+#endif
 
 	const not_null<Domain*> _domain;
 	const std::unique_ptr<Storage::Account> _local;

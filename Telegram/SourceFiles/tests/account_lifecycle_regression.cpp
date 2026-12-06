@@ -268,6 +268,9 @@ class AccountLifecycleRegressionAccess {
 	static void triggerMtpGlobalFail(Main::Account &account) {
 		account._mtp->triggerGlobalFailHandlerForRegressionTest();
 	}
+	static void recordPendingAuthorizationFailure(Main::Account &account) {
+		account.recordPendingAuthorizationFailureForRegressionTest();
+	}
 	static void resetAuthorizationKeys(Main::Account &account) {
 		account.resetAuthorizationKeys();
 	}
@@ -21292,6 +21295,91 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 
 	// Exercise successful publication at the account layer, then prove the
 	// same authorization and self user restore from durable storage.
+	account->setSessionUserId(UserId(4242));
+	ResetLifecycleWriteCountsForRegressionTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto rejectedPublicationWritesPaused = true;
+	const auto resumeRejectedPublicationWrites = gsl::finally([&] {
+		if (rejectedPublicationWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	struct RejectedPublicationCompletion final {
+		bool completed = false;
+		bool result = true;
+	};
+	const auto rejectedPublicationCompletion
+		= std::make_shared<RejectedPublicationCompletion>();
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[rejectedPublicationCompletion](bool created) {
+									rejectedPublicationCompletion->result
+										= created;
+									rejectedPublicationCompletion->completed
+										= true;
+								});
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	Storage::details::Sync();
+	Tests::AccountLifecycleRegressionAccess::recordPendingAuthorizationFailure(
+		*account);
+	QCoreApplication::processEvents();
+	if (rejectedPublicationCompletion->completed || account->sessionExists()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != 1) {
+		return failAccountLifecycle(
+			"authorization failure completed before its fail-closed marker "
+			"could be written");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	rejectedPublicationWritesPaused = false;
+	Storage::details::Sync();
+	if (!WaitForRegressionCondition(
+			[&] { return rejectedPublicationCompletion->completed; })
+		|| rejectedPublicationCompletion->result || account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()) {
+		return failAccountLifecycle(
+			"authorization failure did not finish closed after marker rewrite");
+	}
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after rejected authorization publication");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| !account->mtp().config().blocked()
+		|| account->mtp().dcOptions().isAuthorized(2)) {
+		return failAccountLifecycle(
+			"rejected authorization publication restored without a durable "
+			"failure marker");
+	}
+	if (!Main::details::CommitServerForget(
+			&account->local(),
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4242,
+			},
+			[] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not clear the rejected authorization publication fixture");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!account->mtp().dcOptions().unenrolled()
+		|| !HasNoAuthorizationState(account)
+		|| account->local().mtpAuthorizationWriteFailed()
+		|| !ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle(
+			"rejected authorization publication fixture did not return to a "
+			"clean enrolled state");
+	}
 	account->setSessionUserId(UserId(4242));
 	if (!account->local().writeMtpAuthorizationFailure()) {
 		return failAccountLifecycle(
