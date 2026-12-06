@@ -528,13 +528,6 @@ run_spoiler_cache_symlink_case() {
 		fi
 		sleep 0.2
 	done
-	for ((attempt = 0; attempt < 25; ++attempt)); do
-		if grep -F -q 'class=group-container callsite=emojiCacheFolder' \
-			"$START_LOG" "$PROFILE/log.txt" 2>/dev/null; then
-			break
-		fi
-		sleep 0.2
-	done
 
 	report_result "${case_name}_profile" "$PROFILE_READY" "path=$PROFILE" || FAILURES=$((FAILURES + 1))
 	report_result "${case_name}_ipc_directory" "$IPC_SELECTION_READY" \
@@ -2422,7 +2415,6 @@ run_start_in_tray_regression() {
 	local expected='Mac start-in-tray regression: startup=complete start_intray=1 window_and_tray=1 hidden=1 splash_visible=1 splash_destroyed=1'
 	local delayed_expected='Mac start-in-tray regression: delayed_activation_check hidden=1'
 	local ready=false
-	local delayed_ready=false
 	local exit_status
 	mkdir -p "$case_home"
 	env HOME="$case_home" TMPDIR="$TEST_TMP_BASE" \
@@ -2448,21 +2440,15 @@ run_start_in_tray_regression() {
 		echo 'start-in-tray startup did not report a hidden window and dismissed splash' >&2
 		return 1
 	fi
+	sleep 1
 	if ! process_alive "$FIRST_PID"; then
 		cat "$case_log" >&2
 		echo 'start-in-tray process exited after startup' >&2
 		return 1
 	fi
-	for ((attempt = 0; attempt < 25; ++attempt)); do
-		if grep -F -q "$delayed_expected" "$case_log"; then
-			delayed_ready=true
-			break
-		fi
-		sleep 0.2
-	done
-	if [[ "$delayed_ready" != true ]]; then
+	if ! grep -F -q "$delayed_expected" "$case_log"; then
 		cat "$case_log" >&2
-		echo 'start-in-tray delayed visibility checkpoint did not complete' >&2
+		echo 'start-in-tray window reopened after the 500 ms visibility checkpoint' >&2
 		return 1
 	fi
 	if ! env HOME="$case_home" TMPDIR="$TEST_TMP_BASE" \

@@ -210,6 +210,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
+#include <QtCore/QUuid>
 #include <QtCore/QVariant>
 #include <QtGui/QAccessible>
 #include <QtGui/QAction>
@@ -1452,7 +1453,8 @@ StoreRefusedDownloadHistory(not_null<Main::Account *> account,
 	if (!info.exists() && !info.isSymLink()) {
 		return true;
 	}
-	const auto preserved = path + ".before-chat-participants-fixture";
+	const auto preserved = path + ".before-chat-participants-fixture-"
+						   + QUuid::createUuid().toString(QUuid::WithoutBraces);
 	const auto preservedInfo = QFileInfo(preserved);
 	return !preservedInfo.exists() && !preservedInfo.isSymLink()
 		   && QDir().rename(path, preserved);
