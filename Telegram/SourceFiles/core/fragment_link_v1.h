@@ -96,9 +96,10 @@ class ConfirmationGate final {
 };
 
 using ConsentResult = std::function<void(bool)>;
+using ConfirmationCloser = std::function<void()>;
 
 struct UrlDispatchHandlers {
-	std::function<std::function<void()>(const Link &, ConsentResult)>
+	std::function<ConfirmationCloser(const Link &, ConsentResult)>
 		showOtherServerConfirmation;
 	std::function<void(const Link &)> openOtherServer;
 	std::function<void(const Link &)> openDefaultServer;
