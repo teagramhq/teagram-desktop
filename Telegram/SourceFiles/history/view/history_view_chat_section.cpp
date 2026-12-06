@@ -3202,11 +3202,13 @@ bool ChatWidget::sendExistingPhoto(
 			_peer, options.scheduled || options.scheduleRepeatPeriod)) {
 		return false;
 	}
-	const auto ephemeralReply = session().ephemeralMessages()
-		.isEphemeralBotReply(replyTo().messageId);
-	const auto error = !ephemeralReply
-		? Data::RestrictionError(_peer, ChatRestriction::SendPhotos)
-		: Data::SendError();
+	const auto ephemeralReply
+		= session().ephemeralMessages().isEphemeralBotReply(
+			replyTo().messageId);
+	const auto error
+		= !ephemeralReply
+			  ? Data::RestrictionError(_peer, ChatRestriction::SendPhotos)
+			  : Data::SendError();
 	if (error) {
 		Data::ShowSendErrorToast(controller(), _peer, error);
 		return false;
