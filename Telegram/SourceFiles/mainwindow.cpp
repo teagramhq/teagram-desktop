@@ -782,13 +782,17 @@ void MainWindow::updateControlsGeometry() {
 }
 
 void MainWindow::handleStartFiles(QStringList paths) {
+	handleStartFiles(QStringList(), std::move(paths));
+}
+
+void MainWindow::handleStartFiles(QStringList interprets, QStringList paths) {
 	if (controller().locked()) {
 		return;
 	}
 	Core::App().hideMediaView();
 	ui_hideSettingsAndLayer(anim::type::instant);
 	if (_main) {
-		_main->handleStartFiles(std::move(paths));
+		_main->handleStartFiles(std::move(interprets), std::move(paths));
 	}
 }
 

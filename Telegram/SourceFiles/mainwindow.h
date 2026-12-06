@@ -79,6 +79,7 @@ public:
 	bool takeThirdSectionFromLayer();
 
 	void handleStartFiles(QStringList paths);
+	void handleStartFiles(QStringList interprets, QStringList paths);
 
 	[[nodiscard]] bool contentOverlapped(const QRect &globalRect);
 	[[nodiscard]] bool contentOverlapped(QWidget *w, QPaintEvent *e) {
