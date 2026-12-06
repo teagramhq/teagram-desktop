@@ -498,6 +498,27 @@ void Domain::removeRedundantAccounts() {
 	}
 }
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+bool Domain::removePendingAccountForRegressionTest(
+	not_null<Account *> account) {
+	if (account.get() == _active.current()
+		|| !account->sessionCreationPending()) {
+		return false;
+	}
+	const auto i = ranges::find(
+		_accounts, account.get(),
+		[](const AccountWithIndex &entry) { return entry.account.get(); });
+	if (i == end(_accounts)) {
+		return false;
+	}
+	checkForLastProductionConfig(i->account.get());
+	_accounts.erase(i);
+	scheduleWriteAccounts();
+	_accountsChanges.fire({});
+	return true;
+}
+#endif
+
 void Domain::checkForLastProductionConfig(
 		not_null<Main::Account*> account) {
 	const auto mtp = &account->mtp();

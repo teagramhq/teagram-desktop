@@ -20902,15 +20902,19 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			Storage::details::ResumeWriteSchedulingForTest();
 		}
 	});
-	auto removalCompleted = false;
-	auto removalResult = true;
+	struct RemovalCompletion final {
+		bool completed = false;
+		bool result = true;
+	};
+	const auto removalCompletion = std::make_shared<RemovalCompletion>();
 	pendingRemoval->createSessionAsync(
 		RegressionUser(UserId(4243), true, QString()),
-		std::make_unique<Main::SessionSettings>(), [&](bool created) {
-			removalResult = created;
-			removalCompleted = true;
+		std::make_unique<Main::SessionSettings>(),
+		[removalCompletion](bool created) {
+			removalCompletion->result = created;
+			removalCompletion->completed = true;
 		});
-	if (removalCompleted) {
+	if (removalCompletion->completed) {
 		return failAccountLifecycle(
 			"account-removal fixture did not leave session creation pending");
 	}
@@ -20927,9 +20931,24 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	const auto snapshotsBeforeRemoval
 		= GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot;
 	domain.removeRedundantAccounts();
+	if (removalCompletion->completed || pendingRemovalLifetime.empty()
+		|| !ranges::any_of(domain.accounts(),
+						   [&](const Main::Domain::AccountWithIndex &entry) {
+							   return entry.account.get()
+									  == pendingRemoval.get();
+						   })) {
+		return failAccountLifecycle(
+			"passive cleanup removed an account with pending session creation");
+	}
+	if (!domain.removePendingAccountForRegressionTest(pendingRemoval)) {
+		return failAccountLifecycle(
+			"could not explicitly destroy the pending account");
+	}
+	QCoreApplication::processEvents();
 	const auto snapshotsAfterRemoval
 		= GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot;
-	if (!removalCompleted || removalResult || !pendingRemovalLifetime.empty()
+	if (!removalCompletion->completed || removalCompletion->result
+		|| !pendingRemovalLifetime.empty()
 		|| snapshotsAfterRemoval != snapshotsBeforeRemoval) {
 		return failAccountLifecycle("account removal did not cancel pending "
 									"creation without a snapshot "
@@ -20980,15 +20999,18 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			Storage::details::ResumeWriteSchedulingForTest();
 		}
 	});
-	auto logoutCompletion = false;
-	auto logoutResult = true;
+	struct LogoutCompletion final {
+		bool completed = false;
+		bool result = true;
+	};
+	const auto logoutState = std::make_shared<LogoutCompletion>();
 	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
 								std::make_unique<Main::SessionSettings>(),
-								[&](bool created) {
-									logoutResult = created;
-									logoutCompletion = true;
+								[logoutState](bool created) {
+									logoutState->result = created;
+									logoutState->completed = true;
 								});
-	if (logoutCompletion || account->sessionExists()
+	if (logoutState->completed || account->sessionExists()
 		|| !account->local().mtpAuthorizationWriteFailed()
 		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
 			   != 0) {
@@ -21019,10 +21041,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
 	Storage::details::ResumeWriteSchedulingForTest();
 	logoutWritesPaused = false;
-	QCoreApplication::processEvents();
-	QCoreApplication::processEvents();
-	if (!logoutCompletion || logoutResult || account->sessionExists()
-		|| !HasNoAuthorizationState(account)) {
+	if (!WaitForRegressionCondition([&] {
+			return logoutState->completed && !logoutState->result
+				   && !account->sessionExists()
+				   && HasNoAuthorizationState(account);
+		})) {
 		return failAccountLifecycle(
 			"the main-DC auth failure handler retained the pending session");
 	}
@@ -21419,8 +21442,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	QCoreApplication::processEvents();
 	// The saved active slot is empty and will be filtered on startup. Keep both
 	// authorized secondary accounts while their stored sessions are restoring.
-	const auto createStoredSession = [&](not_null<Main::Account *> stored,
-										 UserId userId, const char *role) {
+	struct StoredSessionCompletion final {
+		bool completed = false;
+		bool committed = false;
+	};
+	const auto startStoredSession = [&](not_null<Main::Account *> stored,
+										UserId userId, const char *role,
+										const std::shared_ptr<
+											StoredSessionCompletion>
+											&completion) {
 		if (!ConfigurePinnedServer(stored, originalKey)) {
 			std::fprintf(
 				stderr,
@@ -21429,43 +21459,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return false;
 		}
 		stored->setSessionUserId(userId);
-		struct Completion final {
-			bool completed = false;
-			bool committed = false;
-		};
-		const auto completion = std::make_shared<Completion>();
 		stored->createSessionAsync(RegressionUser(userId, true, QString()),
 								   std::make_unique<Main::SessionSettings>(),
 								   [completion](bool result) {
 									   completion->committed = result;
 									   completion->completed = true;
 								   });
-		const auto completed
-			= WaitForRegressionCondition([&] { return completion->completed; });
-		const auto stillInDomain
-			= ranges::any_of(domain.accounts(),
-							 [=](const Main::Domain::AccountWithIndex &entry) {
-								 return entry.account.get() == stored.get();
-							 });
-		if (!stillInDomain) {
-			std::fprintf(stderr,
-						 "Stored session %s account was removed before "
-						 "completion: "
-						 "completed=%d committed=%d.\n",
-						 role, completed, completion->committed);
-			return false;
-		}
-		if (!completed || !completion->committed || !stored->sessionExists()) {
-			std::fprintf(stderr,
-						 "Stored session %s failed: completed=%d committed=%d "
-						 "published=%d user=%llu cacheBinding=%d.\n",
-						 role, completed, completion->committed,
-						 stored->sessionExists(),
-						 static_cast<unsigned long long>(userId.bare),
-						 int(stored->local().checkServerCacheBinding(
-							 originalFingerprint, userId.bare)));
-			return false;
-		}
 		return true;
 	};
 	// Slot 0 still owns the earlier user's cache binding. Reserve it so these
@@ -21518,8 +21517,51 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("could not prepare stored secondary "
 									"sessions for startup cleanup");
 	}
-	if (!createStoredSession(secondary, UserId(4242), "secondary")
-		|| !createStoredSession(tertiary, UserId(6250), "tertiary")) {
+	const auto secondaryLifetime = base::make_weak(secondary.get());
+	const auto tertiaryLifetime = base::make_weak(tertiary.get());
+	const auto secondaryCompletion
+		= std::make_shared<StoredSessionCompletion>();
+	const auto tertiaryCompletion = std::make_shared<StoredSessionCompletion>();
+	if (!startStoredSession(secondary, UserId(4242), "secondary",
+							secondaryCompletion)
+		|| !startStoredSession(tertiary, UserId(6250), "tertiary",
+							   tertiaryCompletion)) {
+		return failAccountLifecycle("could not prepare stored secondary "
+									"sessions for startup cleanup");
+	}
+	const auto storedSessionsCompleted = WaitForRegressionCondition([&] {
+		return secondaryCompletion->completed && tertiaryCompletion->completed;
+	});
+	const auto secondaryLive = secondaryLifetime.get();
+	const auto tertiaryLive = tertiaryLifetime.get();
+	const auto stillInDomain = [&](Main::Account *candidate) {
+		return candidate
+			   && ranges::any_of(
+				   domain.accounts(),
+				   [=](const Main::Domain::AccountWithIndex &entry) {
+					   return entry.account.get() == candidate;
+				   });
+	};
+	const auto secondaryStillInDomain = stillInDomain(secondaryLive);
+	const auto tertiaryStillInDomain = stillInDomain(tertiaryLive);
+	const auto secondaryPublished
+		= secondaryLive && secondaryLive->sessionExists();
+	const auto tertiaryPublished
+		= tertiaryLive && tertiaryLive->sessionExists();
+	if (!storedSessionsCompleted || !secondaryCompletion->committed
+		|| !tertiaryCompletion->committed || !secondaryStillInDomain
+		|| !tertiaryStillInDomain || !secondaryPublished
+		|| !tertiaryPublished) {
+		std::fprintf(stderr,
+					 "Stored sessions failed: completed=%d secondary=%d/%d "
+					 "tertiary=%d/%d "
+					 "alive=%d/%d inDomain=%d/%d.\n",
+					 storedSessionsCompleted, secondaryCompletion->completed,
+					 secondaryCompletion->committed,
+					 tertiaryCompletion->completed,
+					 tertiaryCompletion->committed, secondaryLive != nullptr,
+					 tertiaryLive != nullptr, secondaryStillInDomain,
+					 tertiaryStillInDomain);
 		return failAccountLifecycle("could not prepare stored secondary "
 									"sessions for startup cleanup");
 	}
