@@ -1411,11 +1411,8 @@ StoreRefusedDownloadHistory(not_null<Main::Account *> account,
 	if (!Core::MacProtectedPath::IntegrationTestActive()) {
 		return true;
 	}
-	if (Core::MacProtectedPath::CheckExternalPath(
-			Core::MacProtectedPath::Operation::Stat, path,
-			"Tests::DownloadHistory::fixture")) {
-		return false;
-	}
+	// This is metadata for a protected cache path. Persist the string without
+	// statting the path; the regression checks it is ignored when loaded.
 	const auto serialized = SerializeRefusedDownloadHistory(path, itemId);
 	const auto called = std::make_shared<bool>(false);
 	account->local().updateDownloads([=] {
