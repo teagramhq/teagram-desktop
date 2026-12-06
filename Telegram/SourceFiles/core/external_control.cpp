@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_settings.h"
 #include "boxes/connection_box.h"
 #include "main/main_domain.h"
+#include "main/session_feature_support.h"
 #include "storage/localstorage.h"
 #include "storage/storage_domain.h"
 #include "window/themes/window_theme.h"
@@ -340,6 +341,12 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 			? u"incorrect proxy secret"_q
 			: u"invalid proxy"_q);
 	}
+	const auto session = App().maybePrimarySession();
+	if (!Main::details::proxySupported(
+			proxy,
+			session ? &session->mtp().dcOptions() : nullptr)) {
+		return Error(u"unsupported proxy"_q);
+	}
 	auto &proxies = App().settings().proxy();
 	auto object = QJsonObject();
 	object.insert(u"ok"_q, true);
@@ -405,6 +412,12 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 }
 
 [[nodiscard]] QByteArray HandleProxySelect(MTP::ProxyData proxy) {
+	const auto session = App().maybePrimarySession();
+	if (!Main::details::proxySupported(
+			proxy,
+			session ? &session->mtp().dcOptions() : nullptr)) {
+		return Error(u"unsupported proxy"_q);
+	}
 	auto &proxies = App().settings().proxy();
 	const auto wasSelected = proxies.selected();
 	const auto wasSettings = proxies.settings();

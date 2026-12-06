@@ -2506,6 +2506,15 @@ TEST_CASE(TelegramdSessionsCannotUseWebProxy) {
 
 	CHECK(!Main::details::webProxySupported(pinned));
 	CHECK(Main::details::webProxySupported(stock));
+
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	CHECK(!Main::details::proxySupported(web, &pinned));
+	CHECK(Main::details::proxySupported(web, &stock));
+	CHECK(!Main::details::proxySupported(web, nullptr));
+	CHECK(Main::details::proxySupported(socks, nullptr));
 }
 
 TEST_CASE(ConferenceCallLinkRequestsRequireCallSupport) {

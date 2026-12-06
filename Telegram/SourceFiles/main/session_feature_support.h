@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mtproto/mtproto_dc_options.h"
+#include "mtproto/mtproto_proxy_data.h"
 
 #include <optional>
 
@@ -13,6 +14,13 @@ namespace Main::details {
 
 [[nodiscard]] inline bool webProxySupported(const MTP::DcOptions &options) {
 	return !(options.hasCustomServer() || options.blocked());
+}
+
+[[nodiscard]] inline bool proxySupported(
+		const MTP::ProxyData &proxy,
+		const MTP::DcOptions *options) {
+	return (proxy.type != MTP::ProxyData::Type::Web)
+		|| (options && webProxySupported(*options));
 }
 
 [[nodiscard]] inline bool callLinkAllowed(const MTP::DcOptions &options) {
