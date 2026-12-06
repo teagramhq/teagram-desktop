@@ -1446,6 +1446,18 @@ StoreRefusedDownloadHistory(not_null<Main::Account *> account,
 	return *called && account->local().downloadsSerialized() == serialized;
 }
 
+[[nodiscard]] bool PreserveExistingCachePathForFixture(const QString &path) {
+	// Earlier lifecycle cases can leave cache data in recycled account slots.
+	const auto info = QFileInfo(path);
+	if (!info.exists() && !info.isSymLink()) {
+		return true;
+	}
+	const auto preserved = path + ".before-chat-participants-fixture";
+	const auto preservedInfo = QFileInfo(preserved);
+	return !preservedInfo.exists() && !preservedInfo.isSymLink()
+		   && QDir().rename(path, preserved);
+}
+
 [[nodiscard]] bool
 RunRefusedDownloadHistoryRegression(not_null<Main::Session *> session,
 									FullMsgId itemId) {
@@ -18050,6 +18062,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (Core::MacProtectedPath::IntegrationTestActive()
 		&& (!QDir().mkpath(QFileInfo(stockCachePath).absolutePath())
 			|| !QDir().mkpath(QFileInfo(stockMediaCachePath).absolutePath())
+			|| !PreserveExistingCachePathForFixture(stockCachePath)
+			|| !PreserveExistingCachePathForFixture(stockMediaCachePath)
 			|| !QFile::link(fixtures.cacheRoot, stockCachePath)
 			|| !QFile::link(fixtures.mediaCacheRoot, stockMediaCachePath))) {
 		return failPrerequisite(
@@ -18118,7 +18132,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	const auto pinnedCachePath = pinned->local().cachePath();
 	const auto pinnedMediaCachePath = pinned->local().cacheBigFilePath();
 	if (Core::MacProtectedPath::IntegrationTestActive()
-		&& (!QDir().mkpath(pinnedCachePath)
+		&& (!PreserveExistingCachePathForFixture(pinnedCachePath)
+			|| !PreserveExistingCachePathForFixture(pinnedMediaCachePath)
+			|| !QDir().mkpath(pinnedCachePath)
 			|| !QDir().mkpath(pinnedMediaCachePath)
 			|| !QFile::link(fixtures.cacheLeaf, pinnedCachePath + "/0")
 			|| !QFile::link(fixtures.cacheLeaf + "/marker",
