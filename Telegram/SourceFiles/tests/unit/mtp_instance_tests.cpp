@@ -428,7 +428,7 @@ TEST_CASE(HeldEnrollmentRefusalRemainsPending) {
 			return true;
 		},
 	};
-	refusals.holdDeliveriesForRegressionTest();
+	MTP::HoldServerEnrollmentRefusalDeliveriesForRegressionTest(refusals);
 	CHECK(refusals.reject(false, 64, callbacks));
 	QCoreApplication::processEvents();
 	CHECK(refusals.pending(64));

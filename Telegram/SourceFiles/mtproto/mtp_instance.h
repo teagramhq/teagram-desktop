@@ -307,15 +307,13 @@ private:
 // Serialized requests never enter this queue.
 class ServerEnrollmentRefusalQueue {
 public:
+	~ServerEnrollmentRefusalQueue();
 	[[nodiscard]] bool reject(
 		bool networkAllowed,
 		mtpRequestId requestId,
 		ResponseHandler &callbacks);
 	void cancel(mtpRequestId requestId);
 	[[nodiscard]] bool pending(mtpRequestId requestId) const;
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	void holdDeliveriesForRegressionTest();
-#endif
 
   private:
 	void deliver(mtpRequestId requestId);
@@ -323,10 +321,12 @@ public:
 	mutable QMutex _mutex;
 	std::map<mtpRequestId, FailHandler> _failures;
 	QObject _context;
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	bool _deliveriesHeldForRegressionTest = false;
-#endif
 };
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void HoldServerEnrollmentRefusalDeliveriesForRegressionTest(
+	ServerEnrollmentRefusalQueue &queue);
+#endif
 
 template <typename Send>
 [[nodiscard]] bool AdmitServerEnrollmentRequest(

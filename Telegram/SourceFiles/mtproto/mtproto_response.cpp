@@ -13,8 +13,21 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QObject>
 #include <QtCore/QMutexLocker>
 
+#include <set>
+
 namespace MTP {
 namespace {
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+QMutex HeldRefusalQueuesMutex;
+auto HeldRefusalQueues = std::set<const ServerEnrollmentRefusalQueue *>();
+
+[[nodiscard]] bool
+RefusalDeliveriesHeld(const ServerEnrollmentRefusalQueue *queue) {
+	QMutexLocker locker(&HeldRefusalQueuesMutex);
+	return HeldRefusalQueues.contains(queue);
+}
+#endif
 
 [[nodiscard]] MTPrpcError ParseError(const mtpBuffer &reply) {
 	auto result = MTPRpcError();
@@ -110,18 +123,26 @@ bool ServerEnrollmentRefusalQueue::pending(mtpRequestId requestId) const {
 }
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-void ServerEnrollmentRefusalQueue::holdDeliveriesForRegressionTest() {
-	QMutexLocker locker(&_mutex);
-	_deliveriesHeldForRegressionTest = true;
+void HoldServerEnrollmentRefusalDeliveriesForRegressionTest(
+	ServerEnrollmentRefusalQueue &queue) {
+	QMutexLocker locker(&HeldRefusalQueuesMutex);
+	HeldRefusalQueues.insert(&queue);
 }
 #endif
+
+ServerEnrollmentRefusalQueue::~ServerEnrollmentRefusalQueue() {
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	QMutexLocker locker(&HeldRefusalQueuesMutex);
+	HeldRefusalQueues.erase(this);
+#endif
+}
 
 void ServerEnrollmentRefusalQueue::deliver(mtpRequestId requestId) {
 	auto fail = FailHandler();
 	{
 		QMutexLocker locker(&_mutex);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-		if (_deliveriesHeldForRegressionTest) {
+		if (RefusalDeliveriesHeld(this)) {
 			return;
 		}
 #endif
