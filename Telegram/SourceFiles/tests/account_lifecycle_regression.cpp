@@ -1414,15 +1414,34 @@ StoreRefusedDownloadHistory(not_null<Main::Account *> account,
 	// This is metadata for a protected cache path. Persist the string without
 	// statting the path; the regression checks it is ignored when loaded.
 	const auto serialized = SerializeRefusedDownloadHistory(path, itemId);
-	const auto called = std::make_shared<bool>(false);
+	struct Serialization final {
+		bool ran = false;
+		QByteArray bytes;
+	};
+	const auto serialization = std::make_shared<Serialization>();
+	auto loop = QEventLoop();
+	const auto loopGuard = QPointer<QEventLoop>(&loop);
+	QTimer::singleShot(30'000, &loop, &QEventLoop::quit);
 	account->local().updateDownloads([=] {
-		*called = true;
+		serialization->ran = true;
+		serialization->bytes = serialized;
+		if (loopGuard) {
+			loopGuard->quit();
+		}
 		return serialized;
 	});
-	auto loop = QEventLoop();
-	QTimer::singleShot(1500, &loop, &QEventLoop::quit);
 	loop.exec();
-	return *called && account->local().downloadsSerialized() == serialized;
+	const auto serializerBytesMatch = serialization->bytes == serialized;
+	const auto persistedBytesMatch
+		= account->local().downloadsSerialized() == serialized;
+	std::fprintf(stderr,
+				 "Download-history fixture write: serialization_ran=%d "
+				 "produced_expected_bytes=%d persisted_expected_bytes=%d.\n",
+				 serialization->ran, serializerBytesMatch, persistedBytesMatch);
+	if (!serialization->ran || !serializerBytesMatch || !persistedBytesMatch) {
+		return false;
+	}
+	return true;
 }
 
 [[nodiscard]] bool
