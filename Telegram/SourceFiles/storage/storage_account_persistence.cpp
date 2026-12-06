@@ -563,6 +563,13 @@ void Account::writeMtpAuthorizationAsync(
 void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 	Expects(_localKey != nullptr);
 	Expects(bool(done));
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	if (qEnvironmentVariableIsSet(
+			"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_PERSISTENT")) {
+		crl::on_main([done = std::move(done)]() mutable { done(false); });
+		return;
+	}
+#endif
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
 	const auto base = _basePath + kMtpAuthorizationWriteFailedFile;

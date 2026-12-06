@@ -21293,6 +21293,74 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	// Exercise successful publication at the account layer, then prove the
 	// same authorization and self user restore from durable storage.
 	account->setSessionUserId(UserId(4242));
+	if (!account->local().writeMtpAuthorizationFailure()) {
+		return failAccountLifecycle(
+			"could not seed the persistent authorization-clear failure");
+	}
+	const auto persistentClearFailureVariable
+		= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_PERSISTENT");
+	qputenv(persistentClearFailureVariable.constData(), "1");
+	const auto resetPersistentClearFailureVariable = gsl::finally(
+		[&] { qunsetenv(persistentClearFailureVariable.constData()); });
+	struct PersistentClearCompletion final {
+		bool completed = false;
+		bool result = true;
+	};
+	const auto persistentClearCompletion
+		= std::make_shared<PersistentClearCompletion>();
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[persistentClearCompletion](bool created) {
+									persistentClearCompletion->result = created;
+									persistentClearCompletion->completed = true;
+								});
+	if (!WaitForRegressionCondition(
+			[&] { return persistentClearCompletion->completed; })
+		|| persistentClearCompletion->result || account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()) {
+		return failAccountLifecycle("persistent authorization marker-clear "
+									"failure published a session");
+	}
+	qunsetenv(persistentClearFailureVariable.constData());
+	Storage::details::Sync();
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle("could not restart after persistent "
+									"authorization marker-clear failure");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| !account->mtp().config().blocked()
+		|| account->mtp().dcOptions().isAuthorized(2)) {
+		return failAccountLifecycle(
+			"persistent authorization marker-clear failure did not fail closed "
+			"after restart");
+	}
+	if (!Main::details::CommitServerForget(
+			&account->local(),
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4242,
+			},
+			[] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle("could not clear the persistent "
+									"authorization-clear failure fixture");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!account->mtp().dcOptions().unenrolled()
+		|| !HasNoAuthorizationState(account)
+		|| account->local().mtpAuthorizationWriteFailed()
+		|| !ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle(
+			"persistent authorization-clear failure fixture did not return to "
+			"a clean enrolled state");
+	}
+	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
 	if (!account->local().writeMtpAuthorizationFailure()) {
 		return failAccountLifecycle("could not seed the authorization failure "

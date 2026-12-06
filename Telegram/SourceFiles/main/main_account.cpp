@@ -189,6 +189,8 @@ struct details::PendingSessionCreation final {
 	enum class State {
 		Pending,
 		Writing,
+		ClearingIntent,
+		RestoringIntent,
 		Completed,
 	};
 	enum AuthorizationFlag : unsigned char {
@@ -779,7 +781,9 @@ void Account::cancelPendingSessionCreation() {
 	}
 	const auto current = isCurrent(pending);
 	const auto authorizationWriteStarted
-		= pending->state == PendingSessionCreation::State::Writing;
+		= pending->state == PendingSessionCreation::State::Writing
+		  || pending->state == PendingSessionCreation::State::ClearingIntent
+		  || pending->state == PendingSessionCreation::State::RestoringIntent;
 	const auto sessionWasPublished
 		= _session && (_sessionValue.current() == _session.get());
 	_pendingSessionCreation = nullptr;
@@ -836,6 +840,14 @@ void Account::finishPendingSessionCreation(
 				.arg(reason));
 	}
 	if (committed && valid) {
+		if (pending->state == PendingSessionCreation::State::Writing) {
+			// A successful snapshot is still provisional until the write-ahead
+			// intent is durably removed. Startup treats that marker as a reason
+			// to keep the account closed.
+			pending->state = PendingSessionCreation::State::ClearingIntent;
+			clearPendingSessionCreationIntent(pending, 1);
+			return;
+		}
 		_session = std::make_unique<Session>(this, pending->user,
 											 std::move(pending->settings));
 		if (!pending->serialized.isEmpty()) {
@@ -890,23 +902,6 @@ void Account::finishPendingSessionCreation(
 			pending->state = PendingSessionCreation::State::Completed;
 			strong->_pendingSessionCreation = nullptr;
 			strong->local().writeSelf();
-			strong->_local->clearMtpAuthorizationFailureAsync(
-				crl::guard(strong, [=](bool cleared) {
-					if (!cleared) {
-						LOG(("MTP Error: failed to clear the completed "
-							 "authorization failure marker; retrying."));
-						strong->_local->clearMtpAuthorizationFailureAsync(
-							crl::guard(strong, [=](bool retried) {
-								if (!retried) {
-									LOG(("MTP Error: could not clear the "
-										 "completed "
-										 "authorization failure marker after "
-										 "retry; "
-										 "restart remains blocked."));
-								}
-							}));
-					}
-				}));
 			if (pending->writeMtpDataOnCompletion) {
 				strong->_local->writeMtpData();
 			}
@@ -926,7 +921,14 @@ void Account::finishPendingSessionCreation(
 		_pendingSessionCreation = nullptr;
 	}
 	const auto authorizationWriteStarted
-		= pending->state == PendingSessionCreation::State::Writing;
+		= pending->state == PendingSessionCreation::State::Writing
+		  || pending->state == PendingSessionCreation::State::ClearingIntent
+		  || pending->state == PendingSessionCreation::State::RestoringIntent;
+	const auto authorizationClearFailed
+		= pending->state == PendingSessionCreation::State::ClearingIntent
+		  || pending->state == PendingSessionCreation::State::RestoringIntent;
+	const auto failureMarkerRestoreInProgress
+		= pending->state == PendingSessionCreation::State::RestoringIntent;
 	pending->cancellation->cancel();
 	rollbackPendingServerCacheBinding(pending);
 	if (isCurrent(pending)) {
@@ -941,7 +943,7 @@ void Account::finishPendingSessionCreation(
 	}
 	_session.reset();
 	pending->state = PendingSessionCreation::State::Completed;
-	if (authorizationWriteStarted) {
+	if (authorizationWriteStarted && !failureMarkerRestoreInProgress) {
 		_local->writeMtpAuthorizationFailureAsync([](bool written) {
 			if (!written) {
 				LOG(("MTP Error: could not persist the authorization failure "
@@ -953,6 +955,9 @@ void Account::finishPendingSessionCreation(
 		if (cacheBindingFailed) {
 			LOG(("MTP Error: could not persist the server cache binding; "
 				 "keeping the account closed."));
+		} else if (authorizationClearFailed) {
+			LOG(("MTP Error: could not durably clear the pending authorization "
+				 "failure marker; keeping the account closed."));
 		} else if (authorizationWriteStarted) {
 			LOG(("MTP Error: could not persist the authorization snapshot; "
 				 "keeping the account closed."));
@@ -964,6 +969,44 @@ void Account::finishPendingSessionCreation(
 	if (auto done = base::take(pending->done)) {
 		done(false);
 	}
+}
+
+void Account::clearPendingSessionCreationIntent(
+	const std::shared_ptr<PendingSessionCreation> &pending, int retriesLeft) {
+	Expects(pending != nullptr);
+	Expects(pending->state == PendingSessionCreation::State::ClearingIntent);
+	_local->clearMtpAuthorizationFailureAsync(
+		crl::guard(this, [=](bool cleared) {
+			if (cleared) {
+				finishPendingSessionCreation(pending, true);
+				return;
+			}
+			if (_pendingSessionCreation != pending
+				|| pending->state
+					   != PendingSessionCreation::State::ClearingIntent
+				|| pending->cancellation->cancelled()) {
+				finishPendingSessionCreation(pending, false);
+				return;
+			}
+			if (retriesLeft > 0) {
+				LOG(("MTP Error: failed to clear the pending authorization "
+					 "failure marker; retrying before publication."));
+				clearPendingSessionCreationIntent(pending, retriesLeft - 1);
+				return;
+			}
+			LOG(("MTP Error: could not durably clear the pending authorization "
+				 "failure marker; restoring the fail-closed marker."));
+			pending->state = PendingSessionCreation::State::RestoringIntent;
+			_local->writeMtpAuthorizationFailureAsync(
+				crl::guard(this, [=](bool written) {
+					if (!written) {
+						LOG(("MTP Error: could not restore the pending "
+							 "authorization "
+							 "failure marker; keeping the account closed."));
+					}
+					finishPendingSessionCreation(pending, false);
+				}));
+		}));
 }
 
 void Account::destroySession(DestroyReason reason) {
