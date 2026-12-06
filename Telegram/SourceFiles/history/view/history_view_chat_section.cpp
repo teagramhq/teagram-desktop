@@ -2392,6 +2392,53 @@ void ChatWidget::send(Api::SendOptions options) {
 		nullptr);
 }
 
+void ChatWidget::supportInitAutocomplete() {
+	_supportAutocomplete->hide();
+
+	_supportAutocomplete->insertRequests(
+	) | rpl::on_next([=](const QString &text) {
+		supportInsertText(text);
+	}, _supportAutocomplete->lifetime());
+
+	_supportAutocomplete->shareContactRequests(
+	) | rpl::on_next([=](const Support::Contact &contact) {
+		supportShareContact(contact);
+	}, _supportAutocomplete->lifetime());
+}
+
+void ChatWidget::supportInsertText(const QString &text) {
+	_composeControls->insertTextToField(text);
+}
+
+void ChatWidget::supportShareContact(Support::Contact contact) {
+	supportInsertText(contact.comment);
+	contact.comment = _composeControls->fieldLastText();
+
+	const auto submit = [=](Qt::KeyboardModifiers modifiers) {
+		auto options = Api::SendOptions{
+			.sendAs = prepareSendAction({}).options.sendAs,
+		};
+		auto action = Api::SendAction(_history);
+		send(options);
+		options.handleSupportSwitch = Support::HandleSwitch(modifiers);
+		action.options = options;
+		session().api().shareContact(
+			contact.phone,
+			contact.firstName,
+			contact.lastName,
+			action);
+	};
+	const auto box = controller()->show(Box<Support::ConfirmContactBox>(
+		controller(),
+		_history,
+		contact,
+		crl::guard(this, submit)));
+	box->boxClosing(
+	) | rpl::on_next([=] {
+		_composeControls->undoFieldChange();
+	}, lifetime());
+}
+
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 void ChatWidget::setDraftTextForRegressionTest(const QString &text) {
 	_composeControls->setText({text, TextWithTags::Tags()});
