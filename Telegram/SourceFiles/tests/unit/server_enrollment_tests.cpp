@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_account_persistence.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "mtproto/facade.h"
 #include "mtproto/mtp_instance.h"
 #include "mtproto/mtproto_auth_key.h"
@@ -1400,6 +1401,34 @@ TEST_CASE(InheritedPinTrustAllowsReenrollmentWithoutSessionAuthorization) {
 	CHECK(!Main::details::CanReenrollServerPin(false, false, true));
 }
 
+TEST_CASE(LinkedServerPinSelectionRequiresMatchingHostAndValidKey) {
+	const auto selection = u"teagram.tailaa4918.ts.net"_q;
+	auto matching = MakeEndpointRefreshPin("100.124.236.66");
+	auto other = MakeEndpointRefreshPin("100.112.103.90");
+	other.serverSelection = "other.teagram.tailaa4918.ts.net";
+	auto invalid = matching;
+	invalid.key.reset();
+	const auto candidates = std::vector<MTP::CustomServer>{
+		invalid,
+		other,
+		matching,
+	};
+	const auto matches
+		= [](const QString &requested, const MTP::CustomServer &candidate) {
+			  return MTP::CustomServerMatchesSelection(requested, candidate);
+		  };
+	const auto selected
+		= Main::details::SelectLinkedServerPin(selection, candidates, matches);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(MTP::SameCustomServerPin(*selected, matching));
+	}
+	CHECK(!Main::details::SelectLinkedServerPin(
+		selection, std::vector<MTP::CustomServer>{other}, matches));
+	CHECK(!Main::details::SelectLinkedServerPin(
+		selection, std::vector<MTP::CustomServer>{invalid}, matches));
+}
+
 TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
@@ -1642,6 +1671,7 @@ TEST_CASE(ServerReenrollmentStartupEntersEnrollment) {
 	if (enrollment) {
 		CHECK(enrollment->dcOptions().unenrolled());
 		CHECK(!enrollment->hasCustomServer());
+		CHECK(!enrollment->dcOptions().isAuthorized(2));
 	}
 }
 
@@ -1694,6 +1724,28 @@ TEST_CASE(ServerReenrollmentFailedWriteCachesLeftoverMarker) {
 	CHECK(account->serverReenrollmentPending());
 	CHECK(account->completeServerReenrollment());
 	CHECK(!account->serverReenrollmentPending());
+}
+
+TEST_CASE(ServerReenrollmentFailedFileStepKeepsMarkerAndSlotReserved) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto key = MakeEnrollmentStorageKey();
+	auto account
+		= MakeEnrollmentStorageAccount(directory.path() + u"/account/"_q, key);
+	CHECK(account->writeServerReenrollmentTombstone());
+	CHECK(account->serverReenrollmentPending());
+	CHECK(
+		!account->completeServerReenrollmentFilesForTest([] { return true; }));
+	CHECK(account->readServerReenrollmentPending());
+	CHECK(account->serverReenrollmentPending());
+	CHECK(!Main::details::CanReuseSessionlessAccount(
+		false, true, account->serverReenrollmentPending(), false));
 }
 
 TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {

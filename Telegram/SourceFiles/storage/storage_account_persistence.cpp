@@ -234,23 +234,47 @@ ReadServerForgetTombstone(
 	const QString &databasePath, const QString &tempPath,
 	const MTP::AuthKeyPtr &localKey,
 	const std::pair<QString, QString> &webviewPaths,
-	const Fn<void()> &beforeFinalSync) {
+	const Fn<void()> &beforeFinalSync,
+	const Fn<bool()> &failBeforeTombstoneRemoval = {}) {
 	const auto &[webviewBots, webviewOther] = webviewPaths;
-	if (!IsKnownWebviewPath(webviewBots, databasePath, globalPath)
-		|| !IsKnownWebviewPath(webviewOther, databasePath, globalPath)) {
+	const auto logFailure = [](const QString &step, const QString &path) {
+		LOG(("Storage Error: server re-enrollment cleanup failed during %1 at "
+			 "'%2'.")
+				.arg(step, path));
+	};
+	if (!IsKnownWebviewPath(webviewBots, databasePath, globalPath)) {
+		logFailure(u"webview bot path validation"_q, webviewBots);
+		return false;
+	}
+	if (!IsKnownWebviewPath(webviewOther, databasePath, globalPath)) {
+		logFailure(u"webview storage path validation"_q, webviewOther);
 		return false;
 	}
 	// Flush queued writes before removing their destinations. The account is
 	// paused while this runs, so no new server-scoped data can be admitted.
 	details::Sync();
-	if (!RemovePath(basePath) || !RemovePath(databasePath)
-		|| !RemovePath(tempPath) || !RemovePath(webviewBots)
-		|| !RemovePath(webviewOther)
-		|| !RemoveFileVariants(globalPath, ToFilePart(dataNameKey))) {
+	const auto removePath = [&](const QString &step, const QString &path) {
+		if (RemovePath(path)) {
+			return true;
+		}
+		logFailure(step, path);
+		return false;
+	};
+	if (!removePath(u"account directory removal"_q, basePath)
+		|| !removePath(u"database directory removal"_q, databasePath)
+		|| !removePath(u"temporary directory removal"_q, tempPath)
+		|| !removePath(u"webview bot storage removal"_q, webviewBots)
+		|| !removePath(u"webview storage removal"_q, webviewOther)) {
+		return false;
+	}
+	if (!RemoveFileVariants(globalPath, ToFilePart(dataNameKey))) {
+		logFailure(u"authorization file removal"_q,
+				   globalPath + ToFilePart(dataNameKey));
 		return false;
 	}
 	if (!CheckPersistencePath(Operation::Mkdir, basePath, Q_FUNC_INFO)
 		|| !QDir().mkpath(basePath)) {
+		logFailure(u"account directory creation"_q, basePath);
 		return false;
 	}
 	FileWriteDescriptor map(u"map"_q, basePath, true);
@@ -258,14 +282,26 @@ ReadServerForgetTombstone(
 	map.writeData(QByteArray());
 	EncryptedDescriptor mapData(0);
 	map.writeEncrypted(mapData, localKey);
-	if (!map.finish()
-		|| !WriteMtpAuthorizationData(dataNameKey, globalPath, localKey,
-									  QByteArray(), true)) {
+	if (!map.finish()) {
+		logFailure(u"empty map write"_q, basePath + u"map"_q);
+		return false;
+	}
+	if (!WriteMtpAuthorizationData(dataNameKey, globalPath, localKey,
+								   QByteArray(), true)) {
+		logFailure(u"empty authorization write"_q,
+				   globalPath + ToFilePart(dataNameKey));
 		return false;
 	}
 	details::Sync();
+	if (failBeforeTombstoneRemoval && failBeforeTombstoneRemoval()) {
+		logFailure(u"injected failure before tombstone removal"_q,
+				   globalPath + ServerReenrollmentTombstoneName(dataNameKey));
+		return false;
+	}
 	if (!RemoveFileVariants(globalPath,
 							ServerReenrollmentTombstoneName(dataNameKey))) {
+		logFailure(u"tombstone removal"_q,
+				   globalPath + ServerReenrollmentTombstoneName(dataNameKey));
 		return false;
 	}
 	if (beforeFinalSync) {
@@ -963,6 +999,19 @@ bool Account::completeServerForgetForTest(MTP::AuthKeyPtr localKey) {
 		return false;
 	}
 	return true;
+}
+
+bool Account::completeServerReenrollmentFilesForTest(
+	Fn<bool()> failBeforeTombstoneRemoval) {
+	Expects(_localKey != nullptr);
+	const auto tombstone = ReadServerReenrollmentTombstone(
+		_dataNameKey, BaseGlobalPath(), _localKey);
+	if (!tombstone) {
+		return false;
+	}
+	return CompleteServerReenrollmentFiles(
+		_dataNameKey, BaseGlobalPath(), _basePath, _databasePath, _tempPath,
+		_localKey, *tombstone, {}, failBeforeTombstoneRemoval);
 }
 
 void Account::setServerReenrollmentInterruptionForTest(int point) {

@@ -26,6 +26,19 @@ struct AccountActivationSlot {
 	bool cleanupInProgress = false;
 };
 
+template <typename Selection, typename Candidates, typename MatchesSelection>
+[[nodiscard]] auto SelectLinkedServerPin(const Selection &selection,
+										 const Candidates &candidates,
+										 MatchesSelection &&matchesSelection)
+	-> std::optional<typename Candidates::value_type> {
+	for (const auto &candidate : candidates) {
+		if (matchesSelection(selection, candidate)) {
+			return candidate;
+		}
+	}
+	return std::nullopt;
+}
+
 [[nodiscard]] constexpr bool CanActivateAccount(bool reenrollmentPending,
 												bool cleanupInProgress) {
 	return !reenrollmentPending && !cleanupInProgress;

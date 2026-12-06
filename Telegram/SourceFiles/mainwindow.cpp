@@ -17,10 +17,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/shadow.h"
 #include "ui/widgets/tooltip.h"
+#include "ui/toast/toast.h"
 #include "ui/emoji_config.h"
 #include "ui/ui_utility.h"
 #include "lang/lang_cloud_manager.h"
 #include "lang/lang_instance.h"
+#include "lang/lang_keys.h"
 #include "core/application.h"
 #include "core/local_url_handlers.h"
 #include "core/sandbox.h"
@@ -329,8 +331,17 @@ void MainWindow::setupMain(
 		MsgId singlePeerShowAtMsgId,
 		QPixmap oldContentCache) {
 	Expects(account().sessionExists());
+	const auto initialController = sessionController();
 	if (_intro) {
-		_pendingLinkedFragmentLink = _intro->takeLinkedFragmentLink();
+		auto linked = _intro->takeLinkedFragmentLink();
+		if (initialController) {
+			_pendingLinkedFragmentLink = std::move(linked);
+		} else if (linked || _pendingLinkedFragmentLink) {
+			_pendingLinkedFragmentLink.reset();
+			LOG(("Fragment Link Error: dropping a confirmed link because the "
+				 "window has no session controller."));
+			Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+		}
 	}
 
 	const auto animated = _intro
@@ -367,10 +378,17 @@ void MainWindow::setupMain(
 			_main->activate();
 		}
 		if (_pendingLinkedFragmentLink) {
-			const auto opened = Core::OpenConfirmedFragmentLinkV1(
-				*_pendingLinkedFragmentLink, sessionController());
-			if (opened) {
+			if (const auto controller = sessionController()) {
+				const auto opened = Core::OpenConfirmedFragmentLinkV1(
+					*_pendingLinkedFragmentLink, controller);
+				if (opened) {
+					_pendingLinkedFragmentLink.reset();
+				}
+			} else {
 				_pendingLinkedFragmentLink.reset();
+				LOG(("Fragment Link Error: dropping a confirmed link "
+					 "because the window has no session controller."));
+				Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
 			}
 		}
 		Core::App().checkStartUrls();

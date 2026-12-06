@@ -140,6 +140,10 @@ void Domain::resetWithForgottenPasscode() {
 void Domain::activateAfterStarting() {
 	Expects(started());
 
+	// Keep one account active only so startup can construct its intro
+	// window when every slot is reserved. A pending cleanup account stays
+	// network-paused, and the saved-server and selection guards reject
+	// resume and commit.
 	auto toActivate = _accounts.front().account.get();
 	auto safeToActivate = (Account *)nullptr;
 	for (const auto &[index, account] : _accounts) {
@@ -370,15 +374,16 @@ bool Domain::addLinkedServerActivated(MTP::Environment environment,
 		|| linkedServer.selection.isEmpty()) {
 		return false;
 	}
-	auto pinnedServer = std::optional<MTP::CustomServer>();
+	auto candidates = std::vector<MTP::CustomServer>();
+	candidates.reserve(_accounts.size());
 	for (const auto &[index, account] : _accounts) {
-		const auto candidate = account->mtp().config().customServer();
-		if (MTP::CustomServerMatchesSelection(linkedServer.selection,
-											  candidate)) {
-			pinnedServer = candidate;
-			break;
-		}
+		candidates.push_back(account->mtp().config().customServer());
 	}
+	const auto pinnedServer = details::SelectLinkedServerPin(
+		linkedServer.selection, candidates,
+		[](const QString &selection, const MTP::CustomServer &candidate) {
+			return MTP::CustomServerMatchesSelection(selection, candidate);
+		});
 	const auto account = addWithConfig(environment, true,
 									   pinnedServer ? &*pinnedServer : nullptr);
 	account->setPendingLinkedServer(std::move(linkedServer));

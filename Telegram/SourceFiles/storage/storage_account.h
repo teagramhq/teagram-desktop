@@ -183,6 +183,8 @@ public:
 		MTP::AuthKeyPtr localKey);
 	[[nodiscard]] bool completeServerForgetForTest(
 		MTP::AuthKeyPtr localKey);
+	[[nodiscard]] bool completeServerReenrollmentFilesForTest(
+		Fn<bool()> failBeforeTombstoneRemoval);
 	void setServerReenrollmentInterruptionForTest(int point);
 	void setServerForgetInterruptionForTest(int point);
 #endif

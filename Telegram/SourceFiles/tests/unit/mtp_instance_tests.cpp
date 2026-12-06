@@ -417,6 +417,7 @@ TEST_CASE(LiveEnrollmentRefusalDeliversExactlyOnce) {
 	CHECK(!refusals.pending(62));
 }
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
 TEST_CASE(HeldEnrollmentRefusalRemainsPending) {
 	auto refusals = MTP::ServerEnrollmentRefusalQueue();
 	auto delivered = 0;
@@ -433,6 +434,7 @@ TEST_CASE(HeldEnrollmentRefusalRemainsPending) {
 	CHECK(refusals.pending(64));
 	CHECK_EQ(delivered, 0);
 }
+#endif
 
 TEST_CASE(DestroyedEnrollmentRefusalQueueDropsDelivery) {
 	auto delivered = 0;

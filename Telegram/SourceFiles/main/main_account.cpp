@@ -836,11 +836,19 @@ bool Account::beginServerReenrollment(
 		// Persist this account's index before creating its durable wipe marker.
 		// A failed cleanup must still reserve the same slot after a restart.
 		if (!_domain->local().writeAccounts(true)) {
+			LOG(("MTP Error: could not persist the account list before "
+				 "server re-enrollment."));
 			return false;
 		}
-		if (!_local->writeServerReenrollmentTombstone()
-			&& !_local->serverReenrollmentPending()) {
-			return false;
+		if (!_local->writeServerReenrollmentTombstone()) {
+			if (_local->serverReenrollmentPending()) {
+				LOG(("MTP Warning: server re-enrollment marker rewrite "
+					 "failed; the existing marker remains."));
+			} else {
+				LOG(("MTP Error: could not persist a server re-enrollment "
+					 "marker."));
+				return false;
+			}
 		}
 		cancelServerEndpointRefresh();
 		_mtp->stopForServerEnrollment();

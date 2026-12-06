@@ -1869,6 +1869,10 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 				[&](const FragmentLinkV1::Link &link,
 					std::function<void(bool)> confirmed) {
 					if (!controller && !primary) {
+						state.gate.cancel();
+						LOG(("Fragment Link Error: cannot "
+							 "show cross-server confirmation "
+							 "without an active window."));
 						return;
 					}
 					auto box = Ui::MakeConfirmBox({

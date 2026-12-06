@@ -954,6 +954,8 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 			}
 			weak->_serverReenrollmentDialogShown = false;
 			if (!completed) {
+				weak->getStep()->showError(
+					tr::lng_intro_server_reenrollment_failed());
 				Core::Restart();
 				return;
 			}
