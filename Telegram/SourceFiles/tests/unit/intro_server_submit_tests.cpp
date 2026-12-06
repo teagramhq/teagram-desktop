@@ -9,12 +9,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "intro/intro_server.h"
 
+#include <functional>
+#include <utility>
+
 namespace {
 
 using Intro::details::CanCommitServerSelection;
 using Intro::details::CanResumeSavedServer;
 using Intro::details::ServerStepIsReadOnly;
 using Intro::details::ServerStepState;
+using Intro::details::ShowServerReenrollmentFailure;
 using Intro::details::SubmitSavedServer;
 
 TEST_CASE(BrowserOnlyRefusalReopensSavedServerSelection) {
@@ -83,6 +87,23 @@ TEST_CASE(SubmitSavedServerShowsErrorOnRefusal) {
 
 	CHECK(showedError);
 	CHECK(!wentToUsername);
+}
+
+TEST_CASE(ServerReenrollmentFailureRestartsAfterAcknowledgement) {
+	auto restarted = false;
+	auto acknowledge = std::function<void()>();
+	ShowServerReenrollmentFailure(
+		[&](std::function<void()> callback) {
+			acknowledge = std::move(callback);
+		},
+		[&] { restarted = true; });
+
+	CHECK(!restarted);
+	CHECK(acknowledge != nullptr);
+	if (acknowledge) {
+		acknowledge();
+	}
+	CHECK(restarted);
 }
 
 } // namespace

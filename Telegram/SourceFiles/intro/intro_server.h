@@ -15,6 +15,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QList>
 #include <QtCore/QString>
 
+#include <utility>
+
 class QNetworkAccessManager;
 class QNetworkReply;
 class QHostInfo;
@@ -59,6 +61,12 @@ inline void SubmitSavedServer(const ServerStepState &state,
 		return;
 	}
 	continueToUsername();
+}
+
+template <typename Show, typename Restart>
+void ShowServerReenrollmentFailure(Show &&show, Restart &&restart) {
+	std::forward<Show>(show)(
+		[restart = std::forward<Restart>(restart)]() mutable { restart(); });
 }
 
 [[nodiscard]] inline bool ServerStepIsReadOnly(const ServerStepState &state) {

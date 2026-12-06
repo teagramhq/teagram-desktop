@@ -954,9 +954,35 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 			}
 			weak->_serverReenrollmentDialogShown = false;
 			if (!completed) {
-				weak->getStep()->showError(
-					tr::lng_intro_server_reenrollment_failed());
-				Core::Restart();
+				Intro::details::ShowServerReenrollmentFailure(
+					[weak](Fn<void()> acknowledge) {
+						if (!weak) {
+							acknowledge();
+							return;
+						}
+						const auto show = weak->_data.controller->uiShow();
+						if (!show) {
+							acknowledge();
+							return;
+						}
+						show->show(Box([=](not_null<Ui::GenericBox *> box) {
+							box->setTitle(
+								tr::lng_intro_server_identity_title(tr::now));
+							box->setCloseByEscape(false);
+							box->setCloseByOutsideClick(false);
+							box->addRow(
+								object_ptr<Ui::FlatLabel>(
+									box.get(),
+									tr::lng_intro_server_reenrollment_failed(),
+									st::boxLabel),
+								st::boxPadding);
+							box->addButton(tr::lng_box_ok(), [=] {
+								box->closeBox();
+								acknowledge();
+							});
+						}));
+					},
+					[] { Core::Restart(); });
 				return;
 			}
 			weak->moveToStep(new details::ServerWidget(
