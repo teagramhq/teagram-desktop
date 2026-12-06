@@ -669,7 +669,7 @@ void Account::writeMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 		file.writeEncrypted(marker, _localKey);
 		accepted = file.finish() && accepted;
 	}
-	batch->finish(accepted, crl::guard(this, [done = std::move(done)](
+	batch->finish(accepted, crl::guard(this, [this, done = std::move(done)](
 												 bool written) mutable {
 					  _mtpAuthorizationWriteFailed = true;
 					  done(written);
