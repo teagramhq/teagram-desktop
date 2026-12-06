@@ -21380,6 +21380,99 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"rejected authorization publication fixture did not return to a "
 			"clean enrolled state");
 	}
+	// Cancel after the intent clear has reached the writer but before its main
+	// thread completion runs. The queued clear must not win over the
+	// cancellation's fail-closed marker, and completion must wait for that
+	// marker to become durable.
+	account->setSessionUserId(UserId(4242));
+	ResetLifecycleWriteCountsForRegressionTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto cancellationWritesPaused = true;
+	const auto resumeCancellationWrites = gsl::finally([&] {
+		if (cancellationWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	struct ClearingIntentCancellationCompletion final {
+		bool completed = false;
+		bool result = true;
+	};
+	const auto cancellationCompletion
+		= std::make_shared<ClearingIntentCancellationCompletion>();
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[cancellationCompletion](bool created) {
+									cancellationCompletion->result = created;
+									cancellationCompletion->completed = true;
+								});
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	Storage::details::Sync();
+	const auto writesBeforeCancellation
+		= GetLifecycleWriteCountsForRegressionTest();
+	if (cancellationCompletion->completed || account->sessionExists()
+		|| writesBeforeCancellation.authorizationSnapshot != 1
+		|| writesBeforeCancellation.authorizationFailureMarker != 1) {
+		return failAccountLifecycle("cancellation fixture did not reach the "
+									"pending intent-clear state");
+	}
+	account->cancelPendingSessionCreation();
+	QCoreApplication::processEvents();
+	const auto writesAfterCancellation
+		= GetLifecycleWriteCountsForRegressionTest();
+	if (cancellationCompletion->completed || account->sessionExists()
+		|| writesAfterCancellation.authorizationSnapshot != 1
+		|| writesAfterCancellation.authorizationFailureMarker != 2) {
+		return failAccountLifecycle(
+			"cancellation completed before its failure marker was durable");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	cancellationWritesPaused = false;
+	Storage::details::Sync();
+	if (!WaitForRegressionCondition(
+			[&] { return cancellationCompletion->completed; })
+		|| cancellationCompletion->result || account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()) {
+		return failAccountLifecycle(
+			"cancellation did not finish after restoring the failure marker");
+	}
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after cancellation during intent clearing");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| !account->mtp().config().blocked()
+		|| account->mtp().dcOptions().isAuthorized(2)) {
+		return failAccountLifecycle("cancellation during intent clearing "
+									"restored authorization on restart");
+	}
+	if (!Main::details::CommitServerForget(
+			&account->local(),
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4242,
+			},
+			[] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not clear the intent-cancellation fixture");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!account->mtp().dcOptions().unenrolled()
+		|| !HasNoAuthorizationState(account)
+		|| account->local().mtpAuthorizationWriteFailed()
+		|| !ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle("intent-cancellation fixture did not "
+									"return to a clean enrolled state");
+	}
 	account->setSessionUserId(UserId(4242));
 	if (!account->local().writeMtpAuthorizationFailure()) {
 		return failAccountLifecycle(

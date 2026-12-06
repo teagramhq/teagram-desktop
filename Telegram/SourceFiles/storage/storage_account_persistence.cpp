@@ -671,6 +671,7 @@ void Account::writeMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 	}
 	batch->finish(accepted, crl::guard(this, [done = std::move(done)](
 												 bool written) mutable {
+					  _mtpAuthorizationWriteFailed = true;
 					  done(written);
 				  }));
 }

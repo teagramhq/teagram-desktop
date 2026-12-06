@@ -249,6 +249,9 @@ private:
 	void clearPendingSessionCreationIntent(
 		const std::shared_ptr<details::PendingSessionCreation> &pending,
 		int retriesLeft);
+	void finishPendingSessionCreationAfterFailureMarker(
+		const std::shared_ptr<details::PendingSessionCreation> &pending,
+		bool written);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void recordPendingAuthorizationFailureForRegressionTest();
 #endif
