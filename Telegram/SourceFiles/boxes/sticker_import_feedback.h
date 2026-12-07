@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "api/api_telegram_sticker_pack.h"
+#include "core/sticker_import.h"
 
 #include <QtCore/QString>
 
@@ -50,6 +51,18 @@ using TelegramDownloadFailureFormatText
 using TelegramDownloadFailureSetText
 	= Fn<void(TelegramDownloadFailureColor, QString)>;
 using TelegramDownloadFailureIsAlive = Fn<bool()>;
+using TelegramDownloadFailureScrollToLine
+	= Fn<void(TelegramDownloadFailureLine)>;
+
+using StickerImportStartFeedbackFormatText
+	= Fn<QString(Core::StickerImportValidation)>;
+using StickerImportStartFeedbackSetText = Fn<void(QString)>;
+using StickerImportFeedbackAction = Fn<void()>;
+
+using StickerSetImportFailureFormatText = Fn<QString(const QString &)>;
+using StickerSetImportFailureSetPending = Fn<void(bool)>;
+using StickerSetImportFailureIsAlive = Fn<bool()>;
+using StickerSetImportFailureSetText = Fn<void(QString)>;
 
 [[nodiscard]] TelegramDownloadFailure
 TelegramDownloadFailureFeedback(Api::TelegramStickerPackDownloadError error,
@@ -62,6 +75,22 @@ MakeTelegramDownloadFailureCallback(
 	TelegramDownloadFailureSetPending setPending,
 	TelegramDownloadFailureFormatText formatText,
 	TelegramDownloadFailureSetText setStatusText,
-	TelegramDownloadFailureSetText setErrorText);
+	TelegramDownloadFailureSetText setErrorText,
+	TelegramDownloadFailureScrollToLine scrollToLine);
+
+[[nodiscard]] bool PresentStickerImportStartFeedback(
+	Core::StickerImportValidation validation,
+	StickerImportStartFeedbackFormatText formatText,
+	StickerImportFeedbackAction showRightsError,
+	StickerImportStartFeedbackSetText setErrorText,
+	StickerImportFeedbackAction scrollToRights,
+	StickerImportFeedbackAction scrollToError);
+
+[[nodiscard]] Fn<void(QString)> MakeStickerSetImportFailureCallback(
+	StickerSetImportFailureIsAlive isAlive,
+	StickerSetImportFailureSetPending setPending,
+	StickerSetImportFailureFormatText formatText,
+	StickerSetImportFailureSetText setErrorText,
+	StickerImportFeedbackAction scrollToError);
 
 } // namespace Ui::StickerImport

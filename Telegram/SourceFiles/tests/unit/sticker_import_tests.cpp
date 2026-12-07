@@ -790,6 +790,8 @@ void CheckTelegramStickerDownloadFailurePresentation(
 	auto errorText = QString();
 	auto statusColor = Ui::StickerImport::TelegramDownloadFailureColor::Normal;
 	auto errorColor = Ui::StickerImport::TelegramDownloadFailureColor::Normal;
+	auto statusScrolledIntoView = false;
+	auto errorScrolledIntoView = false;
 	const auto failure = Ui::StickerImport::MakeTelegramDownloadFailureCallback(
 		scan, scanPending, [] { return true; },
 		[&](bool pending) {
@@ -819,6 +821,14 @@ void CheckTelegramStickerDownloadFailurePresentation(
 			QString text) {
 			errorText = std::move(text);
 			errorColor = color;
+		},
+		[&](Ui::StickerImport::TelegramDownloadFailureLine line) {
+			using Line = Ui::StickerImport::TelegramDownloadFailureLine;
+			if (line == Line::Status) {
+				statusScrolledIntoView = true;
+			} else {
+				errorScrolledIntoView = true;
+			}
 		});
 	failure(*result.error, result.detail);
 	CHECK(scan.files.empty());
@@ -831,6 +841,93 @@ void CheckTelegramStickerDownloadFailurePresentation(
 	CHECK(errorText.isEmpty());
 	CHECK(errorColor
 		  == Ui::StickerImport::TelegramDownloadFailureColor::Normal);
+	CHECK(statusScrolledIntoView);
+	CHECK(!errorScrolledIntoView);
+}
+
+TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
+	const auto scan = Core::StickerImportScan();
+	const auto validation = Core::ValidateStickerImportStart(
+		false, false, u"Cats"_q, u"cats_a"_q, true, scan);
+	const auto rightsError
+		= u"Confirm that you have the right to share this pack."_q;
+	auto rightsHighlighted = false;
+	auto scrolledToRights = false;
+	auto scrolledToError = false;
+	auto errorText = QString();
+	const auto ready = Ui::StickerImport::PresentStickerImportStartFeedback(
+		validation,
+		[&](Core::StickerImportValidation value) {
+			return value == Core::StickerImportValidation::RightsNotConfirmed
+				? rightsError
+				: QString();
+		},
+		[&] { rightsHighlighted = true; },
+		[&](QString text) { errorText = std::move(text); },
+		[&] { scrolledToRights = true; },
+		[&] { scrolledToError = true; });
+
+	CHECK(validation == Core::StickerImportValidation::RightsNotConfirmed);
+	CHECK(!ready);
+	CHECK(rightsHighlighted);
+	CHECK_EQ(errorText, rightsError);
+	CHECK(scrolledToRights);
+	CHECK(!scrolledToError);
+}
+
+TEST_CASE(StickerImportSubmitShowsValidationErrorAndScrollsToError) {
+	const auto scan = Core::StickerImportScan();
+	const auto validation = Core::ValidateStickerImportStart(
+		false, true, QString(), u"cats_a"_q, true, scan);
+	auto rightsHighlighted = false;
+	auto scrolledToRights = false;
+	auto scrolledToError = false;
+	auto errorText = QString();
+	const auto ready = Ui::StickerImport::PresentStickerImportStartFeedback(
+		validation,
+		[](Core::StickerImportValidation value) {
+			return value == Core::StickerImportValidation::InvalidTitle
+				? u"Enter a title."_q
+				: QString();
+		},
+		[&] { rightsHighlighted = true; },
+		[&](QString text) { errorText = std::move(text); },
+		[&] { scrolledToRights = true; },
+		[&] { scrolledToError = true; });
+
+	CHECK(validation == Core::StickerImportValidation::InvalidTitle);
+	CHECK(!ready);
+	CHECK(!rightsHighlighted);
+	CHECK_EQ(errorText, u"Enter a title."_q);
+	CHECK(!scrolledToRights);
+	CHECK(scrolledToError);
+}
+
+TEST_CASE(StickerImportServerFailureShowsReasonAndReenablesForm) {
+	auto pending = true;
+	auto scrolledToError = false;
+	auto errorText = QString();
+	auto callFailed = false;
+	const auto failure
+		= Ui::StickerImport::MakeStickerSetImportFailureCallback(
+			[&] { return true; },
+			[&](bool value) { pending = value; },
+			[](const QString &error) {
+				return (error == u"SHORT_NAME_OCCUPIED"_q)
+					? u"This short name is already in use."_q
+					: error;
+			},
+			[&](QString text) {
+				callFailed = true;
+				errorText = std::move(text);
+			},
+			[&] { scrolledToError = true; });
+	failure(u"SHORT_NAME_OCCUPIED"_q);
+
+	CHECK(callFailed);
+	CHECK(!pending);
+	CHECK_EQ(errorText, u"This short name is already in use."_q);
+	CHECK(scrolledToError);
 }
 
 TEST_CASE(TelegramStickerPackInvalidTokenPresentsRecoverableError) {

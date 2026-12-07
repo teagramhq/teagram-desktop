@@ -63,12 +63,15 @@ Api::TelegramStickerPackDownloader::Fail MakeTelegramDownloadFailureCallback(
 	TelegramDownloadFailureSetPending setPending,
 	TelegramDownloadFailureFormatText formatText,
 	TelegramDownloadFailureSetText setStatusText,
-	TelegramDownloadFailureSetText setErrorText) {
+	TelegramDownloadFailureSetText setErrorText,
+	TelegramDownloadFailureScrollToLine scrollToLine) {
+	Expects(!!scrollToLine);
 	const auto callback =
 		[&scan, &scanPending, isAlive = std::move(isAlive),
 		 setPending = std::move(setPending), formatText = std::move(formatText),
 		 setStatusText = std::move(setStatusText),
-		 setErrorText = std::move(setErrorText)](
+		 setErrorText = std::move(setErrorText),
+		 scrollToLine = std::move(scrollToLine)](
 			Api::TelegramStickerPackDownloadError error, QString detail) {
 			if (!isAlive()) {
 				return;
@@ -82,8 +85,66 @@ Api::TelegramStickerPackDownloader::Fail MakeTelegramDownloadFailureCallback(
 					  ? setStatusText
 					  : setErrorText;
 			setText(feedback.color, formatText(feedback.message, detail));
+			scrollToLine(feedback.line);
 		};
 	return callback;
+}
+
+bool PresentStickerImportStartFeedback(
+	Core::StickerImportValidation validation,
+	StickerImportStartFeedbackFormatText formatText,
+	StickerImportFeedbackAction showRightsError,
+	StickerImportStartFeedbackSetText setErrorText,
+	StickerImportFeedbackAction scrollToRights,
+	StickerImportFeedbackAction scrollToError) {
+	Expects(!!formatText);
+	Expects(!!showRightsError);
+	Expects(!!setErrorText);
+	Expects(!!scrollToRights);
+	Expects(!!scrollToError);
+	switch (validation) {
+	case Core::StickerImportValidation::Ready:
+		return true;
+	case Core::StickerImportValidation::ScanPending:
+		return false;
+	case Core::StickerImportValidation::RightsNotConfirmed:
+		showRightsError();
+		setErrorText(formatText(validation));
+		scrollToRights();
+		return false;
+	case Core::StickerImportValidation::InvalidTitle:
+	case Core::StickerImportValidation::InvalidShortName:
+	case Core::StickerImportValidation::InvalidSource:
+	case Core::StickerImportValidation::InvalidScan:
+		setErrorText(formatText(validation));
+		scrollToError();
+		return false;
+	}
+	Unexpected("Sticker import validation feedback.");
+}
+
+Fn<void(QString)> MakeStickerSetImportFailureCallback(
+	StickerSetImportFailureIsAlive isAlive,
+	StickerSetImportFailureSetPending setPending,
+	StickerSetImportFailureFormatText formatText,
+	StickerSetImportFailureSetText setErrorText,
+	StickerImportFeedbackAction scrollToError) {
+	Expects(!!isAlive);
+	Expects(!!setPending);
+	Expects(!!formatText);
+	Expects(!!setErrorText);
+	Expects(!!scrollToError);
+	return [isAlive = std::move(isAlive), setPending = std::move(setPending),
+			formatText = std::move(formatText),
+			setErrorText = std::move(setErrorText),
+			scrollToError = std::move(scrollToError)](QString error) {
+		if (!isAlive()) {
+			return;
+		}
+		setPending(false);
+		setErrorText(formatText(error));
+		scrollToError();
+	};
 }
 
 } // namespace Ui::StickerImport
