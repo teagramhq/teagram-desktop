@@ -6537,12 +6537,11 @@ template <typename Condition>
 	const auto missingTargetContext
 		= QVariant::fromValue(ClickHandlerContext{});
 	for (const auto &url : routes) {
-		// A missing click target must not switch the app's active account. The
-		// hosted macOS runner can change QApplication::activeWindow() when the
-		// OS activates a window, so check the app's tracked primary window.
-		const auto activeBeforeMissingController = app.activePrimaryWindow();
-		const auto activePrimaryCheckAvailable
-			= (activeBeforeMissingController != nullptr);
+		// A missing click target must not activate a different account. The
+		// hosted macOS runner can change the active primary window when the OS
+		// activates a window, so check the domain's selected account instead.
+		const auto activeAccountBeforeMissingController
+			= &app.domain().active();
 		const auto stockToastBeforeMissingController
 			= stockController
 				  ->featureUnavailableOnServerToastCallsForRegressionTest();
@@ -6572,9 +6571,9 @@ template <typename Condition>
 		const auto stockLayerShown = stockController->isLayerShown();
 		const auto pinnedLayerShown = pinnedController->isLayerShown();
 		const auto blockedLayerShown = blockedController->isLayerShown();
-		const auto activePrimaryWindowChanged
-			= activePrimaryCheckAvailable
-			  && (app.activePrimaryWindow() != activeBeforeMissingController);
+		const auto activeAccountChanged
+			= (&app.domain().active()
+			   != activeAccountBeforeMissingController);
 		const auto unchanged = handled
 							   && (stockToastAfterMissingController
 								   == stockToastBeforeMissingController)
@@ -6586,15 +6585,14 @@ template <typename Condition>
 							   && !pinnedMainSectionShown
 							   && !blockedMainSectionShown && !stockLayerShown
 							   && !pinnedLayerShown && !blockedLayerShown
-							   && !activePrimaryWindowChanged;
+							   && !activeAccountChanged;
 		if (!unchanged) {
 			std::fprintf(
 				stderr,
 				"Settings deep link regression failed: missing target was "
 				"not a no-op for route=%s handled=%d "
 				"toast-delta=%d/%d/%d main-section=%d/%d/%d "
-				"layer=%d/%d/%d active-primary-window-changed=%d "
-				"active-primary-check=%d "
+				"layer=%d/%d/%d active-account-changed=%d "
 				"restored-blocked=%d.\n",
 				url.toUtf8().constData(), handled,
 				stockToastAfterMissingController
@@ -6605,8 +6603,8 @@ template <typename Condition>
 					- blockedToastBeforeMissingController,
 				stockMainSectionShown, pinnedMainSectionShown,
 				blockedMainSectionShown, stockLayerShown, pinnedLayerShown,
-				blockedLayerShown, activePrimaryWindowChanged,
-				activePrimaryCheckAvailable, restoredBlockedWithoutPin);
+				blockedLayerShown, activeAccountChanged,
+				restoredBlockedWithoutPin);
 			return false;
 		}
 	}
