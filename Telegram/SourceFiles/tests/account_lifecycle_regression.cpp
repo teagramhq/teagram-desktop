@@ -6537,11 +6537,11 @@ template <typename Condition>
 	const auto missingTargetContext
 		= QVariant::fromValue(ClickHandlerContext{});
 	for (const auto &url : routes) {
-		// A missing click target must not change focus, but the hosted macOS
-		// runner cannot reliably make a specific window key. Compare against
-		// the window that is active now instead of requiring stock activation.
-		const auto activeBeforeMissingController = app.activeWindow();
-		const auto focusCheckAvailable
+		// A missing click target must not switch the app's active account. The
+		// hosted macOS runner can change QApplication::activeWindow() when the
+		// OS activates a window, so check the app's tracked primary window.
+		const auto activeBeforeMissingController = app.activePrimaryWindow();
+		const auto activePrimaryCheckAvailable
 			= (activeBeforeMissingController != nullptr);
 		const auto stockToastBeforeMissingController
 			= stockController
@@ -6572,9 +6572,9 @@ template <typename Condition>
 		const auto stockLayerShown = stockController->isLayerShown();
 		const auto pinnedLayerShown = pinnedController->isLayerShown();
 		const auto blockedLayerShown = blockedController->isLayerShown();
-		const auto activeWindowChanged
-			= focusCheckAvailable
-			  && (app.activeWindow() != activeBeforeMissingController);
+		const auto activePrimaryWindowChanged
+			= activePrimaryCheckAvailable
+			  && (app.activePrimaryWindow() != activeBeforeMissingController);
 		const auto unchanged = handled
 							   && (stockToastAfterMissingController
 								   == stockToastBeforeMissingController)
@@ -6586,14 +6586,15 @@ template <typename Condition>
 							   && !pinnedMainSectionShown
 							   && !blockedMainSectionShown && !stockLayerShown
 							   && !pinnedLayerShown && !blockedLayerShown
-							   && !activeWindowChanged;
+							   && !activePrimaryWindowChanged;
 		if (!unchanged) {
 			std::fprintf(
 				stderr,
 				"Settings deep link regression failed: missing target was "
 				"not a no-op for route=%s handled=%d "
 				"toast-delta=%d/%d/%d main-section=%d/%d/%d "
-				"layer=%d/%d/%d active-window-changed=%d focus-check=%d "
+				"layer=%d/%d/%d active-primary-window-changed=%d "
+				"active-primary-check=%d "
 				"restored-blocked=%d.\n",
 				url.toUtf8().constData(), handled,
 				stockToastAfterMissingController
@@ -6604,7 +6605,8 @@ template <typename Condition>
 					- blockedToastBeforeMissingController,
 				stockMainSectionShown, pinnedMainSectionShown,
 				blockedMainSectionShown, stockLayerShown, pinnedLayerShown,
-				blockedLayerShown, activeWindowChanged, focusCheckAvailable,
+				blockedLayerShown, activePrimaryWindowChanged,
+				activePrimaryCheckAvailable,
 				restoredBlockedWithoutPin);
 			return false;
 		}
