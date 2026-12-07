@@ -21325,8 +21325,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			failedRollback->result = removed;
 			failedRollback->completed = true;
 		});
-	if (!WaitForRegressionCondition(
-			[&] { return failedRollback->completed; })
+	if (!WaitForRegressionCondition([&] { return failedRollback->completed; })
 		|| failedRollback->result
 		|| !rollbackRetryAccount->local().serverCacheBindingRollbackBlocked()
 		|| rollbackRetryAccount->local().checkServerCacheBinding(
@@ -21339,13 +21338,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	const auto retriedLogin = std::make_shared<RollbackRetryCompletion>();
 	rollbackRetryAccount->createSessionAsync(
 		RegressionUser(UserId(4242), true, QString()),
-		std::make_unique<Main::SessionSettings>(), [retriedLogin](bool created) {
+		std::make_unique<Main::SessionSettings>(),
+		[retriedLogin](bool created) {
 			retriedLogin->result = created;
 			retriedLogin->completed = true;
 		});
-	if (!WaitForRegressionCondition([&] {
-				return retriedLogin->completed;
-			})
+	if (!WaitForRegressionCondition([&] { return retriedLogin->completed; })
 		|| !retriedLogin->result || !rollbackRetryAccount->sessionExists()
 		|| rollbackRetryAccount->session().userId() != UserId(4242)
 		|| rollbackRetryAccount->local().serverCacheBindingRollbackBlocked()

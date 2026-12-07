@@ -2162,7 +2162,7 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 }
 
 [[nodiscard]] bool RunServerCacheBindingRollbackRetry(int rollbackFailures,
-													bool expectSuccess) {
+													  bool expectSuccess) {
 	QTemporaryDir directory;
 	if (!directory.isValid()) {
 		return false;
@@ -2188,20 +2188,21 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 	timeout->setSingleShot(true);
 	QObject::connect(timeout.get(), &QTimer::timeout, loop.get(),
 					 &QEventLoop::quit);
-	const auto wait = [loop, timeout](
-			const std::shared_ptr<EnrollmentAsyncResult> &result) {
-		if (!result->completed) {
-			timeout->start(10'000);
-			loop->exec();
-		}
-		return result->completed;
-	};
+	const auto wait =
+		[loop, timeout](const std::shared_ptr<EnrollmentAsyncResult> &result) {
+			if (!result->completed) {
+				timeout->start(10'000);
+				loop->exec();
+			}
+			return result->completed;
+		};
 	const auto first = std::make_shared<EnrollmentAsyncResult>();
-	account->rollbackServerCacheBindingAsync(stale, [first, loop](bool removed) {
-		first->result = removed;
-		first->completed = true;
-		loop->quit();
-	});
+	account->rollbackServerCacheBindingAsync(stale,
+											 [first, loop](bool removed) {
+												 first->result = removed;
+												 first->completed = true;
+												 loop->quit();
+											 });
 	if (!wait(first) || first->result
 		|| !account->serverCacheBindingRollbackBlocked()) {
 		return false;
@@ -2212,12 +2213,12 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 		return false;
 	}
 	const auto retry = std::make_shared<EnrollmentAsyncResult>();
-	account->rollbackServerCacheBindingAsync(
-		*rollbackBinding, [retry, loop](bool removed) {
-			retry->result = removed;
-			retry->completed = true;
-			loop->quit();
-		});
+	account->rollbackServerCacheBindingAsync(*rollbackBinding,
+											 [retry, loop](bool removed) {
+												 retry->result = removed;
+												 retry->completed = true;
+												 loop->quit();
+											 });
 	if (!wait(retry)) {
 		return false;
 	}
@@ -2229,14 +2230,14 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 			.userId = 404,
 		};
 		if (!retry->result || account->serverCacheBindingRollbackBlocked()
-			|| account->checkServerCacheBinding(stale.fingerprint,
-											   stale.userId)
+			|| account->checkServerCacheBinding(stale.fingerprint, stale.userId)
 				   != Storage::ServerCacheBindingStatus::None) {
 			return false;
 		}
 		const auto login = std::make_shared<EnrollmentAsyncResult>();
 		account->ensureServerCacheBindingAsync(
-			replacement, std::make_shared<Storage::details::WriteCancellation>(),
+			replacement,
+			std::make_shared<Storage::details::WriteCancellation>(),
 			[login, loop](bool written) {
 				login->result = written;
 				login->completed = true;
@@ -2244,8 +2245,8 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 			});
 		return wait(login) && login->result
 			   && account->checkServerCacheBinding(replacement.fingerprint,
-												  replacement.userId)
-				  == Storage::ServerCacheBindingStatus::Match;
+												   replacement.userId)
+					  == Storage::ServerCacheBindingStatus::Match;
 	}
 	const auto failedBinding = account->serverCacheBindingRollbackBinding();
 	if (retry->result || !account->serverCacheBindingRollbackBlocked()
@@ -2257,11 +2258,12 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 	}
 	Storage::SetServerCacheBindingRollbackFailuresForTest(0);
 	const auto cleanup = std::make_shared<EnrollmentAsyncResult>();
-	account->rollbackServerCacheBindingAsync(stale, [cleanup, loop](bool removed) {
-		cleanup->result = removed;
-		cleanup->completed = true;
-		loop->quit();
-	});
+	account->rollbackServerCacheBindingAsync(stale,
+											 [cleanup, loop](bool removed) {
+												 cleanup->result = removed;
+												 cleanup->completed = true;
+												 loop->quit();
+											 });
 	return wait(cleanup) && cleanup->result
 		   && !account->serverCacheBindingRollbackBlocked();
 }
