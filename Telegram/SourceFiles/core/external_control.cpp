@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "main/session_feature_support.h"
+#include "mtproto/mtp_instance.h"
 #include "storage/localstorage.h"
 #include "storage/storage_domain.h"
 #include "window/themes/window_theme.h"
