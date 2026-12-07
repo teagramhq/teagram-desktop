@@ -6606,8 +6606,7 @@ template <typename Condition>
 				stockMainSectionShown, pinnedMainSectionShown,
 				blockedMainSectionShown, stockLayerShown, pinnedLayerShown,
 				blockedLayerShown, activePrimaryWindowChanged,
-				activePrimaryCheckAvailable,
-				restoredBlockedWithoutPin);
+				activePrimaryCheckAvailable, restoredBlockedWithoutPin);
 			return false;
 		}
 	}
