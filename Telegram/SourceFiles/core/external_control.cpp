@@ -410,17 +410,19 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 	Local::writeSettings();
 	ShowUndoToast(u"Proxy removed: "_q + ProxyLabel(proxy), [=] {
 		const auto session = App().maybePrimarySession();
-		Main::details::restoreProxyIfSupported(
-			proxy, session ? &session->mtp().dcOptions() : nullptr, [=] {
-				auto &current = App().settings().proxy();
-				if (current.indexInList(proxy) < 0) {
-					current.insertToList(index, proxy);
-				}
-				if (wasSelected) {
-					App().setCurrentProxy(proxy, wasSettings);
-				}
-				Local::writeSettings();
-			});
+		if (!Main::details::restoreProxyIfSupported(
+				proxy, session ? &session->mtp().dcOptions() : nullptr, [=] {
+					auto &current = App().settings().proxy();
+					if (current.indexInList(proxy) < 0) {
+						current.insertToList(index, proxy);
+					}
+					if (wasSelected) {
+						App().setCurrentProxy(proxy, wasSettings);
+					}
+					Local::writeSettings();
+				})) {
+			return;
+		}
 	});
 	auto object = QJsonObject();
 	object.insert(u"ok"_q, true);

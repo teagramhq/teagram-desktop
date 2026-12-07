@@ -27,10 +27,10 @@ template <typename Settings>
 [[nodiscard]] ExternalControlConsent
 ReadExternalControlConsent(const Settings &settings) {
 	return {
-		.window
-		= settings.readPref<bool>(kWindowAutomationConsentPreference, false),
-		.expanded
-		= settings.readPref<bool>(kExpandedAutomationConsentPreference, false),
+		.window = settings.template readPref<bool>(
+			kWindowAutomationConsentPreference, false),
+		.expanded = settings.template readPref<bool>(
+			kExpandedAutomationConsentPreference, false),
 	};
 }
 
