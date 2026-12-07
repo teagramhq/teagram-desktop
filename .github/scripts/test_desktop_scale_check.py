@@ -2275,11 +2275,11 @@ class DesktopScaleCheckTests(unittest.TestCase):
                 check=False,
             )
             summary = (root / "step-summary.md").read_text()
+            self.assertFalse((root / "docker-calls.txt").exists())
 
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
         self.assertIn("budget was exhausted", result.stdout)
         self.assertIn("head-1 failed with status 124", summary)
-        self.assertFalse((root / "docker-calls.txt").exists())
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2296,12 +2296,12 @@ class DesktopScaleCheckTests(unittest.TestCase):
             )
             summary = (root / "step-summary.md").read_text()
             docker_calls = (root / "docker-calls.txt").read_text().splitlines()
+            self.assertFalse((root / "evaluate-calls.txt").exists())
 
         self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
         self.assertIn("exit 124", result.stdout)
         self.assertIn("head-1 failed with status 124", summary)
         self.assertEqual(docker_calls, ["1 /usr/src/tdesktop/out/Debug/Teagram"])
-        self.assertFalse((root / "evaluate-calls.txt").exists())
 
     def test_unexpected_cli_error_prints_a_traceback(self):
         self.require_implementation()
