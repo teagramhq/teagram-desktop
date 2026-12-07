@@ -22653,6 +22653,88 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	reentrantLogoutAccount.reset();
 
+	// An authorization failure observed synchronously during session-value
+	// publication must complete the sign-in callback false exactly once.
+	auto publicationFailureAccount = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-publication-auth-failure"_q, 0);
+	publicationFailureAccount->prepareToStartAdded(
+		restoredBlocked->local().peekLegacyLocalKey());
+	publicationFailureAccount->start(
+		std::make_unique<MTP::Config>(MTP::Environment::Production));
+	publicationFailureAccount->mtp().stopForServerEnrollment();
+	const auto publicationFailureUser = UserId(4253);
+	if (!ConfigurePinnedServer(
+			not_null<Main::Account *>(publicationFailureAccount.get()),
+			originalKey)
+		|| !publicationFailureAccount->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = publicationFailureUser.bare,
+			})) {
+		return failAccountLifecycle("could not prepare publication-time "
+									"authorization failure coverage");
+	}
+	publicationFailureAccount->mtp().dcPersistentKeyChanged(
+		2, RegressionAuthKey(0x5C));
+	Storage::details::Sync();
+	publicationFailureAccount->setSessionUserId(publicationFailureUser);
+	auto publicationFailurePublished = false;
+	auto publicationFailureSessionCleared = false;
+	auto publicationFailureSubscription = rpl::lifetime();
+	publicationFailureAccount->sessionValue()
+		| rpl::on_next(
+			[&](Main::Session *session) {
+				if (session) {
+					publicationFailurePublished = true;
+					Tests::AccountLifecycleRegressionAccess::
+						triggerMtpGlobalFail(*publicationFailureAccount);
+				} else if (publicationFailurePublished) {
+					publicationFailureSessionCleared = true;
+				}
+			},
+			publicationFailureSubscription);
+	struct PublicationFailureCompletion final {
+		int calls = 0;
+		bool result = true;
+	};
+	const auto publicationFailureCompletion
+		= std::make_shared<PublicationFailureCompletion>();
+	publicationFailureAccount->createSessionAsync(
+		RegressionUser(publicationFailureUser, true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[publicationFailureCompletion](bool created) {
+			++publicationFailureCompletion->calls;
+			publicationFailureCompletion->result = created;
+		});
+	if (!WaitForRegressionCondition([&] {
+			return publicationFailureCompletion->calls >= 1
+				   && publicationFailureSessionCleared;
+		})
+		|| !publicationFailurePublished
+		|| publicationFailureCompletion->calls != 1
+		|| publicationFailureCompletion->result
+		|| publicationFailureAccount->sessionExists()
+		|| publicationFailureAccount->loggingOut()
+		|| !HasNoAuthorizationState(
+			not_null<Main::Account *>(publicationFailureAccount.get()))) {
+		return failAccountLifecycle("publication-time authorization failure "
+									"did not complete false once "
+									"and close the account");
+	}
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	const auto publicationFailureConfig
+		= publicationFailureAccount->local().readMtpConfigForRegressionTest();
+	if (publicationFailureCompletion->calls != 1 || !publicationFailureConfig
+		|| publicationFailureConfig->dcOptions().isAuthorized(2)) {
+		return failAccountLifecycle(
+			"publication-time authorization failure left authorization on disk "
+			"or completed the callback more than once");
+	}
+	publicationFailureAccount.reset();
+
 	// User logout is asynchronous, so the publish tail must leave the session
 	// alive until loggedOut() can run its full local-data teardown.
 	auto reentrantUserLogoutAccount = std::make_unique<Main::Account>(
