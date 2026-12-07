@@ -2284,8 +2284,27 @@ class DesktopScaleCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo_root, _runner_temp, env = make_runner_harness(root)
-            env["DESKTOP_SCALE_RUN_BUDGET_SECONDS"] = "10"
-            env["MOCK_DOCKER_SLEEP_SECONDS"] = "30"
+            timeout_stub = root / "bin" / "timeout"
+            timeout_stub.write_text(
+                textwrap.dedent(
+                    """\
+                    #!/usr/bin/env bash
+                    if [[ "${MOCK_TIMEOUT_DOCKER_START_THEN_EXPIRE:-false}" == "true" \
+                        && "${2:-}" == "docker" ]]; then
+                      shift
+                      "$@"
+                      docker_status=$?
+                      if (( docker_status != 0 )); then
+                        exit "$docker_status"
+                      fi
+                      exit 124
+                    fi
+                    exec /usr/bin/timeout "$@"
+                    """
+                )
+            )
+            timeout_stub.chmod(0o755)
+            env["MOCK_TIMEOUT_DOCKER_START_THEN_EXPIRE"] = "true"
             result = subprocess.run(
                 ["bash", str(runner)],
                 cwd=repo_root,
