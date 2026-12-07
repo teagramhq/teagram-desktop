@@ -6572,8 +6572,7 @@ template <typename Condition>
 		const auto pinnedLayerShown = pinnedController->isLayerShown();
 		const auto blockedLayerShown = blockedController->isLayerShown();
 		const auto activeAccountChanged
-			= (&app.domain().active()
-			   != activeAccountBeforeMissingController);
+			= (&app.domain().active() != activeAccountBeforeMissingController);
 		const auto unchanged = handled
 							   && (stockToastAfterMissingController
 								   == stockToastBeforeMissingController)
@@ -6587,24 +6586,24 @@ template <typename Condition>
 							   && !pinnedLayerShown && !blockedLayerShown
 							   && !activeAccountChanged;
 		if (!unchanged) {
-			std::fprintf(
-				stderr,
-				"Settings deep link regression failed: missing target was "
-				"not a no-op for route=%s handled=%d "
-				"toast-delta=%d/%d/%d main-section=%d/%d/%d "
-				"layer=%d/%d/%d active-account-changed=%d "
-				"restored-blocked=%d.\n",
-				url.toUtf8().constData(), handled,
-				stockToastAfterMissingController
-					- stockToastBeforeMissingController,
-				pinnedToastAfterMissingController
-					- pinnedToastBeforeMissingController,
-				blockedToastAfterMissingController
-					- blockedToastBeforeMissingController,
-				stockMainSectionShown, pinnedMainSectionShown,
-				blockedMainSectionShown, stockLayerShown, pinnedLayerShown,
-				blockedLayerShown, activeAccountChanged,
-				restoredBlockedWithoutPin);
+			std::fprintf(stderr,
+						 "Settings deep link regression failed: missing "
+						 "target was "
+						 "not a no-op for route=%s handled=%d "
+						 "toast-delta=%d/%d/%d main-section=%d/%d/%d "
+						 "layer=%d/%d/%d active-account-changed=%d "
+						 "restored-blocked=%d.\n",
+						 url.toUtf8().constData(), handled,
+						 stockToastAfterMissingController
+							 - stockToastBeforeMissingController,
+						 pinnedToastAfterMissingController
+							 - pinnedToastBeforeMissingController,
+						 blockedToastAfterMissingController
+							 - blockedToastBeforeMissingController,
+						 stockMainSectionShown, pinnedMainSectionShown,
+						 blockedMainSectionShown, stockLayerShown,
+						 pinnedLayerShown, blockedLayerShown,
+						 activeAccountChanged, restoredBlockedWithoutPin);
 			return false;
 		}
 	}
