@@ -717,16 +717,18 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		const auto generation = _mtpGeneration;
 		const auto pin = customServer;
 		auto completion = std::make_shared<Fn<void(bool)>>(std::move(done));
-		const auto finish = [completion](bool result) mutable {
+		const auto finish = [completion](bool result) {
 			if (auto callback = base::take(*completion)) {
 				callback(result);
 			}
 		};
+		const auto settingsForRetry
+			= std::make_shared<std::unique_ptr<SessionSettings>>(
+				std::move(settings));
 		_local->rollbackServerCacheBindingAsync(
 			cacheBindingToWrite,
-			[weak, instance, generation, pin, user,
-			 serialized = std::move(serialized), streamVersion,
-			 settings = std::move(settings), finish](bool rolledBack) mutable {
+			[weak, instance, generation, pin, user, serialized, streamVersion,
+			 settingsForRetry, finish](bool rolledBack) {
 				const auto strong = weak.get();
 				if (!rolledBack) {
 					if (strong) {
@@ -744,9 +746,9 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 					finish(false);
 					return;
 				}
-				if (!strong->createSession(user, std::move(serialized),
-										   streamVersion, std::move(settings),
-										   finish, false)) {
+				if (!strong->createSession(user, serialized, streamVersion,
+										   std::move(*settingsForRetry), finish,
+										   false)) {
 					finish(false);
 				}
 			});
