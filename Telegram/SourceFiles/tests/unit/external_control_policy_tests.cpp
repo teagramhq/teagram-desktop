@@ -20,7 +20,7 @@ struct ExternalControlPreferences {
 	std::map<std::string, bool> values;
 
 	template <typename Type, typename Other = Type>
-	Type readPref(std::string_view key, Other &&fallback = Type()) const {
+	Type readPref(std::string_view key, Other &&fallback = Type()) {
 		const auto i = values.find(std::string(key));
 		return (i == values.end()) ? Type(std::forward<Other>(fallback))
 								   : Type(i->second);
@@ -45,7 +45,7 @@ TEST_CASE(ExistingWindowConsentDoesNotGrantExpandedExternalControl) {
 }
 
 TEST_CASE(FreshProfileNeedsConsentAndCanAlwaysRevokeIt) {
-	const auto profile = ExternalControlPreferences();
+	auto profile = ExternalControlPreferences();
 	const auto consent = Core::details::ReadExternalControlConsent(profile);
 	CHECK(!Core::details::ExternalControlAllowed(u"windows", consent));
 	CHECK(!Core::details::ExternalControlAllowed(u"proxy-add:link", consent));

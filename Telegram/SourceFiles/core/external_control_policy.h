@@ -25,7 +25,7 @@ struct ExternalControlConsent {
 
 template <typename Settings>
 [[nodiscard]] ExternalControlConsent
-ReadExternalControlConsent(const Settings &settings) {
+ReadExternalControlConsent(Settings &settings) {
 	return {
 		.window = settings.template readPref<bool>(
 			kWindowAutomationConsentPreference, false),
