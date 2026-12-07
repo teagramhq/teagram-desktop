@@ -77,6 +77,10 @@ enum class MtpAuthorizationWriteFailure {
 	Snapshot,
 };
 
+#ifdef TDESKTOP_UNIT_TESTS
+void SetServerCacheBindingRollbackFailuresForTest(int failures);
+#endif
+
 struct MessageDraft {
 	FullReplyTo reply;
 	SuggestOptions suggest;
@@ -164,6 +168,8 @@ public:
 		uint64 fingerprint,
 		uint64 userId) const;
 	[[nodiscard]] bool serverCacheBindingRollbackBlocked() const;
+	[[nodiscard]] std::optional<ServerCacheBinding>
+	serverCacheBindingRollbackBinding() const;
 
 	void writeSessionSettings();
 	[[nodiscard]] std::optional<Core::TelegramBotToken>

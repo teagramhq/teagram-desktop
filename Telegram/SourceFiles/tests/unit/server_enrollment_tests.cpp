@@ -123,6 +123,22 @@ MakeEnrollmentServerKey() {
 	return result;
 }
 
+[[nodiscard]] MTPUser MakeEnrollmentUser(UserId id) {
+	return MTP_user(MTP_flags(MTPDuser::Flag::f_self), MTP_long(id.bare),
+					MTPlong(), MTP_string(u"Enrollment"_q), MTPstring(),
+					MTPstring(), MTPstring(), MTPUserProfilePhoto(),
+					MTPUserStatus(), MTPint(),
+					MTP_vector<MTPRestrictionReason>(0), MTPstring(),
+					MTPstring(), MTPEmojiStatus(), MTP_vector<MTPUsername>(0),
+					MTPRecentStory(), MTPPeerColor(), MTPPeerColor(), MTPint(),
+					MTPlong(), MTPlong(), MTPlong());
+}
+
+struct EnrollmentAsyncResult final {
+	bool completed = false;
+	bool result = false;
+};
+
 [[nodiscard]] CustomServer MakeEndpointRefreshPin(const char *ip) {
 	return CustomServer{
 		.dcId = 2,
@@ -1851,28 +1867,68 @@ TEST_CASE(PostAuthAuthorizationAsyncFailureBlocksRestart) {
 												[] { return false; });
 	auto result = true;
 	auto completed = false;
+	auto failure = std::optional<Storage::MtpAuthorizationWriteFailure>();
 	auto loop = QEventLoop();
 	auto timeout = QTimer();
 	timeout.setSingleShot(true);
 	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
 	account->writeMtpAuthorizationAsync(
 		std::make_shared<Storage::details::WriteCancellation>(),
+		Fn<std::optional<QByteArray>()>(),
 		[&](bool written) {
 			result = written;
 			completed = true;
 			loop.quit();
-		});
+		},
+		[&](Storage::MtpAuthorizationWriteFailure stage) { failure = stage; });
 	timeout.start(10'000);
 	loop.exec();
 
 	CHECK(completed);
 	CHECK(!result);
+	CHECK(failure == Storage::MtpAuthorizationWriteFailure::Snapshot);
 	CHECK(account->mtpAuthorizationWriteFailed());
 	account.reset();
 
 	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(restarted->mtpAuthorizationWriteFailed());
+}
+
+TEST_CASE(PostAuthIntentFailureReportsIntentStage) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto blockerPath = directory.path() + u"not-a-directory"_q;
+	QFile blocker(blockerPath);
+	CHECK(blocker.open(QIODevice::WriteOnly));
+	blocker.close();
+
+	const auto basePath = blockerPath + u"/account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+	auto result = true;
+	auto completed = false;
+	auto failure = std::optional<Storage::MtpAuthorizationWriteFailure>();
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		Fn<std::optional<QByteArray>()>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		},
+		[&](Storage::MtpAuthorizationWriteFailure stage) { failure = stage; });
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(failure == Storage::MtpAuthorizationWriteFailure::Intent);
 }
 
 TEST_CASE(PostAuthAuthorizationSerializationFailureBlocksRestart) {
@@ -2114,6 +2170,131 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 	CHECK(completed);
 	CHECK(!result);
 	CHECK(reused->serverCacheBindingRollbackBlocked());
+}
+
+[[nodiscard]] bool RunMainCacheBindingRollbackRetry(int rollbackFailures,
+													bool expectSession) {
+	QTemporaryDir directory;
+	if (!directory.isValid()) {
+		return false;
+	}
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	auto domain = Main::Domain(u"server-cache-binding-retry"_q);
+	if (domain.local().start(QByteArray()) != Storage::StartResult::Success) {
+		return false;
+	}
+	const auto account = domain.add(MTP::Environment::Production);
+	const auto serverKey = MakeEnrollmentServerKey();
+	const auto pin = MTP::CustomServer{
+		.dcId = 2,
+		.ip = "127.0.0.1",
+		.port = 8443,
+		.key = serverKey,
+	};
+	if (!account->mtp().dcOptions().setCustomServer(pin)
+		|| !account->local().writeMtpConfig(true)) {
+		domain.finish();
+		return false;
+	}
+	const auto stale = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = serverKey->fingerprint(),
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	if (!account->local().ensureServerCacheBinding(stale)) {
+		domain.finish();
+		return false;
+	}
+
+	Storage::SetServerCacheBindingRollbackFailuresForTest(rollbackFailures);
+	const auto resetRollbackFailures = gsl::finally(
+		[] { Storage::SetServerCacheBindingRollbackFailuresForTest(0); });
+	const auto loop = std::make_shared<QEventLoop>();
+	const auto timeout = std::make_shared<QTimer>();
+	timeout->setSingleShot(true);
+	QObject::connect(timeout.get(), &QTimer::timeout, loop.get(),
+					 &QEventLoop::quit);
+	auto first = std::make_shared<EnrollmentAsyncResult>();
+	account->local().rollbackServerCacheBindingAsync(
+		stale, [first, loop](bool removed) {
+			first->result = removed;
+			first->completed = true;
+			loop->quit();
+		});
+	timeout->start(10'000);
+	if (!first->completed) {
+		loop->exec();
+	}
+	if (!first->completed || first->result) {
+		domain.finish();
+		return false;
+	}
+	if (!account->local().serverCacheBindingRollbackBlocked()) {
+		domain.finish();
+		return false;
+	}
+	auto login = std::make_shared<EnrollmentAsyncResult>();
+	account->createSessionAsync(MakeEnrollmentUser(UserId(404)), nullptr,
+								[login, loop](bool created) {
+									login->result = created;
+									login->completed = true;
+									loop->quit();
+								});
+	timeout->start(10'000);
+	if (!login->completed) {
+		loop->exec();
+	}
+	if (!login->completed) {
+		domain.finish();
+		return false;
+	}
+	const auto currentBinding = account->local().checkServerCacheBinding(
+		serverKey->fingerprint(), 404);
+	const auto opened
+		= login->result && account->sessionExists()
+		  && account->session().userId() == UserId(404)
+		  && currentBinding == Storage::ServerCacheBindingStatus::Match;
+	const auto blocked
+		= !login->result && !account->sessionExists()
+		  && account->local().serverCacheBindingRollbackBlocked();
+	auto result = (expectSession ? opened : blocked);
+	if (!expectSession && blocked) {
+		const auto failedBinding
+			= account->local().serverCacheBindingRollbackBinding();
+		result = failedBinding
+				 && failedBinding->fingerprint == stale.fingerprint
+				 && failedBinding->userId == stale.userId;
+		Storage::SetServerCacheBindingRollbackFailuresForTest(0);
+		auto cleanup = std::make_shared<EnrollmentAsyncResult>();
+		account->local().rollbackServerCacheBindingAsync(
+			stale, [cleanup, loop](bool removed) {
+				cleanup->result = removed;
+				cleanup->completed = true;
+				loop->quit();
+			});
+		timeout->start(10'000);
+		if (!cleanup->completed) {
+			loop->exec();
+		}
+		result = result && cleanup->completed && cleanup->result
+				 && !account->local().serverCacheBindingRollbackBlocked();
+	}
+	domain.finish();
+	return result;
+}
+
+TEST_CASE(FailedServerCacheBindingRollbackRetriesOriginalBinding) {
+	CHECK(RunMainCacheBindingRollbackRetry(1, true));
+}
+
+TEST_CASE(FailedServerCacheBindingRollbackRetryRemainsBlocked) {
+	CHECK(RunMainCacheBindingRollbackRetry(2, false));
 }
 
 TEST_CASE(ProvisionalServerCacheBindingRollbackPrecedesSlotReuse) {

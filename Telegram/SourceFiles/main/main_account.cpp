@@ -712,6 +712,17 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 				 "rollback is pending or failed."));
 			return false;
 		}
+		const auto rollbackBinding
+			= _local->serverCacheBindingRollbackBinding();
+		if (!rollbackBinding) {
+			_sessionCreationFailure
+				= SessionCreationFailure::CacheBindingRollback;
+			LOG((
+				"MTP Error: refused session creation because the failed server "
+				"cache-binding rollback has no recorded binding."));
+			done(false);
+			return true;
+		}
 		const auto weak = base::make_weak(this);
 		const auto instance = _mtp.get();
 		const auto generation = _mtpGeneration;
@@ -726,7 +737,7 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 			= std::make_shared<std::unique_ptr<SessionSettings>>(
 				std::move(settings));
 		_local->rollbackServerCacheBindingAsync(
-			cacheBindingToWrite,
+			*rollbackBinding,
 			[weak, instance, generation, pin, user, serialized, streamVersion,
 			 settingsForRetry, finish](bool rolledBack) {
 				const auto strong = weak.get();
@@ -1041,10 +1052,13 @@ void Account::finishPendingSessionCreation(
 					}
 				}
 				if (pending->authorizationFailureObserved()) {
-					// The queued global-failure handler owns normal logout
-					// teardown. Keep the published Session alive until it
-					// clears local state.
-					strong->cancelPendingSessionCreation();
+					// The queued global-failure handler owns
+					// normal logout teardown. Keep the published
+					// Session alive until it clears local state.
+					if (pending->state()
+						== PendingSessionCreation::State::Completed) {
+						pending->complete(false);
+					}
 					return;
 				}
 				if (!strong->_loggingOut && strong->sessionExists()) {
