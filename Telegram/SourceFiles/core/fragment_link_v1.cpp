@@ -677,14 +677,20 @@ UrlResult DecodeUrlForDispatch(ConfirmationGate &gate, const QString &url) {
 }
 
 bool DispatchUrl(ConfirmationGate &gate, const QString &url,
-				 UrlDispatchHandlers handlers) {
+				 UrlDispatchHandlers handlers,
+				 const MTP::CustomServer *originatingPin) {
 	const auto result = DecodeUrlForDispatch(gate, url);
 	if (result.status == UrlStatus::NotV1) {
 		return false;
 	} else if (result.status == UrlStatus::Invalid) {
 		return true;
 	}
-	if (RequiresCrossServerConsent(result.link)) {
+	const auto sameOriginServer
+		= result.link.type != Type::SignUpInvite && originatingPin
+		  && !result.link.host.isEmpty()
+		  && MTP::CustomServerMatchesSelection(result.link.host,
+											   *originatingPin);
+	if (RequiresCrossServerConsent(result.link) && !sameOriginServer) {
 		gate.request(result.link, handlers.showOtherServerConfirmation,
 					 [open = std::move(handlers.openOtherServer)](
 						 const Link &confirmed) { open(confirmed); });
@@ -694,8 +700,10 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 	return true;
 }
 
-bool DispatchUrl(const QString &url, UrlDispatchHandlers handlers) {
-	return DispatchUrl(PendingConfirmationGate(), url, std::move(handlers));
+bool DispatchUrl(const QString &url, UrlDispatchHandlers handlers,
+				 const MTP::CustomServer *originatingPin) {
+	return DispatchUrl(PendingConfirmationGate(), url, std::move(handlers),
+					   originatingPin);
 }
 
 bool IsV1UrlCandidate(const QString &url) {

@@ -7,8 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "base/bytes.h"
 #include "core/fragment_link_v1.h"
 #include "core/local_url_conversion.h"
+#include "mtproto/details/mtproto_rsa_public_key.h"
+#include "mtproto/mtproto_dc_options.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -19,10 +22,29 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QUrl>
 
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
 namespace {
+
+constexpr auto kServerTestKey
+	= "-----BEGIN RSA PUBLIC KEY-----\n"
+	  "MIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g\n"
+	  "5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO\n"
+	  "62cECs5HKhT5DZ98K33vmWiLowc621dQuwKWSQKjWf50XYFw42h21P2KXUGyp2y/\n"
+	  "+aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5gpYc397aYp438fsJoHIgJ2lgMv5h7WY9\n"
+	  "t6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs\n"
+	  "5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB\n"
+	  "-----END RSA PUBLIC KEY-----";
+
+[[nodiscard]] MTP::CustomServer MakeLinkedServerPin() {
+	auto result = MTP::CustomServer();
+	result.key = std::make_shared<MTP::details::RSAPublicKey>(
+		bytes::make_span(kServerTestKey, sizeof(kServerTestKey) - 1));
+	result.serverSelection = "custom.example:8443";
+	return result;
+}
 
 using Core::FragmentLinkV1::CancelPendingConsentForStartUrls;
 using Core::FragmentLinkV1::CanOpenOnDefaultServer;
@@ -165,6 +187,76 @@ TEST_CASE(FragmentLinkV1ProductionDispatchWaitsForConsentBeforeNetworkWork) {
 	}
 	CHECK_EQ(discoveryRequests, 1);
 	CHECK_EQ(connectionStarts, 1);
+}
+
+TEST_CASE(FragmentLinkV1SamePinnedServerOpensInOriginAccount) {
+	auto gate = ConfirmationGate();
+	const auto pin = MakeLinkedServerPin();
+	const auto link = Link{.type = Type::Profile,
+						   .host = u"custom.example:8443"_q,
+						   .username = u"alice"_q};
+	const auto code = Encode(link);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	CHECK(RequiresCrossServerConsent(link));
+	CHECK(MTP::CustomServerMatchesSelection(link.host, pin));
+	auto confirmations = 0;
+	auto openedOtherServer = 0;
+	auto openedOriginAccount = 0;
+	CHECK(DispatchUrl(
+		gate, u"https://web.teagram.io/"_q + *code,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const Link &, std::function<void(bool)>) {
+					++confirmations;
+					return std::function<void()>([] {});
+				},
+			.openOtherServer = [&](const Link &) { ++openedOtherServer; },
+			.openDefaultServer =
+				[&](const Link &opened) {
+					CHECK(opened == link);
+					++openedOriginAccount;
+				},
+		},
+		&pin));
+	CHECK_EQ(confirmations, 0);
+	CHECK_EQ(openedOtherServer, 0);
+	CHECK_EQ(openedOriginAccount, 1);
+}
+
+TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
+	auto gate = ConfirmationGate();
+	const auto pin = MakeLinkedServerPin();
+	const auto link = Link{.type = Type::SignUpInvite,
+						   .host = u"custom.example:8443"_q,
+						   .secret = QByteArray(32, 's')};
+	const auto code = Encode(link);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	CHECK(RequiresCrossServerConsent(link));
+	CHECK(MTP::CustomServerMatchesSelection(link.host, pin));
+	auto confirmations = 0;
+	auto openedOtherServer = 0;
+	auto openedOriginAccount = 0;
+	CHECK(DispatchUrl(
+		gate, u"https://web.teagram.io/"_q + *code,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const Link &, std::function<void(bool)>) {
+					++confirmations;
+					return std::function<void()>([] {});
+				},
+			.openOtherServer = [&](const Link &) { ++openedOtherServer; },
+			.openDefaultServer = [&](const Link &) { ++openedOriginAccount; },
+		},
+		&pin));
+	CHECK_EQ(confirmations, 1);
+	CHECK_EQ(openedOtherServer, 0);
+	CHECK_EQ(openedOriginAccount, 0);
 }
 
 TEST_CASE(FragmentLinkV1DefaultHostDoesNotRequireCrossServerConsent) {
