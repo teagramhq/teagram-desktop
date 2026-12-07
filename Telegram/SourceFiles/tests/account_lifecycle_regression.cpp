@@ -21293,6 +21293,89 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"pin-replacement fixture did not return to a clean enrolled state");
 	}
 
+	// A failed provisional binding rollback must be retried with that stale
+	// binding before another user can bind the same account slot.
+	const auto rollbackRetryAccount = domain.add(MTP::Environment::Production);
+	rollbackRetryAccount->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(rollbackRetryAccount, originalKey)) {
+		return failAccountLifecycle(
+			"could not pin the cache-binding retry fixture");
+	}
+	const auto staleRollbackBinding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = originalFingerprint,
+		.userIdKnown = true,
+		.userId = 4241,
+	};
+	if (!rollbackRetryAccount->local().ensureServerCacheBinding(
+			staleRollbackBinding)) {
+		return failAccountLifecycle(
+			"could not seed the stale cache-binding retry fixture");
+	}
+	struct RollbackRetryCompletion final {
+		bool completed = false;
+		bool result = true;
+	};
+	const auto failedRollback = std::make_shared<RollbackRetryCompletion>();
+	Storage::SetServerCacheBindingRollbackFailuresForTest(1);
+	const auto resetRollbackFailures = gsl::finally(
+		[] { Storage::SetServerCacheBindingRollbackFailuresForTest(0); });
+	rollbackRetryAccount->local().rollbackServerCacheBindingAsync(
+		staleRollbackBinding, [failedRollback](bool removed) {
+			failedRollback->result = removed;
+			failedRollback->completed = true;
+		});
+	if (!WaitForRegressionCondition(
+			[&] { return failedRollback->completed; })
+		|| failedRollback->result
+		|| !rollbackRetryAccount->local().serverCacheBindingRollbackBlocked()
+		|| rollbackRetryAccount->local().checkServerCacheBinding(
+			   originalFingerprint, 4241)
+			   != Storage::ServerCacheBindingStatus::Match) {
+		return failAccountLifecycle(
+			"could not record the failed stale cache-binding rollback");
+	}
+	rollbackRetryAccount->setSessionUserId(UserId(4242));
+	const auto retriedLogin = std::make_shared<RollbackRetryCompletion>();
+	rollbackRetryAccount->createSessionAsync(
+		RegressionUser(UserId(4242), true, QString()),
+		std::make_unique<Main::SessionSettings>(), [retriedLogin](bool created) {
+			retriedLogin->result = created;
+			retriedLogin->completed = true;
+		});
+	if (!WaitForRegressionCondition([&] {
+				return retriedLogin->completed;
+			})
+		|| !retriedLogin->result || !rollbackRetryAccount->sessionExists()
+		|| rollbackRetryAccount->session().userId() != UserId(4242)
+		|| rollbackRetryAccount->local().serverCacheBindingRollbackBlocked()
+		|| rollbackRetryAccount->local().checkServerCacheBinding(
+			   originalFingerprint, 4242)
+			   != Storage::ServerCacheBindingStatus::Match) {
+		return failAccountLifecycle(
+			"sign-in did not retry the stale binding before opening user 4242");
+	}
+	rollbackRetryAccount->forcedLogOut();
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	if (rollbackRetryAccount->sessionExists()
+		|| !HasNoAuthorizationState(rollbackRetryAccount)) {
+		return failAccountLifecycle(
+			"cache-binding retry fixture did not clear its session");
+	}
+	domain.removeRedundantAccounts();
+	QCoreApplication::processEvents();
+	if (domain.accounts().size() != 1) {
+		return failAccountLifecycle(
+			"cache-binding retry fixture left an extra account behind");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists() || !HasNoAuthorizationState(account)) {
+		return failAccountLifecycle(
+			"cache-binding retry cleanup left authorization state behind");
+	}
+
 	// Exercise successful publication at the account layer, then prove the
 	// same authorization and self user restore from durable storage.
 	account->setSessionUserId(UserId(4242));

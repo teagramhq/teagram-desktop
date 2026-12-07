@@ -12,8 +12,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_account_persistence.h"
 #include "main/main_domain.h"
-#include "main/main_session.h"
-#include "main/main_session_settings.h"
 #include "mtproto/facade.h"
 #include "mtproto/mtp_instance.h"
 #include "mtproto/mtproto_auth_key.h"
@@ -123,17 +121,6 @@ MakeEnrollmentServerKey() {
 		.key = MakeEnrollmentServerKey(),
 	}));
 	return result;
-}
-
-[[nodiscard]] MTPUser MakeEnrollmentUser(UserId id) {
-	return MTP_user(MTP_flags(MTPDuser::Flag::f_self), MTP_long(id.bare),
-					MTPlong(), MTP_string(u"Enrollment"_q), MTPstring(),
-					MTPstring(), MTPstring(), MTPUserProfilePhoto(),
-					MTPUserStatus(), MTPint(),
-					MTP_vector<MTPRestrictionReason>(0), MTPstring(),
-					MTPstring(), MTPEmojiStatus(), MTP_vector<MTPUsername>(0),
-					MTPRecentStory(), MTPPeerColor(), MTPPeerColor(), MTPint(),
-					MTPlong(), MTPlong(), MTPlong());
 }
 
 struct EnrollmentAsyncResult final {
@@ -2174,43 +2161,22 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 	CHECK(reused->serverCacheBindingRollbackBlocked());
 }
 
-[[nodiscard]] bool RunMainCacheBindingRollbackRetry(int rollbackFailures,
-													bool expectSession) {
+[[nodiscard]] bool RunServerCacheBindingRollbackRetry(int rollbackFailures,
+													bool expectSuccess) {
 	QTemporaryDir directory;
 	if (!directory.isValid()) {
 		return false;
 	}
-
-	const auto previousWorkingDir = QDir::currentPath();
-	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir
-		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
-
-	auto domain = Main::Domain(u"server-cache-binding-retry"_q);
-	if (domain.local().start(QByteArray()) != Storage::StartResult::Success) {
-		return false;
-	}
-	const auto account = domain.add(MTP::Environment::Production);
-	const auto serverKey = MakeEnrollmentServerKey();
-	const auto pin = MTP::CustomServer{
-		.dcId = 2,
-		.ip = "127.0.0.1",
-		.port = 8443,
-		.key = serverKey,
-	};
-	if (!account->mtp().dcOptions().setCustomServer(pin)
-		|| !account->local().writeMtpConfig(true)) {
-		domain.finish();
-		return false;
-	}
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto account
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey());
 	const auto stale = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,
-		.fingerprint = serverKey->fingerprint(),
+		.fingerprint = 101,
 		.userIdKnown = true,
 		.userId = 202,
 	};
-	if (!account->local().ensureServerCacheBinding(stale)) {
-		domain.finish();
+	if (!account->ensureServerCacheBinding(stale)) {
 		return false;
 	}
 
@@ -2222,81 +2188,90 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 	timeout->setSingleShot(true);
 	QObject::connect(timeout.get(), &QTimer::timeout, loop.get(),
 					 &QEventLoop::quit);
-	auto first = std::make_shared<EnrollmentAsyncResult>();
-	account->local().rollbackServerCacheBindingAsync(
-		stale, [first, loop](bool removed) {
-			first->result = removed;
-			first->completed = true;
-			loop->quit();
-		});
-	timeout->start(10'000);
-	if (!first->completed) {
-		loop->exec();
-	}
-	if (!first->completed || first->result) {
-		domain.finish();
-		return false;
-	}
-	if (!account->local().serverCacheBindingRollbackBlocked()) {
-		domain.finish();
-		return false;
-	}
-	auto login = std::make_shared<EnrollmentAsyncResult>();
-	account->createSessionAsync(MakeEnrollmentUser(UserId(404)), nullptr,
-								[login, loop](bool created) {
-									login->result = created;
-									login->completed = true;
-									loop->quit();
-								});
-	timeout->start(10'000);
-	if (!login->completed) {
-		loop->exec();
-	}
-	if (!login->completed) {
-		domain.finish();
-		return false;
-	}
-	const auto currentBinding = account->local().checkServerCacheBinding(
-		serverKey->fingerprint(), 404);
-	const auto opened
-		= login->result && account->sessionExists()
-		  && account->session().userId() == UserId(404)
-		  && currentBinding == Storage::ServerCacheBindingStatus::Match;
-	const auto blocked
-		= !login->result && !account->sessionExists()
-		  && account->local().serverCacheBindingRollbackBlocked();
-	auto result = (expectSession ? opened : blocked);
-	if (!expectSession && blocked) {
-		const auto failedBinding
-			= account->local().serverCacheBindingRollbackBinding();
-		result = failedBinding
-				 && failedBinding->fingerprint == stale.fingerprint
-				 && failedBinding->userId == stale.userId;
-		Storage::SetServerCacheBindingRollbackFailuresForTest(0);
-		auto cleanup = std::make_shared<EnrollmentAsyncResult>();
-		account->local().rollbackServerCacheBindingAsync(
-			stale, [cleanup, loop](bool removed) {
-				cleanup->result = removed;
-				cleanup->completed = true;
-				loop->quit();
-			});
-		timeout->start(10'000);
-		if (!cleanup->completed) {
+	const auto wait = [loop, timeout](
+			const std::shared_ptr<EnrollmentAsyncResult> &result) {
+		if (!result->completed) {
+			timeout->start(10'000);
 			loop->exec();
 		}
-		result = result && cleanup->completed && cleanup->result
-				 && !account->local().serverCacheBindingRollbackBlocked();
+		return result->completed;
+	};
+	const auto first = std::make_shared<EnrollmentAsyncResult>();
+	account->rollbackServerCacheBindingAsync(stale, [first, loop](bool removed) {
+		first->result = removed;
+		first->completed = true;
+		loop->quit();
+	});
+	if (!wait(first) || first->result
+		|| !account->serverCacheBindingRollbackBlocked()) {
+		return false;
 	}
-	domain.finish();
-	return result;
+	const auto rollbackBinding = account->serverCacheBindingRollbackBinding();
+	if (!rollbackBinding || rollbackBinding->fingerprint != stale.fingerprint
+		|| rollbackBinding->userId != stale.userId) {
+		return false;
+	}
+	const auto retry = std::make_shared<EnrollmentAsyncResult>();
+	account->rollbackServerCacheBindingAsync(
+		*rollbackBinding, [retry, loop](bool removed) {
+			retry->result = removed;
+			retry->completed = true;
+			loop->quit();
+		});
+	if (!wait(retry)) {
+		return false;
+	}
+	if (expectSuccess) {
+		const auto replacement = Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = stale.fingerprint,
+			.userIdKnown = true,
+			.userId = 404,
+		};
+		if (!retry->result || account->serverCacheBindingRollbackBlocked()
+			|| account->checkServerCacheBinding(stale.fingerprint,
+											   stale.userId)
+				   != Storage::ServerCacheBindingStatus::None) {
+			return false;
+		}
+		const auto login = std::make_shared<EnrollmentAsyncResult>();
+		account->ensureServerCacheBindingAsync(
+			replacement, std::make_shared<Storage::details::WriteCancellation>(),
+			[login, loop](bool written) {
+				login->result = written;
+				login->completed = true;
+				loop->quit();
+			});
+		return wait(login) && login->result
+			   && account->checkServerCacheBinding(replacement.fingerprint,
+												  replacement.userId)
+				  == Storage::ServerCacheBindingStatus::Match;
+	}
+	const auto failedBinding = account->serverCacheBindingRollbackBinding();
+	if (retry->result || !account->serverCacheBindingRollbackBlocked()
+		|| account->checkServerCacheBinding(stale.fingerprint, stale.userId)
+			   != Storage::ServerCacheBindingStatus::Match
+		|| !failedBinding || failedBinding->fingerprint != stale.fingerprint
+		|| failedBinding->userId != stale.userId) {
+		return false;
+	}
+	Storage::SetServerCacheBindingRollbackFailuresForTest(0);
+	const auto cleanup = std::make_shared<EnrollmentAsyncResult>();
+	account->rollbackServerCacheBindingAsync(stale, [cleanup, loop](bool removed) {
+		cleanup->result = removed;
+		cleanup->completed = true;
+		loop->quit();
+	});
+	return wait(cleanup) && cleanup->result
+		   && !account->serverCacheBindingRollbackBlocked();
 }
 
 TEST_CASE(FailedServerCacheBindingRollbackRetriesOriginalBinding) {
-	CHECK(RunMainCacheBindingRollbackRetry(1, true));
+	CHECK(RunServerCacheBindingRollbackRetry(1, true));
 }
 
 TEST_CASE(FailedServerCacheBindingRollbackRetryRemainsBlocked) {
-	CHECK(RunMainCacheBindingRollbackRetry(2, false));
+	CHECK(RunServerCacheBindingRollbackRetry(2, false));
 }
 
 TEST_CASE(ProvisionalServerCacheBindingRollbackPrecedesSlotReuse) {

@@ -103,7 +103,7 @@ struct ServerCacheBindingRollback final {
 std::mutex PendingServerCacheBindingRollbacksMutex;
 std::vector<ServerCacheBindingRollback> PendingServerCacheBindingRollbacks;
 std::vector<ServerCacheBindingRollback> FailedServerCacheBindingRollbacks;
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 std::atomic<int> ServerCacheBindingRollbackFailuresForTest = 0;
 
 [[nodiscard]] bool ShouldFailServerCacheBindingRollbackForTest() {
@@ -428,7 +428,7 @@ ReadServerForgetTombstone(
 
 } // namespace
 
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetServerCacheBindingRollbackFailuresForTest(int failures) {
 	ServerCacheBindingRollbackFailuresForTest.store(std::max(0, failures));
 }
@@ -915,7 +915,7 @@ void Account::rollbackServerCacheBindingAsync(ServerCacheBinding binding,
 	{
 		details::WriteBatchScope scope(batch, nullptr);
 		details::QueueFileOperation(kServerCacheBindingFile, basePath, [=] {
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 			const auto result = !ShouldFailServerCacheBindingRollbackForTest()
 									? RemoveServerCacheBindingIfMatches(
 										  basePath, localKey, binding)
