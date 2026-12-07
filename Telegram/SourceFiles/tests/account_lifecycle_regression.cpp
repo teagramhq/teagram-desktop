@@ -22188,8 +22188,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	qunsetenv(failureVariable.constData());
 	auto failedTeardown = FindAuthorizationBlockedAccount(domain);
-	if (!failedTeardown
-		|| !failedTeardown->mtp().config().blocked()
+	if (!failedTeardown || !failedTeardown->mtp().config().blocked()
 		|| !failedTeardown->local().mtpAuthorizationWriteFailed()) {
 		return failAccountLifecycle(
 			"active teardown-only failure did not block the next startup");
@@ -22199,7 +22198,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not rewrite the retained authorization failure marker");
 	}
-	const auto markerRewriteAttempts = GetLifecycleWriteCountsForRegressionTest();
+	const auto markerRewriteAttempts
+		= GetLifecycleWriteCountsForRegressionTest();
 	if (markerRewriteAttempts.authorizationSnapshot != 0
 		|| markerRewriteAttempts.authorizationFailureMarker != 1
 		|| markerRewriteAttempts.customServerBlockMarker != 0) {
@@ -22224,7 +22224,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"blocked teardown changed its durable authorization state");
 	}
-	if (!failedTeardown->local().mtpAuthorizationDataExistsForRegressionTest()) {
+	if (!failedTeardown->local()
+			 .mtpAuthorizationDataExistsForRegressionTest()) {
 		return failAccountLifecycle(
 			"blocked teardown lost the prior authorization snapshot");
 	}
@@ -22248,8 +22249,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not return to enrollment after teardown block");
 	}
-	auto unenrolled = not_null<Main::Account*>(
-		domain.accounts().front().account.get());
+	auto unenrolled
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	if (!unenrolled->mtp().dcOptions().unenrolled()
 		|| unenrolled->local().mtpAuthorizationWriteFailed()
 		|| !HasNoAuthorizationState(unenrolled)
