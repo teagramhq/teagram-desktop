@@ -605,6 +605,9 @@ void Controller::sideBarChanged() {
 }
 
 void Controller::activate() {
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	++_activationRequestsForRegressionTest;
+#endif
 	_widget.activate();
 }
 

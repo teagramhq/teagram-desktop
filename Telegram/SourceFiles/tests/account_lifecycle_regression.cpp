@@ -6537,11 +6537,17 @@ template <typename Condition>
 	const auto missingTargetContext
 		= QVariant::fromValue(ClickHandlerContext{});
 	for (const auto &url : routes) {
-		// A missing click target must not activate a different account. The
-		// hosted macOS runner can change the active primary window when the OS
-		// activates a window, so check the domain's selected account instead.
+		// A missing click target must not select another account or request
+		// window activation. macOS can change focus as a side effect of OS
+		// activation, so record Controller::activate() requests separately.
 		const auto activeAccountBeforeMissingController
 			= &app.domain().active();
+		const auto stockActivationRequestsBefore
+			= stockController->window().activationRequestsForRegressionTest();
+		const auto pinnedActivationRequestsBefore
+			= pinnedController->window().activationRequestsForRegressionTest();
+		const auto blockedActivationRequestsBefore
+			= blockedController->window().activationRequestsForRegressionTest();
 		const auto stockToastBeforeMissingController
 			= stockController
 				  ->featureUnavailableOnServerToastCallsForRegressionTest();
@@ -6573,37 +6579,47 @@ template <typename Condition>
 		const auto blockedLayerShown = blockedController->isLayerShown();
 		const auto activeAccountChanged
 			= (&app.domain().active() != activeAccountBeforeMissingController);
-		const auto unchanged = handled
-							   && (stockToastAfterMissingController
-								   == stockToastBeforeMissingController)
-							   && (pinnedToastAfterMissingController
-								   == pinnedToastBeforeMissingController)
-							   && (blockedToastAfterMissingController
-								   == blockedToastBeforeMissingController)
-							   && !stockMainSectionShown
-							   && !pinnedMainSectionShown
-							   && !blockedMainSectionShown && !stockLayerShown
-							   && !pinnedLayerShown && !blockedLayerShown
-							   && !activeAccountChanged;
+		const auto noWindowActivationRequested
+			= (stockController->window().activationRequestsForRegressionTest()
+			   == stockActivationRequestsBefore)
+			  && (pinnedController->window()
+					  .activationRequestsForRegressionTest()
+				  == pinnedActivationRequestsBefore)
+			  && (blockedController->window()
+					  .activationRequestsForRegressionTest()
+				  == blockedActivationRequestsBefore);
+		const auto unchanged
+			= handled
+			  && (stockToastAfterMissingController
+				  == stockToastBeforeMissingController)
+			  && (pinnedToastAfterMissingController
+				  == pinnedToastBeforeMissingController)
+			  && (blockedToastAfterMissingController
+				  == blockedToastBeforeMissingController)
+			  && !stockMainSectionShown && !pinnedMainSectionShown
+			  && !blockedMainSectionShown && !stockLayerShown
+			  && !pinnedLayerShown && !blockedLayerShown
+			  && !activeAccountChanged && noWindowActivationRequested;
 		if (!unchanged) {
-			std::fprintf(stderr,
-						 "Settings deep link regression failed: missing "
-						 "target was "
-						 "not a no-op for route=%s handled=%d "
-						 "toast-delta=%d/%d/%d main-section=%d/%d/%d "
-						 "layer=%d/%d/%d active-account-changed=%d "
-						 "restored-blocked=%d.\n",
-						 url.toUtf8().constData(), handled,
-						 stockToastAfterMissingController
-							 - stockToastBeforeMissingController,
-						 pinnedToastAfterMissingController
-							 - pinnedToastBeforeMissingController,
-						 blockedToastAfterMissingController
-							 - blockedToastBeforeMissingController,
-						 stockMainSectionShown, pinnedMainSectionShown,
-						 blockedMainSectionShown, stockLayerShown,
-						 pinnedLayerShown, blockedLayerShown,
-						 activeAccountChanged, restoredBlockedWithoutPin);
+			std::fprintf(
+				stderr,
+				"Settings deep link regression failed: missing "
+				"target was "
+				"not a no-op for route=%s handled=%d "
+				"toast-delta=%d/%d/%d main-section=%d/%d/%d "
+				"layer=%d/%d/%d active-account-changed=%d "
+				"window-activation-requested=%d restored-blocked=%d.\n",
+				url.toUtf8().constData(), handled,
+				stockToastAfterMissingController
+					- stockToastBeforeMissingController,
+				pinnedToastAfterMissingController
+					- pinnedToastBeforeMissingController,
+				blockedToastAfterMissingController
+					- blockedToastBeforeMissingController,
+				stockMainSectionShown, pinnedMainSectionShown,
+				blockedMainSectionShown, stockLayerShown, pinnedLayerShown,
+				blockedLayerShown, activeAccountChanged,
+				!noWindowActivationRequested, restoredBlockedWithoutPin);
 			return false;
 		}
 	}
