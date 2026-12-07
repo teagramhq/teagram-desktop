@@ -719,8 +719,9 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 				[=] { return weakBox && weakState.get(); }, setPending,
 				[=](const QString &message) {
 					return message.isEmpty()
-							? tr::lng_teagram_sticker_import_upload_failed(tr::now)
-							: ServerErrorText(message);
+							   ? tr::lng_teagram_sticker_import_upload_failed(
+									 tr::now)
+							   : ServerErrorText(message);
 				},
 				setImportErrorText,
 				[=] {
@@ -795,8 +796,9 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 						case Core::StickerImportValidation::InvalidShortName:
 							return ServerErrorText(u"SHORT_NAME_INVALID"_q);
 						case Core::StickerImportValidation::InvalidSource:
-							return tr::lng_teagram_sticker_import_scan_invalid_source(
-								tr::now);
+							return tr::
+								lng_teagram_sticker_import_scan_invalid_source(
+									tr::now);
 						case Core::StickerImportValidation::InvalidScan:
 							return state->scan.files.empty()
 									   ? ScanDescription(state->scan)
@@ -809,8 +811,7 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 						state->showRightsError();
 						rights->setAccessibleDescription(rightsErrorText);
 					},
-					setImportErrorText,
-					[=] { box->scrollToWidget(rights); },
+					setImportErrorText, [=] { box->scrollToWidget(rights); },
 					[=] { box->scrollToWidget(error); })) {
 				return;
 			}

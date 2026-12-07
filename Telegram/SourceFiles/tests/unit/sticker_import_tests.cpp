@@ -859,13 +859,12 @@ TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
 		validation,
 		[&](Core::StickerImportValidation value) {
 			return value == Core::StickerImportValidation::RightsNotConfirmed
-				? rightsError
-				: QString();
+					   ? rightsError
+					   : QString();
 		},
 		[&] { rightsHighlighted = true; },
 		[&](QString text) { errorText = std::move(text); },
-		[&] { scrolledToRights = true; },
-		[&] { scrolledToError = true; });
+		[&] { scrolledToRights = true; }, [&] { scrolledToError = true; });
 
 	CHECK(validation == Core::StickerImportValidation::RightsNotConfirmed);
 	CHECK(!ready);
@@ -887,13 +886,12 @@ TEST_CASE(StickerImportSubmitShowsValidationErrorAndScrollsToError) {
 		validation,
 		[](Core::StickerImportValidation value) {
 			return value == Core::StickerImportValidation::InvalidTitle
-				? u"Enter a title."_q
-				: QString();
+					   ? u"Enter a title."_q
+					   : QString();
 		},
 		[&] { rightsHighlighted = true; },
 		[&](QString text) { errorText = std::move(text); },
-		[&] { scrolledToRights = true; },
-		[&] { scrolledToError = true; });
+		[&] { scrolledToRights = true; }, [&] { scrolledToError = true; });
 
 	CHECK(validation == Core::StickerImportValidation::InvalidTitle);
 	CHECK(!ready);
@@ -908,20 +906,18 @@ TEST_CASE(StickerImportServerFailureShowsReasonAndReenablesForm) {
 	auto scrolledToError = false;
 	auto errorText = QString();
 	auto callFailed = false;
-	const auto failure
-		= Ui::StickerImport::MakeStickerSetImportFailureCallback(
-			[&] { return true; },
-			[&](bool value) { pending = value; },
-			[](const QString &error) {
-				return (error == u"SHORT_NAME_OCCUPIED"_q)
-					? u"This short name is already in use."_q
-					: error;
-			},
-			[&](QString text) {
-				callFailed = true;
-				errorText = std::move(text);
-			},
-			[&] { scrolledToError = true; });
+	const auto failure = Ui::StickerImport::MakeStickerSetImportFailureCallback(
+		[&] { return true; }, [&](bool value) { pending = value; },
+		[](const QString &error) {
+			return (error == u"SHORT_NAME_OCCUPIED"_q)
+					   ? u"This short name is already in use."_q
+					   : error;
+		},
+		[&](QString text) {
+			callFailed = true;
+			errorText = std::move(text);
+		},
+		[&] { scrolledToError = true; });
 	failure(u"SHORT_NAME_OCCUPIED"_q);
 
 	CHECK(callFailed);
