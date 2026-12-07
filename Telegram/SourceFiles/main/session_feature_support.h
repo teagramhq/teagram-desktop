@@ -16,11 +16,10 @@ namespace Main::details {
 	return !(options.hasCustomServer() || options.blocked());
 }
 
-[[nodiscard]] inline bool proxySupported(
-		const MTP::ProxyData &proxy,
-		const MTP::DcOptions *options) {
+[[nodiscard]] inline bool proxySupported(const MTP::ProxyData &proxy,
+										 const MTP::DcOptions *options) {
 	return (proxy.type != MTP::ProxyData::Type::Web)
-		|| (options && webProxySupported(*options));
+		   || (options && webProxySupported(*options));
 }
 
 [[nodiscard]] inline bool callLinkAllowed(const MTP::DcOptions &options) {
