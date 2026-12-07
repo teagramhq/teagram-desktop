@@ -1497,6 +1497,7 @@ if ! env HOME="$AUTH_HOME" TMPDIR="$TEST_TMP_BASE" \
 	TDESKTOP_UI_STALL_WATCHDOG_CACHE_REGRESSION=1 \
 	"$APP" -noupdate -debug >"$AUTH_LOG" 2>&1; then
 	append_ui_stall_diagnostics
+	symbolicate_lifecycle_crashes "$AUTH_HOME"
 	verify_protected_storage_fixtures "$STORAGE_FIXTURE_ROOT" || true
 	cat "$AUTH_LOG" >&2
 	echo "authenticated cache and cleanup regression failed." >&2
@@ -2069,6 +2070,21 @@ symbolicate_font_startup_crash() {
 	done
 }
 
+symbolicate_lifecycle_crashes() {
+	local app_home="$1"
+	local dumps_dir="$app_home/Library/Application Support/Teagram/tdata/dumps/completed"
+	local dump
+	for dump in "$dumps_dir"/*.dmp; do
+		[[ -f "$dump" ]] || continue
+		printf 'Lifecycle crash dump: %s\n' "$dump" >&2
+		python3 "$REPO_ROOT/.github/scripts/symbolicate_macos_minidump.py" \
+			"$dump" "$APP" || {
+			printf 'Could not symbolicate lifecycle crash dump: %s\n' \
+				"$dump" >&2
+		}
+	done
+}
+
 run_font_startup_regression() {
 	local font_home="$TEST_HOME/font-startup"
 	local font_profile_log="$font_home/Library/Application Support/Teagram/log.txt"
@@ -2497,6 +2513,7 @@ if ! env HOME="$AUTH_HOME" TMPDIR="$TEST_TMP_BASE" \
 	TDESKTOP_MAC_PROTECTED_PATH_INTEGRATION_TEST=1 \
 	TDESKTOP_AUTH_LIFECYCLE_REGRESSION=1 \
 	"$APP" -noupdate -debug >"$AUTH_LOG" 2>&1; then
+	symbolicate_lifecycle_crashes "$AUTH_HOME"
 	verify_protected_storage_fixtures "$STORAGE_FIXTURE_ROOT" || true
 	cat "$AUTH_LOG" >&2
 	echo "authenticated lifecycle regression failed." >&2
@@ -2831,6 +2848,7 @@ run_authenticated_folder_fault_case() {
 		echo "folder fault case unexpectedly exited successfully: $fault_mode" >&2
 		return 1
 	fi
+	symbolicate_lifecycle_crashes "$case_home"
 	if ! grep -E -q \
 		"^Folder CRUD regression failed: reason=$reason side=stock other_side=pinned operation=create stage=after_local_apply synthetic_id=[1-9][0-9]* owner_present=1 other_present=$other_present$" \
 		"$case_log"; then
