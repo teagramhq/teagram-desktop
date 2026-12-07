@@ -22264,8 +22264,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"paused teardown did not complete its restart");
 	}
-	unenrolled = not_null<Main::Account*>(
-		domain.accounts().front().account.get());
+	unenrolled
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	if (!unenrolled->mtp().dcOptions().unenrolled()
 		|| unenrolled->local().mtpAuthorizationWriteFailed()
 		|| !HasNoAuthorizationState(unenrolled)) {
