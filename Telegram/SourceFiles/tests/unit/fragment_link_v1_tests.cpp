@@ -28,7 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace {
 
-constexpr auto kServerTestKey
+constexpr char kServerTestKey[]
 	= "-----BEGIN RSA PUBLIC KEY-----\n"
 	  "MIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g\n"
 	  "5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO\n"
@@ -42,7 +42,7 @@ constexpr auto kServerTestKey
 	auto result = MTP::CustomServer();
 	result.key = std::make_shared<MTP::details::RSAPublicKey>(
 		bytes::make_span(kServerTestKey, sizeof(kServerTestKey) - 1));
-	result.serverSelection = "custom.example:8443";
+	result.serverSelection = "server.example.com:8443";
 	return result;
 }
 
@@ -193,7 +193,7 @@ TEST_CASE(FragmentLinkV1SamePinnedServerOpensInOriginAccount) {
 	auto gate = ConfirmationGate();
 	const auto pin = MakeLinkedServerPin();
 	const auto link = Link{.type = Type::Profile,
-						   .host = u"custom.example:8443"_q,
+						   .host = u"server.example.com:8443"_q,
 						   .username = u"alice"_q};
 	const auto code = Encode(link);
 	CHECK(code.has_value());
@@ -230,7 +230,7 @@ TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
 	auto gate = ConfirmationGate();
 	const auto pin = MakeLinkedServerPin();
 	const auto link = Link{.type = Type::SignUpInvite,
-						   .host = u"custom.example:8443"_q,
+						   .host = u"server.example.com:8443"_q,
 						   .secret = QByteArray(32, 's')};
 	const auto code = Encode(link);
 	CHECK(code.has_value());
