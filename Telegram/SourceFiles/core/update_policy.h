@@ -28,8 +28,13 @@ enum class UpdateEntryPoint {
 	return false;
 }
 
-[[nodiscard]] inline bool AcceptServerAutoupdatePrefix(
-	const QString &) {
+[[nodiscard]] constexpr bool
+ShouldInstallProtectedUpdate(bool installRequested, bool updaterDisabled) {
+	return installRequested && !updaterDisabled
+		   && UpdateNetworkAllowed(UpdateEntryPoint::ProtectedInstall);
+}
+
+[[nodiscard]] inline bool AcceptServerAutoupdatePrefix(const QString &) {
 	return false;
 }
 

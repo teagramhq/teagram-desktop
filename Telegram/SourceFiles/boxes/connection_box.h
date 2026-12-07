@@ -83,7 +83,7 @@ public:
 
 	void deleteItem(int id);
 	void deleteItems();
-	void restoreItem(int id);
+	bool restoreItem(int id);
 	void shareItem(int id, bool qr);
 	void shareItems();
 	void applyItem(int id);

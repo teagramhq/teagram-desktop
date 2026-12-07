@@ -4,6 +4,7 @@
 #include "mtproto/mtproto_proxy_data.h"
 
 #include <optional>
+#include <utility>
 
 namespace Main::details {
 
@@ -20,6 +21,17 @@ namespace Main::details {
 										 const MTP::DcOptions *options) {
 	return (proxy.type != MTP::ProxyData::Type::Web)
 		   || (options && webProxySupported(*options));
+}
+
+template <typename Restore>
+[[nodiscard]] inline bool restoreProxyIfSupported(const MTP::ProxyData &proxy,
+												  const MTP::DcOptions *options,
+												  Restore &&restore) {
+	if (!proxySupported(proxy, options)) {
+		return false;
+	}
+	std::forward<Restore>(restore)();
+	return true;
 }
 
 [[nodiscard]] inline bool callLinkAllowed(const MTP::DcOptions &options) {

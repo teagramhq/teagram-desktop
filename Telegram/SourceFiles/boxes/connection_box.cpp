@@ -2264,8 +2264,18 @@ void ProxiesBoxController::deleteItems() {
 	}
 }
 
-void ProxiesBoxController::restoreItem(int id) {
-	setDeleted(id, false);
+bool ProxiesBoxController::restoreItem(int id) {
+	const auto item = findById(id);
+	const auto options = _account->sessionExists()
+							 ? &_account->session().mtp().dcOptions()
+							 : nullptr;
+	const auto restored = Main::details::restoreProxyIfSupported(
+		item->data, options, [=] { setDeleted(id, false); });
+	if (!restored && _lastSelectedProxy == item->data) {
+		_lastSelectedProxy = ProxyData();
+		_lastSelectedProxyUsed = false;
+	}
+	return restored;
 }
 
 void ProxiesBoxController::shareItem(int id, bool qr) {
@@ -2412,7 +2422,9 @@ void ProxiesBoxController::replaceItemWith(
 		// A deleted item is not in the settings list at all, so it has to
 		// go back in before it can be removed - the same restore-first
 		// order replaceItemValue() uses right below.
-		restoreItem(which->id);
+		if (!restoreItem(which->id)) {
+			return;
+		}
 	}
 	const auto removed = _settings.removeFromList(which->data);
 	Assert(removed);
@@ -2421,7 +2433,9 @@ void ProxiesBoxController::replaceItemWith(
 	_list.erase(which);
 
 	if (withDeleted) {
-		restoreItem(withId);
+		if (!restoreItem(withId)) {
+			return;
+		}
 	}
 	applyItem(withId);
 	saveDelayed();
@@ -2434,7 +2448,9 @@ void ProxiesBoxController::replaceItemValue(
 		return;
 	}
 	if (which->deleted) {
-		restoreItem(which->id);
+		if (!restoreItem(which->id)) {
+			return;
+		}
 	}
 
 	const auto replaced = _settings.replaceInList(which->data, proxy);
@@ -2455,7 +2471,9 @@ object_ptr<Ui::BoxContent> ProxiesBoxController::addNewItemBox() {
 								  [](const Item &item) { return item.data; });
 			if (j != end(_list)) {
 				if (j->deleted) {
-					restoreItem(j->id);
+					if (!restoreItem(j->id)) {
+						return;
+					}
 				}
 				applyItem(j->id);
 			} else {
@@ -2497,11 +2515,18 @@ bool ProxiesBoxController::setProxySettings(ProxyData::Settings value) {
 		if (_settings.list().empty()) {
 			return false;
 		} else if (!_settings.selected()) {
-			_settings.setSelected(_settings.list().back());
+			const auto candidate = _settings.list().back();
+			if (candidate.type == Type::Web && !webProxyAllowed()) {
+				return false;
+			}
+			_settings.setSelected(candidate);
 			auto j = findByProxy(_settings.selected());
 			if (j != end(_list)) {
 				updateView(*j);
 			}
+		}
+		if (_settings.selected().type == Type::Web && !webProxyAllowed()) {
+			return false;
 		}
 	}
 	Core::App().setCurrentProxy(_settings.selected(), value);

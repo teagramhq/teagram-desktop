@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/launcher.h"
 #include "core/mac_protected_path_runtime.h"
+#include "core/update_policy.h"
 #if defined(Q_OS_MAC) && defined(TDESKTOP_TEAGRAM)
 #include "core/teagram_update_install.h"
 #endif
@@ -462,7 +463,7 @@ int Launcher::exec() {
 
 	DEBUG_LOG(("Telegram finished, result: %1").arg(result));
 
-	if (!UpdaterDisabled() && cRestartingUpdate()) {
+	if (ShouldInstallProtectedUpdate(cRestartingUpdate(), UpdaterDisabled())) {
 		DEBUG_LOG(("Sandbox Info: executing updater to install update."));
 		if (!launchUpdater(UpdaterLaunch::PerformUpdate)) {
 			const auto temporary = cWorkingDir() + u"tupdates/temp"_q;

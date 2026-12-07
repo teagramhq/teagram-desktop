@@ -183,6 +183,7 @@ PRIVATE
     tests/unit/teagram_update_verification_tests.cpp
     tests/unit/upload_limits_tests.cpp
     tests/unit/update_policy_tests.cpp
+    tests/unit/external_control_policy_tests.cpp
     tests/unit/username_check_state_tests.cpp
     tests/unit/video_cover_upload_tests.cpp
     tests/unit/unit_test.cpp

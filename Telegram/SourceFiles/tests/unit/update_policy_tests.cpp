@@ -43,6 +43,12 @@ TEST_CASE(EveryUpdaterEntryPointIsDenied) {
 	CHECK(!UpdateNetworkAllowed(UpdateEntryPoint::ProtectedInstall));
 }
 
+TEST_CASE(InstallUpdateRestartFlagCannotLaunchProtectedInstaller) {
+	CHECK(!ShouldInstallProtectedUpdate(true, false));
+	CHECK(!ShouldInstallProtectedUpdate(true, true));
+	CHECK(!ShouldInstallProtectedUpdate(false, false));
+}
+
 TEST_CASE(ServerCannotChooseAnUpdateOrigin) {
 	CHECK(!AcceptServerAutoupdatePrefix(QString()));
 	CHECK(!AcceptServerAutoupdatePrefix(u"https://td.telegram.org"_q));

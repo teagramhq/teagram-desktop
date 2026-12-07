@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "core/application.h"
 #include "core/core_settings.h"
+#include "core/external_control_policy.h"
 #include "boxes/connection_box.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
@@ -36,10 +37,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 
+#include <string_view>
+
 namespace Core {
 namespace {
 
-constexpr auto kAutomationKey = std::string_view("automation.enabled");
 constexpr auto kUndoDuration = crl::time(8000);
 constexpr auto kThemeFileSizeLimit = 5 * 1024 * 1024;
 
@@ -47,10 +49,6 @@ struct WindowEntry {
 	not_null<Window::Controller*> controller;
 	QWidget *window = nullptr;
 };
-
-[[nodiscard]] bool AutomationEnabled() {
-	return Core::App().settings().readPref<bool>(kAutomationKey, false);
-}
 
 void FillAutomationConfirmBox(
 		not_null<Ui::GenericBox*> box,
@@ -94,7 +92,10 @@ void FillAutomationConfirmBox(
 	box->setStyle(st::localAutomationBox);
 }
 
-void RequestEnableAutomation() {
+void RequestEnableAutomation(std::string_view preference,
+							 const QString &firstText,
+							 const QString &secondText,
+							 std::string_view alsoPreference = {}) {
 	const auto window = Core::App().activePrimaryWindow();
 	if (!window) {
 		return;
@@ -105,35 +106,46 @@ void RequestEnableAutomation() {
 	}
 	const auto show = window->uiShow();
 
-	const auto second = [=](not_null<Ui::GenericBox*> box) {
+	const auto second = [=](not_null<Ui::GenericBox *> box) {
 		current = box.get();
-		FillAutomationConfirmBox(
-			box,
-			u"Just to be sure — confirm once more to enable local "
-			u"automation."_q,
-			[=] {
-				Core::App().settings().writePref<bool>(
-					kAutomationKey,
-					true);
-				box->closeBox();
-			});
+		FillAutomationConfirmBox(box, secondText, [=] {
+			Core::App().settings().writePref<bool>(preference, true);
+			if (!alsoPreference.empty()) {
+				Core::App().settings().writePref<bool>(alsoPreference, true);
+			}
+			box->closeBox();
+		});
 	};
-	const auto first = [=](not_null<Ui::GenericBox*> box) {
+	const auto first = [=](not_null<Ui::GenericBox *> box) {
 		current = box.get();
-		FillAutomationConfirmBox(
-			box,
-			u"An external program is trying to control "
-			u"Telegram Desktop over the local socket — read open "
-			u"windows and activate them, change the proxy, the theme "
-			u"and lock the app.\n\nEnable local "
-			u"automation? While it is on, anything running under your "
-			u"user account can control the app."_q,
-			[=] {
-				box->closeBox();
-				show->showBox(Box(second));
-			});
+		FillAutomationConfirmBox(box, firstText, [=] {
+			box->closeBox();
+			show->showBox(Box(second));
+		});
 	};
 	show->show(Box(first));
+}
+
+void RequestEnableWindowAutomation() {
+	RequestEnableAutomation(
+		Core::details::kWindowAutomationConsentPreference,
+		u"An external program is requesting access over the local socket "
+		u"to read open windows and activate them.\n\nEnable window "
+		u"automation? While it is on, anything running under your user "
+		u"account can read and activate windows."_q,
+		u"Just to be sure — confirm once more to enable window automation."_q);
+}
+
+void RequestEnableExpandedAutomation() {
+	RequestEnableAutomation(
+		Core::details::kExpandedAutomationConsentPreference,
+		u"An external program is requesting expanded control over the local "
+		u"socket: change proxy settings, read and apply theme files, and lock "
+		u"Telegram Desktop.\n\nEnable these extra actions? While enabled, "
+		u"anything running under your user account can use them."_q,
+		u"Just to be sure — confirm once more to enable expanded local "
+		u"automation."_q,
+		Core::details::kWindowAutomationConsentPreference);
 }
 
 [[nodiscard]] QByteArray Pack(QJsonObject object) {
@@ -397,14 +409,18 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 	}
 	Local::writeSettings();
 	ShowUndoToast(u"Proxy removed: "_q + ProxyLabel(proxy), [=] {
-		auto &current = App().settings().proxy();
-		if (current.indexInList(proxy) < 0) {
-			current.insertToList(index, proxy);
-		}
-		if (wasSelected) {
-			App().setCurrentProxy(proxy, wasSettings);
-		}
-		Local::writeSettings();
+		const auto session = App().maybePrimarySession();
+		Main::details::restoreProxyIfSupported(
+			proxy, session ? &session->mtp().dcOptions() : nullptr, [=] {
+				auto &current = App().settings().proxy();
+				if (current.indexInList(proxy) < 0) {
+					current.insertToList(index, proxy);
+				}
+				if (wasSelected) {
+					App().setCurrentProxy(proxy, wasSettings);
+				}
+				Local::writeSettings();
+			});
 	});
 	auto object = QJsonObject();
 	object.insert(u"ok"_q, true);
@@ -603,12 +619,23 @@ void RestoreTheme(const Window::Theme::Object &object) {
 QByteArray HandleExternalControl(const QString &command) {
 	if (!IsAppLaunched()) {
 		return Error(u"application is not launched"_q);
-	} else if (!AutomationEnabled()) {
-		RequestEnableAutomation();
-		return Error(u"local automation is disabled — confirm in the "
-			u"Telegram window to enable"_q);
+	} else if (const auto consent = Core::details::ReadExternalControlConsent(
+				   Core::App().settings());
+			   !Core::details::ExternalControlAllowed(command, consent)) {
+		if (!Core::details::RequiresExpandedAutomationConsent(command)
+			&& !consent.window) {
+			RequestEnableWindowAutomation();
+			return Error(u"window automation is disabled — confirm in the "
+						 u"Telegram window to enable"_q);
+		}
+		RequestEnableExpandedAutomation();
+		return Error(u"expanded local automation is disabled — confirm "
+					 u"in the Telegram window to enable"_q);
 	} else if (command == u"automation-off"_q) { // TEMP test helper.
-		Core::App().settings().writePref<bool>(kAutomationKey, false);
+		Core::App().settings().writePref<bool>(
+			Core::details::kWindowAutomationConsentPreference, false);
+		Core::App().settings().writePref<bool>(
+			Core::details::kExpandedAutomationConsentPreference, false);
 		auto object = QJsonObject();
 		object.insert(u"ok"_q, true);
 		return Pack(object);

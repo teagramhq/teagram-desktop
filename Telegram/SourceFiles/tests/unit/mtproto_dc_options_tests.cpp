@@ -2517,6 +2517,27 @@ TEST_CASE(TelegramdSessionsCannotUseWebProxy) {
 	CHECK(Main::details::proxySupported(socks, nullptr));
 }
 
+TEST_CASE(TelegramdSessionsKeepRefusedWebProxyRestoreDeletedAndDisabled) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto deletedItems = std::vector<MTP::ProxyData>{web};
+	auto settingsList = std::vector<MTP::ProxyData>();
+	auto enabled = false;
+	const auto restored
+		= Main::details::restoreProxyIfSupported(web, &pinned, [&] {
+			  settingsList.push_back(web);
+			  deletedItems.clear();
+			  enabled = true;
+		  });
+	CHECK(!restored);
+	CHECK(settingsList.empty());
+	CHECK(deletedItems.size() == 1);
+	CHECK(deletedItems.front() == web);
+	CHECK(!enabled);
+}
+
 TEST_CASE(ConferenceCallLinkRequestsRequireCallSupport) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));
