@@ -249,6 +249,20 @@ struct details::PendingSessionCreation final {
 			expected, Published, std::memory_order_acq_rel,
 			std::memory_order_acquire);
 	}
+	void finishAfterFailureMarker(bool written) {
+		if (state != State::RestoringIntent) {
+			return;
+		}
+		if (!written) {
+			LOG(("MTP Error: could not persist the authorization failure "
+				 "marker; "
+				 "keeping the account closed."));
+		}
+		state = State::Completed;
+		if (auto callback = base::take(done)) {
+			callback(false);
+		}
+	}
 };
 using details::PendingSessionCreation;
 
@@ -807,11 +821,7 @@ void Account::cancelPendingSessionCreation() {
 	}
 	if (shouldRestoreFailureMarker) {
 		pending->state = PendingSessionCreation::State::RestoringIntent;
-		_local->writeMtpAuthorizationFailureAsync(
-			crl::guard(this, [=](bool written) {
-				finishPendingSessionCreationAfterFailureMarker(pending,
-															   written);
-			}));
+		writePendingSessionCreationFailureMarker(pending);
 		return;
 	}
 	pending->state = PendingSessionCreation::State::Completed;
@@ -876,8 +886,12 @@ void Account::finishPendingSessionCreation(
 				LOG(("MTP Error: discarded the durable authorization because "
 					 "the "
 					 "account was destroyed during session publication."));
-				if (auto done = base::take(pending->done)) {
-					done(false);
+				if (pending->state
+					!= PendingSessionCreation::State::RestoringIntent) {
+					pending->state = PendingSessionCreation::State::Completed;
+					if (auto done = base::take(pending->done)) {
+						done(false);
+					}
 				}
 				return;
 			}
@@ -969,11 +983,7 @@ void Account::finishPendingSessionCreation(
 	}
 	if (shouldRestoreFailureMarker) {
 		pending->state = PendingSessionCreation::State::RestoringIntent;
-		_local->writeMtpAuthorizationFailureAsync(
-			crl::guard(this, [=](bool written) {
-				finishPendingSessionCreationAfterFailureMarker(pending,
-															   written);
-			}));
+		writePendingSessionCreationFailureMarker(pending);
 		return;
 	}
 	if (_pendingSessionCreation == pending) {
@@ -991,17 +1001,26 @@ void Account::finishPendingSessionCreationAfterFailureMarker(
 		|| pending->state != PendingSessionCreation::State::RestoringIntent) {
 		return;
 	}
-	if (!written) {
-		LOG(("MTP Error: could not persist the authorization failure marker; "
-			 "keeping the account closed."));
-	}
-	pending->state = PendingSessionCreation::State::Completed;
 	if (_pendingSessionCreation == pending) {
 		_pendingSessionCreation = nullptr;
 	}
-	if (auto done = base::take(pending->done)) {
-		done(false);
-	}
+	pending->finishAfterFailureMarker(written);
+}
+
+void Account::writePendingSessionCreationFailureMarker(
+	const std::shared_ptr<PendingSessionCreation> &pending) {
+	Expects(pending != nullptr);
+	Expects(pending->state == PendingSessionCreation::State::RestoringIntent);
+	// The pending attempt must complete even if publication destroys this.
+	const auto weak = base::make_weak(this);
+	_local->writeMtpAuthorizationFailureAsync([weak, pending](bool written) {
+		if (const auto strong = weak.get()) {
+			strong->finishPendingSessionCreationAfterFailureMarker(pending,
+																   written);
+		} else {
+			pending->finishAfterFailureMarker(written);
+		}
+	});
 }
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
@@ -1041,11 +1060,7 @@ void Account::clearPendingSessionCreationIntent(
 			LOG(("MTP Error: could not durably clear the pending authorization "
 				 "failure marker; restoring the fail-closed marker."));
 			pending->state = PendingSessionCreation::State::RestoringIntent;
-			_local->writeMtpAuthorizationFailureAsync(
-				crl::guard(this, [=](bool written) {
-					finishPendingSessionCreationAfterFailureMarker(pending,
-																   written);
-				}));
+			writePendingSessionCreationFailureMarker(pending);
 		}));
 }
 

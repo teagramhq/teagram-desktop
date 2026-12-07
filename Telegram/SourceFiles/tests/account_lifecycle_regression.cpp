@@ -22654,8 +22654,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	reentrantUserLogoutAccount.reset();
 
 	// A session-value subscriber can synchronously destroy its account while
-	// publication is notifying observers. The completion must use the pending
-	// attempt after reacquiring the account's weak pointer.
+	// publication is notifying observers. The completion must wait for the
+	// fail-closed marker even when the account weak pointer has expired.
 	auto reentrantAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-reentrant-publication"_q, 0);
 	reentrantAccount->prepareToStartAdded(
@@ -22692,12 +22692,36 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				reentrantAccount.reset();
 			},
 			reentrantSubscription);
+	Storage::details::PauseWriteSchedulingForTest();
+	auto reentrantWritesPaused = true;
+	const auto resumeReentrantWrites = gsl::finally([&] {
+		if (reentrantWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	ResetLifecycleWriteCountsForRegressionTest();
 	reentrantAccount->createSessionAsync(
 		RegressionUser(UserId(4251), true, QString()),
 		std::make_unique<Main::SessionSettings>(), [&](bool created) {
 			reentrantResult = created;
 			reentrantCompletion = true;
 		});
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	if (!reentrantDestroyedOnPublish || !reentrantWeak.empty()
+		|| reentrantCompletion
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationFailureMarker
+			   != 2) {
+		return failAccountLifecycle(
+			"account destruction completed before queuing its failure marker");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	reentrantWritesPaused = false;
+	Storage::details::Sync();
 	if (!WaitForRegressionCondition([&] { return reentrantCompletion; })
 		|| !reentrantDestroyedOnPublish || !reentrantWeak.empty()
 		|| reentrantResult) {
