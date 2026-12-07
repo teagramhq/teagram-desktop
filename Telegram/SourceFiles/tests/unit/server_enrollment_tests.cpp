@@ -1875,6 +1875,48 @@ TEST_CASE(PostAuthAuthorizationAsyncFailureBlocksRestart) {
 	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
 
+TEST_CASE(PostAuthAuthorizationSerializationFailureBlocksRestart) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto config = MakeEnrollmentConfig();
+	CHECK(config->dcOptions().markAuthorized(2));
+	auto account = std::make_unique<Storage::Account>(basePath, key,
+													  std::move(config), false);
+	auto result = true;
+	auto completed = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		[] { return std::optional<QByteArray>(); },
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(account->mtpAuthorizationWriteFailed());
+	account.reset();
+
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
+}
+
 TEST_CASE(PostAuthIntentFailureRetriesPrefsAndMapBeforeSnapshot) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
@@ -1988,9 +2030,7 @@ TEST_CASE(QueuedLoginDoesNotReplacePreservedServerCacheBinding) {
 	});
 	original->rollbackServerCacheBindingAsync(staleRollback);
 	auto reused = MakeEnrollmentStorageAccount(basePath, key);
-	CHECK(reused->checkServerCacheBinding(queuedLogin.fingerprint,
-										  queuedLogin.userId)
-		  == Storage::ServerCacheBindingStatus::RollbackPending);
+	CHECK(reused->serverCacheBindingRollbackBlocked());
 
 	auto completed = false;
 	auto result = true;
@@ -2073,8 +2113,7 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 
 	CHECK(completed);
 	CHECK(!result);
-	CHECK(reused->checkServerCacheBinding(binding.fingerprint, binding.userId)
-		  == Storage::ServerCacheBindingStatus::RollbackFailed);
+	CHECK(reused->serverCacheBindingRollbackBlocked());
 }
 
 TEST_CASE(ProvisionalServerCacheBindingRollbackPrecedesSlotReuse) {
@@ -2112,8 +2151,7 @@ TEST_CASE(ProvisionalServerCacheBindingRollbackPrecedesSlotReuse) {
 	});
 	original->rollbackServerCacheBindingAsync(oldBinding);
 	auto reused = MakeEnrollmentStorageAccount(basePath, key);
-	CHECK(reused->checkServerCacheBinding(303, 404)
-		  == Storage::ServerCacheBindingStatus::RollbackPending);
+	CHECK(reused->serverCacheBindingRollbackBlocked());
 	auto completed = false;
 	auto result = false;
 	auto loop = QEventLoop();
@@ -2302,10 +2340,10 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	}
 	auto batchDone = false;
 	auto batchResult = true;
-	auto firstSyncDone = false;
-	auto firstSyncResult = true;
+	auto laterSyncDone = false;
+	auto laterSyncResult = true;
 	const auto maybeQuit = [&] {
-		if (batchDone && firstSyncDone) {
+		if (batchDone && laterSyncDone) {
 			loop.quit();
 		}
 	};
@@ -2314,33 +2352,35 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 		batchDone = true;
 		maybeQuit();
 	});
+	// An unrelated synchronous drain must not consume this batch's failure.
+	Storage::details::Sync();
 	Storage::details::SyncAsync([&](bool written) {
-		firstSyncResult = written;
-		firstSyncDone = true;
+		laterSyncResult = written;
+		laterSyncDone = true;
 		maybeQuit();
 	});
-	if (!batchDone || !firstSyncDone) {
+	if (!batchDone || !laterSyncDone) {
 		timeout.start(10'000);
 		loop.exec();
 	}
 	CHECK(batchDone);
-	CHECK(firstSyncDone);
+	CHECK(laterSyncDone);
 	CHECK(!batchResult);
-	CHECK(!firstSyncResult);
+	CHECK(!laterSyncResult);
 
-	auto laterSyncDone = false;
-	auto laterSyncResult = false;
+	auto afterFailureAcknowledged = false;
+	auto afterFailureResult = false;
 	Storage::details::SyncAsync([&](bool written) {
-		laterSyncResult = written;
-		laterSyncDone = true;
+		afterFailureResult = written;
+		afterFailureAcknowledged = true;
 		loop.quit();
 	});
-	if (!laterSyncDone) {
+	if (!afterFailureAcknowledged) {
 		timeout.start(10'000);
 		loop.exec();
 	}
-	CHECK(laterSyncDone);
-	CHECK(laterSyncResult);
+	CHECK(afterFailureAcknowledged);
+	CHECK(afterFailureResult);
 	CHECK(!batchResult);
 }
 

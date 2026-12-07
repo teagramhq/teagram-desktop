@@ -60,12 +60,16 @@ struct PendingSignupInvite {
 
 class Account final : public base::has_weak_ptr {
 public:
-	Account(not_null<Domain*> domain, const QString &dataName, int index);
-	~Account();
+  enum class SessionCreationFailure {
+	  Generic,
+	  CacheBindingRollback,
+	  RestartRequired,
+  };
 
-	[[nodiscard]] Domain &domain() const {
-		return *_domain;
-	}
+  Account(not_null<Domain *> domain, const QString &dataName, int index);
+  ~Account();
+
+  [[nodiscard]] Domain &domain() const { return *_domain; }
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	friend class ::Tests::AccountLifecycleRegressionAccess;
@@ -99,6 +103,9 @@ public:
 	void createSessionAsync(const MTPUser &user,
 							std::unique_ptr<SessionSettings> settings,
 							Fn<void(bool)> done);
+	[[nodiscard]] SessionCreationFailure sessionCreationFailure() const {
+		return _sessionCreationFailure;
+	}
 	void cancelPendingSessionCreation();
 
 	void logOut();
@@ -152,7 +159,8 @@ public:
 
 	// Serialization.
 	[[nodiscard]] QByteArray serializeMtpAuthorization() const;
-	[[nodiscard]] QByteArray serializeMtpAuthorization(UserId userId) const;
+	[[nodiscard]] std::optional<QByteArray>
+	serializeMtpAuthorization(UserId userId) const;
 	void setMtpAuthorization(const QByteArray &serialized);
 	// Write the wipe intent before stopping the pinned account. The next
 	// launch owns the destructive cleanup and only then returns to enrollment.
@@ -216,7 +224,8 @@ private:
 	bool createSession(const MTPUser &user, QByteArray serialized,
 					   int streamVersion,
 					   std::unique_ptr<SessionSettings> settings,
-					   Fn<void(bool)> done);
+					   Fn<void(bool)> done,
+					   bool retryCacheBindingRollback = true);
 	void watchProxyChanges();
 	void watchSessionChanges();
 	bool checkForUpdates(const MTP::Response &message);
@@ -262,6 +271,7 @@ private:
 	const std::unique_ptr<Storage::Account> _local;
 
 	std::unique_ptr<MTP::Instance> _mtp;
+	uint64 _mtpGeneration = 0;
 	rpl::variable<MTP::Instance*> _mtpValue;
 	std::unique_ptr<MTP::Instance> _mtpForKeysDestroy;
 	std::unique_ptr<MTP::Instance> _mtpForEndpointVerification;
@@ -278,6 +288,8 @@ private:
 
 	Owned<Session> _session;
 	std::shared_ptr<details::PendingSessionCreation> _pendingSessionCreation;
+	SessionCreationFailure _sessionCreationFailure
+		= SessionCreationFailure::Generic;
 	rpl::variable<Session*> _sessionValue;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;

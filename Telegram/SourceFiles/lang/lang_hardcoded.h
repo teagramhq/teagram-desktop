@@ -22,6 +22,14 @@ inline QString ServerError() {
 	return u"Internal server error."_q;
 }
 
+inline QString ServerCacheRollbackFailed() {
+	return u"Could not safely clean up server cache data. Please try signing in again."_q;
+}
+
+inline QString SessionCreationRestartRequired() {
+	return u"Your sign-in was saved, but this session could not be opened. Restart the app to finish signing in."_q;
+}
+
 inline QString ClearPathFailed() {
 	return u"Clear failed :("_q;
 }

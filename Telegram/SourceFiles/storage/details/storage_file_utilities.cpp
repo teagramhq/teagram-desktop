@@ -84,6 +84,7 @@ public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	[[nodiscard]] bool writeSyncAll();
+	[[nodiscard]] bool writeSyncAllAndClearFailure();
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
@@ -189,7 +190,12 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 			batch->complete(false);
 		}
 	}
-	return writeNow(std::move(entry));
+	const auto cancellation = entry.cancellation;
+	const auto written = writeNow(std::move(entry));
+	if (!written && !(cancellation && cancellation->cancelled())) {
+		_writeFailedSinceSync = true;
+	}
+	return written;
 }
 
 bool WriteManager::writeNow(WriteEntry &&entry) {
@@ -208,6 +214,8 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 			if (entry.cancellation && entry.cancellation->cancelled()) {
 				return false;
 			} else if (!CheckPath(Operation::Stat, path)) {
+				LOG(("Storage Error: Could not inspect '%1' before removal.")
+						.arg(path));
 				result = false;
 			} else if (QFileInfo::exists(path)) {
 				if (!CheckPath(Operation::Unlink, path)) {
@@ -308,12 +316,15 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSyncAll() {
-	auto result = !std::exchange(_writeFailedSinceSync, false);
 	while (writeOneScheduledNow()) {
 	}
-	const auto failedWhileDraining
-		= std::exchange(_writeFailedSinceSync, false);
-	return result && !failedWhileDraining;
+	return !_writeFailedSinceSync;
+}
+
+bool WriteManager::writeSyncAllAndClearFailure() {
+	const auto result = writeSyncAll();
+	_writeFailedSinceSync = false;
+	return result;
 }
 
 bool WriteManager::writeOneScheduledNow() {
@@ -433,7 +444,7 @@ void AsyncWriteManager::syncAsync(Fn<void(bool)> done) {
 		crl::on_main([done = std::move(done)]() mutable { done(true); });
 	} else {
 		_manager->with([done = std::move(done)](WriteManager &manager) mutable {
-			const auto result = manager.writeSyncAll();
+			const auto result = manager.writeSyncAllAndClearFailure();
 			crl::on_main(
 				[done = std::move(done), result]() mutable { done(result); });
 		});

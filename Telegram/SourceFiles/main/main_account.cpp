@@ -186,6 +186,22 @@ enum class PinFailure {
 } // namespace
 
 struct details::PendingSessionCreation final {
+	struct Params {
+		MTP::Instance *mtp = nullptr;
+		uint64 mtpGeneration = 0;
+		MTP::CustomServer pin;
+		QByteArray previousOptions;
+		bool markedAuthorized = false;
+		UserId userId;
+		bool provisionalCacheBinding = false;
+		Storage::ServerCacheBinding cacheBinding;
+		MTPUser user;
+		QByteArray serialized;
+		int streamVersion = 0;
+		std::unique_ptr<SessionSettings> settings;
+		Fn<void(bool)> done;
+	};
+
 	enum class State {
 		Pending,
 		Writing,
@@ -193,28 +209,27 @@ struct details::PendingSessionCreation final {
 		RestoringIntent,
 		Completed,
 	};
-	enum AuthorizationFlag : unsigned char {
-		FailureObserved = 0x01,
-		Published = 0x02,
+	enum class AuthorizationState : unsigned char {
+		Pending,
+		FailureObserved,
+		Published,
+		Completed,
 	};
 
-	PendingSessionCreation(MTP::Instance *mtp, MTP::CustomServer pin,
-						   QByteArray previousOptions, bool markedAuthorized,
-						   UserId userId, bool provisionalCacheBinding,
-						   Storage::ServerCacheBinding cacheBinding,
-						   MTPUser user, QByteArray serialized,
-						   int streamVersion,
-						   std::unique_ptr<SessionSettings> settings,
-						   Fn<void(bool)> done)
-		: mtp(mtp), pin(std::move(pin)),
-		  previousOptions(std::move(previousOptions)),
-		  markedAuthorized(markedAuthorized), userId(userId),
-		  provisionalCacheBinding(provisionalCacheBinding),
-		  cacheBinding(std::move(cacheBinding)), user(std::move(user)),
-		  serialized(std::move(serialized)), streamVersion(streamVersion),
-		  settings(std::move(settings)), done(std::move(done)) {}
+	explicit PendingSessionCreation(Params params)
+		: mtp(params.mtp), mtpGeneration(params.mtpGeneration),
+		  pin(std::move(params.pin)),
+		  previousOptions(std::move(params.previousOptions)),
+		  markedAuthorized(params.markedAuthorized), userId(params.userId),
+		  provisionalCacheBinding(params.provisionalCacheBinding),
+		  cacheBinding(std::move(params.cacheBinding)),
+		  user(std::move(params.user)),
+		  serialized(std::move(params.serialized)),
+		  streamVersion(params.streamVersion),
+		  settings(std::move(params.settings)), done(std::move(params.done)) {}
 
 	MTP::Instance *mtp;
+	uint64 mtpGeneration = 0;
 	MTP::CustomServer pin;
 	QByteArray previousOptions;
 	bool markedAuthorized = false;
@@ -229,28 +244,63 @@ struct details::PendingSessionCreation final {
 	Fn<void(bool)> done;
 	bool writeMtpDataOnCompletion = false;
 	bool writeMtpConfigOnCompletion = false;
-	State state = State::Pending;
-	std::atomic<unsigned char> authorizationFlags = 0;
+	std::optional<Storage::MtpAuthorizationWriteFailure> writeFailure;
+	std::atomic<AuthorizationState> authorizationState
+		= AuthorizationState::Pending;
 	bool authorizationFailureHandled = false;
 	std::shared_ptr<Storage::details::WriteCancellation> cancellation
 		= std::make_shared<Storage::details::WriteCancellation>();
 
-	void recordAuthorizationFailure() noexcept {
-		authorizationFlags.fetch_or(FailureObserved, std::memory_order_acq_rel);
+	[[nodiscard]] State state() const { return _state; }
+	void transition(State next) {
+		const auto allowed
+			= (_state == State::Pending
+			   && (next == State::Writing || next == State::Completed))
+			  || (_state == State::Writing
+				  && (next == State::ClearingIntent
+					  || next == State::RestoringIntent
+					  || next == State::Completed))
+			  || (_state == State::ClearingIntent
+				  && (next == State::RestoringIntent
+					  || next == State::Completed))
+			  || (_state == State::RestoringIntent && next == State::Completed);
+		Expects(allowed);
+		_state = next;
+	}
+	void complete(bool result) {
+		if (auto callback = base::take(done)) {
+			callback(result);
+		}
+	}
+	bool recordAuthorizationFailure() noexcept {
+		auto current = authorizationState.load(std::memory_order_acquire);
+		while (current != AuthorizationState::Completed) {
+			if (authorizationState.compare_exchange_weak(
+					current, AuthorizationState::FailureObserved,
+					std::memory_order_acq_rel, std::memory_order_acquire)) {
+				return true;
+			}
+		}
+		return false;
 	}
 	[[nodiscard]] bool authorizationFailureObserved() const noexcept {
-		return (authorizationFlags.load(std::memory_order_acquire)
-				& FailureObserved)
-			   != 0;
+		return authorizationState.load(std::memory_order_acquire)
+			   == AuthorizationState::FailureObserved;
 	}
 	[[nodiscard]] bool tryPublish() noexcept {
-		auto expected = static_cast<unsigned char>(0);
-		return authorizationFlags.compare_exchange_strong(
-			expected, Published, std::memory_order_acq_rel,
+		auto expected = AuthorizationState::Pending;
+		return authorizationState.compare_exchange_strong(
+			expected, AuthorizationState::Published, std::memory_order_acq_rel,
+			std::memory_order_acquire);
+	}
+	[[nodiscard]] bool tryCompletePublication() noexcept {
+		auto expected = AuthorizationState::Published;
+		return authorizationState.compare_exchange_strong(
+			expected, AuthorizationState::Completed, std::memory_order_acq_rel,
 			std::memory_order_acquire);
 	}
 	void finishAfterFailureMarker(bool written) {
-		if (state != State::RestoringIntent) {
+		if (state() != State::RestoringIntent) {
 			return;
 		}
 		if (!written) {
@@ -258,11 +308,12 @@ struct details::PendingSessionCreation final {
 				 "marker; "
 				 "keeping the account closed."));
 		}
-		state = State::Completed;
-		if (auto callback = base::take(done)) {
-			callback(false);
-		}
+		transition(State::Completed);
+		complete(false);
 	}
+
+  private:
+	State _state = State::Pending;
 };
 using details::PendingSessionCreation;
 
@@ -393,9 +444,7 @@ void Account::start(std::unique_ptr<MTP::Config> config) {
 		&& config->customServer().key) {
 		const auto bindingStatus = _local->checkServerCacheBinding(
 			config->customServer().key->fingerprint(), _sessionUserId.bare);
-		if (bindingStatus == Storage::ServerCacheBindingStatus::RollbackPending
-			|| bindingStatus
-				   == Storage::ServerCacheBindingStatus::RollbackFailed
+		if (_local->serverCacheBindingRollbackBlocked()
 			|| (bindingStatus == Storage::ServerCacheBindingStatus::None
 				&& !_local->ensureServerCacheBinding(
 					Storage::ServerCacheBinding{
@@ -616,7 +665,9 @@ bool Account::createSession(
 bool Account::createSession(const MTPUser &user, QByteArray serialized,
 							int streamVersion,
 							std::unique_ptr<SessionSettings> settings,
-							Fn<void(bool)> done) {
+							Fn<void(bool)> done,
+							bool retryCacheBindingRollback) {
+	_sessionCreationFailure = SessionCreationFailure::Generic;
 	if (!_mtp || _loggingOut || _pendingSessionCreation || _session
 		|| _sessionValue.current()) {
 		if (!_mtp) {
@@ -646,11 +697,60 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 	const auto cacheBinding = _local->checkServerCacheBinding(
 		fingerprint,
 		userId.bare);
-	if (cacheBinding == Storage::ServerCacheBindingStatus::RollbackPending
-		|| cacheBinding == Storage::ServerCacheBindingStatus::RollbackFailed) {
-		LOG(("MTP Error: refused session creation because server cache-binding "
-			 "rollback is still pending or failed."));
-		return false;
+	const auto cacheBindingToWrite = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = fingerprint,
+		.userIdKnown = true,
+		.userId = userId.bare,
+	};
+	if (_local->serverCacheBindingRollbackBlocked()) {
+		if (!done || !retryCacheBindingRollback) {
+			_sessionCreationFailure
+				= SessionCreationFailure::CacheBindingRollback;
+			LOG(("MTP Error: refused session creation because server "
+				 "cache-binding "
+				 "rollback is pending or failed."));
+			return false;
+		}
+		const auto weak = base::make_weak(this);
+		const auto instance = _mtp.get();
+		const auto generation = _mtpGeneration;
+		const auto pin = customServer;
+		auto completion = std::make_shared<Fn<void(bool)>>(std::move(done));
+		const auto finish = [completion](bool result) mutable {
+			if (auto callback = base::take(*completion)) {
+				callback(result);
+			}
+		};
+		_local->rollbackServerCacheBindingAsync(
+			cacheBindingToWrite,
+			[weak, instance, generation, pin, user,
+			 serialized = std::move(serialized), streamVersion,
+			 settings = std::move(settings), finish](bool rolledBack) mutable {
+				const auto strong = weak.get();
+				if (!rolledBack) {
+					if (strong) {
+						strong->_sessionCreationFailure
+							= SessionCreationFailure::CacheBindingRollback;
+					}
+					finish(false);
+					return;
+				}
+				if (!strong || !strong->_mtp
+					|| strong->_mtpGeneration != generation
+					|| strong->_mtp.get() != instance || strong->_loggingOut
+					|| !SameAuthorizationPin(
+						pin, strong->_mtp->dcOptions().customServer())) {
+					finish(false);
+					return;
+				}
+				if (!strong->createSession(user, std::move(serialized),
+										   streamVersion, std::move(settings),
+										   finish, false)) {
+					finish(false);
+				}
+			});
+		return true;
 	}
 	if (cacheBinding == Storage::ServerCacheBindingStatus::Mismatch) {
 		if (!_mtp->dcOptions().isAuthorized(authorizedDcId)
@@ -665,12 +765,6 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 	const auto needsCacheBinding
 		= cacheBinding == Storage::ServerCacheBindingStatus::None
 		  && bool(customServer.key);
-	const auto cacheBindingToWrite = Storage::ServerCacheBinding{
-		.fingerprintKnown = true,
-		.fingerprint = fingerprint,
-		.userIdKnown = true,
-		.userId = userId.bare,
-	};
 	if (needsCacheBinding && !done
 		&& !_local->ensureServerCacheBinding(cacheBindingToWrite)) {
 		LOG(("MTP Error: could not persist the server cache binding before "
@@ -690,9 +784,21 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		authorizedDcId);
 	if (done) {
 		auto pending = std::make_shared<PendingSessionCreation>(
-			_mtp.get(), customServer, previousOptions, markedAuthorized, userId,
-			needsCacheBinding, cacheBindingToWrite, user, std::move(serialized),
-			streamVersion, std::move(settings), std::move(done));
+			PendingSessionCreation::Params{
+				.mtp = _mtp.get(),
+				.mtpGeneration = _mtpGeneration,
+				.pin = customServer,
+				.previousOptions = previousOptions,
+				.markedAuthorized = markedAuthorized,
+				.userId = userId,
+				.provisionalCacheBinding = needsCacheBinding,
+				.cacheBinding = cacheBindingToWrite,
+				.user = user,
+				.serialized = std::move(serialized),
+				.streamVersion = streamVersion,
+				.settings = std::move(settings),
+				.done = std::move(done),
+			});
 		_pendingSessionCreation = pending;
 		const auto beginAuthorizationWrite = crl::guard(this, [=] {
 			if (_pendingSessionCreation != pending || _loggingOut
@@ -700,13 +806,18 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 				finishPendingSessionCreation(pending, false);
 				return;
 			}
-			pending->state = PendingSessionCreation::State::Writing;
+			pending->transition(PendingSessionCreation::State::Writing);
 			_local->writeMtpAuthorizationAsync(
 				pending->cancellation,
 				[=] { return serializeMtpAuthorization(pending->userId); },
-				crl::guard(this, [=](bool committed) {
-					finishPendingSessionCreation(pending, committed);
-				}));
+				crl::guard(this,
+						   [=](bool committed) {
+							   finishPendingSessionCreation(pending, committed);
+						   }),
+				crl::guard(this,
+						   [=](Storage::MtpAuthorizationWriteFailure failure) {
+							   pending->writeFailure = failure;
+						   }));
 		});
 		if (needsCacheBinding) {
 			_local->ensureServerCacheBindingAsync(
@@ -772,7 +883,8 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 
 bool Account::isCurrent(
 	const std::shared_ptr<PendingSessionCreation> &pending) const {
-	return pending && pending->mtp && _mtp.get() == pending->mtp
+	return pending && pending->mtp && pending->mtpGeneration == _mtpGeneration
+		   && _mtp.get() == pending->mtp
 		   && SameAuthorizationPin(pending->pin,
 								   pending->mtp->dcOptions().customServer());
 }
@@ -790,10 +902,10 @@ void Account::rollbackPendingServerCacheBinding(
 void Account::cancelPendingSessionCreation() {
 	const auto pending = _pendingSessionCreation;
 	if (!pending
-		|| pending->state == PendingSessionCreation::State::Completed) {
+		|| pending->state() == PendingSessionCreation::State::Completed) {
 		return;
 	}
-	if (pending->state == PendingSessionCreation::State::RestoringIntent) {
+	if (pending->state() == PendingSessionCreation::State::RestoringIntent) {
 		// Failure cleanup already canceled the attempt and is persisting the
 		// fail-closed marker. Keep its completion pending until that write
 		// ends.
@@ -801,8 +913,8 @@ void Account::cancelPendingSessionCreation() {
 	}
 	const auto current = isCurrent(pending);
 	const auto authorizationWriteStarted
-		= pending->state == PendingSessionCreation::State::Writing
-		  || pending->state == PendingSessionCreation::State::ClearingIntent;
+		= pending->state() == PendingSessionCreation::State::Writing
+		  || pending->state() == PendingSessionCreation::State::ClearingIntent;
 	const auto shouldRestoreFailureMarker = authorizationWriteStarted;
 	const auto sessionWasPublished
 		= _session && (_sessionValue.current() == _session.get());
@@ -820,21 +932,19 @@ void Account::cancelPendingSessionCreation() {
 		_session.reset();
 	}
 	if (shouldRestoreFailureMarker) {
-		pending->state = PendingSessionCreation::State::RestoringIntent;
+		pending->transition(PendingSessionCreation::State::RestoringIntent);
 		writePendingSessionCreationFailureMarker(pending);
 		return;
 	}
-	pending->state = PendingSessionCreation::State::Completed;
-	if (auto done = base::take(pending->done)) {
-		done(false);
-	}
+	pending->transition(PendingSessionCreation::State::Completed);
+	pending->complete(false);
 }
 
 void Account::finishPendingSessionCreation(
 	const std::shared_ptr<PendingSessionCreation> &pending, bool committed,
 	bool cacheBindingFailed) {
-	if (!pending || pending->state == PendingSessionCreation::State::Completed
-		|| pending->state == PendingSessionCreation::State::RestoringIntent) {
+	if (!pending || pending->state() == PendingSessionCreation::State::Completed
+		|| pending->state() == PendingSessionCreation::State::RestoringIntent) {
 		return;
 	}
 	const auto valid = _pendingSessionCreation == pending && !_loggingOut
@@ -859,11 +969,11 @@ void Account::finishPendingSessionCreation(
 				.arg(reason));
 	}
 	if (committed && valid) {
-		if (pending->state == PendingSessionCreation::State::Writing) {
+		if (pending->state() == PendingSessionCreation::State::Writing) {
 			// A successful snapshot is still provisional until the write-ahead
 			// intent is durably removed. Startup treats that marker as a reason
 			// to keep the account closed.
-			pending->state = PendingSessionCreation::State::ClearingIntent;
+			pending->transition(PendingSessionCreation::State::ClearingIntent);
 			clearPendingSessionCreationIntent(pending, 1);
 			return;
 		}
@@ -886,19 +996,20 @@ void Account::finishPendingSessionCreation(
 				LOG(("MTP Error: discarded the durable authorization because "
 					 "the "
 					 "account was destroyed during session publication."));
-				if (pending->state
+				if (pending->state()
 					!= PendingSessionCreation::State::RestoringIntent) {
-					pending->state = PendingSessionCreation::State::Completed;
-					if (auto done = base::take(pending->done)) {
-						done(false);
-					}
+					pending->transition(
+						PendingSessionCreation::State::Completed);
+					pending->complete(false);
 				}
 				return;
 			}
 			if (!strong->_session
 				|| strong->_sessionValue.current() != strong->_session.get()
 				|| strong->_loggingOut || !strong->isCurrent(pending)
-				|| pending->cancellation->cancelled()) {
+				|| pending->cancellation->cancelled()
+				|| pending->authorizationFailureObserved()
+				|| !pending->tryCompletePublication()) {
 				const auto reason
 					= (!strong->_session)
 						  ? u"logout destroyed the new session during publication"_q
@@ -909,24 +1020,41 @@ void Account::finishPendingSessionCreation(
 						  ? u"logout began during publication"_q
 					  : pending->cancellation->cancelled()
 						  ? u"session creation was canceled during publication"_q
+					  : pending->authorizationFailureObserved()
+						  ? u"the server rejected the authorization during publication"_q
 						  : u"the MTP instance or server pin changed during publication"_q;
 				LOG(("MTP Error: discarded the durable authorization because "
 					 "%1.")
 						.arg(reason));
-				auto done = Fn<void(bool)>();
-				if (pending->state
+				if (pending->state()
 					!= PendingSessionCreation::State::RestoringIntent) {
-					done = base::take(pending->done);
+					// The durable authorization is recoverable after restart,
+					// so leave the user a clear route to finish publishing it.
+					strong->_sessionCreationFailure
+						= SessionCreationFailure::RestartRequired;
+					pending->transition(
+						PendingSessionCreation::State::Completed);
+					if (strong->_pendingSessionCreation == pending) {
+						strong->_pendingSessionCreation = nullptr;
+					}
+				}
+				if (pending->authorizationFailureObserved()) {
+					// The queued global-failure handler owns normal logout
+					// teardown. Keep the published Session alive until it
+					// clears local state.
+					strong->cancelPendingSessionCreation();
+					return;
 				}
 				if (!strong->_loggingOut && strong->sessionExists()) {
 					strong->destroySession(DestroyReason::Quitting);
 				}
-				if (done) {
-					done(false);
+				if (pending->state()
+					== PendingSessionCreation::State::Completed) {
+					pending->complete(false);
 				}
 				return;
 			}
-			pending->state = PendingSessionCreation::State::Completed;
+			pending->transition(PendingSessionCreation::State::Completed);
 			strong->_pendingSessionCreation = nullptr;
 			strong->local().writeSelf();
 			if (pending->writeMtpDataOnCompletion) {
@@ -935,9 +1063,7 @@ void Account::finishPendingSessionCreation(
 			if (pending->writeMtpConfigOnCompletion) {
 				strong->_local->writeMtpConfig();
 			}
-			if (auto done = base::take(pending->done)) {
-				done(true);
-			}
+			pending->complete(true);
 			return;
 		}
 		LOG(("MTP Error: discarded the durable authorization because the "
@@ -945,10 +1071,10 @@ void Account::finishPendingSessionCreation(
 		_session.reset();
 	}
 	const auto authorizationWriteStarted
-		= pending->state == PendingSessionCreation::State::Writing
-		  || pending->state == PendingSessionCreation::State::ClearingIntent;
+		= pending->state() == PendingSessionCreation::State::Writing
+		  || pending->state() == PendingSessionCreation::State::ClearingIntent;
 	const auto authorizationClearFailed
-		= pending->state == PendingSessionCreation::State::ClearingIntent;
+		= pending->state() == PendingSessionCreation::State::ClearingIntent;
 	const auto shouldRestoreFailureMarker = authorizationWriteStarted;
 	if (!shouldRestoreFailureMarker && _pendingSessionCreation == pending) {
 		_pendingSessionCreation = nullptr;
@@ -973,32 +1099,39 @@ void Account::finishPendingSessionCreation(
 		} else if (authorizationClearFailed) {
 			LOG(("MTP Error: could not durably clear the pending authorization "
 				 "failure marker; keeping the account closed."));
-		} else if (authorizationWriteStarted) {
+		} else if (pending->writeFailure
+				   == Storage::MtpAuthorizationWriteFailure::Intent) {
+			LOG(("MTP Error: could not persist the write-ahead authorization "
+				 "intent; keeping the account closed."));
+		} else if (pending->writeFailure
+				   == Storage::MtpAuthorizationWriteFailure::Snapshot) {
 			LOG(("MTP Error: could not persist the authorization snapshot; "
 				 "keeping the account closed."));
+		} else if (authorizationWriteStarted) {
+			LOG(("MTP Error: authorization persistence was canceled; keeping "
+				 "the "
+				 "account closed."));
 		} else {
 			LOG(("MTP Error: refused to persist the authorization because the "
 				 "pending attempt was no longer current."));
 		}
 	}
 	if (shouldRestoreFailureMarker) {
-		pending->state = PendingSessionCreation::State::RestoringIntent;
+		pending->transition(PendingSessionCreation::State::RestoringIntent);
 		writePendingSessionCreationFailureMarker(pending);
 		return;
 	}
 	if (_pendingSessionCreation == pending) {
 		_pendingSessionCreation = nullptr;
 	}
-	pending->state = PendingSessionCreation::State::Completed;
-	if (auto done = base::take(pending->done)) {
-		done(false);
-	}
+	pending->transition(PendingSessionCreation::State::Completed);
+	pending->complete(false);
 }
 
 void Account::finishPendingSessionCreationAfterFailureMarker(
 	const std::shared_ptr<PendingSessionCreation> &pending, bool written) {
 	if (!pending
-		|| pending->state != PendingSessionCreation::State::RestoringIntent) {
+		|| pending->state() != PendingSessionCreation::State::RestoringIntent) {
 		return;
 	}
 	if (_pendingSessionCreation == pending) {
@@ -1010,7 +1143,7 @@ void Account::finishPendingSessionCreationAfterFailureMarker(
 void Account::writePendingSessionCreationFailureMarker(
 	const std::shared_ptr<PendingSessionCreation> &pending) {
 	Expects(pending != nullptr);
-	Expects(pending->state == PendingSessionCreation::State::RestoringIntent);
+	Expects(pending->state() == PendingSessionCreation::State::RestoringIntent);
 	// The pending attempt must complete even if publication destroys this.
 	const auto weak = base::make_weak(this);
 	_local->writeMtpAuthorizationFailureAsync([weak, pending](bool written) {
@@ -1033,11 +1166,13 @@ void Account::recordPendingAuthorizationFailureForRegressionTest() {
 void Account::clearPendingSessionCreationIntent(
 	const std::shared_ptr<PendingSessionCreation> &pending, int retriesLeft) {
 	Expects(pending != nullptr);
-	Expects(pending->state == PendingSessionCreation::State::ClearingIntent);
+	Expects(pending->state() == PendingSessionCreation::State::ClearingIntent);
 	_local->clearMtpAuthorizationFailureAsync(
 		crl::guard(this, [=](bool cleared) {
-			if (pending->state == PendingSessionCreation::State::RestoringIntent
-				|| pending->state == PendingSessionCreation::State::Completed) {
+			if (pending->state()
+					== PendingSessionCreation::State::RestoringIntent
+				|| pending->state()
+					   == PendingSessionCreation::State::Completed) {
 				return;
 			}
 			if (cleared) {
@@ -1045,7 +1180,7 @@ void Account::clearPendingSessionCreationIntent(
 				return;
 			}
 			if (_pendingSessionCreation != pending
-				|| pending->state
+				|| pending->state()
 					   != PendingSessionCreation::State::ClearingIntent
 				|| pending->cancellation->cancelled()) {
 				finishPendingSessionCreation(pending, false);
@@ -1059,7 +1194,7 @@ void Account::clearPendingSessionCreationIntent(
 			}
 			LOG(("MTP Error: could not durably clear the pending authorization "
 				 "failure marker; restoring the fail-closed marker."));
-			pending->state = PendingSessionCreation::State::RestoringIntent;
+			pending->transition(PendingSessionCreation::State::RestoringIntent);
 			writePendingSessionCreationFailureMarker(pending);
 		}));
 }
@@ -1214,15 +1349,21 @@ QByteArray Account::serializeMtpAuthorization() const {
 	return serialize(_mtpFields.mainDcId, keys, keysToDestroy);
 }
 
-QByteArray Account::serializeMtpAuthorization(UserId userId) const {
+std::optional<QByteArray>
+Account::serializeMtpAuthorization(UserId userId) const {
 	auto result = serializeMtpAuthorization();
+	if (result.isEmpty()) {
+		return std::nullopt;
+	}
 	auto stream = QDataStream(&result, QIODevice::ReadWrite);
 	stream.setVersion(QDataStream::Qt_5_1);
 	if (stream.skipRawData(sizeof(quint64)) != sizeof(quint64)) {
-		return {};
+		return std::nullopt;
 	}
 	stream << quint64(userId.bare);
-	return (stream.status() == QDataStream::Ok) ? result : QByteArray();
+	return (stream.status() == QDataStream::Ok)
+			   ? std::optional<QByteArray>(std::move(result))
+			   : std::nullopt;
 }
 
 void Account::setSessionUserId(UserId userId) {
@@ -1348,6 +1489,7 @@ bool Account::startMtp(
 	fields.deviceModel = Platform::DeviceModelPretty();
 	fields.systemVersion = Platform::SystemVersionPretty();
 	fields.startPaused = pausedUntilSessionCommit;
+	++_mtpGeneration;
 	_mtp = std::make_unique<MTP::Instance>(
 		MTP::Instance::Mode::Normal,
 		std::move(fields));
@@ -1394,8 +1536,8 @@ bool Account::startMtp(
 	_mtp->setGlobalFailHandler(
 		[=](const MTP::Error &error, const MTP::Response &) {
 			const auto errorType = error.type();
-			if (const auto pending = _pendingSessionCreation) {
-				pending->recordAuthorizationFailure();
+			if (const auto pending = _pendingSessionCreation;
+				pending && pending->recordAuthorizationFailure()) {
 				crl::on_main(this, [=] {
 					if (!pending->authorizationFailureHandled
 						&& pending->authorizationFailureObserved()

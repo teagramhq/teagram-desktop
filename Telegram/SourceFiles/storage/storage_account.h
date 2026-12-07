@@ -70,8 +70,11 @@ enum class ServerCacheBindingStatus {
 	None,
 	Match,
 	Mismatch,
-	RollbackPending,
-	RollbackFailed,
+};
+
+enum class MtpAuthorizationWriteFailure {
+	Intent,
+	Snapshot,
 };
 
 struct MessageDraft {
@@ -155,10 +158,12 @@ public:
 		ServerCacheBinding binding,
 		std::shared_ptr<details::WriteCancellation> cancellation,
 		Fn<void(bool)> done);
-	void rollbackServerCacheBindingAsync(ServerCacheBinding binding);
+	void rollbackServerCacheBindingAsync(ServerCacheBinding binding,
+										 Fn<void(bool)> done = nullptr);
 	[[nodiscard]] ServerCacheBindingStatus checkServerCacheBinding(
 		uint64 fingerprint,
 		uint64 userId) const;
+	[[nodiscard]] bool serverCacheBindingRollbackBlocked() const;
 
 	void writeSessionSettings();
 	[[nodiscard]] std::optional<Core::TelegramBotToken>
@@ -176,7 +181,9 @@ public:
 		Fn<void(bool)> done);
 	void writeMtpAuthorizationAsync(
 		std::shared_ptr<details::WriteCancellation> cancellation,
-		Fn<QByteArray()> serializeMtpAuthorization, Fn<void(bool)> done);
+		Fn<std::optional<QByteArray>()> serializeMtpAuthorization,
+		Fn<void(bool)> done,
+		Fn<void(MtpAuthorizationWriteFailure)> failed = nullptr);
 	void clearMtpAuthorizationFailureAsync(Fn<void(bool)> done);
 	// Persist a fail-closed marker when the final authorization snapshot
 	// could not be written. This marker is independent of the config blob

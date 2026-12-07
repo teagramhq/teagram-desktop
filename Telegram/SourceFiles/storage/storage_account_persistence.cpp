@@ -446,13 +446,15 @@ bool Account::writeMtpAuthorization() {
 void Account::writeMtpAuthorizationAsync(
 	std::shared_ptr<details::WriteCancellation> cancellation,
 	Fn<void(bool)> done) {
-	writeMtpAuthorizationAsync(std::move(cancellation), Fn<QByteArray()>(),
+	writeMtpAuthorizationAsync(std::move(cancellation),
+							   Fn<std::optional<QByteArray>()>(),
 							   std::move(done));
 }
 
 void Account::writeMtpAuthorizationAsync(
 	std::shared_ptr<details::WriteCancellation> cancellation,
-	Fn<QByteArray()> serializeMtpAuthorization, Fn<void(bool)> done) {
+	Fn<std::optional<QByteArray>()> serializeMtpAuthorization,
+	Fn<void(bool)> done, Fn<void(MtpAuthorizationWriteFailure)> failed) {
 	Expects(bool(done));
 	Expects(cancellation != nullptr);
 	const auto completion = std::make_shared<Fn<void(bool)>>(std::move(done));
@@ -483,12 +485,19 @@ void Account::writeMtpAuthorizationAsync(
 									  Tests::LifecycleWriteForRegressionTest::
 										  AuthorizationFailureFixtureConfig);
 							  }
+							  if (!cancellation->cancelled() && failed) {
+								  failed(
+									  MtpAuthorizationWriteFailure::Snapshot);
+							  }
 							  finish(false);
 						  }));
 			return;
 		}
 		if (qEnvironmentVariableIsSet(
 				"TDESKTOP_FAIL_MTP_AUTHORIZATION_WRITE")) {
+			if (failed) {
+				failed(MtpAuthorizationWriteFailure::Snapshot);
+			}
 			finish(false);
 			return;
 		}
@@ -496,7 +505,10 @@ void Account::writeMtpAuthorizationAsync(
 #ifdef TDESKTOP_UNIT_TESTS
 		if (_writeMtpAuthorizationOverride) {
 			const auto result = _writeMtpAuthorizationOverride();
-			crl::on_main([finish, cancellation, result]() mutable {
+			crl::on_main([finish, failed, cancellation, result]() mutable {
+				if (!result && !cancellation->cancelled() && failed) {
+					failed(MtpAuthorizationWriteFailure::Snapshot);
+				}
 				finish(result && !cancellation->cancelled());
 			});
 			return;
@@ -508,14 +520,21 @@ void Account::writeMtpAuthorizationAsync(
 			details::WriteBatchScope scope(batch, cancellation);
 			accepted = writeMtpConfig(false);
 			if (accepted) {
-				accepted
-					= serializeMtpAuthorization
-						  ? writeMtpData(false, serializeMtpAuthorization())
-						  : writeMtpData(false);
+				if (serializeMtpAuthorization) {
+					const auto serialized = serializeMtpAuthorization();
+					accepted = serialized && !serialized->isEmpty()
+							   && writeMtpData(false, *serialized);
+				} else {
+					accepted = writeMtpData(false);
+				}
 			}
 		}
 		batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
 						  if (!written || cancellation->cancelled()) {
+							  if (!cancellation->cancelled() && failed) {
+								  failed(
+									  MtpAuthorizationWriteFailure::Snapshot);
+							  }
 							  finish(false);
 						  } else {
 							  finish(true);
@@ -553,6 +572,14 @@ void Account::writeMtpAuthorizationAsync(
 					  if (!written || cancellation->cancelled()) {
 						  _prefsChanged = true;
 						  _mapChanged = true;
+						  if (!cancellation->cancelled()) {
+							  LOG(("Storage Error: Could not persist the "
+								   "write-ahead "
+								   "MTP authorization intent."));
+							  if (failed) {
+								  failed(MtpAuthorizationWriteFailure::Intent);
+							  }
+						  }
 						  finish(false);
 					  } else {
 						  writeSnapshot();
@@ -745,8 +772,7 @@ bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 	Expects(_localKey != nullptr);
 
 	const auto bindingPath = _basePath + kServerCacheBindingFile;
-	if (ServerCacheBindingRollbackPending(bindingPath)
-		|| ServerCacheBindingRollbackFailed(bindingPath)) {
+	if (serverCacheBindingRollbackBlocked()) {
 		return false;
 	}
 	if (const auto current = readServerCacheBinding()) {
@@ -802,7 +828,8 @@ void Account::ensureServerCacheBindingAsync(
 				  }));
 }
 
-void Account::rollbackServerCacheBindingAsync(ServerCacheBinding binding) {
+void Account::rollbackServerCacheBindingAsync(ServerCacheBinding binding,
+											  Fn<void(bool)> done) {
 	Expects(_localKey != nullptr);
 	const auto basePath = _basePath;
 	const auto localKey = _localKey;
@@ -818,24 +845,22 @@ void Account::rollbackServerCacheBindingAsync(ServerCacheBinding binding) {
 			return result;
 		});
 	}
-	batch->finish(
-		true, crl::guard(this, [](bool removed) {
-			if (!removed) {
-				LOG(("Storage Error: Could not roll back a provisional "
-					 "server cache binding."));
-			}
-		}));
+	batch->finish(true, [operationPath, userId = binding.userId,
+						 done = std::move(done)](bool removed) mutable {
+		if (!removed) {
+			LOG(("Storage Error: Could not roll back provisional server "
+				 "cache binding '%1' for user %2.")
+					.arg(operationPath)
+					.arg(userId));
+		}
+		if (done) {
+			done(removed);
+		}
+	});
 }
 
 ServerCacheBindingStatus Account::checkServerCacheBinding(uint64 fingerprint,
 														  uint64 userId) const {
-	const auto path = _basePath + kServerCacheBindingFile;
-	if (ServerCacheBindingRollbackPending(path)) {
-		return ServerCacheBindingStatus::RollbackPending;
-	}
-	if (ServerCacheBindingRollbackFailed(path)) {
-		return ServerCacheBindingStatus::RollbackFailed;
-	}
 	const auto binding = readServerCacheBinding();
 	if (!binding) {
 		return ServerCacheBindingStatus::None;
@@ -846,6 +871,12 @@ ServerCacheBindingStatus Account::checkServerCacheBinding(uint64 fingerprint,
 		&& binding->userId == userId)
 		? ServerCacheBindingStatus::Match
 		: ServerCacheBindingStatus::Mismatch;
+}
+
+bool Account::serverCacheBindingRollbackBlocked() const {
+	const auto path = _basePath + kServerCacheBindingFile;
+	return ServerCacheBindingRollbackPending(path)
+		   || ServerCacheBindingRollbackFailed(path);
 }
 
 bool Account::beginServerForget(ServerCacheBinding binding) {
