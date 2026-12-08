@@ -912,8 +912,8 @@ TEST_CASE(StickerImportInvalidSubmitKeepsPendingNameCheck) {
 					   ? u"Invalid short name."_q
 					   : QString();
 		},
-		[] {}, [](QString) {}, [] {}, [] {},
-		[&] { cancelled = true; }, [&] { started = true; });
+		[] {}, [](QString) {}, [] {}, [] {}, [&] { cancelled = true; },
+		[&] { started = true; });
 
 	CHECK(validation == Core::StickerImportValidation::InvalidShortName);
 	CHECK(!cancelled);
