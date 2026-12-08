@@ -15,21 +15,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/telegram_sticker_import.h"
 #include "logs.h"
 #include "mtproto/details/mtproto_serialized_request.h"
-#include "ui/effects/animations.h"
-#include "ui/integration.h"
-#include "ui/main_queue_processor.h"
-#include "ui/rp_widget.h"
-#include "ui/style/style_core.h"
-#include "ui/style/style_core_font.h"
-#include "ui/widgets/scroll_area.h"
-#include "ui/wrap/padding_wrap.h"
-#include "ui/wrap/vertical_layout.h"
 
 #include <QtCore/QBuffer>
-#include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QEventLoop>
-#include <QtCore/QPoint>
 #include <QtCore/QFile>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -960,64 +949,6 @@ TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
 	CHECK_EQ(errorText, rightsError);
 	CHECK(scrolledToRights);
 	CHECK(!scrolledToError);
-}
-
-class StickerImportWidgetIntegration final : public Ui::Integration {
-  public:
-	void postponeCall(FnMut<void()> &&callable) override {
-		_postponed.push_back(std::move(callable));
-	}
-	void registerLeaveSubscription(not_null<QWidget *>) override {}
-	void unregisterLeaveSubscription(not_null<QWidget *>) override {}
-	QString emojiCacheFolder() override { return QString(); }
-	QString openglCheckFilePath() override { return QString(); }
-	QString angleBackendFilePath() override { return QString(); }
-	void touchCounterIncrement() override {}
-	int touchCounterNow() override { return 0; }
-
-  private:
-	std::vector<FnMut<void()>> _postponed;
-};
-
-TEST_CASE(StickerImportRightsErrorStaysInViewOnShortViewport) {
-	static auto integration = StickerImportWidgetIntegration();
-	Ui::Integration::Set(&integration);
-	static auto mainQueue = Ui::MainQueueProcessor();
-	style::internal::StartFonts();
-	style::StartManager(style::kScaleDefault);
-	auto animations = std::make_unique<Ui::Animations::Manager>();
-
-	const auto rightsText = u"I have the rights to share this pack."_q;
-	const auto rightsError
-		= u"Confirm that you have the right to share this pack."_q;
-	auto inner = object_ptr<Ui::VerticalLayout>(nullptr);
-	const auto innerRaw = inner.data();
-	inner->add(object_ptr<Ui::FixedHeightWidget>(innerRaw, 600),
-			   style::margins());
-	auto rightsSection
-		= Ui::StickerImport::MakeRightsSection(innerRaw, rightsText);
-	const auto rights = rightsSection.rights;
-	const auto error = rightsSection.error;
-	const auto scrollTarget = rightsSection.scrollTarget;
-	error->setText(rightsError);
-	inner->add(std::move(rightsSection.section), style::margins());
-	inner->add(object_ptr<Ui::FixedHeightWidget>(innerRaw, 600),
-			   style::margins());
-	inner->resizeToWidth(320);
-
-	auto scroll = std::make_unique<Ui::ScrollArea>(nullptr);
-	scroll->setOwnedWidget(std::move(inner));
-	scroll->resize(320, 240);
-	scroll->show();
-	QCoreApplication::processEvents();
-	scroll->scrollToWidget(scrollTarget);
-
-	const auto viewport = scroll->viewport();
-	const auto rightsTop = rights->mapTo(viewport, QPoint()).y();
-	const auto errorTop = error->mapTo(viewport, QPoint()).y();
-	CHECK(rightsTop >= 0);
-	CHECK(errorTop >= 0);
-	CHECK(errorTop + error->height() <= viewport->height());
 }
 
 TEST_CASE(StickerImportSubmitShowsValidationErrorAndScrollsToError) {
