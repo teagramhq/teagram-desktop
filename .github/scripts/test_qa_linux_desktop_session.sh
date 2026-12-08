@@ -12,6 +12,8 @@ remote_build=
 remote_run_dir=
 tmp_production_override_dir=
 tmp_unreadable_dir=
+tmp_systemd_private_dir=
+tmp_session_created_dir=
 padding="$(head -c 8192 /dev/zero | /usr/bin/tr '\0' x)"
 system_path="${PATH}"
 hup_pid=
@@ -45,6 +47,12 @@ cleanup() {
 	fi
 	if [[ -n "$tmp_production_override_dir" && -d "$tmp_production_override_dir" ]]; then
 		rm -rf -- "$tmp_production_override_dir"
+	fi
+	if [[ -n "$tmp_systemd_private_dir" && -d "$tmp_systemd_private_dir" ]]; then
+		rm -rf -- "$tmp_systemd_private_dir"
+	fi
+	if [[ -n "$tmp_session_created_dir" && -d "$tmp_session_created_dir" ]]; then
+		rm -rf -- "$tmp_session_created_dir"
 	fi
 	rm -rf -- "$test_runs_root"
 	rm -rf -- "$temp_dir"
@@ -271,9 +279,9 @@ prepare_run() {
 
 tmp_entries() {
 	find /tmp -mindepth 1 \
-		\( -path /tmp/.X11-unix -o -path '/tmp/.X[0-9]*-lock' \) -prune -o \
+		\( -path '/tmp/systemd-private-*' -o -path /tmp/.X11-unix -o -path '/tmp/.X[0-9]*-lock' \) -prune -o \
 		-printf '%P\n' \( -type d \( ! -readable -o ! -executable \) -prune \) |
-		LC_ALL=C sort
+		LC_ALL=C sort -T "$temp_dir"
 }
 
 tmp_unreadable_dir="$(mktemp -d /tmp/qa-session-unreadable.XXXXXXXX)"
@@ -293,6 +301,28 @@ assert_no_new_tmp_entries() {
 	new_entries="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"))"
 	[[ -z "$new_entries" ]] || fail "The QA session created unexpected paths under /tmp: $new_entries"
 }
+
+tmp_systemd_private_before="$(tmp_entries)"
+tmp_systemd_private_dir="$(mktemp -d /tmp/systemd-private-qa-session-test.service-XXXXXXXX)"
+mkdir "$tmp_systemd_private_dir/tmp"
+touch "$tmp_systemd_private_dir/tmp/host-service-file"
+assert_no_new_tmp_entries "$tmp_systemd_private_before"
+rm -rf -- "$tmp_systemd_private_dir"
+tmp_systemd_private_dir=
+
+tmp_session_created_before="$(tmp_entries)"
+tmp_session_created_dir="$(mktemp -d /tmp/qa-session-test-created.XXXXXXXX)"
+tmp_session_created_name="${tmp_session_created_dir#/tmp/}"
+tmp_session_created_output="${temp_dir}/tmp-session-created.log"
+if (assert_no_new_tmp_entries "$tmp_session_created_before") > "$tmp_session_created_output" 2>&1; then
+	fail 'The /tmp isolation assertion should reject a new session-created path.'
+fi
+grep -Fq -- "$tmp_session_created_name" "$tmp_session_created_output" || {
+	cat "$tmp_session_created_output" >&2
+	fail 'The /tmp isolation assertion should identify the new session-created path.'
+}
+rm -rf -- "$tmp_session_created_dir"
+tmp_session_created_dir=
 
 assert_session_tmpdir() {
 	local pid
