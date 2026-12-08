@@ -8,11 +8,26 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "api/api_telegram_sticker_pack.h"
+#include "base/object_ptr.h"
 #include "core/sticker_import.h"
+#include "ui/widgets/checkbox.h"
+#include "ui/widgets/labels.h"
+#include "ui/wrap/vertical_layout.h"
 
 #include <QtCore/QString>
 
 namespace Ui::StickerImport {
+
+struct RightsSection final {
+	object_ptr<Ui::VerticalLayout> section;
+	not_null<Ui::Checkbox *> rights;
+	not_null<Ui::FlatLabel *> error;
+	// The widget to scroll to, so the checkbox and its error stay in view.
+	not_null<QWidget *> scrollTarget;
+};
+
+[[nodiscard]] RightsSection MakeRightsSection(not_null<QWidget *> parent,
+											  const QString &rightsText);
 
 enum class TelegramDownloadFailureMessage {
 	InvalidToken,

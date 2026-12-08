@@ -8,10 +8,34 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/sticker_import_feedback.h"
 
 #include "base/assertion.h"
+#include "styles/style_layers.h"
 
 #include <utility>
 
 namespace Ui::StickerImport {
+
+RightsSection MakeRightsSection(not_null<QWidget *> parent,
+								const QString &rightsText) {
+	auto section = object_ptr<Ui::VerticalLayout>(parent);
+	const auto scrollTarget = not_null<QWidget *>(section.data());
+	const auto rights
+		= section->add(object_ptr<Ui::Checkbox>(parent, rightsText, false,
+												st::defaultBoxCheckbox),
+					   {
+						   st::boxRowPadding.left(),
+						   st::boxRowPadding.left(),
+						   st::boxRowPadding.right(),
+						   st::defaultBoxCheckbox.margin.bottom(),
+					   });
+	const auto error = section->add(
+		object_ptr<Ui::FlatLabel>(parent, st::boxLabel), st::boxRowPadding);
+	return {
+		.section = std::move(section),
+		.rights = rights,
+		.error = error,
+		.scrollTarget = scrollTarget,
+	};
+}
 
 TelegramDownloadFailure
 TelegramDownloadFailureFeedback(Api::TelegramStickerPackDownloadError error,
