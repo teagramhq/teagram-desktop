@@ -114,13 +114,10 @@ struct UrlDispatchHandlers {
 [[nodiscard]] UrlResult DecodeUrlForDispatch(ConfirmationGate &gate,
 											 const QString &url);
 [[nodiscard]] bool DispatchUrl(ConfirmationGate &gate, const QString &url,
-							   UrlDispatchHandlers handlers,
-							   const MTP::CustomServer *originatingPin
-							   = nullptr);
+							   UrlDispatchHandlers handlers);
 void CancelPendingConsentForStartUrls(const QList<QUrl> &urls);
-[[nodiscard]] bool DispatchUrl(const QString &url, UrlDispatchHandlers handlers,
-							   const MTP::CustomServer *originatingPin
-							   = nullptr);
+[[nodiscard]] bool DispatchUrl(const QString &url,
+							   UrlDispatchHandlers handlers);
 [[nodiscard]] bool IsV1UrlCandidate(const QString &url);
 [[nodiscard]] std::optional<QString> Encode(const Link &link);
 [[nodiscard]] bool CanOpenOnDefaultServer(const Link &link);
