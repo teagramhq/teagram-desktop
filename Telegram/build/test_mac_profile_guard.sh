@@ -2453,11 +2453,14 @@ run_start_in_tray_regression() {
 		echo 'start-in-tray startup did not report a hidden window and dismissed splash' >&2
 		return 1
 	fi
-	# The delayed checkpoint fires on its own timer; poll for it (bounded)
-	# instead of assuming one fixed sleep covers the event-loop latency.
+	# Keep the one-second window: the app must stay alive for it, and the
+	# delayed checkpoint must have printed by then. Poll (bounded) rather
+	# than assume one fixed sleep covers the event-loop latency.
 	for ((attempt = 0; attempt < 50; ++attempt)); do
-		if grep -F -q "$delayed_expected" "$case_log" \
-			|| ! process_alive "$FIRST_PID"; then
+		if ! process_alive "$FIRST_PID"; then
+			break
+		fi
+		if (( attempt >= 5 )) && grep -F -q "$delayed_expected" "$case_log"; then
 			break
 		fi
 		sleep 0.2
