@@ -552,6 +552,7 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 				error->setText(
 					tr::lng_teagram_sticker_import_telegram_link_invalid(
 						tr::now));
+				box->scrollToWidget(error);
 				return;
 			}
 			if (!state->telegramBotToken && !saveTelegramToken()) {
@@ -872,9 +873,11 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 							lng_teagram_sticker_import_scan_invalid_source(
 								tr::now);
 					case Core::StickerImportValidation::InvalidScan:
-						return state->scan.files.empty()
-								   ? ScanDescription(state->scan)
-								   : ScanProblemText(state->scan.problem);
+						return Ui::StickerImport::InvalidScanFeedbackText(
+							state->scan, ScanDescription(state->scan),
+							ScanProblemText(state->scan.problem),
+							ScanProblemText(
+								Core::StickerImportProblem::NoFiles));
 					}
 					Unexpected("Sticker import validation text.");
 				},
@@ -890,6 +893,7 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 					state->nameCheckTimer->cancel();
 					state->api.request(base::take(state->nameCheckRequestId))
 						.cancel();
+					invalidateSuggestion();
 				},
 				startImport);
 		});

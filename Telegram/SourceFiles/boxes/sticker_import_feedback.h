@@ -107,8 +107,15 @@ void PresentStickerImportStartFeedback(
 	StickerImportStartFeedbackSetText setErrorText,
 	StickerImportFeedbackAction scrollToRights,
 	StickerImportFeedbackAction scrollToError,
-	StickerImportFeedbackAction cancelNameCheck,
+	StickerImportFeedbackAction cancelPendingLookups,
 	StickerImportFeedbackAction startImport);
+
+// The text for an invalid scan: the problem text when files were rejected,
+// the scan description otherwise, and a no-files message when both are empty.
+[[nodiscard]] QString
+InvalidScanFeedbackText(const Core::StickerImportScan &scan,
+						const QString &description, const QString &problemText,
+						const QString &noFilesText);
 
 [[nodiscard]] Fn<void(int)> MakeStickerSetImportProgressCallback(
 	StickerSetImportProgressIsAlive isAlive,

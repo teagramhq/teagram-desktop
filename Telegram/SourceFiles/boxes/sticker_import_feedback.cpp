@@ -123,6 +123,16 @@ Api::TelegramStickerPackDownloader::Fail MakeTelegramDownloadFailureCallback(
 	return callback;
 }
 
+QString InvalidScanFeedbackText(const Core::StickerImportScan &scan,
+								const QString &description,
+								const QString &problemText,
+								const QString &noFilesText) {
+	if (!scan.files.empty()) {
+		return problemText;
+	}
+	return description.isEmpty() ? noFilesText : description;
+}
+
 void PresentStickerImportStartFeedback(
 	Core::StickerImportValidation validation,
 	StickerImportStartFeedbackFormatText formatText,
@@ -130,18 +140,18 @@ void PresentStickerImportStartFeedback(
 	StickerImportStartFeedbackSetText setErrorText,
 	StickerImportFeedbackAction scrollToRights,
 	StickerImportFeedbackAction scrollToError,
-	StickerImportFeedbackAction cancelNameCheck,
+	StickerImportFeedbackAction cancelPendingLookups,
 	StickerImportFeedbackAction startImport) {
 	Expects(!!formatText);
 	Expects(!!showRightsError);
 	Expects(!!setErrorText);
 	Expects(!!scrollToRights);
 	Expects(!!scrollToError);
-	Expects(!!cancelNameCheck);
+	Expects(!!cancelPendingLookups);
 	Expects(!!startImport);
 	switch (validation) {
 	case Core::StickerImportValidation::Ready:
-		cancelNameCheck();
+		cancelPendingLookups();
 		startImport();
 		return;
 	case Core::StickerImportValidation::ScanPending:

@@ -1687,6 +1687,30 @@ TEST_CASE(StickerImportSuggestionsIgnoreDelayedResponses) {
 	CHECK(guard.isCurrent(newerRequest, u"Cats"_q, u"cats_a"_q));
 }
 
+TEST_CASE(StickerImportSubmitInvalidatesSuggestionInFlight) {
+	auto guard = Core::StickerImportSuggestionGuard();
+	const auto request = guard.begin(u"Cats"_q, u"cats_a"_q);
+	CHECK(guard.isCurrent(request, u"Cats"_q, u"cats_a"_q));
+	guard.invalidate();
+	CHECK(!guard.isCurrent(request, u"Cats"_q, u"cats_a"_q));
+}
+
+TEST_CASE(StickerImportInvalidScanAfterFailedDownloadNamesNoFiles) {
+	const auto noFiles = u"No sticker files were found."_q;
+	const auto empty = Core::StickerImportScan();
+	CHECK_EQ(Ui::StickerImport::InvalidScanFeedbackText(empty, QString(),
+														u"problem"_q, noFiles),
+			 noFiles);
+	CHECK_EQ(Ui::StickerImport::InvalidScanFeedbackText(empty, u"detail"_q,
+														u"problem"_q, noFiles),
+			 u"detail"_q);
+	auto rejected = Core::StickerImportScan();
+	rejected.files.push_back(Core::StickerImportFile());
+	CHECK_EQ(Ui::StickerImport::InvalidScanFeedbackText(rejected, u"detail"_q,
+														u"problem"_q, noFiles),
+			 u"problem"_q);
+}
+
 TEST_CASE(FolderAndZipImportFlowPreservesSourceAndDeduplicatesProgress) {
 	const auto document
 		= MTP_document(MTP_flags(0), MTP_long(1), MTP_long(2),
