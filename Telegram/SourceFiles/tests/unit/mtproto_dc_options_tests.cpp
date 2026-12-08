@@ -2538,6 +2538,16 @@ TEST_CASE(TelegramdSessionsKeepRefusedWebProxyRestoreDeletedAndDisabled) {
 	CHECK(!enabled);
 }
 
+TEST_CASE(TelegramdSessionsCannotManageWelcomeMessages) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+
+	CHECK(!Main::details::welcomeMessagesSupported(pinned));
+	CHECK(Main::details::welcomeMessagesSupported(stock));
+}
+
 TEST_CASE(ConferenceCallLinkRequestsRequireCallSupport) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));

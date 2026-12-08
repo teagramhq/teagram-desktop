@@ -35,6 +35,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session_settings.h"
 #include "main/main_domain.h"
 #include "main/main_app_config.h"
+#include "main/session_feature_support.h"
 #include "mtproto/mtproto_config.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
@@ -1914,6 +1915,10 @@ bool PeerData::canManageRanks() const {
 }
 
 bool PeerData::canManageWelcomeMessages() const {
+	if (!Main::details::welcomeMessagesSupported(
+			session().mtp().dcOptions())) {
+		return false;
+	}
 	if (const auto chat = asChat()) {
 		return chat->amCreator()
 			|| (chat->adminRights() & ChatAdminRight::ManageWelcomeMessages);
