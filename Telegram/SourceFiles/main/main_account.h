@@ -60,20 +60,22 @@ struct PendingSignupInvite {
 
 class Account final : public base::has_weak_ptr {
 public:
-  enum class SessionCreationFailure {
-	  Generic,
-	  CacheBindingRollback,
-	  RestartRequired,
-  };
+	Account(not_null<Domain*> domain, const QString &dataName, int index);
+	~Account();
 
-  Account(not_null<Domain *> domain, const QString &dataName, int index);
-  ~Account();
-
-  [[nodiscard]] Domain &domain() const { return *_domain; }
+	[[nodiscard]] Domain &domain() const {
+		return *_domain;
+	}
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	friend class ::Tests::AccountLifecycleRegressionAccess;
 #endif
+
+	enum class SessionCreationFailure {
+		Generic,
+		CacheBindingRollback,
+		RestartRequired,
+	};
 
 	[[nodiscard]] Storage::Domain &domainLocal() const;
 
