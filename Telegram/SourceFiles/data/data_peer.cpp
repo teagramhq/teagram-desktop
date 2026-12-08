@@ -1915,8 +1915,7 @@ bool PeerData::canManageRanks() const {
 }
 
 bool PeerData::canManageWelcomeMessages() const {
-	if (!Main::details::welcomeMessagesSupported(
-			session().mtp().dcOptions())) {
+	if (!Main::details::welcomeMessagesSupported(session().mtp().dcOptions())) {
 		return false;
 	}
 	if (const auto chat = asChat()) {
