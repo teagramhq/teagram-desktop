@@ -110,6 +110,17 @@ void PresentStickerImportStartFeedback(
 	StickerImportFeedbackAction cancelPendingLookups,
 	StickerImportFeedbackAction startImport);
 
+// Invalidates the short-name suggestion in flight: its reply is ignored from
+// now on, and cancelRequest drops its network request.
+void InvalidateSuggestion(Core::StickerImportSuggestionGuard &guard,
+						  Fn<void()> cancelRequest);
+
+// Whether a suggestion reply still belongs to the current lookup.
+[[nodiscard]] bool SuggestionReplyIsCurrent(
+	const Core::StickerImportSuggestionGuard &guard,
+	const Core::StickerImportSuggestionGuard::Request &request,
+	const QString &title, const QString &shortName);
+
 // The text for an invalid scan: the problem text when files were rejected,
 // the scan description otherwise, and a no-files message when both are empty.
 [[nodiscard]] QString

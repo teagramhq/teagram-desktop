@@ -1687,12 +1687,17 @@ TEST_CASE(StickerImportSuggestionsIgnoreDelayedResponses) {
 	CHECK(guard.isCurrent(newerRequest, u"Cats"_q, u"cats_a"_q));
 }
 
-TEST_CASE(StickerImportSubmitInvalidatesSuggestionInFlight) {
+TEST_CASE(StickerImportSuggestionReplyAfterSubmitIsIgnored) {
 	auto guard = Core::StickerImportSuggestionGuard();
 	const auto request = guard.begin(u"Cats"_q, u"cats_a"_q);
-	CHECK(guard.isCurrent(request, u"Cats"_q, u"cats_a"_q));
-	guard.invalidate();
-	CHECK(!guard.isCurrent(request, u"Cats"_q, u"cats_a"_q));
+	CHECK(Ui::StickerImport::SuggestionReplyIsCurrent(guard, request, u"Cats"_q,
+													  u"cats_a"_q));
+	auto cancelled = 0;
+	// The valid submit path runs this same helper through the dialog.
+	Ui::StickerImport::InvalidateSuggestion(guard, [&] { ++cancelled; });
+	CHECK_EQ(cancelled, 1);
+	CHECK(!Ui::StickerImport::SuggestionReplyIsCurrent(guard, request,
+													   u"Cats"_q, u"cats_a"_q));
 }
 
 TEST_CASE(StickerImportInvalidScanAfterFailedDownloadNamesNoFiles) {

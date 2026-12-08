@@ -123,6 +123,20 @@ Api::TelegramStickerPackDownloader::Fail MakeTelegramDownloadFailureCallback(
 	return callback;
 }
 
+void InvalidateSuggestion(Core::StickerImportSuggestionGuard &guard,
+						  Fn<void()> cancelRequest) {
+	Expects(!!cancelRequest);
+	guard.invalidate();
+	cancelRequest();
+}
+
+bool SuggestionReplyIsCurrent(
+	const Core::StickerImportSuggestionGuard &guard,
+	const Core::StickerImportSuggestionGuard::Request &request,
+	const QString &title, const QString &shortName) {
+	return guard.isCurrent(request, title, shortName);
+}
+
 QString InvalidScanFeedbackText(const Core::StickerImportScan &scan,
 								const QString &description,
 								const QString &problemText,

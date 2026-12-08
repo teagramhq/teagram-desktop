@@ -476,8 +476,11 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 		state->nameCheckTimer
 			= std::make_unique<base::Timer>([=] { checkShortName(); });
 		const auto invalidateSuggestion = [=] {
-			state->suggestionGuard.invalidate();
-			state->api.request(base::take(state->suggestionRequestId)).cancel();
+			Ui::StickerImport::InvalidateSuggestion(
+				state->suggestionGuard, [=] {
+					state->api.request(base::take(state->suggestionRequestId))
+						.cancel();
+				});
 		};
 		title->changes()
 			| rpl::on_next([=] { invalidateSuggestion(); }, title->lifetime());
@@ -917,10 +920,12 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 							  box,
 							  [=](const MTPstickers_SuggestedShortName
 									  &result) {
-								  if (!state->suggestionGuard.isCurrent(
-										  request,
-										  title->getLastText().trimmed(),
-										  shortName->getLastText().trimmed())) {
+								  if (!Ui::StickerImport::
+										  SuggestionReplyIsCurrent(
+											  state->suggestionGuard, request,
+											  title->getLastText().trimmed(),
+											  shortName->getLastText()
+												  .trimmed())) {
 									  return;
 								  }
 								  state->suggestionRequestId = 0;
@@ -939,10 +944,12 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 						  .fail(crl::guard(
 							  box,
 							  [=](const MTP::Error &) {
-								  if (!state->suggestionGuard.isCurrent(
-										  request,
-										  title->getLastText().trimmed(),
-										  shortName->getLastText().trimmed())) {
+								  if (!Ui::StickerImport::
+										  SuggestionReplyIsCurrent(
+											  state->suggestionGuard, request,
+											  title->getLastText().trimmed(),
+											  shortName->getLastText()
+												  .trimmed())) {
 									  return;
 								  }
 								  state->suggestionRequestId = 0;
