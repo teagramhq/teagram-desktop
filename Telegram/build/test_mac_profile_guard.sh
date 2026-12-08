@@ -542,6 +542,19 @@ run_spoiler_cache_symlink_case() {
 		report_result "${case_name}_fixture_untouched" true "fixture=$fixture"
 	fi
 
+	# The refusal is only logged once the app reaches emojiCacheFolder() during
+	# startup. The IPC listener is up before that, so wait for the refusal
+	# (bounded) before asking the app to quit; a missing refusal still fails below.
+	for ((attempt = 0; attempt < 300; ++attempt)); do
+		if grep -F -q 'class=group-container callsite=emojiCacheFolder' \
+			"$START_LOG" "$PROFILE/log.txt" 2>/dev/null; then
+			break
+		fi
+		if ! kill -0 "$FIRST_PID" 2>/dev/null; then
+			break
+		fi
+		sleep 0.2
+	done
 	set +e
 	env HOME="$case_home" TMPDIR="$TEST_TMP_BASE" \
 		TDESKTOP_MAC_PROFILE_TEST_HOME="$case_home" \
@@ -2440,7 +2453,15 @@ run_start_in_tray_regression() {
 		echo 'start-in-tray startup did not report a hidden window and dismissed splash' >&2
 		return 1
 	fi
-	sleep 1
+	# The delayed checkpoint fires on its own timer; poll for it (bounded)
+	# instead of assuming one fixed sleep covers the event-loop latency.
+	for ((attempt = 0; attempt < 50; ++attempt)); do
+		if grep -F -q "$delayed_expected" "$case_log" \
+			|| ! process_alive "$FIRST_PID"; then
+			break
+		fi
+		sleep 0.2
+	done
 	if ! process_alive "$FIRST_PID"; then
 		cat "$case_log" >&2
 		echo 'start-in-tray process exited after startup' >&2
