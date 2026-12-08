@@ -12,8 +12,6 @@ remote_build=
 remote_run_dir=
 tmp_production_override_dir=
 tmp_unreadable_dir=
-tmp_systemd_private_dir=
-tmp_session_created_dir=
 padding="$(head -c 8192 /dev/zero | /usr/bin/tr '\0' x)"
 system_path="${PATH}"
 hup_pid=
@@ -47,12 +45,6 @@ cleanup() {
 	fi
 	if [[ -n "$tmp_production_override_dir" && -d "$tmp_production_override_dir" ]]; then
 		rm -rf -- "$tmp_production_override_dir"
-	fi
-	if [[ -n "$tmp_systemd_private_dir" && -d "$tmp_systemd_private_dir" ]]; then
-		rm -rf -- "$tmp_systemd_private_dir"
-	fi
-	if [[ -n "$tmp_session_created_dir" && -d "$tmp_session_created_dir" ]]; then
-		rm -rf -- "$tmp_session_created_dir"
 	fi
 	rm -rf -- "$test_runs_root"
 	rm -rf -- "$temp_dir"
@@ -278,8 +270,9 @@ prepare_run() {
 }
 
 tmp_entries() {
-	find /tmp -mindepth 1 \
-		\( -path '/tmp/systemd-private-*' -o -path /tmp/.X11-unix -o -path '/tmp/.X[0-9]*-lock' \) -prune -o \
+	local root="${1:-/tmp}"
+	find "$root" -mindepth 1 \
+		\( -path "$root/systemd-private-*" -o -path "$root/.X11-unix" -o -path "$root/.X[0-9]*-lock" \) -prune -o \
 		-printf '%P\n' \( -type d \( ! -readable -o ! -executable \) -prune \) |
 		LC_ALL=C sort -T "$temp_dir"
 }
@@ -296,25 +289,26 @@ rm -rf -- "$tmp_unreadable_dir"
 tmp_unreadable_dir=
 
 assert_no_new_tmp_entries() {
-	local before="$1" after new_entries
-	after="$(tmp_entries)"
+	local before="$1" root="${2:-/tmp}" after new_entries
+	after="$(tmp_entries "$root")"
 	new_entries="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"))"
-	[[ -z "$new_entries" ]] || fail "The QA session created unexpected paths under /tmp: $new_entries"
+	[[ -z "$new_entries" ]] || fail "The QA session created unexpected paths under $root: $new_entries"
 }
 
-tmp_systemd_private_before="$(tmp_entries)"
-tmp_systemd_private_dir="$(mktemp -d /tmp/systemd-private-qa-session-test.service-XXXXXXXX)"
-mkdir "$tmp_systemd_private_dir/tmp"
+tmp_regression_root="${temp_dir}/tmp-entries-regression"
+mkdir "$tmp_regression_root"
+tmp_systemd_private_before="$(tmp_entries "$tmp_regression_root")"
+tmp_systemd_private_dir="$tmp_regression_root/systemd-private-qa-session-test.service-${run_id}"
+mkdir -p "$tmp_systemd_private_dir/tmp"
 touch "$tmp_systemd_private_dir/tmp/host-service-file"
-assert_no_new_tmp_entries "$tmp_systemd_private_before"
+assert_no_new_tmp_entries "$tmp_systemd_private_before" "$tmp_regression_root"
 rm -rf -- "$tmp_systemd_private_dir"
-tmp_systemd_private_dir=
 
-tmp_session_created_before="$(tmp_entries)"
-tmp_session_created_dir="$(mktemp -d /tmp/qa-session-test-created.XXXXXXXX)"
-tmp_session_created_name="${tmp_session_created_dir#/tmp/}"
+tmp_session_created_before="$(tmp_entries "$tmp_regression_root")"
+tmp_session_created_dir="$(mktemp -d "$tmp_regression_root/qa-session-test-created.XXXXXXXX")"
+tmp_session_created_name="${tmp_session_created_dir##*/}"
 tmp_session_created_output="${temp_dir}/tmp-session-created.log"
-if (assert_no_new_tmp_entries "$tmp_session_created_before") > "$tmp_session_created_output" 2>&1; then
+if (assert_no_new_tmp_entries "$tmp_session_created_before" "$tmp_regression_root") > "$tmp_session_created_output" 2>&1; then
 	fail 'The /tmp isolation assertion should reject a new session-created path.'
 fi
 grep -Fq -- "$tmp_session_created_name" "$tmp_session_created_output" || {
