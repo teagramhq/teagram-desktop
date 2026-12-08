@@ -1834,6 +1834,10 @@ bool OpenFragmentLinkInController(const FragmentLinkV1::Link &link,
 bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	const auto click = context.value<ClickHandlerContext>();
 	const auto originatingController = click.sessionWindow.get();
+	const auto originatingPin
+		= originatingController
+			  ? originatingController->session().mtp().config().customServer()
+			  : MTP::CustomServer();
 	auto controller = originatingController;
 	auto primary = Core::App().activePrimaryWindow();
 	if (!controller && primary) {
@@ -1958,7 +1962,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					}
 					OpenFragmentLinkInController(link, controller, click);
 				},
-		});
+		},
+		originatingController ? &originatingPin : nullptr);
 }
 
 bool OpenConfirmedFragmentLinkV1(const FragmentLinkV1::Link &link,

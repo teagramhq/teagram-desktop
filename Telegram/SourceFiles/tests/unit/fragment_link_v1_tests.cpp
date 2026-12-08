@@ -189,7 +189,7 @@ TEST_CASE(FragmentLinkV1ProductionDispatchWaitsForConsentBeforeNetworkWork) {
 	CHECK_EQ(connectionStarts, 1);
 }
 
-TEST_CASE(FragmentLinkV1SamePinnedServerStillRequiresConsent) {
+TEST_CASE(FragmentLinkV1SamePinnedServerOpensInOriginAccount) {
 	auto gate = ConfirmationGate();
 	const auto pin = MakeLinkedServerPin();
 	const auto link = Link{.type = Type::Profile,
@@ -202,23 +202,36 @@ TEST_CASE(FragmentLinkV1SamePinnedServerStillRequiresConsent) {
 	}
 	CHECK(RequiresCrossServerConsent(link));
 	CHECK(MTP::CustomServerMatchesSelection(link.host, pin));
+	auto accepted = std::function<void(bool)>();
 	auto confirmations = 0;
 	auto openedOtherServer = 0;
-	auto openedDefaultServer = 0;
+	auto openedOriginAccount = 0;
 	CHECK(DispatchUrl(
 		gate, u"https://web.teagram.io/"_q + *code,
 		UrlDispatchHandlers{
 			.showOtherServerConfirmation =
-				[&](const Link &, std::function<void(bool)>) {
+				[&](const Link &, std::function<void(bool)> callback) {
 					++confirmations;
+					accepted = std::move(callback);
 					return std::function<void()>([] {});
 				},
 			.openOtherServer = [&](const Link &) { ++openedOtherServer; },
-			.openDefaultServer = [&](const Link &) { ++openedDefaultServer; },
-		}));
+			.openDefaultServer =
+				[&](const Link &opened) {
+					CHECK(opened == link);
+					++openedOriginAccount;
+				},
+		},
+		&pin));
 	CHECK_EQ(confirmations, 1);
 	CHECK_EQ(openedOtherServer, 0);
-	CHECK_EQ(openedDefaultServer, 0);
+	CHECK_EQ(openedOriginAccount, 0);
+	CHECK(accepted != nullptr);
+	if (accepted) {
+		accepted(true);
+	}
+	CHECK_EQ(openedOtherServer, 0);
+	CHECK_EQ(openedOriginAccount, 1);
 }
 
 TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
@@ -247,7 +260,8 @@ TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
 				},
 			.openOtherServer = [&](const Link &) { ++openedOtherServer; },
 			.openDefaultServer = [&](const Link &) { ++openedOriginAccount; },
-		}));
+		},
+		&pin));
 	CHECK_EQ(confirmations, 1);
 	CHECK_EQ(openedOtherServer, 0);
 	CHECK_EQ(openedOriginAccount, 0);
