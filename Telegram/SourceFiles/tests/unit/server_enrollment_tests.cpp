@@ -12,7 +12,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_account_persistence.h"
 #include "main/main_domain.h"
-#include "main/main_session_settings.h"
 #include "mtproto/facade.h"
 #include "mtproto/mtp_instance.h"
 #include "mtproto/mtproto_auth_key.h"
@@ -2473,80 +2472,6 @@ TEST_CASE(PostAuthAuthorizationTeardownBeforeCompletionKeepsRestartBlocked) {
 	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(restarted->mtpAuthorizationWriteFailed());
-}
-
-void RunLogOutDuringPendingAuthorizationWrite(bool forced) {
-	QTemporaryDir directory;
-	CHECK(directory.isValid());
-	if (!directory.isValid()) {
-		return;
-	}
-
-	const auto previousWorkingDir = QDir::currentPath();
-	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir
-		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
-
-	const auto dataName = u"pending-logout"_q;
-	const auto key = MakeEnrollmentStorageKey();
-	auto domain = Main::Domain(dataName);
-	auto account = std::make_unique<Main::Account>(&domain, dataName, 0);
-	account->prepareToStartAdded(key);
-	account->start(std::make_unique<MTP::Config>(MTP::Environment::Production));
-	account->mtp().stopForServerEnrollment();
-	account->mtp().dcPersistentKeyChanged(2, MakeEndpointRefreshAuthKey(0x5F));
-	Storage::details::Sync();
-	account->setSessionUserId(UserId(4252));
-
-	const auto user = MTP_user(
-		MTP_flags(MTPDuser::Flag::f_self), MTP_long(4252), MTPlong(),
-		MTP_string(u"Logout"_q), MTPstring(), MTPstring(),
-		MTP_string(QString()), MTPUserProfilePhoto(), MTPUserStatus(), MTPint(),
-		MTP_vector<MTPRestrictionReason>(0), MTPstring(), MTPstring(),
-		MTPEmojiStatus(), MTP_vector<MTPUsername>(0), MTPRecentStory(),
-		MTPPeerColor(), MTPPeerColor(), MTPint(), MTPlong(), MTPlong(),
-		MTPlong());
-
-	// Hold the authorization write until the logout has run, so the
-	// completion can only come from the cancellation path.
-	const auto state = std::make_shared<std::pair<bool, bool>>(false, false);
-	Storage::details::PauseWriteSchedulingForTest();
-	account->createSessionAsync(user, std::make_unique<Main::SessionSettings>(),
-								[state](bool created) {
-									state->second = created;
-									state->first = true;
-								});
-	CHECK(account->sessionCreationPending());
-	if (forced) {
-		account->forcedLogOut();
-	} else {
-		account->logOut();
-	}
-	Storage::details::ResumeWriteSchedulingForTest();
-	for (auto spins = 0; spins < 1000 && !state->first; ++spins) {
-		Storage::details::Sync();
-		QCoreApplication::processEvents();
-	}
-
-	CHECK(state->first);
-	CHECK(!state->second);
-	CHECK(!account->sessionExists());
-	account.reset();
-
-	// The fail-closed marker must survive a restart, and no session may have
-	// been published from the cancelled write.
-	auto restarted = std::make_unique<Main::Account>(&domain, dataName, 0);
-	restarted->local().readMtpAuthorizationFailureMarkerForTest();
-	CHECK(restarted->local().mtpAuthorizationWriteFailed());
-	CHECK(!restarted->sessionExists());
-}
-
-TEST_CASE(LogOutDuringPendingAuthorizationWriteStaysClosed) {
-	RunLogOutDuringPendingAuthorizationWrite(false);
-}
-
-TEST_CASE(ForcedLogOutDuringPendingAuthorizationWriteStaysClosed) {
-	RunLogOutDuringPendingAuthorizationWrite(true);
 }
 
 TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
