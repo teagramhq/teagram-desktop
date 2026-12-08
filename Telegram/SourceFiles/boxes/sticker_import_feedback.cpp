@@ -50,9 +50,12 @@ TelegramDownloadFailureFeedback(Api::TelegramStickerPackDownloadError error,
 		}
 		Unexpected("Telegram sticker download error.");
 	}();
+	const auto line = (message == TelegramDownloadFailureMessage::ApiError)
+						  ? TelegramDownloadFailureLine::Error
+						  : TelegramDownloadFailureLine::Status;
 	return {
 		.message = message,
-		.line = TelegramDownloadFailureLine::Status,
+		.line = line,
 		.color = TelegramDownloadFailureColor::Error,
 	};
 }
@@ -90,51 +93,73 @@ Api::TelegramStickerPackDownloader::Fail MakeTelegramDownloadFailureCallback(
 	return callback;
 }
 
-bool PresentStickerImportStartFeedback(
+void PresentStickerImportStartFeedback(
 	Core::StickerImportValidation validation,
 	StickerImportStartFeedbackFormatText formatText,
 	StickerImportFeedbackAction showRightsError,
 	StickerImportStartFeedbackSetText setErrorText,
 	StickerImportFeedbackAction scrollToRights,
-	StickerImportFeedbackAction scrollToError) {
+	StickerImportFeedbackAction scrollToError,
+	StickerImportFeedbackAction startImport) {
 	Expects(!!formatText);
 	Expects(!!showRightsError);
 	Expects(!!setErrorText);
 	Expects(!!scrollToRights);
 	Expects(!!scrollToError);
+	Expects(!!startImport);
 	switch (validation) {
 	case Core::StickerImportValidation::Ready:
-		return true;
+		startImport();
+		return;
 	case Core::StickerImportValidation::ScanPending:
-		return false;
+		return;
 	case Core::StickerImportValidation::RightsNotConfirmed:
 		showRightsError();
 		setErrorText(formatText(validation));
 		scrollToRights();
-		return false;
+		return;
 	case Core::StickerImportValidation::InvalidTitle:
 	case Core::StickerImportValidation::InvalidShortName:
 	case Core::StickerImportValidation::InvalidSource:
 	case Core::StickerImportValidation::InvalidScan:
 		setErrorText(formatText(validation));
 		scrollToError();
-		return false;
+		return;
 	}
 	Unexpected("Sticker import validation feedback.");
+}
+
+Fn<void(int)> MakeStickerSetImportProgressCallback(
+	StickerSetImportProgressIsAlive isAlive,
+	StickerSetImportProgressFormatText formatText,
+	StickerSetImportProgressSetAvailabilityText setAvailabilityText) {
+	Expects(!!isAlive);
+	Expects(!!formatText);
+	Expects(!!setAvailabilityText);
+	return [isAlive = std::move(isAlive), formatText = std::move(formatText),
+			setAvailabilityText = std::move(setAvailabilityText)](int percent) {
+		if (!isAlive()) {
+			return;
+		}
+		setAvailabilityText(formatText(percent));
+	};
 }
 
 Fn<void(QString)> MakeStickerSetImportFailureCallback(
 	StickerSetImportFailureIsAlive isAlive,
 	StickerSetImportFailureSetPending setPending,
+	StickerSetImportFailureSetAvailabilityText setAvailabilityText,
 	StickerSetImportFailureFormatText formatText,
 	StickerSetImportFailureSetText setErrorText,
 	StickerImportFeedbackAction scrollToError) {
 	Expects(!!isAlive);
 	Expects(!!setPending);
+	Expects(!!setAvailabilityText);
 	Expects(!!formatText);
 	Expects(!!setErrorText);
 	Expects(!!scrollToError);
 	return [isAlive = std::move(isAlive), setPending = std::move(setPending),
+			setAvailabilityText = std::move(setAvailabilityText),
 			formatText = std::move(formatText),
 			setErrorText = std::move(setErrorText),
 			scrollToError = std::move(scrollToError)](QString error) {
@@ -142,6 +167,7 @@ Fn<void(QString)> MakeStickerSetImportFailureCallback(
 			return;
 		}
 		setPending(false);
+		setAvailabilityText(QString());
 		setErrorText(formatText(error));
 		scrollToError();
 	};

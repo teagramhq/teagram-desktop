@@ -59,9 +59,14 @@ using StickerImportStartFeedbackFormatText
 using StickerImportStartFeedbackSetText = Fn<void(QString)>;
 using StickerImportFeedbackAction = Fn<void()>;
 
+using StickerSetImportProgressFormatText = Fn<QString(int)>;
+using StickerSetImportProgressIsAlive = Fn<bool()>;
+using StickerSetImportProgressSetAvailabilityText = Fn<void(QString)>;
+
 using StickerSetImportFailureFormatText = Fn<QString(const QString &)>;
 using StickerSetImportFailureSetPending = Fn<void(bool)>;
 using StickerSetImportFailureIsAlive = Fn<bool()>;
+using StickerSetImportFailureSetAvailabilityText = Fn<void(QString)>;
 using StickerSetImportFailureSetText = Fn<void(QString)>;
 
 [[nodiscard]] TelegramDownloadFailure
@@ -78,17 +83,24 @@ MakeTelegramDownloadFailureCallback(
 	TelegramDownloadFailureSetText setErrorText,
 	TelegramDownloadFailureScrollToLine scrollToLine);
 
-[[nodiscard]] bool PresentStickerImportStartFeedback(
+void PresentStickerImportStartFeedback(
 	Core::StickerImportValidation validation,
 	StickerImportStartFeedbackFormatText formatText,
 	StickerImportFeedbackAction showRightsError,
 	StickerImportStartFeedbackSetText setErrorText,
 	StickerImportFeedbackAction scrollToRights,
-	StickerImportFeedbackAction scrollToError);
+	StickerImportFeedbackAction scrollToError,
+	StickerImportFeedbackAction startImport);
+
+[[nodiscard]] Fn<void(int)> MakeStickerSetImportProgressCallback(
+	StickerSetImportProgressIsAlive isAlive,
+	StickerSetImportProgressFormatText formatText,
+	StickerSetImportProgressSetAvailabilityText setAvailabilityText);
 
 [[nodiscard]] Fn<void(QString)> MakeStickerSetImportFailureCallback(
 	StickerSetImportFailureIsAlive isAlive,
 	StickerSetImportFailureSetPending setPending,
+	StickerSetImportFailureSetAvailabilityText setAvailabilityText,
 	StickerSetImportFailureFormatText formatText,
 	StickerSetImportFailureSetText setErrorText,
 	StickerImportFeedbackAction scrollToError);

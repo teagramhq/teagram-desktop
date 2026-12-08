@@ -776,7 +776,9 @@ TEST_CASE(TelegramStickerPackMapsBotApiErrorsAndRedactsToken) {
 
 void CheckTelegramStickerDownloadFailurePresentation(
 	const StickerDownloadFailure &result,
-	Api::TelegramStickerPackDownloadError expectedError, QString expectedText) {
+	Api::TelegramStickerPackDownloadError expectedError, QString expectedText,
+	Ui::StickerImport::TelegramDownloadFailureLine expectedLine
+	= Ui::StickerImport::TelegramDownloadFailureLine::Status) {
 	CHECK(result.error == expectedError);
 	if (!result.error) {
 		return;
@@ -786,7 +788,8 @@ void CheckTelegramStickerDownloadFailurePresentation(
 	auto scanPending = true;
 	auto retryButtonEnabled = false;
 	auto tokenInputEnabled = false;
-	auto statusText = u"Downloading from Telegram: 0 of 0"_q;
+	const auto initialStatusText = u"Downloading from Telegram: 0 of 0"_q;
+	auto statusText = initialStatusText;
 	auto errorText = QString();
 	auto statusColor = Ui::StickerImport::TelegramDownloadFailureColor::Normal;
 	auto errorColor = Ui::StickerImport::TelegramDownloadFailureColor::Normal;
@@ -799,7 +802,7 @@ void CheckTelegramStickerDownloadFailurePresentation(
 			tokenInputEnabled = !pending;
 		},
 		[](Ui::StickerImport::TelegramDownloadFailureMessage message,
-		   const QString &) {
+		   const QString &detail) {
 			using Message = Ui::StickerImport::TelegramDownloadFailureMessage;
 			switch (message) {
 			case Message::InvalidToken:
@@ -808,6 +811,8 @@ void CheckTelegramStickerDownloadFailurePresentation(
 				return u"Telegram sticker pack was not found."_q;
 			case Message::NetworkError:
 				return u"Telegram could not be reached."_q;
+			case Message::ApiError:
+				return u"Telegram API error: %1"_q.arg(detail);
 			default:
 				return QString();
 			}
@@ -835,14 +840,38 @@ void CheckTelegramStickerDownloadFailurePresentation(
 	CHECK(!scanPending);
 	CHECK(retryButtonEnabled);
 	CHECK(tokenInputEnabled);
-	CHECK_EQ(statusText, expectedText);
-	CHECK(statusColor
-		  == Ui::StickerImport::TelegramDownloadFailureColor::Error);
-	CHECK(errorText.isEmpty());
-	CHECK(errorColor
-		  == Ui::StickerImport::TelegramDownloadFailureColor::Normal);
-	CHECK(statusScrolledIntoView);
-	CHECK(!errorScrolledIntoView);
+	using Line = Ui::StickerImport::TelegramDownloadFailureLine;
+	if (expectedLine == Line::Status) {
+		CHECK_EQ(statusText, expectedText);
+		CHECK(statusColor
+			  == Ui::StickerImport::TelegramDownloadFailureColor::Error);
+		CHECK(errorText.isEmpty());
+		CHECK(errorColor
+			  == Ui::StickerImport::TelegramDownloadFailureColor::Normal);
+	} else {
+		CHECK_EQ(statusText, initialStatusText);
+		CHECK(statusColor
+			  == Ui::StickerImport::TelegramDownloadFailureColor::Normal);
+		CHECK_EQ(errorText, expectedText);
+		CHECK(errorColor
+			  == Ui::StickerImport::TelegramDownloadFailureColor::Error);
+	}
+	CHECK(statusScrolledIntoView == (expectedLine == Line::Status));
+	CHECK(errorScrolledIntoView == (expectedLine == Line::Error));
+}
+
+TEST_CASE(StickerImportSubmitStartsAfterReadyValidation) {
+	auto scan = Core::StickerImportScan();
+	scan.files.push_back(Core::StickerImportFile());
+	const auto validation = Core::ValidateStickerImportStart(
+		false, true, u"Cats"_q, u"cats_a"_q, true, scan);
+	auto started = false;
+	Ui::StickerImport::PresentStickerImportStartFeedback(
+		validation, [](Core::StickerImportValidation) { return QString(); },
+		[] {}, [](QString) {}, [] {}, [] {}, [&] { started = true; });
+
+	CHECK(validation == Core::StickerImportValidation::Ready);
+	CHECK(started);
 }
 
 TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
@@ -854,8 +883,9 @@ TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
 	auto rightsHighlighted = false;
 	auto scrolledToRights = false;
 	auto scrolledToError = false;
+	auto started = false;
 	auto errorText = QString();
-	const auto ready = Ui::StickerImport::PresentStickerImportStartFeedback(
+	Ui::StickerImport::PresentStickerImportStartFeedback(
 		validation,
 		[&](Core::StickerImportValidation value) {
 			return value == Core::StickerImportValidation::RightsNotConfirmed
@@ -864,10 +894,11 @@ TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
 		},
 		[&] { rightsHighlighted = true; },
 		[&](QString text) { errorText = std::move(text); },
-		[&] { scrolledToRights = true; }, [&] { scrolledToError = true; });
+		[&] { scrolledToRights = true; }, [&] { scrolledToError = true; },
+		[&] { started = true; });
 
 	CHECK(validation == Core::StickerImportValidation::RightsNotConfirmed);
-	CHECK(!ready);
+	CHECK(!started);
 	CHECK(rightsHighlighted);
 	CHECK_EQ(errorText, rightsError);
 	CHECK(scrolledToRights);
@@ -881,8 +912,9 @@ TEST_CASE(StickerImportSubmitShowsValidationErrorAndScrollsToError) {
 	auto rightsHighlighted = false;
 	auto scrolledToRights = false;
 	auto scrolledToError = false;
+	auto started = false;
 	auto errorText = QString();
-	const auto ready = Ui::StickerImport::PresentStickerImportStartFeedback(
+	Ui::StickerImport::PresentStickerImportStartFeedback(
 		validation,
 		[](Core::StickerImportValidation value) {
 			return value == Core::StickerImportValidation::InvalidTitle
@@ -891,10 +923,11 @@ TEST_CASE(StickerImportSubmitShowsValidationErrorAndScrollsToError) {
 		},
 		[&] { rightsHighlighted = true; },
 		[&](QString text) { errorText = std::move(text); },
-		[&] { scrolledToRights = true; }, [&] { scrolledToError = true; });
+		[&] { scrolledToRights = true; }, [&] { scrolledToError = true; },
+		[&] { started = true; });
 
 	CHECK(validation == Core::StickerImportValidation::InvalidTitle);
-	CHECK(!ready);
+	CHECK(!started);
 	CHECK(!rightsHighlighted);
 	CHECK_EQ(errorText, u"Enter a title."_q);
 	CHECK(!scrolledToRights);
@@ -904,10 +937,17 @@ TEST_CASE(StickerImportSubmitShowsValidationErrorAndScrollsToError) {
 TEST_CASE(StickerImportServerFailureShowsReasonAndReenablesForm) {
 	auto pending = true;
 	auto scrolledToError = false;
+	auto availabilityText = QString();
 	auto errorText = QString();
 	auto callFailed = false;
+	const auto progress
+		= Ui::StickerImport::MakeStickerSetImportProgressCallback(
+			[] { return true; },
+			[](int percent) { return u"Uploading %1%"_q.arg(percent); },
+			[&](QString text) { availabilityText = std::move(text); });
 	const auto failure = Ui::StickerImport::MakeStickerSetImportFailureCallback(
 		[&] { return true; }, [&](bool value) { pending = value; },
+		[&](QString text) { availabilityText = std::move(text); },
 		[](const QString &error) {
 			return (error == u"SHORT_NAME_OCCUPIED"_q)
 					   ? u"This short name is already in use."_q
@@ -918,10 +958,13 @@ TEST_CASE(StickerImportServerFailureShowsReasonAndReenablesForm) {
 			errorText = std::move(text);
 		},
 		[&] { scrolledToError = true; });
+	progress(63);
+	CHECK_EQ(availabilityText, u"Uploading 63%"_q);
 	failure(u"SHORT_NAME_OCCUPIED"_q);
 
 	CHECK(callFailed);
 	CHECK(!pending);
+	CHECK(availabilityText.isEmpty());
 	CHECK_EQ(errorText, u"This short name is already in use."_q);
 	CHECK(scrolledToError);
 }
@@ -967,6 +1010,21 @@ TEST_CASE(TelegramStickerPackNetworkFailurePresentsRecoverableError) {
 	CheckTelegramStickerDownloadFailurePresentation(
 		result, Api::TelegramStickerPackDownloadError::Network,
 		u"Telegram could not be reached."_q);
+}
+
+TEST_CASE(TelegramStickerPackApiFailureScrollsToErrorLine) {
+	const auto result = RunStickerDownloadFailure([](const QUrl &) {
+		auto object = QJsonObject();
+		object.insert(u"ok"_q, false);
+		object.insert(u"error_code"_q, 500);
+		object.insert(u"description"_q, u"Temporary Telegram API error"_q);
+		return StickerImportNetwork::Response{500, JsonBytes(object)};
+	});
+	CHECK(result.error == Api::TelegramStickerPackDownloadError::BotApi);
+	CheckTelegramStickerDownloadFailurePresentation(
+		result, Api::TelegramStickerPackDownloadError::BotApi,
+		u"Telegram API error: Temporary Telegram API error"_q,
+		Ui::StickerImport::TelegramDownloadFailureLine::Error);
 }
 
 TEST_CASE(TelegramStickerPackRefusesRedirectsAndForeignResponses) {

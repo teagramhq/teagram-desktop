@@ -714,9 +714,21 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 			error->setTextColorOverride(st::boxTextFgError->c);
 			error->setText(std::move(message));
 		};
+		const auto setImportAvailabilityText = [=](QString message) {
+			availability->setText(std::move(message));
+		};
+		const auto showImportProgress
+			= Ui::StickerImport::MakeStickerSetImportProgressCallback(
+				[=] { return weakBox && weakState.get(); },
+				[=](int percent) {
+					return tr::lng_teagram_sticker_import_uploading(
+						tr::now, lt_percent, QString::number(percent));
+				},
+				setImportAvailabilityText);
 		const auto showImportFailure
 			= Ui::StickerImport::MakeStickerSetImportFailureCallback(
 				[=] { return weakBox && weakState.get(); }, setPending,
+				setImportAvailabilityText,
 				[=](const QString &message) {
 					return message.isEmpty()
 							   ? tr::lng_teagram_sticker_import_upload_failed(
@@ -761,12 +773,7 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 						StickerSetIdentifier{.shortName = name}, type));
 					ShowCreatedSetLink(controller, link);
 				},
-				failImport,
-				[=](int percent) {
-					availability->setText(
-						tr::lng_teagram_sticker_import_uploading(
-							tr::now, lt_percent, QString::number(percent)));
-				});
+				failImport, showImportProgress);
 		};
 
 		state
@@ -781,102 +788,105 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 				state->scanPending, state->selection.rightsConfirmed(),
 				titleText, name, !state->selection.location().isEmpty(),
 				state->scan);
-			if (!Ui::StickerImport::PresentStickerImportStartFeedback(
-					validation,
-					[=](Core::StickerImportValidation value) {
-						switch (value) {
-						case Core::StickerImportValidation::Ready:
-						case Core::StickerImportValidation::ScanPending:
-							return QString();
-						case Core::StickerImportValidation::RightsNotConfirmed:
-							return rightsErrorText;
-						case Core::StickerImportValidation::InvalidTitle:
-							return tr::lng_teagram_sticker_import_title_invalid(
-								tr::now);
-						case Core::StickerImportValidation::InvalidShortName:
-							return ServerErrorText(u"SHORT_NAME_INVALID"_q);
-						case Core::StickerImportValidation::InvalidSource:
-							return tr::
-								lng_teagram_sticker_import_scan_invalid_source(
-									tr::now);
-						case Core::StickerImportValidation::InvalidScan:
-							return state->scan.files.empty()
-									   ? ScanDescription(state->scan)
-									   : ScanProblemText(state->scan.problem);
-						}
-						Unexpected("Sticker import validation text.");
-					},
-					[=] {
-						state->rightsError = true;
-						state->showRightsError();
-						rights->setAccessibleDescription(rightsErrorText);
-					},
-					setImportErrorText, [=] { box->scrollToWidget(rights); },
-					[=] { box->scrollToWidget(error); })) {
-				return;
-			}
-			setPending(true);
-			availability->setText(
-				tr::lng_teagram_sticker_import_preflight_checking(tr::now));
-			box->scrollToWidget(availability);
-			state->preflightRequestId
-				= state->api.request(MTPhelp_GetAppConfig(MTP_int(0)))
-					  .done(crl::guard(
-						  box,
-						  [=](const MTPhelp_AppConfig &config) {
-							  state->preflightRequestId = 0;
-							  if (!StickerImportEnabled(config)) {
-								  setPending(false);
+			const auto startImport = [=] {
+				setPending(true);
+				availability->setText(
+					tr::lng_teagram_sticker_import_preflight_checking(tr::now));
+				box->scrollToWidget(availability);
+				state->preflightRequestId
+					= state->api.request(MTPhelp_GetAppConfig(MTP_int(0)))
+						  .done(crl::guard(
+							  box,
+							  [=](const MTPhelp_AppConfig &config) {
+								  state->preflightRequestId = 0;
+								  if (!StickerImportEnabled(config)) {
+									  setPending(false);
+									  availability->setText(
+										  tr::lng_teagram_sticker_import_disabled(
+											  tr::now));
+									  return;
+								  }
 								  availability->setText(
-									  tr::lng_teagram_sticker_import_disabled(
+									  tr::lng_teagram_sticker_import_availability_checking(
 										  tr::now));
-								  return;
-							  }
-							  availability->setText(
-								  tr::lng_teagram_sticker_import_availability_checking(
-									  tr::now));
-							  state->preflightRequestId
-								  = state->api
-										.request(MTPstickers_CheckShortName(
-											MTP_string(name)))
-										.done(crl::guard(
-											box,
-											[=](const MTPBool &available) {
-												state->preflightRequestId = 0;
-												if (!mtpIsTrue(available)) {
+								  state->preflightRequestId
+									  = state->api
+											.request(MTPstickers_CheckShortName(
+												MTP_string(name)))
+											.done(crl::guard(
+												box,
+												[=](const MTPBool &available) {
+													state->preflightRequestId
+														= 0;
+													if (!mtpIsTrue(available)) {
+														setPending(false);
+														availability->setText(
+															tr::lng_teagram_sticker_import_short_name_occupied(
+																tr::now));
+														return;
+													}
+													availability->setText(
+														tr::lng_teagram_sticker_import_availability_available(
+															tr::now));
+													startUpload(name);
+												}))
+											.fail(crl::guard(
+												box,
+												[=](const MTP::Error
+														&requestError) {
+													state->preflightRequestId
+														= 0;
 													setPending(false);
 													availability->setText(
-														tr::lng_teagram_sticker_import_short_name_occupied(
-															tr::now));
-													return;
-												}
-												availability->setText(
-													tr::lng_teagram_sticker_import_availability_available(
-														tr::now));
-												startUpload(name);
-											}))
-										.fail(crl::guard(
-											box,
-											[=](const MTP::Error
-													&requestError) {
-												state->preflightRequestId = 0;
-												setPending(false);
-												availability->setText(
-													ServerErrorText(
-														requestError.type()));
-											}))
-										.send();
-						  }))
-					  .fail(crl::guard(
-						  box,
-						  [=](const MTP::Error &) {
-							  state->preflightRequestId = 0;
-							  setPending(false);
-							  availability->setText(
-								  tr::lng_teagram_sticker_import_preflight_failed(
-									  tr::now));
-						  }))
-					  .send();
+														ServerErrorText(
+															requestError
+																.type()));
+												}))
+											.send();
+							  }))
+						  .fail(crl::guard(
+							  box,
+							  [=](const MTP::Error &) {
+								  state->preflightRequestId = 0;
+								  setPending(false);
+								  availability->setText(
+									  tr::lng_teagram_sticker_import_preflight_failed(
+										  tr::now));
+							  }))
+						  .send();
+			};
+			Ui::StickerImport::PresentStickerImportStartFeedback(
+				validation,
+				[=](Core::StickerImportValidation value) {
+					switch (value) {
+					case Core::StickerImportValidation::Ready:
+					case Core::StickerImportValidation::ScanPending:
+						return QString();
+					case Core::StickerImportValidation::RightsNotConfirmed:
+						return rightsErrorText;
+					case Core::StickerImportValidation::InvalidTitle:
+						return tr::lng_teagram_sticker_import_title_invalid(
+							tr::now);
+					case Core::StickerImportValidation::InvalidShortName:
+						return ServerErrorText(u"SHORT_NAME_INVALID"_q);
+					case Core::StickerImportValidation::InvalidSource:
+						return tr::
+							lng_teagram_sticker_import_scan_invalid_source(
+								tr::now);
+					case Core::StickerImportValidation::InvalidScan:
+						return state->scan.files.empty()
+								   ? ScanDescription(state->scan)
+								   : ScanProblemText(state->scan.problem);
+					}
+					Unexpected("Sticker import validation text.");
+				},
+				[=] {
+					state->rightsError = true;
+					state->showRightsError();
+					rights->setAccessibleDescription(rightsErrorText);
+				},
+				setImportErrorText, [=] { box->scrollToWidget(rights); },
+				[=] { box->scrollToWidget(error); }, startImport);
 		});
 		state->suggestButton = box->addLeftButton(
 			tr::lng_teagram_sticker_import_suggest_short_name(), [=] {
