@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/details/mtproto_serialized_request.h"
 #include "ui/effects/animations.h"
 #include "ui/integration.h"
+#include "ui/main_queue_processor.h"
 #include "ui/rp_widget.h"
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_font.h"
@@ -981,6 +982,7 @@ class StickerImportWidgetIntegration final : public Ui::Integration {
 TEST_CASE(StickerImportRightsErrorStaysInViewOnShortViewport) {
 	static auto integration = StickerImportWidgetIntegration();
 	Ui::Integration::Set(&integration);
+	static auto mainQueue = Ui::MainQueueProcessor();
 	style::internal::StartFonts();
 	style::StartManager(style::kScaleDefault);
 	auto animations = std::make_unique<Ui::Animations::Manager>();
