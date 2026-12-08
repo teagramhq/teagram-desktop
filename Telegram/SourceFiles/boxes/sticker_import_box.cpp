@@ -330,23 +330,27 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 			= box->addRow(Settings::CreateButtonWithIcon(
 				box, tr::lng_teagram_sticker_import_telegram_download(),
 				st::settingsButton, {&st::menuIconStickers}));
+		const auto rightsSection = box->addRow(
+			object_ptr<Ui::VerticalLayout>(box),
+			style::margins());
 		const auto rights
-			= box->addRow(object_ptr<Ui::Checkbox>(
-							  box, tr::lng_teagram_sticker_import_rights(),
-							  false, st::defaultBoxCheckbox),
-						  {
-							  st::boxRowPadding.left(),
-							  st::boxRowPadding.left(),
-							  st::boxRowPadding.right(),
-							  st::defaultBoxCheckbox.margin.bottom(),
-						  });
+			= rightsSection->add(object_ptr<Ui::Checkbox>(
+									 box, tr::lng_teagram_sticker_import_rights(),
+									 false, st::defaultBoxCheckbox),
+								 {
+									 st::boxRowPadding.left(),
+									 st::boxRowPadding.left(),
+									 st::boxRowPadding.right(),
+									 st::defaultBoxCheckbox.margin.bottom(),
+								 });
 		rights->setAllowTextLines(5);
 		const auto check
 			= static_cast<Ui::CheckView *>(rights->checkView().get());
 		state->showRightsError = Ui::CheckView::PrepareNonToggledError(
 			check, state->rightsErrorLifetime);
-		const auto error
-			= box->addRow(object_ptr<Ui::FlatLabel>(box, st::boxLabel));
+		const auto error = rightsSection->add(
+			object_ptr<Ui::FlatLabel>(box, st::boxLabel),
+			st::boxRowPadding);
 		const auto rightsErrorText
 			= tr::lng_teagram_sticker_import_rights_error(tr::now);
 		rights->checkedChanges()
@@ -889,8 +893,14 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 					state->showRightsError();
 					rights->setAccessibleDescription(rightsErrorText);
 				},
-				setImportErrorText, [=] { box->scrollToWidget(rights); },
-				[=] { box->scrollToWidget(error); }, startImport);
+				setImportErrorText, [=] { box->scrollToWidget(rightsSection); },
+				[=] { box->scrollToWidget(error); },
+				[=] {
+					state->nameCheckTimer->cancel();
+					state->api.request(base::take(state->nameCheckRequestId))
+						.cancel();
+				},
+				startImport);
 		});
 		state->suggestButton = box->addLeftButton(
 			tr::lng_teagram_sticker_import_suggest_short_name(), [=] {

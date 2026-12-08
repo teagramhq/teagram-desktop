@@ -877,10 +877,47 @@ TEST_CASE(StickerImportSubmitStartsAfterReadyValidation) {
 	auto started = false;
 	Ui::StickerImport::PresentStickerImportStartFeedback(
 		validation, [](Core::StickerImportValidation) { return QString(); },
-		[] {}, [](QString) {}, [] {}, [] {}, [&] { started = true; });
+		[] {}, [](QString) {}, [] {}, [] {}, [] {}, [&] { started = true; });
 
 	CHECK(validation == Core::StickerImportValidation::Ready);
 	CHECK(started);
+}
+
+TEST_CASE(StickerImportSubmitCancelsPendingNameCheckBeforeStart) {
+	auto scan = Core::StickerImportScan();
+	scan.files.push_back(Core::StickerImportFile());
+	const auto validation = Core::ValidateStickerImportStart(
+		false, true, u"Cats"_q, u"cats_a"_q, true, scan);
+	auto events = QStringList();
+	Ui::StickerImport::PresentStickerImportStartFeedback(
+		validation, [](Core::StickerImportValidation) { return QString(); },
+		[] {}, [](QString) {}, [] {}, [] {},
+		[&] { events.push_back(u"cancel"_q); },
+		[&] { events.push_back(u"start"_q); });
+
+	CHECK(validation == Core::StickerImportValidation::Ready);
+	CHECK(events == QStringList({u"cancel"_q, u"start"_q}));
+}
+
+TEST_CASE(StickerImportInvalidSubmitKeepsPendingNameCheck) {
+	const auto scan = Core::StickerImportScan();
+	const auto validation = Core::ValidateStickerImportStart(
+		false, true, u"Cats"_q, u"2bad"_q, true, scan);
+	auto cancelled = false;
+	auto started = false;
+	Ui::StickerImport::PresentStickerImportStartFeedback(
+		validation,
+		[](Core::StickerImportValidation value) {
+			return value == Core::StickerImportValidation::InvalidShortName
+					   ? u"Invalid short name."_q
+					   : QString();
+		},
+		[] {}, [](QString) {}, [] {}, [] {},
+		[&] { cancelled = true; }, [&] { started = true; });
+
+	CHECK(validation == Core::StickerImportValidation::InvalidShortName);
+	CHECK(!cancelled);
+	CHECK(!started);
 }
 
 TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
@@ -904,7 +941,7 @@ TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
 		[&] { rightsHighlighted = true; },
 		[&](QString text) { errorText = std::move(text); },
 		[&] { scrolledToRights = true; }, [&] { scrolledToError = true; },
-		[&] { started = true; });
+		[] {}, [&] { started = true; });
 
 	CHECK(validation == Core::StickerImportValidation::RightsNotConfirmed);
 	CHECK(!started);
@@ -933,7 +970,7 @@ TEST_CASE(StickerImportSubmitShowsValidationErrorAndScrollsToError) {
 		[&] { rightsHighlighted = true; },
 		[&](QString text) { errorText = std::move(text); },
 		[&] { scrolledToRights = true; }, [&] { scrolledToError = true; },
-		[&] { started = true; });
+		[] {}, [&] { started = true; });
 
 	CHECK(validation == Core::StickerImportValidation::InvalidTitle);
 	CHECK(!started);

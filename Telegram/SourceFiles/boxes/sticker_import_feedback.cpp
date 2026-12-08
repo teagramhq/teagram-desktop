@@ -106,15 +106,18 @@ void PresentStickerImportStartFeedback(
 	StickerImportStartFeedbackSetText setErrorText,
 	StickerImportFeedbackAction scrollToRights,
 	StickerImportFeedbackAction scrollToError,
+	StickerImportFeedbackAction cancelNameCheck,
 	StickerImportFeedbackAction startImport) {
 	Expects(!!formatText);
 	Expects(!!showRightsError);
 	Expects(!!setErrorText);
 	Expects(!!scrollToRights);
 	Expects(!!scrollToError);
+	Expects(!!cancelNameCheck);
 	Expects(!!startImport);
 	switch (validation) {
 	case Core::StickerImportValidation::Ready:
+		cancelNameCheck();
 		startImport();
 		return;
 	case Core::StickerImportValidation::ScanPending:

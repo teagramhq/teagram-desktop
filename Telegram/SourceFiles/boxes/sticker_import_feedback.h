@@ -92,6 +92,7 @@ void PresentStickerImportStartFeedback(
 	StickerImportStartFeedbackSetText setErrorText,
 	StickerImportFeedbackAction scrollToRights,
 	StickerImportFeedbackAction scrollToError,
+	StickerImportFeedbackAction cancelNameCheck,
 	StickerImportFeedbackAction startImport);
 
 [[nodiscard]] Fn<void(int)> MakeStickerSetImportProgressCallback(
