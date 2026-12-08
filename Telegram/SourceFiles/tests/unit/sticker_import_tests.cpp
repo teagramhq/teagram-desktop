@@ -15,7 +15,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/telegram_sticker_import.h"
 #include "logs.h"
 #include "mtproto/details/mtproto_serialized_request.h"
+#include "ui/effects/animations.h"
+#include "ui/integration.h"
 #include "ui/rp_widget.h"
+#include "ui/style/style_core.h"
+#include "ui/style/style_core_font.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/wrap/vertical_layout.h"
@@ -957,7 +961,30 @@ TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
 	CHECK(!scrolledToError);
 }
 
+class StickerImportWidgetIntegration final : public Ui::Integration {
+  public:
+	void postponeCall(FnMut<void()> &&callable) override {
+		_postponed.push_back(std::move(callable));
+	}
+	void registerLeaveSubscription(not_null<QWidget *>) override {}
+	void unregisterLeaveSubscription(not_null<QWidget *>) override {}
+	QString emojiCacheFolder() override { return QString(); }
+	QString openglCheckFilePath() override { return QString(); }
+	QString angleBackendFilePath() override { return QString(); }
+	void touchCounterIncrement() override {}
+	int touchCounterNow() override { return 0; }
+
+  private:
+	std::vector<FnMut<void()>> _postponed;
+};
+
 TEST_CASE(StickerImportRightsErrorStaysInViewOnShortViewport) {
+	static auto integration = StickerImportWidgetIntegration();
+	Ui::Integration::Set(&integration);
+	style::internal::StartFonts();
+	style::StartManager(style::kScaleDefault);
+	auto animations = std::make_unique<Ui::Animations::Manager>();
+
 	const auto rightsText = u"I have the rights to share this pack."_q;
 	const auto rightsError
 		= u"Confirm that you have the right to share this pack."_q;
