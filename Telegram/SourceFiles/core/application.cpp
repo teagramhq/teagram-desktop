@@ -1383,7 +1383,11 @@ void Application::checkStartUrls() {
 						iv().showTonSite(url.toString(), {});
 						return false;
 					} else if (_lastActivePrimaryWindow) {
-						const auto local = TryConvertUrlToLocal(url.toString());
+						const auto full = url.toString();
+						if (TryOpenFragmentLinkV1(full, {})) {
+							return false;
+						}
+						const auto local = TryConvertUrlToLocal(full);
 						return !openLocalUrl(local, {});
 					}
 					return true;

@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/click_handler_types.h"
 #include "core/core_settings.h"
 #include "core/deep_links/deep_links_router.h"
+#include "core/fragment_link_v1.h"
 #include "core/local_url_conversion.h"
 #include "core/local_url_handlers.h"
 #include "core/mac_protected_path_runtime.h"
@@ -210,11 +211,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
+#include <QtCore/QUrl>
 #include <QtCore/QVariant>
 #include <QtGui/QAccessible>
 #include <QtGui/QAction>
 #include <QtGui/QClipboard>
 #include <QtGui/QCursor>
+#include <QtGui/QFileOpenEvent>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QKeySequence>
@@ -21073,6 +21076,33 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	return true;
 }
 
+[[nodiscard]] bool OsStartUrlDispatchesV1BeforeLegacyHandling() {
+	const auto primary = Core::App().activePrimaryWindow();
+	if (!primary || primary->locked() || primary->isLayerShown()) {
+		return false;
+	}
+	const auto encoded = Core::FragmentLinkV1::Encode({
+		.type = Core::FragmentLinkV1::Type::Profile,
+		.host = u"server.example.com:8443"_q,
+		.username = u"alice"_q,
+	});
+	if (!encoded) {
+		return false;
+	}
+	const auto accountsBefore = Core::App().domain().accounts().size();
+	auto event = QFileOpenEvent(QUrl(u"https://web.teagram.io/"_q + *encoded));
+	QCoreApplication::sendEvent(QCoreApplication::instance(), &event);
+	const auto drained = WaitForMainQueueBarrier();
+	QCoreApplication::processEvents(QEventLoop::AllEvents);
+	const auto consentShown = primary->isLayerShown();
+	if (consentShown) {
+		Core::FragmentLinkV1::CancelPendingConsentForStartUrls(
+			QList<QUrl>{QUrl(u"tg://resolve?domain=alice"_q)});
+	}
+	return drained && consentShown
+		   && Core::App().domain().accounts().size() == accountsBefore;
+}
+
 [[nodiscard]] int StartAccountLifecycleRegression(Fn<void(int)> done) {
 	auto nativeLifecycleResults = std::make_shared<NativeLifecycleResults>();
 	const auto injectedFailCases
@@ -21127,6 +21157,20 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"could not prepare protected cache fixtures");
 	}
 	nativeLifecycleResults->Report("account-lifecycle-prerequisites", true);
+	nativeLifecycleResults->StartCase("v1-start-url-consent");
+	const auto startUrlPassed = OsStartUrlDispatchesV1BeforeLegacyHandling()
+								&& !shouldInjectFailure("v1-start-url-consent");
+	nativeLifecycleResults->Report("v1-start-url-consent", startUrlPassed);
+	if (!startUrlPassed) {
+		std::fprintf(stderr,
+					 "Start URL regression failed: a v1 link did not reach its "
+					 "cross-server consent prompt.\n");
+		nativeLifecycleResults->SkipUnreported(
+			"dependency-v1-start-url-consent");
+		nativeLifecycleResults->finalized = true;
+		nativeLifecycleResults->ReportSummary();
+		return 1;
+	}
 	nativeLifecycleResults->StartCase("legacy-cleanup-symlink");
 	const auto legacyCleanupPassed
 		= RunLegacyCleanupSymlinkRegression(fixtures)
