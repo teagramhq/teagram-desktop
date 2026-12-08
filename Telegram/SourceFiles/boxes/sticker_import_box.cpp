@@ -510,6 +510,7 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 				error->setText(
 					tr::lng_teagram_sticker_import_telegram_token_invalid(
 						tr::now));
+				box->scrollToWidget(error);
 				return false;
 			}
 			if (!session->local().writeTelegramStickerBotToken(*token)) {
@@ -517,6 +518,7 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 				error->setText(
 					tr::lng_teagram_sticker_import_telegram_token_save_failed(
 						tr::now));
+				box->scrollToWidget(error);
 				return false;
 			}
 			state->telegramBotToken = std::move(token);
@@ -538,6 +540,9 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 					? QString()
 					: tr::lng_teagram_sticker_import_telegram_token_remove_failed(
 						  tr::now));
+			if (!removed) {
+				box->scrollToWidget(error);
+			}
 		});
 		telegramDownloadButton->addClickHandler([=] {
 			error->setText(QString());
