@@ -58,7 +58,7 @@ struct ImportFormState final : base::has_weak_ptr {
 	MTP::Sender api;
 	Core::StickerImportSelection selection;
 	Core::StickerImportScan scan;
-	Core::StickerImportSuggestionGuard suggestionGuard;
+	Ui::StickerImport::SuggestionLookup suggestion;
 	mtpRequestId nameCheckRequestId = 0;
 	mtpRequestId suggestionRequestId = 0;
 	mtpRequestId preflightRequestId = 0;
@@ -475,13 +475,8 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 		};
 		state->nameCheckTimer
 			= std::make_unique<base::Timer>([=] { checkShortName(); });
-		const auto invalidateSuggestion = [=] {
-			Ui::StickerImport::InvalidateSuggestion(
-				state->suggestionGuard, [=] {
-					state->api.request(base::take(state->suggestionRequestId))
-						.cancel();
-				});
-		};
+		const auto invalidateSuggestion
+			= [=] { state->suggestion.invalidate(); };
 		title->changes()
 			| rpl::on_next([=] { invalidateSuggestion(); }, title->lifetime());
 		shortName->changes()
@@ -891,12 +886,11 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 				},
 				setImportErrorText,
 				[=] { box->scrollToWidget(rightsScrollTarget); },
-				[=] { box->scrollToWidget(error); },
+				[=] { box->scrollToWidget(error); }, state->suggestion,
 				[=] {
 					state->nameCheckTimer->cancel();
 					state->api.request(base::take(state->nameCheckRequestId))
 						.cancel();
-					invalidateSuggestion();
 				},
 				startImport);
 		});
@@ -908,8 +902,12 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 						tr::lng_teagram_sticker_import_enter_title(tr::now));
 					return;
 				}
-				const auto request = state->suggestionGuard.begin(
-					titleText, shortName->getLastText().trimmed());
+				const auto request = state->suggestion.begin(
+					titleText, shortName->getLastText().trimmed(), [=] {
+						state->api
+							.request(base::take(state->suggestionRequestId))
+							.cancel();
+					});
 				state->api.request(base::take(state->suggestionRequestId))
 					.cancel();
 				state->suggestionRequestId
@@ -920,12 +918,10 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 							  box,
 							  [=](const MTPstickers_SuggestedShortName
 									  &result) {
-								  if (!Ui::StickerImport::
-										  SuggestionReplyIsCurrent(
-											  state->suggestionGuard, request,
-											  title->getLastText().trimmed(),
-											  shortName->getLastText()
-												  .trimmed())) {
+								  if (!state->suggestion.isCurrent(
+										  request,
+										  title->getLastText().trimmed(),
+										  shortName->getLastText().trimmed())) {
 									  return;
 								  }
 								  state->suggestionRequestId = 0;
@@ -944,12 +940,10 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 						  .fail(crl::guard(
 							  box,
 							  [=](const MTP::Error &) {
-								  if (!Ui::StickerImport::
-										  SuggestionReplyIsCurrent(
-											  state->suggestionGuard, request,
-											  title->getLastText().trimmed(),
-											  shortName->getLastText()
-												  .trimmed())) {
+								  if (!state->suggestion.isCurrent(
+										  request,
+										  title->getLastText().trimmed(),
+										  shortName->getLastText().trimmed())) {
 									  return;
 								  }
 								  state->suggestionRequestId = 0;

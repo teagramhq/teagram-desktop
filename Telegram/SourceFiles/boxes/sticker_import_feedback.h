@@ -100,26 +100,35 @@ MakeTelegramDownloadFailureCallback(
 	TelegramDownloadFailureResetStatusText resetStatusText,
 	TelegramDownloadFailureScrollToLine scrollToLine);
 
+// The short-name suggestion lookup of the import dialog. A valid submit
+// invalidates it, so a late reply cannot rewrite the disabled form.
+class SuggestionLookup final {
+  public:
+	using Request = Core::StickerImportSuggestionGuard::Request;
+
+	// cancelRequest drops the network request when the lookup is invalidated.
+	[[nodiscard]] Request begin(QString title, QString shortName,
+								Fn<void()> cancelRequest);
+	[[nodiscard]] bool isCurrent(const Request &request, const QString &title,
+								 const QString &shortName) const;
+	// Ignores every reply to lookups begun so far and cancels the one in
+	// flight.
+	void invalidate();
+
+  private:
+	Core::StickerImportSuggestionGuard _guard;
+	Fn<void()> _cancelRequest;
+};
+
 void PresentStickerImportStartFeedback(
 	Core::StickerImportValidation validation,
 	StickerImportStartFeedbackFormatText formatText,
 	StickerImportFeedbackAction showRightsError,
 	StickerImportStartFeedbackSetText setErrorText,
 	StickerImportFeedbackAction scrollToRights,
-	StickerImportFeedbackAction scrollToError,
-	StickerImportFeedbackAction cancelPendingLookups,
+	StickerImportFeedbackAction scrollToError, SuggestionLookup &suggestion,
+	StickerImportFeedbackAction cancelNameCheck,
 	StickerImportFeedbackAction startImport);
-
-// Invalidates the short-name suggestion in flight: its reply is ignored from
-// now on, and cancelRequest drops its network request.
-void InvalidateSuggestion(Core::StickerImportSuggestionGuard &guard,
-						  Fn<void()> cancelRequest);
-
-// Whether a suggestion reply still belongs to the current lookup.
-[[nodiscard]] bool SuggestionReplyIsCurrent(
-	const Core::StickerImportSuggestionGuard &guard,
-	const Core::StickerImportSuggestionGuard::Request &request,
-	const QString &title, const QString &shortName);
 
 // The text for an invalid scan: the problem text when files were rejected,
 // the scan description otherwise, and a no-files message when both are empty.

@@ -123,18 +123,24 @@ Api::TelegramStickerPackDownloader::Fail MakeTelegramDownloadFailureCallback(
 	return callback;
 }
 
-void InvalidateSuggestion(Core::StickerImportSuggestionGuard &guard,
-						  Fn<void()> cancelRequest) {
+SuggestionLookup::Request SuggestionLookup::begin(QString title,
+												  QString shortName,
+												  Fn<void()> cancelRequest) {
 	Expects(!!cancelRequest);
-	guard.invalidate();
-	cancelRequest();
+	_cancelRequest = std::move(cancelRequest);
+	return _guard.begin(std::move(title), std::move(shortName));
 }
 
-bool SuggestionReplyIsCurrent(
-	const Core::StickerImportSuggestionGuard &guard,
-	const Core::StickerImportSuggestionGuard::Request &request,
-	const QString &title, const QString &shortName) {
-	return guard.isCurrent(request, title, shortName);
+bool SuggestionLookup::isCurrent(const Request &request, const QString &title,
+								 const QString &shortName) const {
+	return _guard.isCurrent(request, title, shortName);
+}
+
+void SuggestionLookup::invalidate() {
+	_guard.invalidate();
+	if (_cancelRequest) {
+		_cancelRequest();
+	}
 }
 
 QString InvalidScanFeedbackText(const Core::StickerImportScan &scan,
@@ -153,19 +159,20 @@ void PresentStickerImportStartFeedback(
 	StickerImportFeedbackAction showRightsError,
 	StickerImportStartFeedbackSetText setErrorText,
 	StickerImportFeedbackAction scrollToRights,
-	StickerImportFeedbackAction scrollToError,
-	StickerImportFeedbackAction cancelPendingLookups,
+	StickerImportFeedbackAction scrollToError, SuggestionLookup &suggestion,
+	StickerImportFeedbackAction cancelNameCheck,
 	StickerImportFeedbackAction startImport) {
 	Expects(!!formatText);
 	Expects(!!showRightsError);
 	Expects(!!setErrorText);
 	Expects(!!scrollToRights);
 	Expects(!!scrollToError);
-	Expects(!!cancelPendingLookups);
+	Expects(!!cancelNameCheck);
 	Expects(!!startImport);
 	switch (validation) {
 	case Core::StickerImportValidation::Ready:
-		cancelPendingLookups();
+		suggestion.invalidate();
+		cancelNameCheck();
 		startImport();
 		return;
 	case Core::StickerImportValidation::ScanPending:

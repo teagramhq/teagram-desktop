@@ -875,9 +875,11 @@ TEST_CASE(StickerImportSubmitStartsAfterReadyValidation) {
 	const auto validation = Core::ValidateStickerImportStart(
 		false, true, u"Cats"_q, u"cats_a"_q, true, scan);
 	auto started = false;
+	auto suggestion = Ui::StickerImport::SuggestionLookup();
 	Ui::StickerImport::PresentStickerImportStartFeedback(
 		validation, [](Core::StickerImportValidation) { return QString(); },
-		[] {}, [](QString) {}, [] {}, [] {}, [] {}, [&] { started = true; });
+		[] {}, [](QString) {}, [] {}, [] {}, suggestion, [] {},
+		[&] { started = true; });
 
 	CHECK(validation == Core::StickerImportValidation::Ready);
 	CHECK(started);
@@ -889,9 +891,10 @@ TEST_CASE(StickerImportSubmitCancelsPendingNameCheckBeforeStart) {
 	const auto validation = Core::ValidateStickerImportStart(
 		false, true, u"Cats"_q, u"cats_a"_q, true, scan);
 	auto events = QStringList();
+	auto suggestion = Ui::StickerImport::SuggestionLookup();
 	Ui::StickerImport::PresentStickerImportStartFeedback(
 		validation, [](Core::StickerImportValidation) { return QString(); },
-		[] {}, [](QString) {}, [] {}, [] {},
+		[] {}, [](QString) {}, [] {}, [] {}, suggestion,
 		[&] { events.push_back(u"cancel"_q); },
 		[&] { events.push_back(u"start"_q); });
 
@@ -905,6 +908,7 @@ TEST_CASE(StickerImportInvalidSubmitKeepsPendingNameCheck) {
 		false, true, u"Cats"_q, u"2bad"_q, true, scan);
 	auto cancelled = false;
 	auto started = false;
+	auto suggestion = Ui::StickerImport::SuggestionLookup();
 	Ui::StickerImport::PresentStickerImportStartFeedback(
 		validation,
 		[](Core::StickerImportValidation value) {
@@ -912,8 +916,8 @@ TEST_CASE(StickerImportInvalidSubmitKeepsPendingNameCheck) {
 					   ? u"Invalid short name."_q
 					   : QString();
 		},
-		[] {}, [](QString) {}, [] {}, [] {}, [&] { cancelled = true; },
-		[&] { started = true; });
+		[] {}, [](QString) {}, [] {}, [] {}, suggestion,
+		[&] { cancelled = true; }, [&] { started = true; });
 
 	CHECK(validation == Core::StickerImportValidation::InvalidShortName);
 	CHECK(!cancelled);
@@ -931,6 +935,7 @@ TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
 	auto scrolledToError = false;
 	auto started = false;
 	auto errorText = QString();
+	auto suggestion = Ui::StickerImport::SuggestionLookup();
 	Ui::StickerImport::PresentStickerImportStartFeedback(
 		validation,
 		[&](Core::StickerImportValidation value) {
@@ -941,7 +946,7 @@ TEST_CASE(StickerImportSubmitShowsRightsErrorAndScrollsToCheckbox) {
 		[&] { rightsHighlighted = true; },
 		[&](QString text) { errorText = std::move(text); },
 		[&] { scrolledToRights = true; }, [&] { scrolledToError = true; },
-		[] {}, [&] { started = true; });
+		suggestion, [] {}, [&] { started = true; });
 
 	CHECK(validation == Core::StickerImportValidation::RightsNotConfirmed);
 	CHECK(!started);
@@ -960,6 +965,7 @@ TEST_CASE(StickerImportSubmitShowsValidationErrorAndScrollsToError) {
 	auto scrolledToError = false;
 	auto started = false;
 	auto errorText = QString();
+	auto suggestion = Ui::StickerImport::SuggestionLookup();
 	Ui::StickerImport::PresentStickerImportStartFeedback(
 		validation,
 		[](Core::StickerImportValidation value) {
@@ -970,7 +976,7 @@ TEST_CASE(StickerImportSubmitShowsValidationErrorAndScrollsToError) {
 		[&] { rightsHighlighted = true; },
 		[&](QString text) { errorText = std::move(text); },
 		[&] { scrolledToRights = true; }, [&] { scrolledToError = true; },
-		[] {}, [&] { started = true; });
+		suggestion, [] {}, [&] { started = true; });
 
 	CHECK(validation == Core::StickerImportValidation::InvalidTitle);
 	CHECK(!started);
@@ -1687,17 +1693,33 @@ TEST_CASE(StickerImportSuggestionsIgnoreDelayedResponses) {
 	CHECK(guard.isCurrent(newerRequest, u"Cats"_q, u"cats_a"_q));
 }
 
-TEST_CASE(StickerImportSuggestionReplyAfterSubmitIsIgnored) {
-	auto guard = Core::StickerImportSuggestionGuard();
-	const auto request = guard.begin(u"Cats"_q, u"cats_a"_q);
-	CHECK(Ui::StickerImport::SuggestionReplyIsCurrent(guard, request, u"Cats"_q,
-													  u"cats_a"_q));
+TEST_CASE(StickerImportValidSubmitEndsSuggestionBeforeStart) {
+	auto scan = Core::StickerImportScan();
+	scan.files.push_back(Core::StickerImportFile());
+	const auto validation = Core::ValidateStickerImportStart(
+		false, true, u"Cats"_q, u"cats_a"_q, true, scan);
+	auto suggestion = Ui::StickerImport::SuggestionLookup();
 	auto cancelled = 0;
-	// The valid submit path runs this same helper through the dialog.
-	Ui::StickerImport::InvalidateSuggestion(guard, [&] { ++cancelled; });
+	const auto request
+		= suggestion.begin(u"Cats"_q, u"cats_a"_q, [&] { ++cancelled; });
+	CHECK(suggestion.isCurrent(request, u"Cats"_q, u"cats_a"_q));
+	auto started = false;
+	auto currentAtStart = true;
+	Ui::StickerImport::PresentStickerImportStartFeedback(
+		validation, [](Core::StickerImportValidation) { return QString(); },
+		[] {}, [](QString) {}, [] {}, [] {}, suggestion, [] {},
+		[&] {
+			started = true;
+			currentAtStart
+				= suggestion.isCurrent(request, u"Cats"_q, u"cats_a"_q);
+		});
+
+	CHECK(validation == Core::StickerImportValidation::Ready);
+	CHECK(started);
+	CHECK(!currentAtStart);
 	CHECK_EQ(cancelled, 1);
-	CHECK(!Ui::StickerImport::SuggestionReplyIsCurrent(guard, request,
-													   u"Cats"_q, u"cats_a"_q));
+	// A late suggestion reply is ignored after the submit.
+	CHECK(!suggestion.isCurrent(request, u"Cats"_q, u"cats_a"_q));
 }
 
 TEST_CASE(StickerImportInvalidScanAfterFailedDownloadNamesNoFiles) {
