@@ -789,12 +789,14 @@ void CheckTelegramStickerDownloadFailurePresentation(
 	auto retryButtonEnabled = false;
 	auto tokenInputEnabled = false;
 	const auto initialStatusText = u"Downloading from Telegram: 0 of 0"_q;
+	const auto resetStatusText = u"Sticker scan is ready"_q;
 	auto statusText = initialStatusText;
 	auto errorText = QString();
 	auto statusColor = Ui::StickerImport::TelegramDownloadFailureColor::Normal;
 	auto errorColor = Ui::StickerImport::TelegramDownloadFailureColor::Normal;
 	auto statusScrolledIntoView = false;
 	auto errorScrolledIntoView = false;
+	auto statusReset = false;
 	const auto failure = Ui::StickerImport::MakeTelegramDownloadFailureCallback(
 		scan, scanPending, [] { return true; },
 		[&](bool pending) {
@@ -824,6 +826,10 @@ void CheckTelegramStickerDownloadFailurePresentation(
 		},
 		[&](Ui::StickerImport::TelegramDownloadFailureColor color,
 			QString text) {
+			statusReset = true;
+			statusText = resetStatusText;
+			statusColor
+				= Ui::StickerImport::TelegramDownloadFailureColor::Normal;
 			errorText = std::move(text);
 			errorColor = color;
 		},
@@ -849,13 +855,14 @@ void CheckTelegramStickerDownloadFailurePresentation(
 		CHECK(errorColor
 			  == Ui::StickerImport::TelegramDownloadFailureColor::Normal);
 	} else {
-		CHECK_EQ(statusText, initialStatusText);
+		CHECK_EQ(statusText, resetStatusText);
 		CHECK(statusColor
 			  == Ui::StickerImport::TelegramDownloadFailureColor::Normal);
 		CHECK_EQ(errorText, expectedText);
 		CHECK(errorColor
 			  == Ui::StickerImport::TelegramDownloadFailureColor::Error);
 	}
+	CHECK(statusReset == (expectedLine == Line::Error));
 	CHECK(statusScrolledIntoView == (expectedLine == Line::Status));
 	CHECK(errorScrolledIntoView == (expectedLine == Line::Error));
 }
