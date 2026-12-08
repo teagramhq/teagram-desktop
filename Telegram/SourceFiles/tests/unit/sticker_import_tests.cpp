@@ -826,12 +826,14 @@ void CheckTelegramStickerDownloadFailurePresentation(
 		},
 		[&](Ui::StickerImport::TelegramDownloadFailureColor color,
 			QString text) {
+			errorText = std::move(text);
+			errorColor = color;
+		},
+		[&] {
 			statusReset = true;
 			statusText = resetStatusText;
 			statusColor
 				= Ui::StickerImport::TelegramDownloadFailureColor::Normal;
-			errorText = std::move(text);
-			errorColor = color;
 		},
 		[&](Ui::StickerImport::TelegramDownloadFailureLine line) {
 			using Line = Ui::StickerImport::TelegramDownloadFailureLine;

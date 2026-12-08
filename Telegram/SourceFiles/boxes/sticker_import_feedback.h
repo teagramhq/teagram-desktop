@@ -51,6 +51,7 @@ using TelegramDownloadFailureFormatText
 using TelegramDownloadFailureSetText
 	= Fn<void(TelegramDownloadFailureColor, QString)>;
 using TelegramDownloadFailureIsAlive = Fn<bool()>;
+using TelegramDownloadFailureResetStatusText = Fn<void()>;
 using TelegramDownloadFailureScrollToLine
 	= Fn<void(TelegramDownloadFailureLine)>;
 
@@ -81,6 +82,7 @@ MakeTelegramDownloadFailureCallback(
 	TelegramDownloadFailureFormatText formatText,
 	TelegramDownloadFailureSetText setStatusText,
 	TelegramDownloadFailureSetText setErrorText,
+	TelegramDownloadFailureResetStatusText resetStatusText,
 	TelegramDownloadFailureScrollToLine scrollToLine);
 
 void PresentStickerImportStartFeedback(

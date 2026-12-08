@@ -67,13 +67,16 @@ Api::TelegramStickerPackDownloader::Fail MakeTelegramDownloadFailureCallback(
 	TelegramDownloadFailureFormatText formatText,
 	TelegramDownloadFailureSetText setStatusText,
 	TelegramDownloadFailureSetText setErrorText,
+	TelegramDownloadFailureResetStatusText resetStatusText,
 	TelegramDownloadFailureScrollToLine scrollToLine) {
+	Expects(!!resetStatusText);
 	Expects(!!scrollToLine);
 	const auto callback =
 		[&scan, &scanPending, isAlive = std::move(isAlive),
 		 setPending = std::move(setPending), formatText = std::move(formatText),
 		 setStatusText = std::move(setStatusText),
 		 setErrorText = std::move(setErrorText),
+		 resetStatusText = std::move(resetStatusText),
 		 scrollToLine = std::move(scrollToLine)](
 			Api::TelegramStickerPackDownloadError error, QString detail) {
 			if (!isAlive()) {
@@ -83,6 +86,9 @@ Api::TelegramStickerPackDownloader::Fail MakeTelegramDownloadFailureCallback(
 				= TelegramDownloadFailureFeedback(error, detail, scanPending);
 			scan = {};
 			setPending(scanPending);
+			if (feedback.line == TelegramDownloadFailureLine::Error) {
+				resetStatusText();
+			}
 			const auto &setText
 				= (feedback.line == TelegramDownloadFailureLine::Status)
 					  ? setStatusText

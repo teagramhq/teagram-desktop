@@ -610,9 +610,11 @@ void ShowStickerImportBox(not_null<Window::SessionController *> controller) {
 					},
 					[=](Ui::StickerImport::TelegramDownloadFailureColor color,
 						QString text) {
+						setFailureText(error, color, std::move(text));
+					},
+					[=] {
 						files->setTextColorOverride(std::nullopt);
 						files->setText(ScanDescription(state->scan));
-						setFailureText(error, color, std::move(text));
 					},
 					[=](Ui::StickerImport::TelegramDownloadFailureLine line) {
 						using Line
