@@ -22,15 +22,28 @@ namespace details {
 
 class WriteCancellation final {
   public:
-	// Publish cancellation without waiting for a writer that may be doing I/O.
-	void cancel() noexcept {
+	// Waits only for an in-progress file removal, never for a data write.
+	void cancel() {
+		const auto lock = std::unique_lock(_mutex);
 		_cancelled.store(true, std::memory_order_release);
+	}
+	template <typename Observe>
+	[[nodiscard]] auto cancelAndObserve(Observe &&observe) {
+		const auto lock = std::unique_lock(_mutex);
+		_cancelled.store(true, std::memory_order_release);
+		return observe();
+	}
+	template <typename Remove>
+	[[nodiscard]] bool removeUnlessCancelled(Remove &&remove) {
+		const auto lock = std::unique_lock(_mutex);
+		return !cancelled() && remove();
 	}
 	[[nodiscard]] bool cancelled() const noexcept {
 		return _cancelled.load(std::memory_order_acquire);
 	}
 
   private:
+	std::mutex _mutex;
 	std::atomic_bool _cancelled = false;
 };
 

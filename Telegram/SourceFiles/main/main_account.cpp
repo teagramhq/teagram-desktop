@@ -935,13 +935,14 @@ void Account::cancelPendingSessionCreation() {
 	const auto authorizationWriteStarted
 		= pending->state() == PendingSessionCreation::State::Writing
 		  || pending->state() == PendingSessionCreation::State::ClearingIntent;
-	// Cancel before reading the marker: once the flag is set, a clear that has
-	// not removed the marker yet skips its removal, so a marker that is already
-	// gone means the clear committed the authorization on disk.
-	pending->cancellation->cancel();
-	const auto clearCommitted
-		= pending->state() == PendingSessionCreation::State::ClearingIntent
-		  && !_local->mtpAuthorizationFailureMarkerPresent();
+	const auto clearing
+		= pending->state() == PendingSessionCreation::State::ClearingIntent;
+	// The marker is read under the cancellation lock, so a removal either
+	// finished before this read or is skipped after it. A missing marker
+	// therefore means the clear committed the authorization on disk.
+	const auto clearCommitted = pending->cancellation->cancelAndObserve([&] {
+		return clearing && !_local->mtpAuthorizationFailureMarkerPresent();
+	});
 	const auto shouldRestoreFailureMarker
 		= authorizationWriteStarted && !clearCommitted;
 	const auto sessionWasPublished
@@ -1054,8 +1055,7 @@ void Account::finishPendingSessionCreation(
 				LOG(("MTP Error: discarded the durable authorization because "
 					 "%1.")
 						.arg(reason));
-				if (pending->state()
-					!= PendingSessionCreation::State::RestoringIntent) {
+				if (pending->active()) {
 					// The durable authorization is recoverable after restart,
 					// so leave the user a clear route to finish publishing it.
 					strong->_sessionCreationFailure

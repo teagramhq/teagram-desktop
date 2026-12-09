@@ -23099,6 +23099,60 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	Storage::details::Sync();
 
+	// A session-value observer that logs out the just-published session
+	// completes the pending attempt. The publish tail must then leave it
+	// finished instead of completing it a second time.
+	auto reentrantLogOutAccount = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-reentrant-logout"_q, 0);
+	reentrantLogOutAccount->prepareToStartAdded(
+		restoredBlocked->local().peekLegacyLocalKey());
+	reentrantLogOutAccount->start(
+		std::make_unique<MTP::Config>(MTP::Environment::Production));
+	reentrantLogOutAccount->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(
+			not_null<Main::Account *>(reentrantLogOutAccount.get()),
+			originalKey)
+		|| !reentrantLogOutAccount->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4252,
+			})) {
+		return failAccountLifecycle(
+			"could not prepare the reentrant logout account");
+	}
+	reentrantLogOutAccount->mtp().dcPersistentKeyChanged(
+		2, RegressionAuthKey(0x60));
+	Storage::details::Sync();
+	reentrantLogOutAccount->setSessionUserId(UserId(4252));
+	auto reentrantLogOutStarted = false;
+	auto reentrantLogOutCompletion = false;
+	auto reentrantLogOutResult = true;
+	auto reentrantLogOutSubscription = rpl::lifetime();
+	reentrantLogOutAccount->sessionValue()
+		| rpl::filter([](Main::Session *session) { return session != nullptr; })
+		| rpl::take(1)
+		| rpl::on_next(
+			[&](Main::Session *) {
+				reentrantLogOutStarted = true;
+				reentrantLogOutAccount->forcedLogOut();
+			},
+			reentrantLogOutSubscription);
+	reentrantLogOutAccount->createSessionAsync(
+		RegressionUser(UserId(4252), true, QString()),
+		std::make_unique<Main::SessionSettings>(), [&](bool created) {
+			reentrantLogOutResult = created;
+			reentrantLogOutCompletion = true;
+		});
+	if (!WaitForRegressionCondition([&] { return reentrantLogOutCompletion; })
+		|| !reentrantLogOutStarted || reentrantLogOutResult
+		|| reentrantLogOutAccount->sessionExists()) {
+		return failAccountLifecycle(
+			"reentrant logout retained a published session");
+	}
+	Storage::details::Sync();
+
 	nativeLifecycleResults->Report("account-authorization-lifecycle", true);
 	ReportCallRegressionCheckpoint("account lifecycle setup complete");
 	return StartChatParticipantsRegression(

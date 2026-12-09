@@ -60,6 +60,29 @@ void RunWriteBeforeCommitHookForTest() {
 											 "Storage::details");
 }
 
+[[nodiscard]] bool RemovePaths(const QStringList &paths) {
+	auto result = true;
+	for (const auto &path : paths) {
+		if (!CheckPath(Operation::Stat, path)) {
+			LOG(("Storage Error: Could not inspect '%1' before removal.")
+					.arg(path));
+			result = false;
+		} else if (QFileInfo::exists(path)) {
+			if (!CheckPath(Operation::Unlink, path)) {
+				result = false;
+			} else {
+				QFile file(path);
+				if (!file.remove()) {
+					LOG(("Storage Error: could not remove %1: %2")
+							.arg(path, file.errorString()));
+					result = false;
+				}
+			}
+		}
+	}
+	return result;
+}
+
 constexpr char TdfMagic[] = { 'T', 'D', 'F', '$' };
 constexpr auto TdfMagicLen = int(sizeof(TdfMagic));
 
@@ -209,28 +232,12 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 		return entry.operation();
 	}
 	if (!entry.removePaths.isEmpty()) {
-		auto result = true;
-		for (const auto &path : entry.removePaths) {
-			if (entry.cancellation && entry.cancellation->cancelled()) {
-				return false;
-			} else if (!CheckPath(Operation::Stat, path)) {
-				LOG(("Storage Error: Could not inspect '%1' before removal.")
-						.arg(path));
-				result = false;
-			} else if (QFileInfo::exists(path)) {
-				if (!CheckPath(Operation::Unlink, path)) {
-					result = false;
-				} else {
-					QFile file(path);
-					if (!file.remove()) {
-						LOG(("Storage Error: could not remove %1: %2")
-								.arg(path, file.errorString()));
-						result = false;
-					}
-				}
-			}
+		if (entry.cancellation) {
+			return entry.cancellation->removeUnlessCancelled([&] {
+				return RemovePaths(entry.removePaths);
+			});
 		}
-		return result;
+		return RemovePaths(entry.removePaths);
 	}
 	const auto path = [&](char postfix) {
 		return this->path(entry, postfix);
