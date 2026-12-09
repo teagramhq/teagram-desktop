@@ -664,7 +664,15 @@ void Account::writeMtpAuthorizationAsync(
 }
 
 void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
+	clearMtpAuthorizationFailureAsync(
+		std::make_shared<details::WriteCancellation>(), std::move(done));
+}
+
+void Account::clearMtpAuthorizationFailureAsync(
+	std::shared_ptr<details::WriteCancellation> cancellation,
+	Fn<void(bool)> done) {
 	Expects(_localKey != nullptr);
+	Expects(cancellation != nullptr);
 	Expects(bool(done));
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	if (qEnvironmentVariableIsSet(
@@ -673,6 +681,11 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 		return;
 	}
 #endif
+	if (cancellation->cancelled()) {
+		// A canceled attempt keeps the fail-closed marker it already has.
+		crl::on_main([done = std::move(done)]() mutable { done(false); });
+		return;
+	}
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
 	const auto base = _basePath + kMtpAuthorizationWriteFailedFile;
@@ -695,7 +708,7 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 	}
 #endif
 	{
-		details::WriteBatchScope scope(batch, nullptr);
+		details::WriteBatchScope scope(batch, cancellation);
 		writePref<bool>(kMtpAuthorizationWriteFailedPref, false);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 		if (failClearForTest) {
@@ -718,6 +731,9 @@ void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 	}
 	batch->finish(
 		accepted, crl::guard(this, [=](bool cleared) mutable {
+			// A canceled clear may have skipped its removals, so the guard
+			// stays durable and the attempt reports failure.
+			cleared = cleared && !cancellation->cancelled();
 			if (cleared) {
 				_mtpAuthorizationWriteFailed = false;
 			} else {

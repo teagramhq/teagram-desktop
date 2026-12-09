@@ -191,6 +191,9 @@ public:
 		Fn<void(bool)> done,
 		Fn<void(MtpAuthorizationWriteFailure)> failed = nullptr);
 	void clearMtpAuthorizationFailureAsync(Fn<void(bool)> done);
+	void clearMtpAuthorizationFailureAsync(
+		std::shared_ptr<details::WriteCancellation> cancellation,
+		Fn<void(bool)> done);
 	// Persist a fail-closed marker when the final authorization snapshot
 	// could not be written. This marker is independent of the config blob
 	// and must survive a restart before any network or account request is

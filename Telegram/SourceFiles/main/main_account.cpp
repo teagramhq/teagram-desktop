@@ -244,6 +244,9 @@ struct details::PendingSessionCreation final {
 	Fn<void(bool)> done;
 	bool writeMtpDataOnCompletion = false;
 	bool writeMtpConfigOnCompletion = false;
+	// Set when this attempt's session was published, so a rejection observed
+	// during publication still logs out the session it published.
+	bool sessionPublished = false;
 	std::optional<Storage::MtpAuthorizationWriteFailure> writeFailure;
 	std::atomic<AuthorizationState> authorizationState
 		= AuthorizationState::Pending;
@@ -1001,6 +1004,7 @@ void Account::finishPendingSessionCreation(
 							 pending->streamVersion);
 		}
 		if (pending->tryPublish()) {
+			pending->sessionPublished = true;
 			if (!_mtpKeysToDestroy.empty()) {
 				destroyMtpKeys(base::take(_mtpKeysToDestroy));
 			}
@@ -1188,7 +1192,7 @@ void Account::clearPendingSessionCreationIntent(
 	Expects(pending != nullptr);
 	Expects(pending->state() == PendingSessionCreation::State::ClearingIntent);
 	_local->clearMtpAuthorizationFailureAsync(
-		crl::guard(this, [=](bool cleared) {
+		pending->cancellation, crl::guard(this, [=](bool cleared) {
 			if (pending->state()
 					== PendingSessionCreation::State::RestoringIntent
 				|| pending->state()
@@ -1213,9 +1217,10 @@ void Account::clearPendingSessionCreationIntent(
 				return;
 			}
 			LOG(("MTP Error: could not durably clear the pending authorization "
-				 "failure marker; restoring the fail-closed marker."));
-			pending->transition(PendingSessionCreation::State::RestoringIntent);
-			writePendingSessionCreationFailureMarker(pending);
+				 "failure marker; rolling the attempt back."));
+			// Rolls back the DC state and any provisional cache binding, then
+			// restores the fail-closed marker.
+			cancelPendingSessionCreation();
 		}));
 }
 
@@ -1553,34 +1558,40 @@ bool Account::startMtp(
 	_mtp->setUpdatesHandler([=](const MTP::Response &message) {
 		checkForUpdates(message) || checkForNewSession(message);
 	});
-	_mtp->setGlobalFailHandler([=](const MTP::Error &error,
-								   const MTP::Response &) {
-		const auto errorType = error.type();
-		if (const auto pending = _pendingSessionCreation;
-			pending && pending->recordAuthorizationFailure()) {
-			crl::on_main(this, [=] {
-				// A canceled attempt can be replaced on the same instance
-				// and pin, so only the attempt still pending may log out.
-				if (_pendingSessionCreation != pending || !pending->active()) {
-					return;
-				}
-				if (!pending->authorizationFailureHandled
-					&& pending->authorizationFailureObserved()
-					&& isCurrent(pending)) {
-					pending->authorizationFailureHandled = true;
+	_mtp->setGlobalFailHandler(
+		[=](const MTP::Error &error, const MTP::Response &) {
+			const auto errorType = error.type();
+			if (const auto pending = _pendingSessionCreation;
+				pending && pending->recordAuthorizationFailure()) {
+				crl::on_main(this, [=] {
+					// A canceled attempt can be replaced on the same instance
+					// and pin, so only the attempt still pending may log out.
+					// A rejection during publication clears the attempt but
+					// leaves its published session live; that one logs out.
+					const auto rejectedPublished
+						= pending->sessionPublished && _session;
+					if (!rejectedPublished
+						&& (_pendingSessionCreation != pending
+							|| !pending->active())) {
+						return;
+					}
+					if (!pending->authorizationFailureHandled
+						&& pending->authorizationFailureObserved()
+						&& isCurrent(pending)) {
+						pending->authorizationFailureHandled = true;
+						LOG(("MTP Error: global failure forced logout: %1")
+								.arg(errorType));
+						loggedOut();
+					}
+				});
+			} else if (const auto session = maybeSession()) {
+				crl::on_main(session, [=] {
 					LOG(("MTP Error: global failure forced logout: %1")
 							.arg(errorType));
-					loggedOut();
-				}
-			});
-		} else if (const auto session = maybeSession()) {
-			crl::on_main(session, [=] {
-				LOG(("MTP Error: global failure forced logout: %1")
-						.arg(errorType));
-				logOut();
-			});
-		}
-	});
+					logOut();
+				});
+			}
+		});
 	const auto mainDcConnection
 		= _mtp->lifetime().make_state<Api::details::UpdateConnectionState>(
 			_mtp->dcstate(_mtp->mainDcId()) == MTP::ConnectedState);
