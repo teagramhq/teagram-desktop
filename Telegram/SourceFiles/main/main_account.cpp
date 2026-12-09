@@ -252,6 +252,10 @@ struct details::PendingSessionCreation final {
 		= std::make_shared<Storage::details::WriteCancellation>();
 
 	[[nodiscard]] State state() const { return _state; }
+	// False once a canceled attempt is restoring its failure marker or done.
+	[[nodiscard]] bool active() const {
+		return _state != State::Completed && _state != State::RestoringIntent;
+	}
 	void transition(State next) {
 		const auto allowed
 			= (_state == State::Pending
@@ -1549,29 +1553,34 @@ bool Account::startMtp(
 	_mtp->setUpdatesHandler([=](const MTP::Response &message) {
 		checkForUpdates(message) || checkForNewSession(message);
 	});
-	_mtp->setGlobalFailHandler(
-		[=](const MTP::Error &error, const MTP::Response &) {
-			const auto errorType = error.type();
-			if (const auto pending = _pendingSessionCreation;
-				pending && pending->recordAuthorizationFailure()) {
-				crl::on_main(this, [=] {
-					if (!pending->authorizationFailureHandled
-						&& pending->authorizationFailureObserved()
-						&& isCurrent(pending)) {
-						pending->authorizationFailureHandled = true;
-						LOG(("MTP Error: global failure forced logout: %1")
-								.arg(errorType));
-						loggedOut();
-					}
-				});
-			} else if (const auto session = maybeSession()) {
-				crl::on_main(session, [=] {
+	_mtp->setGlobalFailHandler([=](const MTP::Error &error,
+								   const MTP::Response &) {
+		const auto errorType = error.type();
+		if (const auto pending = _pendingSessionCreation;
+			pending && pending->recordAuthorizationFailure()) {
+			crl::on_main(this, [=] {
+				// A canceled attempt can be replaced on the same instance
+				// and pin, so only the attempt still pending may log out.
+				if (_pendingSessionCreation != pending || !pending->active()) {
+					return;
+				}
+				if (!pending->authorizationFailureHandled
+					&& pending->authorizationFailureObserved()
+					&& isCurrent(pending)) {
+					pending->authorizationFailureHandled = true;
 					LOG(("MTP Error: global failure forced logout: %1")
 							.arg(errorType));
-					logOut();
-				});
-			}
-		});
+					loggedOut();
+				}
+			});
+		} else if (const auto session = maybeSession()) {
+			crl::on_main(session, [=] {
+				LOG(("MTP Error: global failure forced logout: %1")
+						.arg(errorType));
+				logOut();
+			});
+		}
+	});
 	const auto mainDcConnection
 		= _mtp->lifetime().make_state<Api::details::UpdateConnectionState>(
 			_mtp->dcstate(_mtp->mainDcId()) == MTP::ConnectedState);
