@@ -22735,6 +22735,95 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	publicationFailureAccount.reset();
 
+	// A failure queued for attempt A must not log out attempt B after A was
+	// canceled and B started on the same instance and pin.
+	auto staleFailureAccount = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-stale-failure-token"_q, 0);
+	staleFailureAccount->prepareToStartAdded(
+		restoredBlocked->local().peekLegacyLocalKey());
+	staleFailureAccount->start(
+		std::make_unique<MTP::Config>(MTP::Environment::Production));
+	staleFailureAccount->mtp().stopForServerEnrollment();
+	const auto staleFailureUser = UserId(4254);
+	if (!ConfigurePinnedServer(
+			not_null<Main::Account *>(staleFailureAccount.get()), originalKey)
+		|| !staleFailureAccount->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = staleFailureUser.bare,
+			})) {
+		return failAccountLifecycle("could not prepare the stale failure "
+									"token fixture");
+	}
+	staleFailureAccount->mtp().dcPersistentKeyChanged(2,
+													  RegressionAuthKey(0x60));
+	Storage::details::Sync();
+	staleFailureAccount->setSessionUserId(staleFailureUser);
+	Storage::details::PauseWriteSchedulingForTest();
+	auto staleWritesPaused = true;
+	const auto resumeStaleWrites = gsl::finally([&] {
+		if (staleWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	struct StaleAttemptCompletion final {
+		int calls = 0;
+		bool result = true;
+	};
+	const auto staleAttemptA = std::make_shared<StaleAttemptCompletion>();
+	const auto staleAttemptB = std::make_shared<StaleAttemptCompletion>();
+	staleFailureAccount->createSessionAsync(
+		RegressionUser(staleFailureUser, true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[staleAttemptA](bool created) {
+			++staleAttemptA->calls;
+			staleAttemptA->result = created;
+		});
+	if (staleAttemptA->calls != 0
+		|| !staleFailureAccount->sessionCreationPending()) {
+		return failAccountLifecycle("stale failure attempt A did not stay "
+									"pending before its write");
+	}
+	// Queue the failure for A without delivering it, then cancel A and start
+	// B before the event loop can run the queued callback.
+	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(
+		*staleFailureAccount);
+	staleFailureAccount->cancelPendingSessionCreation();
+	if (staleAttemptA->calls != 1 || staleAttemptA->result) {
+		return failAccountLifecycle(
+			"canceled attempt A did not complete false");
+	}
+	staleFailureAccount->createSessionAsync(
+		RegressionUser(staleFailureUser, true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[staleAttemptB](bool created) {
+			++staleAttemptB->calls;
+			staleAttemptB->result = created;
+		});
+	if (staleAttemptB->calls != 0
+		|| !staleFailureAccount->sessionCreationPending()) {
+		return failAccountLifecycle("retry attempt B was refused after the "
+									"cancellation of attempt A");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	staleWritesPaused = false;
+	if (!WaitForRegressionCondition([&] { return staleAttemptB->calls >= 1; })
+		|| !staleAttemptB->result || !staleFailureAccount->sessionExists()
+		|| staleFailureAccount->loggingOut()) {
+		return failAccountLifecycle("queued failure for canceled attempt A "
+									"logged out retry attempt B");
+	}
+	QCoreApplication::processEvents();
+	QCoreApplication::processEvents();
+	if (staleAttemptB->calls != 1 || !staleAttemptB->result
+		|| !staleFailureAccount->sessionExists()) {
+		return failAccountLifecycle("canceled attempt A's failure changed "
+									"retry attempt B's completion");
+	}
+	staleFailureAccount.reset();
+
 	// User logout is asynchronous, so the publish tail must leave the session
 	// alive until loggedOut() can run its full local-data teardown.
 	auto reentrantUserLogoutAccount = std::make_unique<Main::Account>(
