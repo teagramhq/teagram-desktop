@@ -18892,6 +18892,19 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	// primary stays on the stock account. Every account lookup must keep
 	// returning a window bound to the account it was asked for, and every
 	// window must stay registered under its own id.
+	// The deferred callback of the stock switch above can still be pending
+	// after the drain: it must land before the baseline, not in the collision
+	// step's processEvents(), or it reads as a switch caused by the collision.
+	// clang-format off
+	if (!WaitForDeferredOnlineUpdateDispatchesToSettle(
+			stock->session(),
+			pinned->session(),
+			DeferredOnlineUpdatePhase::Setup)) {
+		return failPrerequisite(
+			"deferred online-update dispatches did not settle before the "
+			"window collision baseline");
+	}
+	// clang-format on
 	const auto stockBeforeCollision
 		= stock->session().updates().onlineUpdateCountsForRegressionTest();
 	const auto pinnedBeforeCollision
