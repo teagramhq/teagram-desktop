@@ -113,14 +113,17 @@ The retry job's token holds `actions: write`, to re-run one cancelled fixture
 job of the source run, plus read access to checks and pull requests. The retry
 job itself never checks out or executes pull request code.
 
-A re-run does execute pull request code. `gh run rerun` runs the source
-attempt's fixture job again, from the same pull request merge commit, with the
-same workflow file and the fixture workflow's own `GITHUB_TOKEN` permissions
-(`contents: read`, `packages: read`) that the first attempt had. The retry adds
-no privilege to that job: it re-executes code the pull request already ran once,
-under the same token. Verified on #314: run 48186613995 attempt 2 has the event
-`pull_request`, the head `08d1f9a`, and the same job name, and it succeeded.
-Fork runs are refused, so no fork code is re-run.
+The capacity-cancelled source attempt ran no steps, so no pull request code ran
+in it. The re-run is the first execution of that attempt's pull request code.
+`gh run rerun` runs the fixture job again from the same pull request merge
+commit and the same workflow file. The `pull_request` event of a same-repository
+pull request already authorises this job, so the retry adds no trigger the
+workflow did not have. The re-run gets a fresh `GITHUB_TOKEN` with the workflow's
+declared permissions, `contents: read` and `packages: read`. The source workflow
+declares no other permissions and reads no other secret: its only secret use is
+`GITHUB_TOKEN` for the GHCR login. Fork runs are refused, so no fork code is run.
+Verified on #314: run 48186613995 attempt 2 has event `pull_request`, head
+`08d1f9a`, the same job name, and succeeded.
 
 The script re-runs a job only when all of these hold: the job is named
 `test: updater-fixtures (`, it was cancelled with no steps, GitHub's annotation
