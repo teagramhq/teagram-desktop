@@ -705,6 +705,8 @@ second_xauthority="$second_session_dir/Xauthority"
 [[ "$(stat -c '%a' "$first_xauthority")" == 600 && "$(stat -c '%a' "$second_xauthority")" == 600 ]] || fail 'Concurrent session Xauthority files should be private.'
 [[ "$(<"$first_xauthority")" != "$(<"$second_xauthority")" ]] || fail 'Concurrent sessions should receive fresh Xauthority cookies.'
 [[ -n "$first_telegram_pid" && -n "$second_telegram_pid" ]] || fail 'Concurrent sessions should report their Telegram PIDs.'
+# Both stubs must run; either failed check reports the same failure, so the fallback is intended.
+# shellcheck disable=SC2015
 is_running "$first_telegram_pid" && is_running "$second_telegram_pid" || fail 'Both concurrent Telegram stubs should be running.'
 grep -qzFx -- "TMPDIR=$first_run_dir/tmp" "/proc/$first_telegram_pid/environ" || fail 'The first Telegram process should receive its private TMPDIR.'
 grep -qzFx -- "TMPDIR=$second_run_dir/tmp" "/proc/$second_telegram_pid/environ" || fail 'The second Telegram process should receive its private TMPDIR.'
