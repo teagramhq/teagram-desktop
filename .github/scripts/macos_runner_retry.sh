@@ -44,6 +44,20 @@ collect() {
   printf '%s\n' "$annotations" > "$annotations_file"
 }
 
+# Stops when the run has moved past the attempt this worker was started for. The
+# newer attempt has its own completion event and decides for itself, so a stale
+# attempt count can never schedule a rerun.
+ensure_latest_attempt() {
+  local attempt
+  attempt="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.run_attempt')" \
+    || fail "Could not read the current attempt of run $RUN_ID."
+  [[ "$attempt" =~ ^[0-9]+$ ]] || fail "Unexpected attempt number for run $RUN_ID: $attempt."
+  if [[ "$attempt" != "$RUN_ATTEMPT" ]]; then
+    echo "::notice::Run $RUN_ID is at attempt $attempt, not $RUN_ATTEMPT; the newer attempt decides for itself."
+    exit 0
+  fi
+}
+
 # Decides with the current PR head, so a superseded pull request run is left alone.
 decide() {
   local head="" decision
@@ -62,6 +76,7 @@ decide() {
   printf '%s\n' "$decision"
 }
 
+ensure_latest_attempt
 collect
 first="$(decide)"
 echo "First decision: $first"
@@ -89,7 +104,8 @@ esac
 echo "Waiting $RETRY_DELAY_SECONDS seconds before retrying run $RUN_ID."
 sleep "$RETRY_DELAY_SECONDS"
 
-# Decide again after the wait: the head may have moved, or the job may have changed.
+# Decide again after the wait: the attempt, the head or the job may have changed.
+ensure_latest_attempt
 collect
 second="$(decide)"
 echo "Second decision: $second"

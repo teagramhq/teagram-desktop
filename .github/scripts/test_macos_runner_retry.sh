@@ -39,6 +39,15 @@ case "$endpoint" in
   *"/actions/runs/"*"/jobs"*)
     [[ -z "${FAKE_JOBS_FAIL:-}" ]] || exit 1
     source_file="$FAKE_FIXTURES/jobs.json" ;;
+  *"/actions/runs/"*)
+    # The first read sees FAKE_CURRENT_ATTEMPT. Later reads, after the wait, see FAKE_ATTEMPT_AFTER_WAIT if set.
+    runs_made=0
+    if [[ -f "$FAKE_FIXTURES/runs.count" ]]; then runs_made="$(cat "$FAKE_FIXTURES/runs.count")"; fi
+    echo $((runs_made + 1)) > "$FAKE_FIXTURES/runs.count"
+    attempt="${FAKE_CURRENT_ATTEMPT:-1}"
+    if ((runs_made > 0)) && [[ -n "${FAKE_ATTEMPT_AFTER_WAIT:-}" ]]; then attempt="$FAKE_ATTEMPT_AFTER_WAIT"; fi
+    printf '{"run_attempt":%s}\n' "$attempt" > "$FAKE_FIXTURES/run.json"
+    source_file="$FAKE_FIXTURES/run.json" ;;
   *"/check-runs/"*"/annotations")
     [[ -z "${FAKE_ANN_BAD:-}" ]] || { echo 'not json'; exit 0; }
     check_id="${endpoint#*check-runs/}"
@@ -95,10 +104,12 @@ failures=0
 run_case() {
   local name="$1" expected="$2" status=0
   : > "$temp_dir/gh.log"
-  rm -f "$temp_dir/summary.md" "$fixtures/pulls.count"
+  rm -f "$temp_dir/summary.md" "$fixtures/pulls.count" "$fixtures/runs.count"
   env PATH="$fake_bin:$PATH" FAKE_FIXTURES="$fixtures" FAKE_LOG="$temp_dir/gh.log" \
     FAKE_PR_FAIL="${FAKE_PR_FAIL:-}" FAKE_JOBS_FAIL="${FAKE_JOBS_FAIL:-}" \
     FAKE_ANN_BAD="${FAKE_ANN_BAD:-}" FAKE_RERUN_FAIL="${FAKE_RERUN_FAIL:-}" \
+    FAKE_CURRENT_ATTEMPT="${FAKE_CURRENT_ATTEMPT:-${RUN_ATTEMPT:-1}}" \
+    FAKE_ATTEMPT_AFTER_WAIT="${FAKE_ATTEMPT_AFTER_WAIT:-}" \
     GITHUB_REPOSITORY="$REPO" GITHUB_STEP_SUMMARY="$temp_dir/summary.md" \
     RUN_ID=48176386698 RUN_ATTEMPT="${RUN_ATTEMPT:-1}" EVENT_NAME="${EVENT_NAME:-pull_request}" \
     EVENT_HEAD_SHA="$HEAD_SHA" PR_NUMBER="${PR_NUMBER-316}" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
@@ -156,6 +167,20 @@ run_case moved-during-wait 0
 expect_rerun moved-during-wait 0
 expect_text moved-during-wait "$temp_dir/out.txt" "no longer needs a retry after the wait"
 rm -f "$fixtures/pull-after-wait.json"
+
+# The run gets a newer attempt during the wait (a manual re-run, or a retry from elsewhere):
+# this worker stops at its second check and schedules nothing, so attempt 4 is never asked for.
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+write_pull "$HEAD_SHA"
+FAKE_ATTEMPT_AFTER_WAIT=3 run_case attempt-moved-during-wait 0
+expect_rerun attempt-moved-during-wait 0
+expect_text attempt-moved-during-wait "$temp_dir/out.txt" "is at attempt 3, not 1"
+
+# The run is already past this worker's attempt when it starts: nothing is read or re-run.
+FAKE_CURRENT_ATTEMPT=2 run_case attempt-moved-before-start 0
+expect_rerun attempt-moved-before-start 0
+expect_text attempt-moved-before-start "$temp_dir/out.txt" "is at attempt 2, not 1"
 
 # A dev push run has no PR, so no head is read and the job is re-run. The PR head here
 # points elsewhere, so a wrong pull_request check would skip the re-run.
