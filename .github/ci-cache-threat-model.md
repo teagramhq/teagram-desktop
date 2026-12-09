@@ -130,8 +130,10 @@ The script re-runs a job only when all of these hold: the job is named
 says it was not acquired by a hosted runner, and the PR head still equals the
 source run's head after a wait. The job list is read from the triggering
 attempt, and the retry stops when that attempt is no longer the run's latest,
-both before the wait and immediately before queueing, so a delayed event
-cannot queue another attempt of a newer run. At most three attempts are
-allowed per run.
+both before the wait and immediately before queueing. A delayed event for an
+older attempt is therefore stopped whenever a newer attempt exists at either
+check. The race remains: a newer attempt that starts between the last check
+and `gh run rerun` is not seen, so the check narrows the window to that one
+API call and does not close it. At most three attempts are allowed per run.
 A failed API call stops the script with an error, so the run stays red instead
 of silently skipping the retry.
