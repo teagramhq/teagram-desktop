@@ -132,3 +132,42 @@ that fails any of these is not re-run.
 If the Security Reviewer does not accept this reasoning, the fallback is to refuse
 `pull_request` runs in this job. That drops retries for pull request label runs
 and keeps retries for `dev` only.
+
+## Updater fixture retry
+
+A completed `MacOS updater fixtures.` run starts `ops-retry-updater-fixtures`.
+It applies the same source validation: the run must come from this repository
+and either from `dev` or from a same-repository pull request. Fork and other
+branch runs are refused before anything else runs.
+
+The job checks out only the default branch, with `persist-credentials: false`,
+and runs `.github/scripts/macos_updater_fixtures_retry.sh` from that checkout.
+A pull request cannot change the script or the workflow that re-runs its jobs.
+The retry job's token holds `actions: write`, to re-run one cancelled fixture
+job of the source run, plus read access to checks and pull requests. The retry
+job itself never checks out or executes pull request code.
+
+The capacity-cancelled source attempt ran no steps, so no pull request code ran
+in it. The re-run is the first execution of that attempt's pull request code.
+`gh run rerun` runs the fixture job again from the same pull request merge
+commit and the same workflow file. The `pull_request` event of a same-repository
+pull request already authorises this job, so the retry adds no trigger the
+workflow did not have. The re-run gets a fresh `GITHUB_TOKEN` with the workflow's
+declared permissions, `contents: read` and `packages: read`. The source workflow
+declares no other permissions and reads no other secret: its only secret use is
+`GITHUB_TOKEN` for the GHCR login. Fork runs are refused, so no fork code is run.
+Verified on #314: run 48186613995 attempt 2 has event `pull_request`, head
+`08d1f9a`, the same job name, and succeeded.
+
+The script re-runs a job only when all of these hold: the job is named
+`test: updater-fixtures (`, it was cancelled with no steps, GitHub's annotation
+says it was not acquired by a hosted runner, and the PR head still equals the
+source run's head after a wait. The job list is read from the triggering
+attempt, and the retry stops when that attempt is no longer the run's latest,
+both before the wait and immediately before queueing. A delayed event for an
+older attempt is therefore stopped whenever a newer attempt exists at either
+check. The race remains: a newer attempt that starts between the last check
+and `gh run rerun` is not seen, so the check narrows the window to that one
+API call and does not close it. At most three attempts are allowed per run.
+A failed API call stops the script with an error, so the run stays red instead
+of silently skipping the retry.

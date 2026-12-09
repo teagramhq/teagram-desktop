@@ -33,6 +33,8 @@ on:
       - '.github/scripts/test_macos_libraries_image.sh'
       - '.github/scripts/install_macos_build_tools.sh'
       - '.github/scripts/test_ci_cache_contract.sh'
+      - '.github/scripts/macos_updater_fixtures_retry.sh'
+      - '.github/scripts/test_macos_updater_fixtures_retry.sh'
       - '.github/scripts/workflow_contract.sh'
       - '.github/scripts/workflow_python_heredocs.py'
       - '.github/scripts/mac_ccache_profile.sh'
@@ -86,6 +88,8 @@ on:
       - '.github/scripts/test_macos_libraries_image.sh'
       - '.github/scripts/install_macos_build_tools.sh'
       - '.github/scripts/test_ci_cache_contract.sh'
+      - '.github/scripts/macos_updater_fixtures_retry.sh'
+      - '.github/scripts/test_macos_updater_fixtures_retry.sh'
       - '.github/scripts/workflow_contract.sh'
       - '.github/scripts/workflow_python_heredocs.py'
       - '.github/scripts/mac_ccache_profile.sh'
@@ -180,6 +184,9 @@ jobs:
 
       - name: Test CI cache contract.
         run: bash .github/scripts/test_ci_cache_contract.sh
+
+      - name: Test macOS updater fixture retry.
+        run: bash .github/scripts/test_macos_updater_fixtures_retry.sh
 
       - name: Test Linux change detection.
         run: bash .github/scripts/test_detect_linux_changes.sh
