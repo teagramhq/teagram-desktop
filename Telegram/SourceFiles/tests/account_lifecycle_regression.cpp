@@ -21599,6 +21599,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"persistent authorization marker-clear failure did not fail closed "
 			"after restart");
 	}
+	if (account->local().checkServerCacheBinding(originalFingerprint, 4242)
+		!= Storage::ServerCacheBindingStatus::None) {
+		return failAccountLifecycle("failed login retained its provisional "
+									"cache binding after restart");
+	}
 	if (!Main::details::CommitServerForget(
 			&account->local(),
 			Storage::ServerCacheBinding{
