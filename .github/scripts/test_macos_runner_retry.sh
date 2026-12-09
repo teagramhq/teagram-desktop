@@ -47,7 +47,14 @@ case "$endpoint" in
     [[ -f "$source_file" ]] || echo '[]' > "$source_file" ;;
   *"/pulls/"*)
     [[ -z "${FAKE_PR_FAIL:-}" ]] || exit 1
-    source_file="$FAKE_FIXTURES/pull.json" ;;
+    # The first read sees pull.json. Later reads, after the wait, see pull-after-wait.json if it exists.
+    pulls_made=0
+    if [[ -f "$FAKE_FIXTURES/pulls.count" ]]; then pulls_made="$(cat "$FAKE_FIXTURES/pulls.count")"; fi
+    echo $((pulls_made + 1)) > "$FAKE_FIXTURES/pulls.count"
+    source_file="$FAKE_FIXTURES/pull.json"
+    if ((pulls_made > 0)) && [[ -f "$FAKE_FIXTURES/pull-after-wait.json" ]]; then
+      source_file="$FAKE_FIXTURES/pull-after-wait.json"
+    fi ;;
   *) echo "unexpected endpoint $endpoint" >&2; exit 2 ;;
 esac
 if [[ -n "$jq_expr" ]]; then
@@ -88,13 +95,13 @@ failures=0
 run_case() {
   local name="$1" expected="$2" status=0
   : > "$temp_dir/gh.log"
-  rm -f "$temp_dir/summary.md"
+  rm -f "$temp_dir/summary.md" "$fixtures/pulls.count"
   env PATH="$fake_bin:$PATH" FAKE_FIXTURES="$fixtures" FAKE_LOG="$temp_dir/gh.log" \
     FAKE_PR_FAIL="${FAKE_PR_FAIL:-}" FAKE_JOBS_FAIL="${FAKE_JOBS_FAIL:-}" \
     FAKE_ANN_BAD="${FAKE_ANN_BAD:-}" FAKE_RERUN_FAIL="${FAKE_RERUN_FAIL:-}" \
     GITHUB_REPOSITORY="$REPO" GITHUB_STEP_SUMMARY="$temp_dir/summary.md" \
     RUN_ID=48176386698 RUN_ATTEMPT="${RUN_ATTEMPT:-1}" EVENT_NAME="${EVENT_NAME:-pull_request}" \
-    EVENT_HEAD_SHA="$HEAD_SHA" PR_NUMBER="${PR_NUMBER:-316}" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
+    EVENT_HEAD_SHA="$HEAD_SHA" PR_NUMBER="${PR_NUMBER-316}" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
     bash "$retry_script" > "$temp_dir/out.txt" 2> "$temp_dir/err.txt" || status=$?
   if [[ "$status" != "$expected" ]]; then
     echo "FAIL $name: exit $status, expected $expected" >&2
@@ -138,6 +145,25 @@ write_pull "$OTHER_SHA"
 run_case superseded 0
 expect_rerun superseded 0
 expect_text superseded "$temp_dir/out.txt" "moved to a newer head"
+write_pull "$HEAD_SHA"
+
+# A PR that moves during the 10 minute wait: the decision taken after the wait sees the new head, so nothing is re-run.
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+write_pull "$HEAD_SHA"
+printf '{"head":{"sha":"%s"}}\n' "$OTHER_SHA" > "$fixtures/pull-after-wait.json"
+run_case moved-during-wait 0
+expect_rerun moved-during-wait 0
+expect_text moved-during-wait "$temp_dir/out.txt" "no longer needs a retry after the wait"
+rm -f "$fixtures/pull-after-wait.json"
+
+# A dev push run has no PR, so no head is read and the job is re-run. The PR head here
+# points elsewhere, so a wrong pull_request check would skip the re-run.
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+write_pull "$OTHER_SHA"
+PR_NUMBER='' EVENT_NAME=push run_case push-retry 0
+expect_rerun push-retry 1
+expect_text push-retry "$temp_dir/gh.log" "--job $CAPACITY_JOB"
 write_pull "$HEAD_SHA"
 
 # Concurrency cancel with real GitHub text: not retried.
