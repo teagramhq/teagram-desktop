@@ -15,6 +15,7 @@ mkdir -p "$fixtures" "$fake_bin"
 HEAD_SHA=6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268
 OTHER_SHA=ffffffffffffffffffffffffffffffffffffffff
 REPO=teagramhq/teagram-desktop
+HEAD_BRANCH=agent/example/0000
 CAPACITY_JOB=147928940221
 CONCURRENCY_JOB=116631387867
 USER_JOB=117438844096
@@ -109,12 +110,12 @@ write_pull() { # head_sha [state] [base] [labels_json]
 }
 
 # The runs of the branch: the completed run only, unless a case adds a newer one.
-# A run of the branch: id, repository and the PRs it belongs to.
-run_entry() { # id [repo] [pr|-] [event]
-  local pr="${3-316}" event="${4:-pull_request}" prs
+# A run of the branch: id, repository, the PRs it belongs to, its event and its head branch.
+run_entry() { # id [repo] [pr|-] [event] [branch]
+  local pr="${3-316}" event="${4:-pull_request}" branch="${5:-$HEAD_BRANCH}" prs
   if [[ "$pr" == - ]]; then prs='[]'; else prs="[{\"number\":$pr}]"; fi
-  printf '{"id":%s,"event":"%s","head_repository":{"full_name":"%s"},"pull_requests":%s}' \
-    "$1" "$event" "${2:-$REPO}" "$prs"
+  printf '{"id":%s,"event":"%s","head_branch":"%s","head_repository":{"full_name":"%s"},"pull_requests":%s}' \
+    "$1" "$event" "$branch" "${2:-$REPO}" "$prs"
 }
 write_runs() { # file entry...
   local file="$1" joined
@@ -146,6 +147,7 @@ run_case() {
     FAKE_ATTEMPT_AFTER_WAIT="${FAKE_ATTEMPT_AFTER_WAIT:-}" \
     GITHUB_REPOSITORY="$REPO" GITHUB_STEP_SUMMARY="$temp_dir/summary.md" \
     RUN_ID=48176386698 RUN_ATTEMPT="${RUN_ATTEMPT:-1}" EVENT_NAME="${EVENT_NAME:-pull_request}" \
+    HEAD_BRANCH="$HEAD_BRANCH" \
     EVENT_HEAD_SHA="$HEAD_SHA" PR_NUMBER="${PR_NUMBER-316}" \
     MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
     bash "$retry_script" > "$temp_dir/out.txt" 2> "$temp_dir/err.txt" || status=$?
@@ -271,11 +273,11 @@ run_case newer-skipped-run-keeps-retry 0
 expect_rerun newer-skipped-run-keeps-retry 1
 expect_text newer-skipped-run-keeps-retry "$temp_dir/out.txt" "Re-running job $CAPACITY_JOB"
 
-# Newer runs for another PR or another repository never count, even with a requested build.
+# Newer runs for another branch, or another repository, never count, even with a requested build.
 printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000002.json"
 printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000003.json"
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" \
-  "$(run_entry 48190000002 "$REPO" 999)" "$(run_entry 48190000003 other/fork 316)"
+  "$(run_entry 48190000002 "$REPO" 999 pull_request other/branch)" "$(run_entry 48190000003 other/fork 316)"
 run_case newer-other-pr-and-repo-ignored 0
 expect_rerun newer-other-pr-and-repo-ignored 1
 
@@ -330,6 +332,32 @@ PR_NUMBER='' EVENT_NAME=push run_case push-retry 0
 expect_rerun push-retry 1
 expect_text push-retry "$temp_dir/gh.log" "--job $CAPACITY_JOB"
 write_pull "$HEAD_SHA"
+
+# Push and schedule runs of dev share seed/dev: a newer pending one supersedes the older retry.
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000020.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698 "$REPO" - push dev)" \
+  "$(run_entry 48190000020 "$REPO" - schedule dev)"
+PR_NUMBER='' EVENT_NAME=push HEAD_BRANCH=dev run_case newer-seed-superseded 0
+expect_rerun newer-seed-superseded 0
+expect_text newer-seed-superseded "$temp_dir/out.txt" "no longer current"
+
+# A newer dispatch is not in seed/dev, so it does not stop the dev push retry.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000021.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698 "$REPO" - push dev)" \
+  "$(run_entry 48190000021 "$REPO" - workflow_dispatch dev)"
+PR_NUMBER='' EVENT_NAME=push HEAD_BRANCH=dev run_case dispatch-does-not-supersede-push 0
+expect_rerun dispatch-does-not-supersede-push 1
+expect_text dispatch-does-not-supersede-push "$temp_dir/out.txt" "Re-running job $CAPACITY_JOB"
+
+# A newer push on another branch is in another group, so it does not stop the dev push retry.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000022.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698 "$REPO" - push dev)" \
+  "$(run_entry 48190000022 "$REPO" - push other/branch)"
+PR_NUMBER='' EVENT_NAME=push HEAD_BRANCH=dev run_case newer-push-other-branch-ignored 0
+expect_rerun newer-push-other-branch-ignored 1
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
 # Concurrency cancel with real GitHub text: not retried.
 write_jobs "$(job_json "$CONCURRENCY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"

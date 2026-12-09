@@ -24,6 +24,7 @@ for value in "$RUN_ID" "$RUN_ATTEMPT" "$MAX_ATTEMPTS" "$RETRY_DELAY_SECONDS"; do
   [[ "$value" =~ ^[0-9]+$ ]] || fail "Refusing to retry with a malformed run ID, attempt or delay."
 done
 [[ "$EVENT_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "Refusing to retry with a malformed head SHA."
+[[ -n "$HEAD_BRANCH" ]] || fail "Refusing to retry without the run's head branch."
 
 # Reads the run's current jobs, then the annotations of each cancelled macOS job.
 collect() {
@@ -58,24 +59,29 @@ ensure_latest_attempt() {
   fi
 }
 
-# True when a later MacOS. run in the PR concurrency group requests the build. A
-# pull request run counts only for this PR in this repository. A workflow_dispatch run
-# counts whenever its build is requested, because pull_request_branch can put it in a
-# PR's group and the dispatch input is not in the API. A run started by an unrelated
-# label skips the build job and does not count.
+# True when a later MacOS. run requests the build in this run's concurrency group, which
+# mac.yml keys as seed/<branch> for push and schedule, pr/<head repo>/<head branch> for
+# pull requests, and ref/... or pr/... for dispatches. Push and schedule runs of a branch
+# share seed/<branch> and never a dispatch. A pull request run shares its head
+# repo and branch with other pull request runs. A dispatch can join a PR group through
+# pull_request_branch, which is not in the API, so every dispatch counts for pull request
+# and dispatch runs. A run started by an unrelated label skips the build job and does not count.
 newer_run() {
   local runs_json candidates candidate states
   runs_json="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" -f per_page=100 \
-    --jq '.workflow_runs[] | {id, event, repo: .head_repository.full_name, prs: [.pull_requests[].number | tostring]}' \
+    --jq '.workflow_runs[] | {id, event, repo: .head_repository.full_name, branch: .head_branch}' \
     | jq -s '.')" || fail "Could not list the MacOS. runs of $GITHUB_REPOSITORY."
   # The list is newest first. A full page whose last run is still newer than this one
   # may hide runs that matter, so stop rather than guess.
   if jq -e --argjson run "$RUN_ID" 'length >= 100 and (.[-1].id > $run)' <<<"$runs_json" > /dev/null; then
     fail "Too many MacOS. runs are newer than run $RUN_ID to check safely."
   fi
-  candidates="$(jq -r --argjson run "$RUN_ID" --arg event "$EVENT_NAME" --arg pr "${PR_NUMBER:-}" --arg repo "$GITHUB_REPOSITORY" '
-    .[] | select(.id > $run and (.event == "workflow_dispatch"
-      or ($event == "pull_request" and .event == "pull_request" and .repo == $repo and (.prs | index($pr) != null))))
+  candidates="$(jq -r --argjson run "$RUN_ID" --arg event "$EVENT_NAME" --arg branch "$HEAD_BRANCH" --arg repo "$GITHUB_REPOSITORY" '
+    .[] | select(.id > $run and (
+      ((($event == "push") or ($event == "schedule")) and ((.event == "push") or (.event == "schedule")) and .branch == $branch)
+      or ($event == "pull_request" and .event == "pull_request" and .repo == $repo and .branch == $branch)
+      or ((($event == "pull_request") or ($event == "workflow_dispatch")) and .event == "workflow_dispatch")
+    ))
     | .id' <<<"$runs_json")" \
     || fail "Could not select the newer runs of run $RUN_ID."
   while read -r candidate; do
