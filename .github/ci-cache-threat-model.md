@@ -109,9 +109,18 @@ branch runs are refused before anything else runs.
 The job checks out only the default branch, with `persist-credentials: false`,
 and runs `.github/scripts/macos_updater_fixtures_retry.sh` from that checkout.
 A pull request cannot change the script or the workflow that re-runs its jobs.
-The job's token holds `actions: write` for re-running one cancelled fixture job
-of the source run, plus read access to checks and pull requests. It never
-checks out or executes pull request code.
+The retry job's token holds `actions: write`, to re-run one cancelled fixture
+job of the source run, plus read access to checks and pull requests. The retry
+job itself never checks out or executes pull request code.
+
+A re-run does execute pull request code. `gh run rerun` runs the source
+attempt's fixture job again, from the same pull request merge commit, with the
+same workflow file and the fixture workflow's own `GITHUB_TOKEN` permissions
+(`contents: read`, `packages: read`) that the first attempt had. The retry adds
+no privilege to that job: it re-executes code the pull request already ran once,
+under the same token. Verified on #314: run 48186613995 attempt 2 has the event
+`pull_request`, the head `08d1f9a`, and the same job name, and it succeeded.
+Fork runs are refused, so no fork code is re-run.
 
 The script re-runs a job only when all of these hold: the job is named
 `test: updater-fixtures (`, it was cancelled with no steps, GitHub's annotation

@@ -38,6 +38,18 @@ case "$endpoint" in
     src="$FAKE_DIR/annotations.json" ;;
   */pulls/*)
     [[ -z "${FAKE_HEAD_FAIL:-}" ]] || { echo "pull lookup failed" >&2; exit 1; }
+    # FAKE_HEAD_SEQUENCE lists the head SHA each successive lookup returns; the
+    # last one repeats. Without it, pull.json holds the single head.
+    if [[ -n "${FAKE_HEAD_SEQUENCE:-}" ]]; then
+      count_file="$FAKE_DIR/head_calls"
+      calls="$(cat "$count_file" 2>/dev/null || echo 0)"
+      calls=$((calls + 1))
+      echo "$calls" > "$count_file"
+      read -r -a shas <<< "$FAKE_HEAD_SEQUENCE"
+      index=$((calls - 1))
+      if ((index >= ${#shas[@]})); then index=$((${#shas[@]} - 1)); fi
+      printf '{"head":{"sha":"%s"}}\n' "${shas[$index]}" > "$FAKE_DIR/pull.json"
+    fi
     src="$FAKE_DIR/pull.json" ;;
   *) echo "unexpected endpoint: $endpoint" >&2; exit 3 ;;
 esac
@@ -70,7 +82,7 @@ run_case() {
   local exit_code=0
   env -i PATH="$fake_bin:/usr/bin:/bin" FAKE_DIR="$case_dir" \
     FAKE_JOBS_FAIL="${FAKE_JOBS_FAIL:-}" FAKE_ANNOTATIONS_FAIL="${FAKE_ANNOTATIONS_FAIL:-}" \
-    FAKE_HEAD_FAIL="${FAKE_HEAD_FAIL:-}" \
+    FAKE_HEAD_FAIL="${FAKE_HEAD_FAIL:-}" FAKE_HEAD_SEQUENCE="${FAKE_HEAD_SEQUENCE:-}" \
     GITHUB_REPOSITORY=teagramhq/teagram-desktop \
     RUN_ID=48186613995 RUN_ATTEMPT="${ATTEMPT:-1}" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
     EVENT_NAME="${EVENT:-pull_request}" EVENT_HEAD_SHA="$head_sha" PR_NUMBER=314 \
@@ -98,6 +110,8 @@ JOBS="{\"id\":1,\"name\":\"test: updater-fixtures (macos-arm64)\",\"conclusion\"
 JOBS='{"id":2,"name":"MacOS (non-store)","conclusion":"cancelled","steps":[],"check_run_url":"https://x/check-runs/2"}' \
   run_case no_fixture_job 0 0
 HEAD_NOW=6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268 run_case head_moved 0 0
+FAKE_HEAD_SEQUENCE="$head_sha 6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268" run_case head_moved_after_wait 0 0
+FAKE_HEAD_SEQUENCE="$head_sha $head_sha" run_case head_stable_after_wait 0 1
 EVENT=push run_case not_a_pull_request 0 0
 FAKE_ANNOTATIONS_FAIL=1 run_case annotations_lookup_fails 1 0
 FAKE_HEAD_FAIL=1 run_case head_lookup_fails 1 0
