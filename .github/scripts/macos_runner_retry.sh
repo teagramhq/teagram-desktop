@@ -58,21 +58,30 @@ ensure_latest_attempt() {
   fi
 }
 
-# True when a later MacOS. run exists for the same PR branch. Such a run shares the
-# PR concurrency group, so re-running this one would cancel it.
+# True when a later MacOS. run for this PR in this repository requests the build. Such
+# a run shares the PR concurrency group, so re-running this one would cancel it. A run
+# started by an unrelated label skips the build job and does not count.
 newer_run() {
-  local latest
+  local runs_json candidates candidate states
   [[ -n "$HEAD_BRANCH" ]] || fail "Refusing to check newer runs without a branch."
-  latest="$(gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
+  runs_json="$(gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
     -f event=pull_request -f branch="$HEAD_BRANCH" -f per_page=100 \
-    --jq '.workflow_runs[].id' | sort -n | tail -1)" \
-    || fail "Could not list the MacOS. runs on branch $HEAD_BRANCH."
-  [[ "$latest" =~ ^[0-9]+$ ]] || fail "Unexpected run list for branch $HEAD_BRANCH."
-  if ((latest > RUN_ID)); then
-    echo true
-  else
-    echo false
-  fi
+    --jq '.workflow_runs[] | {id, repo: .head_repository.full_name, prs: [.pull_requests[].number]}' \
+    | jq -s '.')" || fail "Could not list the MacOS. runs on branch $HEAD_BRANCH."
+  candidates="$(jq -r --argjson run "$RUN_ID" --argjson pr "$PR_NUMBER" --arg repo "$GITHUB_REPOSITORY" \
+    '.[] | select(.id > $run and .repo == $repo and (.prs | index($pr) != null)) | .id' <<<"$runs_json")" \
+    || fail "Could not select the newer runs of PR $PR_NUMBER."
+  while read -r candidate; do
+    [[ -n "$candidate" ]] || continue
+    states="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs?per_page=100" \
+      --jq '.jobs[] | select(.name | startswith("MacOS (")) | (.conclusion // "pending") | tojson' | jq -s '.')" \
+      || fail "Could not read the jobs of newer run $candidate."
+    if jq -e 'any(. != "skipped")' <<<"$states" > /dev/null; then
+      echo true
+      return 0
+    fi
+  done <<<"$candidates"
+  echo false
 }
 
 # Decides from the live PR and the runs of its branch. A pull request run is only

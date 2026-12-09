@@ -38,7 +38,13 @@ done
 case "$endpoint" in
   *"/actions/runs/"*"/jobs"*)
     [[ -z "${FAKE_JOBS_FAIL:-}" ]] || exit 1
-    source_file="$FAKE_FIXTURES/jobs.json" ;;
+    run_part="${endpoint#*actions/runs/}"
+    run_part="${run_part%%/*}"
+    source_file="$FAKE_FIXTURES/jobs.json"
+    if [[ "$run_part" != 48176386698 ]]; then
+      source_file="$FAKE_FIXTURES/run-jobs-$run_part.json"
+      [[ -f "$source_file" ]] || echo '{"jobs":[]}' > "$source_file"
+    fi ;;
   *"/actions/workflows/mac.yml/runs")
     # The first read sees workflow-runs.json. Later reads, after the wait, see the after-wait file if it exists.
     workflow_made=0
@@ -103,7 +109,18 @@ write_pull() { # head_sha [state] [base] [labels_json]
 }
 
 # The runs of the branch: the completed run only, unless a case adds a newer one.
-printf '{"workflow_runs":[{"id":48176386698}]}\n' > "$fixtures/workflow-runs.json"
+# A run of the branch: id, repository and the PRs it belongs to.
+run_entry() { # id [repo] [pr]
+  printf '{"id":%s,"head_repository":{"full_name":"%s"},"pull_requests":[{"number":%s}]}' \
+    "$1" "${2:-$REPO}" "${3:-316}"
+}
+write_runs() { # file entry...
+  local file="$1" joined
+  shift
+  joined="$(IFS=,; printf '%s' "$*")"
+  printf '{"workflow_runs":[%s]}\n' "$joined" > "$file"
+}
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
 # Annotation text GitHub writes for each cause. The capacity text is from run
 # 48176386698. The concurrency text is from a MacOS. job cancelled by a higher
@@ -227,18 +244,48 @@ expect_text pr-closed-during-wait "$temp_dir/out.txt" "no longer needs a retry a
 rm -f "$fixtures/pull-after-wait.json"
 
 # A newer run exists on the same head before the worker starts: the older run is not re-run.
-printf '{"workflow_runs":[{"id":48190000000},{"id":48176386698}]}\n' > "$fixtures/workflow-runs.json"
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000000.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48190000000)" "$(run_entry 48176386698)"
 run_case newer-run-same-head 0
 expect_rerun newer-run-same-head 0
 expect_text newer-run-same-head "$temp_dir/out.txt" "no longer current"
-printf '{"workflow_runs":[{"id":48176386698}]}\n' > "$fixtures/workflow-runs.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
 # A reapplied macos-build label starts a newer run during the wait: the old retry stops.
-printf '{"workflow_runs":[{"id":48190000000},{"id":48176386698}]}\n' > "$fixtures/workflow-runs-after-wait.json"
+write_runs "$fixtures/workflow-runs-after-wait.json" "$(run_entry 48190000000)" "$(run_entry 48176386698)"
 run_case newer-run-during-wait 0
 expect_rerun newer-run-during-wait 0
 expect_text newer-run-during-wait "$temp_dir/out.txt" "no longer needs a retry after the wait"
 rm -f "$fixtures/workflow-runs-after-wait.json"
+
+# An unrelated label starts a newer run whose build job is skipped: the capacity retry stays eligible.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":"skipped"},{"name":"check: macos-pr-approval","conclusion":"success"}]}\n' \
+  > "$fixtures/run-jobs-48190000001.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000001)"
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+write_pull "$HEAD_SHA"
+run_case newer-skipped-run-keeps-retry 0
+expect_rerun newer-skipped-run-keeps-retry 1
+expect_text newer-skipped-run-keeps-retry "$temp_dir/out.txt" "Re-running job $CAPACITY_JOB"
+
+# Newer runs for another PR or another repository never count, even with a requested build.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000002.json"
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000003.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" \
+  "$(run_entry 48190000002 "$REPO" 999)" "$(run_entry 48190000003 other/fork 316)"
+run_case newer-other-pr-and-repo-ignored 0
+expect_rerun newer-other-pr-and-repo-ignored 1
+
+# A skipped newer run does not hide a later run that does request the build.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":"skipped"}]}\n' > "$fixtures/run-jobs-48190000004.json"
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":"success"}]}\n' > "$fixtures/run-jobs-48190000005.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" \
+  "$(run_entry 48190000004)" "$(run_entry 48190000005)"
+run_case skipped-then-requested-superseded 0
+expect_rerun skipped-then-requested-superseded 0
+expect_text skipped-then-requested-superseded "$temp_dir/out.txt" "no longer current"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
 # No branch name: the newer-run check refuses to guess, so the step fails and re-runs nothing.
 HEAD_BRANCH='' run_case branch-missing 1
