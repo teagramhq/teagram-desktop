@@ -68,6 +68,14 @@ if ! grep -q 'not acquired by Runner of type hosted' <<< "$notes"; then
   exit 0
 fi
 
+# A delayed event for an attempt that has since been superseded must neither queue
+# another attempt nor report exhaustion for the newer run.
+attempt_now="$(latest_attempt)"
+if [[ "$attempt_now" != "$RUN_ATTEMPT" ]]; then
+  echo "::notice::Attempt $RUN_ATTEMPT is no longer the latest of run $RUN_ID; not retrying."
+  exit 0
+fi
+
 if (( RUN_ATTEMPT >= MAX_ATTEMPTS )); then
   message="Run $RUN_ID attempt $RUN_ATTEMPT: the updater fixture job never got a runner after $MAX_ATTEMPTS attempts; the run stays red."
   echo "::error::$message"
@@ -75,14 +83,6 @@ if (( RUN_ATTEMPT >= MAX_ATTEMPTS )); then
     { echo "### Updater fixture runner retry"; echo; echo "$message"; } >> "$GITHUB_STEP_SUMMARY"
   fi
   exit 1
-fi
-
-# A delayed event for an attempt that has since been superseded must not queue
-# another attempt of the newer run.
-attempt_now="$(latest_attempt)"
-if [[ "$attempt_now" != "$RUN_ATTEMPT" ]]; then
-  echo "::notice::Attempt $RUN_ATTEMPT is no longer the latest of run $RUN_ID; not retrying."
-  exit 0
 fi
 
 # A pull request whose head has moved has a newer run; leave this one alone.

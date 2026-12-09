@@ -140,6 +140,7 @@ JOBS='{"id":2,"name":"MacOS (non-store)","conclusion":"cancelled","steps":[],"ch
 # A delayed event for attempt 1 while attempt 3 is the latest. The latest attempt's
 # list holds a cancelled fixture job too, so only the attempt check stops the re-run.
 ATTEMPT=1 LATEST_ATTEMPT=3 run_case stale_event_superseded_attempt 0 0
+ATTEMPT=3 LATEST_ATTEMPT=4 run_case superseded_attempt_at_limit_stays_quiet 0 0
 ATTEMPT=1 FAKE_RUN_ATTEMPT_SEQUENCE="1 2" run_case attempt_superseded_during_wait 0 0
 HEAD_NOW=6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268 run_case head_moved 0 0
 FAKE_HEAD_SEQUENCE="$head_sha 6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268" run_case head_moved_after_wait 0 0
