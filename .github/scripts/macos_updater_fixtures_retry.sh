@@ -31,10 +31,12 @@ if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
-# Prints "<job id><TAB><check run id>" for the cancelled fixture job that never
-# had steps, or nothing when there is none. A failed API call fails the script.
+# Prints "<job id><TAB><check run id>" for the cancelled fixture job of the
+# triggering attempt that never had steps, or nothing when there is none. The
+# attempt's own job list is used, so a delayed event never reads a newer attempt.
+# A failed API call fails the script.
 find_job() {
-  gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+  gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
     --jq '.jobs[]' | jq -s -r '
       [.[] | select(.name | startswith("test: updater-fixtures ("))
         | select(.conclusion == "cancelled") | select((.steps | length) == 0)]
@@ -43,6 +45,11 @@ find_job() {
 
 current_head() {
   gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha'
+}
+
+# The run's latest attempt. A newer attempt makes this event stale.
+latest_attempt() {
+  gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.run_attempt'
 }
 
 found="$(find_job)"
@@ -70,6 +77,14 @@ if (( RUN_ATTEMPT >= MAX_ATTEMPTS )); then
   exit 1
 fi
 
+# A delayed event for an attempt that has since been superseded must not queue
+# another attempt of the newer run.
+attempt_now="$(latest_attempt)"
+if [[ "$attempt_now" != "$RUN_ATTEMPT" ]]; then
+  echo "::notice::Attempt $RUN_ATTEMPT is no longer the latest of run $RUN_ID; not retrying."
+  exit 0
+fi
+
 # A pull request whose head has moved has a newer run; leave this one alone.
 head_sha="$(current_head)"
 if [[ "$head_sha" != "$EVENT_HEAD_SHA" ]]; then
@@ -89,6 +104,13 @@ fi
 found="$(find_job)"
 if [[ "$found" != "$job_id"$'\t'"$check_run_id" ]]; then
   echo "::notice::Run $RUN_ID no longer needs a retry after the wait."
+  exit 0
+fi
+
+# Check again immediately before queueing: a newer attempt may have started.
+attempt_now="$(latest_attempt)"
+if [[ "$attempt_now" != "$RUN_ATTEMPT" ]]; then
+  echo "::notice::Attempt $RUN_ATTEMPT is no longer the latest of run $RUN_ID; not retrying."
   exit 0
 fi
 

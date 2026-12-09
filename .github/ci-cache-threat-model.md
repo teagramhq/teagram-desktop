@@ -128,6 +128,10 @@ Verified on #314: run 48186613995 attempt 2 has event `pull_request`, head
 The script re-runs a job only when all of these hold: the job is named
 `test: updater-fixtures (`, it was cancelled with no steps, GitHub's annotation
 says it was not acquired by a hosted runner, and the PR head still equals the
-source run's head after a wait. At most three attempts are allowed per run.
+source run's head after a wait. The job list is read from the triggering
+attempt, and the retry stops when that attempt is no longer the run's latest,
+both before the wait and immediately before queueing, so a delayed event
+cannot queue another attempt of a newer run. At most three attempts are
+allowed per run.
 A failed API call stops the script with an error, so the run stays red instead
 of silently skipping the retry.
