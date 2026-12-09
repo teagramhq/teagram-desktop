@@ -45,6 +45,8 @@ def decide(
     max_attempts: int,
     event_head_sha: str,
     current_head_sha: str,
+    pr_current: bool = True,
+    newer_run: bool = False,
 ) -> dict:
     candidates = [
         job
@@ -61,7 +63,12 @@ def decide(
         "max_attempts": max_attempts,
     }
     # A pull request that moved on has its own newer run; never re-run old work.
+    # A pull request that is closed, retargeted or no longer labelled macos-build is
+    # not approved any more. A newer run on the same branch shares the PR concurrency
+    # group, so re-running this one would cancel it.
     if current_head_sha and current_head_sha != event_head_sha:
+        return {**result, "decision": "superseded"}
+    if not pr_current or newer_run:
         return {**result, "decision": "superseded"}
     if run_attempt >= max_attempts:
         return {**result, "decision": "exhausted"}
@@ -83,6 +90,8 @@ def main(argv: list[str]) -> int:
     decide_parser.add_argument("--max-attempts", type=int, required=True)
     decide_parser.add_argument("--event-head-sha", required=True)
     decide_parser.add_argument("--current-head-sha", default="")
+    decide_parser.add_argument("--pr-current", choices=("true", "false"), default="true")
+    decide_parser.add_argument("--newer-run", choices=("true", "false"), default="false")
     args = parser.parse_args(argv)
 
     result = decide(
@@ -92,6 +101,8 @@ def main(argv: list[str]) -> int:
         args.max_attempts,
         args.event_head_sha,
         args.current_head_sha,
+        pr_current=args.pr_current == "true",
+        newer_run=args.newer_run == "true",
     )
     json.dump(result, sys.stdout, sort_keys=True)
     sys.stdout.write("\n")

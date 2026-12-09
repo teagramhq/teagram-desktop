@@ -37,6 +37,7 @@ jobs:
       RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
       EVENT_NAME: ${{ github.event.workflow_run.event }}
       EVENT_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
       PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
       # Attempts counted per run, including the first one. Two automatic retries.
       MAX_ATTEMPTS: "3"

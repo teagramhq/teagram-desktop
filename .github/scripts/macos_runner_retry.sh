@@ -58,13 +58,39 @@ ensure_latest_attempt() {
   fi
 }
 
-# Decides with the current PR head, so a superseded pull request run is left alone.
+# True when a later MacOS. run exists for the same PR branch. Such a run shares the
+# PR concurrency group, so re-running this one would cancel it.
+newer_run() {
+  local latest
+  [[ -n "$HEAD_BRANCH" ]] || fail "Refusing to check newer runs without a branch."
+  latest="$(gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
+    -f event=pull_request -f branch="$HEAD_BRANCH" -f per_page=100 \
+    --jq '.workflow_runs[].id' | sort -n | tail -1)" \
+    || fail "Could not list the MacOS. runs on branch $HEAD_BRANCH."
+  [[ "$latest" =~ ^[0-9]+$ ]] || fail "Unexpected run list for branch $HEAD_BRANCH."
+  if ((latest > RUN_ID)); then
+    echo true
+  else
+    echo false
+  fi
+}
+
+# Decides from the live PR and the runs of its branch. A pull request run is only
+# re-run while the PR is open, still targets dev, still carries macos-build, has the
+# same head and has no newer run.
 decide() {
-  local head="" decision
+  local head="" state="" base="" labeled="" row pr_current=true newer=false decision
   if [[ "$EVENT_NAME" == pull_request ]]; then
     [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || fail "Refusing to retry a pull request run without a PR number."
-    head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')" \
-      || fail "Could not read the current head of PR $PR_NUMBER; not retrying."
+    row="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+      --jq '[.head.sha, .state, .base.ref, ([.labels[].name] | index("macos-build") != null | tostring)] | @tsv')" \
+      || fail "Could not read PR $PR_NUMBER; not retrying."
+    IFS=$'\t' read -r head state base labeled <<<"$row" \
+      || fail "Could not parse PR $PR_NUMBER; not retrying."
+    if [[ "$state" != open || "$base" != dev || "$labeled" != true ]]; then
+      pr_current=false
+    fi
+    newer="$(newer_run)" || fail "Could not check for newer runs of branch $HEAD_BRANCH."
   fi
   decision="$(python3 "$script_dir/macos_runner_retry.py" decide \
     --jobs "$jobs_file" \
@@ -72,7 +98,9 @@ decide() {
     --run-attempt "$RUN_ATTEMPT" \
     --max-attempts "$MAX_ATTEMPTS" \
     --event-head-sha "$EVENT_HEAD_SHA" \
-    --current-head-sha "$head")" || fail "Could not decide whether run $RUN_ID needs a retry."
+    --current-head-sha "$head" \
+    --pr-current "$pr_current" \
+    --newer-run "$newer")" || fail "Could not decide whether run $RUN_ID needs a retry."
   printf '%s\n' "$decision"
 }
 
@@ -87,7 +115,7 @@ case "$first_kind" in
     exit 0
     ;;
   superseded)
-    echo "::notice::The pull request moved to a newer head; not retrying run $RUN_ID."
+    echo "::notice::The pull request is no longer current (head moved, closed, retargeted, unlabelled or superseded); not retrying run $RUN_ID."
     exit 0
     ;;
   exhausted)

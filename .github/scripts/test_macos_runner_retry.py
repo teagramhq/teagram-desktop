@@ -114,6 +114,26 @@ class DecideTest(unittest.TestCase):
         result = run([job(1)], {1: [CAPACITY]}, current_head="")
         self.assertEqual(result["decision"], "retry")
 
+    def test_closed_or_unlabelled_pull_request_is_not_retried(self):
+        # Closing the PR, retargeting it or removing macos-build leaves the head unchanged,
+        # so the decision must not rely on the head alone.
+        result = retry.decide(
+            [job(1)], {"1": [CAPACITY]}, 1, 3, HEAD, HEAD, pr_current=False
+        )
+        self.assertEqual(result["decision"], "superseded")
+
+    def test_newer_run_on_the_same_head_is_not_retried(self):
+        # A reapplied macos-build label starts a newer run at the same head. It shares the
+        # PR concurrency group, so this retry must not run.
+        result = retry.decide(
+            [job(1)], {"1": [CAPACITY]}, 1, 3, HEAD, HEAD, newer_run=True
+        )
+        self.assertEqual(result["decision"], "superseded")
+
+    def test_current_pull_request_without_newer_run_is_retried(self):
+        result = retry.decide([job(1)], {"1": [CAPACITY]}, 1, 3, HEAD, HEAD, pr_current=True, newer_run=False)
+        self.assertEqual(result["decision"], "retry")
+
 
 if __name__ == "__main__":
     unittest.main()

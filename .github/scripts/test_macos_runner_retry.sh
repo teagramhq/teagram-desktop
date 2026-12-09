@@ -39,6 +39,15 @@ case "$endpoint" in
   *"/actions/runs/"*"/jobs"*)
     [[ -z "${FAKE_JOBS_FAIL:-}" ]] || exit 1
     source_file="$FAKE_FIXTURES/jobs.json" ;;
+  *"/actions/workflows/mac.yml/runs")
+    # The first read sees workflow-runs.json. Later reads, after the wait, see the after-wait file if it exists.
+    workflow_made=0
+    if [[ -f "$FAKE_FIXTURES/workflow.count" ]]; then workflow_made="$(cat "$FAKE_FIXTURES/workflow.count")"; fi
+    echo $((workflow_made + 1)) > "$FAKE_FIXTURES/workflow.count"
+    source_file="$FAKE_FIXTURES/workflow-runs.json"
+    if ((workflow_made > 0)) && [[ -f "$FAKE_FIXTURES/workflow-runs-after-wait.json" ]]; then
+      source_file="$FAKE_FIXTURES/workflow-runs-after-wait.json"
+    fi ;;
   *"/actions/runs/"*)
     # The first read sees FAKE_CURRENT_ATTEMPT. Later reads, after the wait, see FAKE_ATTEMPT_AFTER_WAIT if set.
     runs_made=0
@@ -86,9 +95,15 @@ write_jobs() { # cancelled_job_json
     > "$fixtures/jobs.json"
 }
 
-write_pull() { # head_sha
-  printf '{"head":{"sha":"%s"}}\n' "$1" > "$fixtures/pull.json"
+# The PR as the API reports it: open, targeting dev, carrying macos-build at the given head.
+LABELLED='[{"name":"macos-build"}]'
+write_pull() { # head_sha [state] [base] [labels_json]
+  printf '{"state":"%s","base":{"ref":"%s"},"labels":%s,"head":{"sha":"%s"}}\n' \
+    "${2:-open}" "${3:-dev}" "${4:-$LABELLED}" "$1" > "$fixtures/pull.json"
 }
+
+# The runs of the branch: the completed run only, unless a case adds a newer one.
+printf '{"workflow_runs":[{"id":48176386698}]}\n' > "$fixtures/workflow-runs.json"
 
 # Annotation text GitHub writes for each cause. The capacity text is from run
 # 48176386698. The concurrency text is from a MacOS. job cancelled by a higher
@@ -104,7 +119,7 @@ failures=0
 run_case() {
   local name="$1" expected="$2" status=0
   : > "$temp_dir/gh.log"
-  rm -f "$temp_dir/summary.md" "$fixtures/pulls.count" "$fixtures/runs.count"
+  rm -f "$temp_dir/summary.md" "$fixtures/pulls.count" "$fixtures/runs.count" "$fixtures/workflow.count"
   env PATH="$fake_bin:$PATH" FAKE_FIXTURES="$fixtures" FAKE_LOG="$temp_dir/gh.log" \
     FAKE_PR_FAIL="${FAKE_PR_FAIL:-}" FAKE_JOBS_FAIL="${FAKE_JOBS_FAIL:-}" \
     FAKE_ANN_BAD="${FAKE_ANN_BAD:-}" FAKE_RERUN_FAIL="${FAKE_RERUN_FAIL:-}" \
@@ -112,7 +127,8 @@ run_case() {
     FAKE_ATTEMPT_AFTER_WAIT="${FAKE_ATTEMPT_AFTER_WAIT:-}" \
     GITHUB_REPOSITORY="$REPO" GITHUB_STEP_SUMMARY="$temp_dir/summary.md" \
     RUN_ID=48176386698 RUN_ATTEMPT="${RUN_ATTEMPT:-1}" EVENT_NAME="${EVENT_NAME:-pull_request}" \
-    EVENT_HEAD_SHA="$HEAD_SHA" PR_NUMBER="${PR_NUMBER-316}" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
+    EVENT_HEAD_SHA="$HEAD_SHA" PR_NUMBER="${PR_NUMBER-316}" HEAD_BRANCH="${HEAD_BRANCH-agent/example/0000}" \
+    MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
     bash "$retry_script" > "$temp_dir/out.txt" 2> "$temp_dir/err.txt" || status=$?
   if [[ "$status" != "$expected" ]]; then
     echo "FAIL $name: exit $status, expected $expected" >&2
@@ -155,14 +171,15 @@ expect_text exhausted "$temp_dir/summary.md" "never got a runner after 3 attempt
 write_pull "$OTHER_SHA"
 run_case superseded 0
 expect_rerun superseded 0
-expect_text superseded "$temp_dir/out.txt" "moved to a newer head"
+expect_text superseded "$temp_dir/out.txt" "no longer current"
 write_pull "$HEAD_SHA"
 
 # A PR that moves during the 10 minute wait: the decision taken after the wait sees the new head, so nothing is re-run.
 write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
 printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
 write_pull "$HEAD_SHA"
-printf '{"head":{"sha":"%s"}}\n' "$OTHER_SHA" > "$fixtures/pull-after-wait.json"
+write_pull "$OTHER_SHA"; mv "$fixtures/pull.json" "$fixtures/pull-after-wait.json"
+write_pull "$HEAD_SHA"
 run_case moved-during-wait 0
 expect_rerun moved-during-wait 0
 expect_text moved-during-wait "$temp_dir/out.txt" "no longer needs a retry after the wait"
@@ -181,6 +198,52 @@ expect_text attempt-moved-during-wait "$temp_dir/out.txt" "is at attempt 3, not 
 FAKE_CURRENT_ATTEMPT=2 run_case attempt-moved-before-start 0
 expect_rerun attempt-moved-before-start 0
 expect_text attempt-moved-before-start "$temp_dir/out.txt" "is at attempt 2, not 1"
+
+# The approval is withdrawn during the wait: the head is unchanged, but the label is gone.
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+write_pull "$HEAD_SHA"
+write_pull "$HEAD_SHA" open dev '[]'; mv "$fixtures/pull.json" "$fixtures/pull-after-wait.json"
+write_pull "$HEAD_SHA"
+run_case label-removed-during-wait 0
+expect_rerun label-removed-during-wait 0
+expect_text label-removed-during-wait "$temp_dir/out.txt" "no longer needs a retry after the wait"
+rm -f "$fixtures/pull-after-wait.json"
+
+# The PR is closed before the worker starts: nothing is re-run.
+write_pull "$HEAD_SHA" closed
+run_case pr-closed 0
+expect_rerun pr-closed 0
+expect_text pr-closed "$temp_dir/out.txt" "no longer current"
+write_pull "$HEAD_SHA"
+
+# The PR is closed during the wait: nothing is re-run.
+write_pull "$HEAD_SHA" open
+write_pull "$HEAD_SHA" closed; mv "$fixtures/pull.json" "$fixtures/pull-after-wait.json"
+write_pull "$HEAD_SHA"
+run_case pr-closed-during-wait 0
+expect_rerun pr-closed-during-wait 0
+expect_text pr-closed-during-wait "$temp_dir/out.txt" "no longer needs a retry after the wait"
+rm -f "$fixtures/pull-after-wait.json"
+
+# A newer run exists on the same head before the worker starts: the older run is not re-run.
+printf '{"workflow_runs":[{"id":48190000000},{"id":48176386698}]}\n' > "$fixtures/workflow-runs.json"
+run_case newer-run-same-head 0
+expect_rerun newer-run-same-head 0
+expect_text newer-run-same-head "$temp_dir/out.txt" "no longer current"
+printf '{"workflow_runs":[{"id":48176386698}]}\n' > "$fixtures/workflow-runs.json"
+
+# A reapplied macos-build label starts a newer run during the wait: the old retry stops.
+printf '{"workflow_runs":[{"id":48190000000},{"id":48176386698}]}\n' > "$fixtures/workflow-runs-after-wait.json"
+run_case newer-run-during-wait 0
+expect_rerun newer-run-during-wait 0
+expect_text newer-run-during-wait "$temp_dir/out.txt" "no longer needs a retry after the wait"
+rm -f "$fixtures/workflow-runs-after-wait.json"
+
+# No branch name: the newer-run check refuses to guess, so the step fails and re-runs nothing.
+HEAD_BRANCH='' run_case branch-missing 1
+expect_rerun branch-missing 0
+expect_text branch-missing "$temp_dir/err.txt" "without a branch"
 
 # A dev push run has no PR, so no head is read and the job is re-run. The PR head here
 # points elsewhere, so a wrong pull_request check would skip the re-run.
@@ -215,7 +278,7 @@ write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
 printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
 FAKE_PR_FAIL=1 run_case pr-head-unreadable 1
 expect_rerun pr-head-unreadable 0
-expect_text pr-head-unreadable "$temp_dir/err.txt" "Could not read the current head of PR 316"
+expect_text pr-head-unreadable "$temp_dir/err.txt" "Could not read PR 316"
 
 PR_NUMBER=abc run_case malformed-pr-number 1
 expect_rerun malformed-pr-number 0
