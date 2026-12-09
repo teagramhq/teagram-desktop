@@ -109,3 +109,26 @@ the run that GitHub cancelled before a runner was assigned. It holds
 for the default-branch checkout. It holds no cache or package token. It accepts
 runs from this repository on `dev` and
 same-repository pull requests; forks and other branches are refused.
+
+### Re-running a same-repository pull request run
+
+`gh run rerun --job` re-runs the job from the original run's commit, with that
+run's event, token and secrets. The workflow code that runs is therefore the
+pull request's own, as it did on the first attempt. The retry job never checks
+out or executes that code; it only asks GitHub to run the job again.
+
+What this grants: a same-repository pull request can already run its own
+workflows with the same token and secrets. A re-run adds no token, secret or
+permission beyond what the first attempt had, so a pull request cannot use a
+retry to reach a credential it could not already reach. The job must also have
+been cancelled before a runner was assigned, which a pull request author cannot
+cause on demand.
+
+Gates before every re-run, checked at the first decision and again after the
+wait: the pull request is open, targets `dev`, carries `macos-build`, its head
+is the run's head, and no newer `MacOS.` run exists on its branch. A pull request
+that fails any of these is not re-run.
+
+If the Security Reviewer does not accept this reasoning, the fallback is to refuse
+`pull_request` runs in this job. That drops retries for pull request label runs
+and keeps retries for `dev` only.
