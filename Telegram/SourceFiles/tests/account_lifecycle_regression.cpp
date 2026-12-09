@@ -9853,6 +9853,36 @@ AddTranslationRegressionMessage(not_null<Main::Session *> session,
 		MTPlong(), MTPProfileTab(), MTPlong());
 }
 
+[[nodiscard]] bool RunWelcomeMessagesPolicyRegression(
+	not_null<Window::SessionController *> stockController,
+	not_null<Window::SessionController *> pinnedController) {
+	const auto creatorChat = [](Main::Session &session, ChatId id) {
+		const auto chat = MTP_chat(
+			MTP_flags(MTPDchat::Flag::f_creator), MTP_long(id.bare),
+			MTP_string(u"Welcome policy group"_q), MTP_chatPhotoEmpty(),
+			MTP_int(1), MTP_int(1), MTP_int(2), MTPInputChannel(),
+			MTPChatAdminRights(), MTPChatBannedRights());
+		session.data().processChats(MTP_vector<MTPChat>({chat}));
+		return session.data().chat(id);
+	};
+	const auto stockChat
+		= creatorChat(stockController->session(), ChatId(1195));
+	const auto pinnedChat
+		= creatorChat(pinnedController->session(), ChatId(1196));
+	if (!stockChat->canManageWelcomeMessages()) {
+		std::fprintf(stderr, "Welcome message policy regression failed: "
+							 "stock creator lost welcome-message controls.\n");
+		return false;
+	}
+	if (pinnedChat->canManageWelcomeMessages()) {
+		std::fprintf(stderr, "Welcome message policy regression failed: "
+							 "custom-server creator still gets "
+							 "welcome-message controls.\n");
+		return false;
+	}
+	return true;
+}
+
 [[nodiscard]] bool RunTranslationControlsLifecycleRegression(
 	not_null<Window::SessionController *> stockController,
 	not_null<Window::SessionController *> customController) {
@@ -19846,6 +19876,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"test windows lost their owning sessions after activation checks");
 	}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	nativeLifecycleResults->StartCase("welcome-message-policy");
+	const auto welcomeMessagePolicyPassed
+		= !shouldInjectFailure("welcome-message-policy")
+		  && RunWelcomeMessagesPolicyRegression(stockController,
+												pinnedController);
+	nativeLifecycleResults->Report("welcome-message-policy",
+								   welcomeMessagePolicyPassed);
 	nativeLifecycleResults->StartCase("translation-controls");
 	const auto translationControlsPassed
 		= !shouldInjectFailure("translation-controls")
