@@ -663,6 +663,16 @@ void Account::writeMtpAuthorizationAsync(
 				  }));
 }
 
+bool Account::mtpAuthorizationFailureMarkerPresent() const {
+	const auto base = _basePath + kMtpAuthorizationWriteFailedFile;
+	for (const auto suffix : {'s', '0', '1'}) {
+		if (QFileInfo::exists(base + suffix)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 	clearMtpAuthorizationFailureAsync(
 		std::make_shared<details::WriteCancellation>(), std::move(done));

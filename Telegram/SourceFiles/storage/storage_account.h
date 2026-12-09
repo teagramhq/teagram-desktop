@@ -200,6 +200,7 @@ public:
 	// admitted.
 	bool writeMtpAuthorizationFailure();
 	void writeMtpAuthorizationFailureAsync(Fn<void(bool)> done);
+	[[nodiscard]] bool mtpAuthorizationFailureMarkerPresent() const;
 	bool writeMtpData(bool sync = false);
 	bool writeMtpConfig(bool sync = false);
 	// A durable marker is written before destructive re-enrollment. The

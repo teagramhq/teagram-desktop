@@ -935,13 +935,20 @@ void Account::cancelPendingSessionCreation() {
 	const auto authorizationWriteStarted
 		= pending->state() == PendingSessionCreation::State::Writing
 		  || pending->state() == PendingSessionCreation::State::ClearingIntent;
-	const auto shouldRestoreFailureMarker = authorizationWriteStarted;
+	// Cancel before reading the marker: once the flag is set, a clear that has
+	// not removed the marker yet skips its removal, so a marker that is already
+	// gone means the clear committed the authorization on disk.
+	pending->cancellation->cancel();
+	const auto clearCommitted
+		= pending->state() == PendingSessionCreation::State::ClearingIntent
+		  && !_local->mtpAuthorizationFailureMarkerPresent();
+	const auto shouldRestoreFailureMarker
+		= authorizationWriteStarted && !clearCommitted;
 	const auto sessionWasPublished
 		= _session && (_sessionValue.current() == _session.get());
 	if (!shouldRestoreFailureMarker) {
 		_pendingSessionCreation = nullptr;
 	}
-	pending->cancellation->cancel();
 	rollbackPendingServerCacheBinding(pending);
 	if (current && pending->markedAuthorized
 		&& !pending->mtp->dcOptions().constructFromSerialized(
