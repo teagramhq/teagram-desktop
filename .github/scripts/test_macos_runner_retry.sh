@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Runs macos_runner_retry.sh against fixtures with a fake gh, and checks the
+# exit status, the messages and whether a job was re-run in each case.
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+retry_script="$script_dir/macos_runner_retry.sh"
+temp_dir="$(mktemp -d)"
+trap 'rm -rf -- "$temp_dir"' EXIT
+
+fixtures="$temp_dir/fixtures"
+fake_bin="$temp_dir/bin"
+mkdir -p "$fixtures" "$fake_bin"
+
+HEAD_SHA=6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268
+OTHER_SHA=ffffffffffffffffffffffffffffffffffffffff
+REPO=teagramhq/teagram-desktop
+CAPACITY_JOB=147928940221
+CONCURRENCY_JOB=116631387867
+USER_JOB=117438844096
+
+# The fake gh serves files from $FAKE_FIXTURES and logs reruns to $FAKE_LOG.
+cat > "$fake_bin/gh" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == run && "$2" == rerun ]]; then
+  echo "$*" >> "$FAKE_LOG"
+  [[ -z "${FAKE_RERUN_FAIL:-}" ]] || exit 1
+  exit 0
+fi
+[[ "$1" == api ]] || { echo "unexpected gh $*" >&2; exit 2; }
+endpoint="" jq_expr="" previous=""
+for arg in "$@"; do
+  [[ "$previous" == --jq ]] && jq_expr="$arg"
+  [[ "$arg" == repos/* ]] && endpoint="$arg"
+  previous="$arg"
+done
+case "$endpoint" in
+  *"/actions/runs/"*"/jobs"*)
+    [[ -z "${FAKE_JOBS_FAIL:-}" ]] || exit 1
+    source_file="$FAKE_FIXTURES/jobs.json" ;;
+  *"/check-runs/"*"/annotations")
+    [[ -z "${FAKE_ANN_BAD:-}" ]] || { echo 'not json'; exit 0; }
+    check_id="${endpoint#*check-runs/}"
+    check_id="${check_id%%/*}"
+    source_file="$FAKE_FIXTURES/ann-$check_id.json"
+    [[ -f "$source_file" ]] || echo '[]' > "$source_file" ;;
+  *"/pulls/"*)
+    [[ -z "${FAKE_PR_FAIL:-}" ]] || exit 1
+    source_file="$FAKE_FIXTURES/pull.json" ;;
+  *) echo "unexpected endpoint $endpoint" >&2; exit 2 ;;
+esac
+if [[ -n "$jq_expr" ]]; then
+  jq -r "$jq_expr" "$source_file"
+else
+  cat "$source_file"
+fi
+FAKE
+chmod +x "$fake_bin/gh"
+
+job_json() { # id name conclusion runner_id steps_json
+  printf '{"id":%s,"name":"%s","conclusion":"%s","runner_id":%s,"runner_name":"","steps":%s,"check_run_url":"https://api.github.com/repos/%s/check-runs/%s"}' \
+    "$1" "$2" "$3" "$4" "$5" "$REPO" "$1"
+}
+
+# Writes the jobs of the run: the job under test plus one successful macOS job.
+write_jobs() { # cancelled_job_json
+  printf '{"jobs":[%s,%s]}\n' "$1" \
+    "$(job_json 147928993454 'check: macos-pr-approval' success 1000180957 '[{"name":"Clone."}]')" \
+    > "$fixtures/jobs.json"
+}
+
+write_pull() { # head_sha
+  printf '{"head":{"sha":"%s"}}\n' "$1" > "$fixtures/pull.json"
+}
+
+# Annotation text GitHub writes for each cause. The capacity text is from run
+# 48176386698. The concurrency text is from a MacOS. job cancelled by a higher
+# priority request (branch name shortened). The user text is from a manual cancel,
+# with the user name shortened.
+CAPACITY_NOTES='[{"annotation_level":"failure","message":"The job was not acquired by Runner of type hosted even after multiple attempts"},{"annotation_level":"notice","message":"Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."}]'
+CONCURRENCY_NOTES='[{"annotation_level":"failure","message":"Canceling since a higher priority waiting request for MacOS.-pr/teagramhq/teagram-desktop/agent/example/0000 exists"}]'
+USER_NOTES='[{"annotation_level":"failure","message":"The run was canceled by @user."}]'
+
+failures=0
+
+# run_case name expected_status
+run_case() {
+  local name="$1" expected="$2" status=0
+  : > "$temp_dir/gh.log"
+  rm -f "$temp_dir/summary.md"
+  env PATH="$fake_bin:$PATH" FAKE_FIXTURES="$fixtures" FAKE_LOG="$temp_dir/gh.log" \
+    FAKE_PR_FAIL="${FAKE_PR_FAIL:-}" FAKE_JOBS_FAIL="${FAKE_JOBS_FAIL:-}" \
+    FAKE_ANN_BAD="${FAKE_ANN_BAD:-}" FAKE_RERUN_FAIL="${FAKE_RERUN_FAIL:-}" \
+    GITHUB_REPOSITORY="$REPO" GITHUB_STEP_SUMMARY="$temp_dir/summary.md" \
+    RUN_ID=48176386698 RUN_ATTEMPT="${RUN_ATTEMPT:-1}" EVENT_NAME="${EVENT_NAME:-pull_request}" \
+    EVENT_HEAD_SHA="$HEAD_SHA" PR_NUMBER="${PR_NUMBER:-316}" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
+    bash "$retry_script" > "$temp_dir/out.txt" 2> "$temp_dir/err.txt" || status=$?
+  if [[ "$status" != "$expected" ]]; then
+    echo "FAIL $name: exit $status, expected $expected" >&2
+    cat "$temp_dir/out.txt" "$temp_dir/err.txt" >&2
+    failures=$((failures + 1))
+  fi
+  RESULT_RERUNS="$(wc -l < "$temp_dir/gh.log" | tr -d ' ')"
+}
+
+expect_rerun() { # name count
+  if [[ "$RESULT_RERUNS" != "$2" ]]; then
+    echo "FAIL $1: $RESULT_RERUNS re-run call(s), expected $2" >&2
+    failures=$((failures + 1))
+  fi
+}
+
+expect_text() { # name file text
+  if ! grep -qF -- "$3" "$2"; then
+    echo "FAIL $1: '$3' not found in $(basename "$2")" >&2
+    failures=$((failures + 1))
+  fi
+}
+
+# Capacity cancel, PR head current: the job is re-run once.
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+write_pull "$HEAD_SHA"
+run_case retry 0
+expect_rerun retry 1
+expect_text retry "$temp_dir/gh.log" "--job $CAPACITY_JOB"
+expect_text retry "$temp_dir/out.txt" "Re-running job $CAPACITY_JOB"
+
+# Capacity cancel on the last attempt: the run fails, the error reaches stderr and the summary.
+RUN_ATTEMPT=3 run_case exhausted 1
+expect_rerun exhausted 0
+expect_text exhausted "$temp_dir/err.txt" "::error::Run 48176386698 attempt 3: MacOS (non-store) never got a runner after 3 attempts"
+expect_text exhausted "$temp_dir/summary.md" "never got a runner after 3 attempts"
+
+# The pull request moved on: the old run is left alone.
+write_pull "$OTHER_SHA"
+run_case superseded 0
+expect_rerun superseded 0
+expect_text superseded "$temp_dir/out.txt" "moved to a newer head"
+write_pull "$HEAD_SHA"
+
+# Concurrency cancel with real GitHub text: not retried.
+write_jobs "$(job_json "$CONCURRENCY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CONCURRENCY_NOTES" > "$fixtures/ann-$CONCURRENCY_JOB.json"
+run_case concurrency 0
+expect_rerun concurrency 0
+expect_text concurrency "$temp_dir/out.txt" "No macOS job was cancelled before getting a runner."
+
+# User cancel with real GitHub text: not retried.
+write_jobs "$(job_json "$USER_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$USER_NOTES" > "$fixtures/ann-$USER_JOB.json"
+run_case user-cancel 0
+expect_rerun user-cancel 0
+
+# A job with a capacity annotation that got a runner is not retried.
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 1000147515 '[{"name":"Clone."}]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+run_case ran-then-cancelled 0
+expect_rerun ran-then-cancelled 0
+
+# Error paths: each message must reach stderr, and nothing is re-run.
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+FAKE_PR_FAIL=1 run_case pr-head-unreadable 1
+expect_rerun pr-head-unreadable 0
+expect_text pr-head-unreadable "$temp_dir/err.txt" "Could not read the current head of PR 316"
+
+PR_NUMBER=abc run_case malformed-pr-number 1
+expect_rerun malformed-pr-number 0
+expect_text malformed-pr-number "$temp_dir/err.txt" "without a PR number"
+
+FAKE_JOBS_FAIL=1 run_case jobs-unreadable 1
+expect_rerun jobs-unreadable 0
+expect_text jobs-unreadable "$temp_dir/err.txt" "Could not read the jobs of run 48176386698"
+
+FAKE_ANN_BAD=1 run_case annotations-unreadable 1
+expect_rerun annotations-unreadable 0
+expect_text annotations-unreadable "$temp_dir/err.txt" "Could not read the annotations of job $CAPACITY_JOB"
+
+FAKE_RERUN_FAIL=1 run_case rerun-refused 1
+expect_rerun rerun-refused 1
+expect_text rerun-refused "$temp_dir/err.txt" "Could not re-run job $CAPACITY_JOB"
+if grep -qF "Re-ran" "$temp_dir/summary.md" 2>/dev/null; then
+  echo "FAIL rerun-refused: summary says the job was re-run" >&2
+  failures=$((failures + 1))
+fi
+
+if ((failures)); then
+  echo "macOS runner retry script tests failed: $failures" >&2
+  exit 1
+fi
+echo "macOS runner retry script tests passed."

@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Re-runs the macOS job of a MacOS. run that GitHub cancelled before a runner
+# was assigned. mac_runner_retry.yml calls this with the run's values in the
+# environment; macos_runner_retry.py decides which jobs qualify.
+# The jq programs quote their variables with $, so SC2016 does not apply here.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
+
+jobs_file="$work/jobs.json"
+rows_file="$work/rows.tsv"
+annotations_file="$work/annotations.json"
+rerun_file="$work/rerun.txt"
+
+fail() {
+  echo "::error::$*" >&2
+  exit 1
+}
+
+for value in "$RUN_ID" "$RUN_ATTEMPT" "$MAX_ATTEMPTS" "$RETRY_DELAY_SECONDS"; do
+  [[ "$value" =~ ^[0-9]+$ ]] || fail "Refusing to retry with a malformed run ID, attempt or delay."
+done
+[[ "$EVENT_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "Refusing to retry with a malformed head SHA."
+
+# Reads the run's current jobs, then the annotations of each cancelled macOS job.
+collect() {
+  local job_id check_run_id notes annotations
+  gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+    --jq '.jobs[]' | jq -s '.' > "$jobs_file" || fail "Could not read the jobs of run $RUN_ID."
+  jq -r '.[] | select(.name | startswith("MacOS (")) | select(.conclusion == "cancelled")
+    | [.id, (.check_run_url | split("/") | last)] | @tsv' "$jobs_file" > "$rows_file" \
+    || fail "Could not read the job list of run $RUN_ID."
+  annotations='{}'
+  while IFS=$'\t' read -r job_id check_run_id; do
+    [[ -n "$job_id" ]] || continue
+    notes="$(gh api --paginate "repos/$GITHUB_REPOSITORY/check-runs/$check_run_id/annotations" \
+      --jq '.[]' | jq -s '.')" || fail "Could not read the annotations of job $job_id."
+    annotations="$(jq --arg id "$job_id" --argjson notes "$notes" '. + {($id): $notes}' \
+      <<<"$annotations")" || fail "Could not record the annotations of job $job_id."
+  done < "$rows_file"
+  printf '%s\n' "$annotations" > "$annotations_file"
+}
+
+# Decides with the current PR head, so a superseded pull request run is left alone.
+decide() {
+  local head="" decision
+  if [[ "$EVENT_NAME" == pull_request ]]; then
+    [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || fail "Refusing to retry a pull request run without a PR number."
+    head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')" \
+      || fail "Could not read the current head of PR $PR_NUMBER; not retrying."
+  fi
+  decision="$(python3 "$script_dir/macos_runner_retry.py" decide \
+    --jobs "$jobs_file" \
+    --annotations "$annotations_file" \
+    --run-attempt "$RUN_ATTEMPT" \
+    --max-attempts "$MAX_ATTEMPTS" \
+    --event-head-sha "$EVENT_HEAD_SHA" \
+    --current-head-sha "$head")" || fail "Could not decide whether run $RUN_ID needs a retry."
+  printf '%s\n' "$decision"
+}
+
+collect
+first="$(decide)"
+echo "First decision: $first"
+first_kind="$(jq -r .decision <<<"$first")" || fail "Could not read the first decision for run $RUN_ID."
+case "$first_kind" in
+  none)
+    echo "No macOS job was cancelled before getting a runner."
+    exit 0
+    ;;
+  superseded)
+    echo "::notice::The pull request moved to a newer head; not retrying run $RUN_ID."
+    exit 0
+    ;;
+  exhausted)
+    message="$(jq -r --arg run "$RUN_ID" '"Run \($run) attempt \(.run_attempt): \(.job_names | join(", ")) never got a runner after \(.max_attempts) attempts; the run stays red."' <<<"$first")" \
+      || fail "Could not build the exhaustion message for run $RUN_ID."
+    echo "::error::$message" >&2
+    { echo "### MacOS runner retry"; echo; echo "$message"; } >> "$GITHUB_STEP_SUMMARY"
+    exit 1
+    ;;
+  retry) ;;
+  *) fail "Unexpected first decision for run $RUN_ID: $first_kind." ;;
+esac
+
+echo "Waiting $RETRY_DELAY_SECONDS seconds before retrying run $RUN_ID."
+sleep "$RETRY_DELAY_SECONDS"
+
+# Decide again after the wait: the head may have moved, or the job may have changed.
+collect
+second="$(decide)"
+echo "Second decision: $second"
+second_kind="$(jq -r .decision <<<"$second")" || fail "Could not read the second decision for run $RUN_ID."
+if [[ "$second_kind" != retry ]]; then
+  echo "::notice::Run $RUN_ID no longer needs a retry after the wait."
+  exit 0
+fi
+
+jq -r '.job_ids[]' <<<"$second" > "$rerun_file" \
+  || fail "Could not read the jobs to re-run for run $RUN_ID."
+while read -r job_id; do
+  echo "Re-running job $job_id of run $RUN_ID (attempt $RUN_ATTEMPT of $MAX_ATTEMPTS)."
+  gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY" --job "$job_id" \
+    || fail "Could not re-run job $job_id of run $RUN_ID."
+done < "$rerun_file"
+{ echo "### MacOS runner retry"; echo; echo "Re-ran the macOS job(s) cancelled before a runner was assigned in run $RUN_ID (attempt $RUN_ATTEMPT of $MAX_ATTEMPTS)."; } >> "$GITHUB_STEP_SUMMARY"

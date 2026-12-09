@@ -61,10 +61,23 @@ class DecideTest(unittest.TestCase):
         )
         self.assertEqual(result["decision"], "none")
 
-    def test_skips_a_user_or_concurrency_cancel(self):
-        # Same job state, but GitHub wrote no runner-acquisition annotation.
-        result = run([job(1)], {1: [{"message": "The operation was canceled.", "annotation_level": "failure"}]})
+    def test_skips_a_concurrency_cancel(self):
+        # Real annotation from a MacOS. job cancelled by a higher priority request
+        # (run 38795701531, check 116631387867), branch name shortened.
+        concurrency = {
+            "annotation_level": "failure",
+            "message": "Canceling since a higher priority waiting request for MacOS.-pr/teagramhq/teagram-desktop/agent/example/0000 exists",
+        }
+        result = run([job(1)], {1: [concurrency]})
         self.assertEqual(result["decision"], "none")
+
+    def test_skips_a_user_cancel(self):
+        # Real annotation from a job cancelled by a user (check 117438844096).
+        user = {"annotation_level": "failure", "message": "The run was canceled by @user."}
+        result = run([job(1)], {1: [user]})
+        self.assertEqual(result["decision"], "none")
+
+    def test_skips_a_job_without_annotations(self):
         self.assertEqual(run([job(1)], {})["decision"], "none")
 
     def test_skips_a_failed_job(self):
