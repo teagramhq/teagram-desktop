@@ -110,9 +110,11 @@ write_pull() { # head_sha [state] [base] [labels_json]
 
 # The runs of the branch: the completed run only, unless a case adds a newer one.
 # A run of the branch: id, repository and the PRs it belongs to.
-run_entry() { # id [repo] [pr]
-  printf '{"id":%s,"head_repository":{"full_name":"%s"},"pull_requests":[{"number":%s}]}' \
-    "$1" "${2:-$REPO}" "${3:-316}"
+run_entry() { # id [repo] [pr|-] [event]
+  local pr="${3-316}" event="${4:-pull_request}" prs
+  if [[ "$pr" == - ]]; then prs='[]'; else prs="[{\"number\":$pr}]"; fi
+  printf '{"id":%s,"event":"%s","head_repository":{"full_name":"%s"},"pull_requests":%s}' \
+    "$1" "$event" "${2:-$REPO}" "$prs"
 }
 write_runs() { # file entry...
   local file="$1" joined
@@ -144,7 +146,7 @@ run_case() {
     FAKE_ATTEMPT_AFTER_WAIT="${FAKE_ATTEMPT_AFTER_WAIT:-}" \
     GITHUB_REPOSITORY="$REPO" GITHUB_STEP_SUMMARY="$temp_dir/summary.md" \
     RUN_ID=48176386698 RUN_ATTEMPT="${RUN_ATTEMPT:-1}" EVENT_NAME="${EVENT_NAME:-pull_request}" \
-    EVENT_HEAD_SHA="$HEAD_SHA" PR_NUMBER="${PR_NUMBER-316}" HEAD_BRANCH="${HEAD_BRANCH-agent/example/0000}" \
+    EVENT_HEAD_SHA="$HEAD_SHA" PR_NUMBER="${PR_NUMBER-316}" \
     MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
     bash "$retry_script" > "$temp_dir/out.txt" 2> "$temp_dir/err.txt" || status=$?
   if [[ "$status" != "$expected" ]]; then
@@ -287,10 +289,38 @@ expect_rerun skipped-then-requested-superseded 0
 expect_text skipped-then-requested-superseded "$temp_dir/out.txt" "no longer current"
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
-# No branch name: the newer-run check refuses to guess, so the step fails and re-runs nothing.
-HEAD_BRANCH='' run_case branch-missing 1
-expect_rerun branch-missing 0
-expect_text branch-missing "$temp_dir/err.txt" "without a branch"
+# A newer workflow_dispatch build can share the PR group through pull_request_branch: it supersedes.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000010.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000010 "$REPO" - workflow_dispatch)"
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+write_pull "$HEAD_SHA"
+run_case newer-dispatch-build-superseded 0
+expect_rerun newer-dispatch-build-superseded 0
+expect_text newer-dispatch-build-superseded "$temp_dir/out.txt" "no longer current"
+
+# A newer dispatch whose build is skipped does not stop the retry.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":"skipped"}]}\n' > "$fixtures/run-jobs-48190000011.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000011 "$REPO" - workflow_dispatch)"
+run_case newer-dispatch-skipped-keeps-retry 0
+expect_rerun newer-dispatch-skipped-keeps-retry 1
+
+# A dispatched run that is itself capacity-cancelled is checked the same way.
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000010 "$REPO" - workflow_dispatch)"
+EVENT_NAME=workflow_dispatch PR_NUMBER='' run_case dispatch-run-superseded 0
+expect_rerun dispatch-run-superseded 0
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
+EVENT_NAME=workflow_dispatch PR_NUMBER='' run_case dispatch-run-retry 0
+expect_rerun dispatch-run-retry 1
+
+# Too many newer runs to check safely: the step stops and re-runs nothing.
+entries=()
+for i in $(seq 1 100); do entries+=("$(run_entry $((48190000100 + i)) other/fork 999)"); done
+write_runs "$fixtures/workflow-runs.json" "${entries[@]}"
+run_case too-many-newer-runs 1
+expect_rerun too-many-newer-runs 0
+expect_text too-many-newer-runs "$temp_dir/err.txt" "Too many MacOS. runs"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
 # A dev push run has no PR, so no head is read and the job is re-run. The PR head here
 # points elsewhere, so a wrong pull_request check would skip the re-run.

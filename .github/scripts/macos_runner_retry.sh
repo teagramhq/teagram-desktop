@@ -58,19 +58,26 @@ ensure_latest_attempt() {
   fi
 }
 
-# True when a later MacOS. run for this PR in this repository requests the build. Such
-# a run shares the PR concurrency group, so re-running this one would cancel it. A run
-# started by an unrelated label skips the build job and does not count.
+# True when a later MacOS. run in the PR concurrency group requests the build. A
+# pull request run counts only for this PR in this repository. A workflow_dispatch run
+# counts whenever its build is requested, because pull_request_branch can put it in a
+# PR's group and the dispatch input is not in the API. A run started by an unrelated
+# label skips the build job and does not count.
 newer_run() {
   local runs_json candidates candidate states
-  [[ -n "$HEAD_BRANCH" ]] || fail "Refusing to check newer runs without a branch."
-  runs_json="$(gh api --paginate -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
-    -f event=pull_request -f branch="$HEAD_BRANCH" -f per_page=100 \
-    --jq '.workflow_runs[] | {id, repo: .head_repository.full_name, prs: [.pull_requests[].number]}' \
-    | jq -s '.')" || fail "Could not list the MacOS. runs on branch $HEAD_BRANCH."
-  candidates="$(jq -r --argjson run "$RUN_ID" --argjson pr "$PR_NUMBER" --arg repo "$GITHUB_REPOSITORY" \
-    '.[] | select(.id > $run and .repo == $repo and (.prs | index($pr) != null)) | .id' <<<"$runs_json")" \
-    || fail "Could not select the newer runs of PR $PR_NUMBER."
+  runs_json="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" -f per_page=100 \
+    --jq '.workflow_runs[] | {id, event, repo: .head_repository.full_name, prs: [.pull_requests[].number | tostring]}' \
+    | jq -s '.')" || fail "Could not list the MacOS. runs of $GITHUB_REPOSITORY."
+  # The list is newest first. A full page whose last run is still newer than this one
+  # may hide runs that matter, so stop rather than guess.
+  if jq -e --argjson run "$RUN_ID" 'length >= 100 and (.[-1].id > $run)' <<<"$runs_json" > /dev/null; then
+    fail "Too many MacOS. runs are newer than run $RUN_ID to check safely."
+  fi
+  candidates="$(jq -r --argjson run "$RUN_ID" --arg event "$EVENT_NAME" --arg pr "${PR_NUMBER:-}" --arg repo "$GITHUB_REPOSITORY" '
+    .[] | select(.id > $run and (.event == "workflow_dispatch"
+      or ($event == "pull_request" and .event == "pull_request" and .repo == $repo and (.prs | index($pr) != null))))
+    | .id' <<<"$runs_json")" \
+    || fail "Could not select the newer runs of run $RUN_ID."
   while read -r candidate; do
     [[ -n "$candidate" ]] || continue
     states="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs?per_page=100" \
@@ -99,8 +106,8 @@ decide() {
     if [[ "$state" != open || "$base" != dev || "$labeled" != true ]]; then
       pr_current=false
     fi
-    newer="$(newer_run)" || fail "Could not check for newer runs of branch $HEAD_BRANCH."
   fi
+  newer="$(newer_run)" || fail "Could not check for newer runs of run $RUN_ID."
   decision="$(python3 "$script_dir/macos_runner_retry.py" decide \
     --jobs "$jobs_file" \
     --annotations "$annotations_file" \
