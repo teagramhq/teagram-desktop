@@ -117,6 +117,11 @@ run_entry() { # id [repo] [pr|-] [event] [branch]
   printf '{"id":%s,"event":"%s","head_branch":"%s","head_repository":{"full_name":"%s"},"pull_requests":%s}' \
     "$1" "$event" "$branch" "${2:-$REPO}" "$prs"
 }
+# A run whose repository and branch are not reported: it cannot be attributed to a group.
+unattributed_entry() { # id [event]
+  printf '{"id":%s,"event":"%s","head_branch":null,"head_repository":null,"pull_requests":[{"number":316}]}' \
+    "$1" "${2:-pull_request}"
+}
 write_runs() { # file entry...
   local file="$1" joined
   shift
@@ -314,6 +319,30 @@ expect_rerun dispatch-run-superseded 0
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 EVENT_NAME=workflow_dispatch PR_NUMBER='' run_case dispatch-run-retry 0
 expect_rerun dispatch-run-retry 1
+
+# A newer pull request run that cannot be attributed to a repository or branch counts as superseding.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000030.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(unattributed_entry 48190000030)"
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+write_pull "$HEAD_SHA"
+run_case unattributed-pr-run-superseded 0
+expect_rerun unattributed-pr-run-superseded 0
+expect_text unattributed-pr-run-superseded "$temp_dir/out.txt" "no longer current"
+
+# An unattributed newer run whose build is skipped does not stop the retry.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":"skipped"}]}\n' > "$fixtures/run-jobs-48190000031.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(unattributed_entry 48190000031)"
+run_case unattributed-skipped-keeps-retry 0
+expect_rerun unattributed-skipped-keeps-retry 1
+
+# An unattributed push run shares the dev seed group, so a dev push retry is superseded by it.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000032.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(unattributed_entry 48190000032 push)"
+EVENT_NAME=push PR_NUMBER='' run_case unattributed-push-run-superseded 0
+expect_rerun unattributed-push-run-superseded 0
+expect_text unattributed-push-run-superseded "$temp_dir/out.txt" "no longer current"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
 # Too many newer runs to check safely: the step stops and re-runs nothing.
 entries=()

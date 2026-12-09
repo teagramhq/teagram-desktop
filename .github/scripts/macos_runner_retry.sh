@@ -77,9 +77,12 @@ newer_run() {
     fail "Too many MacOS. runs are newer than run $RUN_ID to check safely."
   fi
   candidates="$(jq -r --argjson run "$RUN_ID" --arg event "$EVENT_NAME" --arg branch "$HEAD_BRANCH" --arg repo "$GITHUB_REPOSITORY" '
+    # A run that cannot be attributed to a repository and branch counts as superseding (fail closed).
     .[] | select(.id > $run and (
-      ((($event == "push") or ($event == "schedule")) and ((.event == "push") or (.event == "schedule")) and .branch == $branch)
-      or ($event == "pull_request" and .event == "pull_request" and .repo == $repo and .branch == $branch)
+      ((($event == "push") or ($event == "schedule")) and ((.event == "push") or (.event == "schedule"))
+        and (.branch == $branch or .branch == null or .branch == ""))
+      or ($event == "pull_request" and .event == "pull_request"
+        and ((.repo == $repo and .branch == $branch) or .repo == null or .repo == "" or .branch == null or .branch == ""))
       or ((($event == "pull_request") or ($event == "workflow_dispatch")) and .event == "workflow_dispatch")
     ))
     | .id' <<<"$runs_json")" \
