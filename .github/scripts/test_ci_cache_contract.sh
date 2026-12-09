@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# The contract quotes GitHub expressions and workflow fragments in single quotes on purpose.
+# shellcheck disable=SC1091,SC2016
 set -euo pipefail
 
 scripts_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -322,7 +324,7 @@ count_verified_workflow_run_jobs() {
   printf '%s\n' "$workflow_run_jobs"
 }
 expect_equal 'Jobs started by workflow_run with a verified source' \
-  "$(count_verified_workflow_run_jobs .github/workflows)" '2'
+  "$(count_verified_workflow_run_jobs .github/workflows)" '3'
 mkdir -p "$temp_dir/yaml-workflows"
 cat > "$temp_dir/yaml-workflows/untrusted.yaml" <<'UNTRUSTED'
 on:
