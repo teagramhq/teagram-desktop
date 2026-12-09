@@ -296,6 +296,24 @@ expect_rerun skipped-then-requested-superseded 0
 expect_text skipped-then-requested-superseded "$temp_dir/out.txt" "no longer current"
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
+# GitHub matches concurrency group keys case-insensitively: a newer PR run whose branch differs only in case shares the group.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000012.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000012 "$REPO" 316 pull_request "Agent/Example/0000")"
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+write_pull "$HEAD_SHA"
+run_case mixed-case-pr-run-superseded 0
+expect_rerun mixed-case-pr-run-superseded 0
+expect_text mixed-case-pr-run-superseded "$temp_dir/out.txt" "no longer current"
+
+# A newer queued PR run whose build job is not listed yet may still request the build: it supersedes.
+printf '{"jobs":[]}\n' > "$fixtures/run-jobs-48190000013.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000013)"
+run_case queued-pr-run-without-jobs-superseded 0
+expect_rerun queued-pr-run-without-jobs-superseded 0
+expect_text queued-pr-run-without-jobs-superseded "$temp_dir/out.txt" "no longer current"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
+
 # A newer workflow_dispatch build can share the PR group through pull_request_branch: it supersedes.
 printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000010.json"
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000010 "$REPO" - workflow_dispatch)"

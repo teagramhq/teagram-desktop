@@ -77,12 +77,14 @@ newer_run() {
     fail "Too many MacOS. runs are newer than run $RUN_ID to check safely."
   fi
   candidates="$(jq -r --argjson run "$RUN_ID" --arg event "$EVENT_NAME" --arg branch "$HEAD_BRANCH" --arg repo "$GITHUB_REPOSITORY" '
+    # GitHub matches concurrency group keys case-insensitively, so names compare lowercased.
+    def low: (. // "") | ascii_downcase;
     # A run that cannot be attributed to a repository and branch counts as superseding (fail closed).
     .[] | select(.id > $run and (
       ((($event == "push") or ($event == "schedule")) and ((.event == "push") or (.event == "schedule"))
-        and (.branch == $branch or .branch == null or .branch == ""))
+        and ((.branch | low) == ($branch | low) or .branch == null or .branch == ""))
       or ($event == "pull_request" and .event == "pull_request"
-        and ((.repo == $repo and .branch == $branch) or .repo == null or .repo == "" or .branch == null or .branch == ""))
+        and ((((.repo | low) == ($repo | low)) and ((.branch | low) == ($branch | low))) or .repo == null or .repo == "" or .branch == null or .branch == ""))
       or ((($event == "pull_request") or ($event == "workflow_dispatch")) and .event == "workflow_dispatch")
     ))
     | .id' <<<"$runs_json")" \
@@ -92,7 +94,8 @@ newer_run() {
     states="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs?per_page=100" \
       --jq '.jobs[] | select(.name | startswith("MacOS (")) | (.conclusion // "pending") | tojson' | jq -s '.')" \
       || fail "Could not read the jobs of newer run $candidate."
-    if jq -e 'any(. != "skipped")' <<<"$states" > /dev/null; then
+    # A newer run whose build job is not listed yet (queued) may still request it, so it blocks the retry.
+    if jq -e 'length == 0 or any(. != "skipped")' <<<"$states" > /dev/null; then
       echo true
       return 0
     fi
