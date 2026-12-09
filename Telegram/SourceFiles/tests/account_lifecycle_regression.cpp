@@ -22736,7 +22736,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	publicationFailureAccount.reset();
 
 	// A failure queued for attempt A must not log out attempt B after A was
-	// canceled and B started on the same instance and pin.
+	// canceled and B started on the same instance and pin. The server cache
+	// binding is left unwritten on purpose: A then stays Pending on its paused
+	// binding write, and canceling a Pending attempt completes it right away,
+	// so B can start before the queued callback runs.
 	auto staleFailureAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-stale-failure-token"_q, 0);
 	staleFailureAccount->prepareToStartAdded(
@@ -22746,14 +22749,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	staleFailureAccount->mtp().stopForServerEnrollment();
 	const auto staleFailureUser = UserId(4254);
 	if (!ConfigurePinnedServer(
-			not_null<Main::Account *>(staleFailureAccount.get()), originalKey)
-		|| !staleFailureAccount->local().ensureServerCacheBinding(
-			Storage::ServerCacheBinding{
-				.fingerprintKnown = true,
-				.fingerprint = originalFingerprint,
-				.userIdKnown = true,
-				.userId = staleFailureUser.bare,
-			})) {
+			not_null<Main::Account *>(staleFailureAccount.get()),
+			originalKey)) {
 		return failAccountLifecycle("could not prepare the stale failure "
 									"token fixture");
 	}
@@ -22784,16 +22781,17 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (staleAttemptA->calls != 0
 		|| !staleFailureAccount->sessionCreationPending()) {
 		return failAccountLifecycle("stale failure attempt A did not stay "
-									"pending before its write");
+									"pending on its cache binding");
 	}
-	// Queue the failure for A without delivering it, then cancel A and start
-	// B before the event loop can run the queued callback.
+	// Queue the failure for A without delivering it, then cancel A. A is still
+	// Pending, so the cancel completes it before B is created.
 	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(
 		*staleFailureAccount);
 	staleFailureAccount->cancelPendingSessionCreation();
-	if (staleAttemptA->calls != 1 || staleAttemptA->result) {
+	if (staleAttemptA->calls != 1 || staleAttemptA->result
+		|| staleFailureAccount->sessionCreationPending()) {
 		return failAccountLifecycle(
-			"canceled attempt A did not complete false");
+			"canceled pending attempt A did not complete false");
 	}
 	staleFailureAccount->createSessionAsync(
 		RegressionUser(staleFailureUser, true, QString()),
