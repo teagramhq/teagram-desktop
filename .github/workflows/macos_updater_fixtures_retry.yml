@@ -2,7 +2,7 @@ name: MacOS updater fixtures retry.
 
 on:
   # Runs after each MacOS updater fixtures. run. The default-branch copy of this
-  # file decides, so a pull request cannot change what this workflow re-runs.
+  # file and script decides, so a pull request cannot change what this workflow re-runs.
   workflow_run:
     workflows: ["MacOS updater fixtures."]
     types: [completed]
@@ -25,7 +25,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
-      # Only actions: write re-runs the job. Nothing is checked out.
+      # contents: read is for the default-branch checkout only.
+      contents: read
       actions: write
       checks: read
       pull-requests: read
@@ -42,9 +43,9 @@ jobs:
       RETRY_DELAY_SECONDS: "600"
 
     steps:
-      # Pull request runs from this repository are allowed here: this job holds
-      # only actions:write, checks out nothing from the pull request, and re-runs
-      # only the job of the run it was started for. Forks and other branches are refused.
+      # Pull request runs from this repository are allowed here: this job checks out
+      # only the default branch, and re-runs only the job of the run it was started
+      # for. Forks and other branches are refused.
       - name: Verify the source run is trusted.
         env:
           SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
@@ -61,84 +62,11 @@ jobs:
             exit 1
           fi
 
+      - name: Clone the default branch.
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
       - name: Retry the updater fixture job GitHub cancelled before a runner was assigned.
-        run: |
-          set -euo pipefail
-          for value in "$RUN_ID" "$RUN_ATTEMPT" "$MAX_ATTEMPTS" "$RETRY_DELAY_SECONDS"; do
-            if [[ ! "$value" =~ ^[0-9]+$ ]]; then
-              echo "::error::Refusing to retry with a malformed run ID, attempt or delay."
-              exit 1
-            fi
-          done
-          if [[ ! "$EVENT_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Refusing to retry with a malformed head SHA."
-            exit 1
-          fi
-          if [[ "$EVENT_NAME" != pull_request ]]; then
-            echo "::notice::Not a pull request run; nothing to retry."
-            exit 0
-          fi
-          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
-            echo "::error::Refusing to retry a pull request run without a PR number."
-            exit 1
-          fi
-
-          # Prints "<job id> <check run id>" for the cancelled fixture job that never
-          # had steps, or nothing when there is none.
-          find_job() {
-            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
-              --jq '.jobs[]' | jq -s -r '
-                [.[] | select(.name | startswith("test: updater-fixtures ("))
-                  | select(.conclusion == "cancelled") | select((.steps | length) == 0)]
-                | .[0] // empty | [.id, (.check_run_url | split("/") | last)] | @tsv'
-          }
-
-          # GitHub's own annotation. A user cancel or a concurrency cancel never has it.
-          not_acquired() {
-            local notes
-            notes="$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$1/annotations" \
-              --jq '[.[].message] | join("\n")')"
-            grep -q 'not acquired by Runner of type hosted' <<< "$notes"
-          }
-
-          found="$(find_job)"
-          if [[ -z "$found" ]]; then
-            echo "::notice::No updater fixture job was cancelled before a runner was assigned."
-            exit 0
-          fi
-          IFS=$'\t' read -r job_id check_run_id <<< "$found"
-          if ! not_acquired "$check_run_id"; then
-            echo "::notice::Job $job_id was not cancelled for lack of a runner; not retrying."
-            exit 0
-          fi
-          if (( RUN_ATTEMPT >= MAX_ATTEMPTS )); then
-            message="Run $RUN_ID attempt $RUN_ATTEMPT: the updater fixture job never got a runner after $MAX_ATTEMPTS attempts; the run stays red."
-            echo "::error::$message"
-            { echo "### Updater fixture runner retry"; echo; echo "$message"; } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-
-          # A pull request whose head has moved has a newer run; leave this one alone.
-          head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')"
-          if [[ "$head_sha" != "$EVENT_HEAD_SHA" ]]; then
-            echo "::notice::The pull request moved to a newer head; not retrying run $RUN_ID."
-            exit 0
-          fi
-
-          echo "Waiting $RETRY_DELAY_SECONDS seconds before retrying job $job_id of run $RUN_ID."
-          sleep "$RETRY_DELAY_SECONDS"
-
-          # Decide again after the wait: the head may have moved, or the job may have changed.
-          head_sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')"
-          if [[ "$head_sha" != "$EVENT_HEAD_SHA" ]]; then
-            echo "::notice::The pull request moved to a newer head; not retrying run $RUN_ID."
-            exit 0
-          fi
-          found="$(find_job)"
-          if [[ "$found" != "$job_id"$'\t'"$check_run_id" ]]; then
-            echo "::notice::Run $RUN_ID no longer needs a retry after the wait."
-            exit 0
-          fi
-
-          gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY" --job "$job_id"
-          echo "Re-ran job $job_id of run $RUN_ID (attempt $RUN_ATTEMPT)."
+        run: bash .github/scripts/macos_updater_fixtures_retry.sh
