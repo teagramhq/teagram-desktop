@@ -309,7 +309,7 @@ count_verified_workflow_run_jobs() {
       step_field "$workflow" "$job" "$trust_step" '.run' > "$trust_script"
       run_trust() {
         env GITHUB_REPOSITORY=teagramhq/teagram-desktop SOURCE_BRANCH="$1" SOURCE_REPOSITORY="$2" \
-          bash "$trust_script" > /dev/null 2>&1
+          SOURCE_EVENT="${3:-}" bash "$trust_script" > /dev/null 2>&1
       }
       run_trust dev teagramhq/teagram-desktop \
         || contract_fail "$workflow job $job must accept a dev run from this repository."
@@ -318,6 +318,30 @@ count_verified_workflow_run_jobs() {
       fi
       if run_trust dev steward/tdesktop; then
         contract_fail "$workflow job $job must refuse a fork source run."
+      fi
+      if [[ "$(step_field "$workflow" "$job" "$trust_step" '.env.SOURCE_EVENT')" == null ]]; then
+        if run_trust feature teagramhq/teagram-desktop pull_request; then
+          contract_fail "$workflow job $job must refuse a non-dev pull request run."
+        fi
+      else
+        # A job that allows same-repository pull request runs is tested for each case.
+        require_step_field "$workflow" "$job" "$trust_step" '.env.SOURCE_EVENT' \
+          '${{ github.event.workflow_run.event }}'
+        run_trust feature teagramhq/teagram-desktop pull_request \
+          || contract_fail "$workflow job $job must accept a same-repository pull request run."
+        run_trust dev teagramhq/teagram-desktop pull_request \
+          || contract_fail "$workflow job $job must accept a dev pull request run."
+        run_trust dev teagramhq/teagram-desktop push \
+          || contract_fail "$workflow job $job must accept a dev push run."
+        if run_trust feature teagramhq/teagram-desktop push; then
+          contract_fail "$workflow job $job must refuse a non-dev push run."
+        fi
+        if run_trust feature steward/tdesktop pull_request; then
+          contract_fail "$workflow job $job must refuse a fork pull request run."
+        fi
+        if run_trust dev steward/tdesktop push; then
+          contract_fail "$workflow job $job must refuse a fork push run."
+        fi
       fi
     done < <(yq -r '.jobs | keys | .[]' "$workflow")
   done
