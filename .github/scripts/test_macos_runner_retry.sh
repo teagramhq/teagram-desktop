@@ -359,7 +359,7 @@ printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixture
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(unattributed_entry 48190000032 push)"
 EVENT_NAME=push PR_NUMBER='' run_case unattributed-push-run-superseded 0
 expect_rerun unattributed-push-run-superseded 0
-expect_text unattributed-push-run-superseded "$temp_dir/out.txt" "no longer current"
+expect_text unattributed-push-run-superseded "$temp_dir/out.txt" "superseded by newer run 48190000032"
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
 # Too many newer runs to check safely: the step stops and re-runs nothing.
@@ -388,7 +388,7 @@ write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698 "$REPO" - pus
   "$(run_entry 48190000020 "$REPO" - schedule dev)"
 PR_NUMBER='' EVENT_NAME=push HEAD_BRANCH=dev run_case newer-seed-superseded 0
 expect_rerun newer-seed-superseded 0
-expect_text newer-seed-superseded "$temp_dir/out.txt" "no longer current"
+expect_text newer-seed-superseded "$temp_dir/out.txt" "superseded by newer run 48190000020"
 
 # A newer dispatch is not in seed/dev, so it does not stop the dev push retry.
 printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000021.json"
@@ -411,7 +411,15 @@ write_jobs "$(job_json "$CONCURRENCY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
 printf '%s\n' "$CONCURRENCY_NOTES" > "$fixtures/ann-$CONCURRENCY_JOB.json"
 run_case concurrency 0
 expect_rerun concurrency 0
-expect_text concurrency "$temp_dir/out.txt" "No macOS job was cancelled before getting a runner."
+expect_text concurrency "$temp_dir/out.txt" "MacOS (non-store) (job $CONCURRENCY_JOB): Canceling since a higher priority"
+
+# GitHub rewords the capacity annotation: nothing is re-run, and the notice shows the text it did not match.
+write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
+printf '%s\n' '[{"annotation_level":"failure","message":"Runner capacity was unavailable for this job."}]' > "$fixtures/ann-$CAPACITY_JOB.json"
+run_case reworded-capacity-annotation 0
+expect_rerun reworded-capacity-annotation 0
+expect_text reworded-capacity-annotation "$temp_dir/out.txt" "Runner capacity was unavailable for this job."
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
 
 # User cancel with real GitHub text: not retried.
 write_jobs "$(job_json "$USER_JOB" 'MacOS (non-store)' cancelled 0 '[]')"

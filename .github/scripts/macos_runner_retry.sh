@@ -14,6 +14,7 @@ jobs_file="$work/jobs.json"
 rows_file="$work/rows.tsv"
 annotations_file="$work/annotations.json"
 rerun_file="$work/rerun.txt"
+newer_file="$work/newer-run.txt"
 
 fail() {
   echo "::error::$*" >&2
@@ -96,10 +97,12 @@ newer_run() {
       || fail "Could not read the jobs of newer run $candidate."
     # A newer run whose build job is not listed yet (queued) may still request it, so it blocks the retry.
     if jq -e 'length == 0 or any(. != "skipped")' <<<"$states" > /dev/null; then
+      printf '%s\n' "$candidate" > "$newer_file"
       echo true
       return 0
     fi
   done <<<"$candidates"
+  rm -f -- "$newer_file"
   echo false
 }
 
@@ -139,11 +142,22 @@ echo "First decision: $first"
 first_kind="$(jq -r .decision <<<"$first")" || fail "Could not read the first decision for run $RUN_ID."
 case "$first_kind" in
   none)
-    echo "No macOS job was cancelled before getting a runner."
+    unmatched="$(jq -r '[.unmatched[] | "\(.job_name) (job \(.job_id)): " + (if (.annotations | length) == 0 then "no annotations" else (.annotations | join(" | ")) end)] | join("; ")' <<<"$first")" \
+      || fail "Could not read the unmatched jobs of run $RUN_ID."
+    if [[ -z "$unmatched" ]]; then
+      echo "No macOS job was cancelled before getting a runner."
+    else
+      echo "::notice::No macOS job was cancelled before getting a runner with a capacity annotation, so none is retried. Cancelled before a runner without one: $unmatched."
+    fi
     exit 0
     ;;
   superseded)
-    echo "::notice::The pull request is no longer current (head moved, closed, retargeted, unlabelled or superseded); not retrying run $RUN_ID."
+    if [[ "$EVENT_NAME" == pull_request ]]; then
+      echo "::notice::The pull request is no longer current (head moved, closed, retargeted, unlabelled or superseded); not retrying run $RUN_ID."
+    else
+      newer_id="$(cat "$newer_file")" || fail "Could not read the newer run that supersedes run $RUN_ID."
+      echo "::notice::Run $RUN_ID is superseded by newer run $newer_id on $HEAD_BRANCH; not retrying."
+    fi
     exit 0
     ;;
   exhausted)

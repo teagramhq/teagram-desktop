@@ -22,7 +22,7 @@ JOB_PREFIX = "MacOS ("
 CAPACITY_MESSAGE = "was not acquired by Runner of type hosted"
 
 
-def is_capacity_cancel(job: dict, annotations: list[dict]) -> bool:
+def is_runner_less_cancel(job: dict) -> bool:
     if not str(job.get("name", "")).startswith(JOB_PREFIX):
         return False
     if job.get("conclusion") != "cancelled":
@@ -30,9 +30,11 @@ def is_capacity_cancel(job: dict, annotations: list[dict]) -> bool:
     # GitHub reports runner_id 0 (or null) for a job that never got a runner.
     if job.get("runner_id") not in (None, 0):
         return False
-    if job.get("steps"):
-        return False
-    return any(
+    return not job.get("steps")
+
+
+def is_capacity_cancel(job: dict, annotations: list[dict]) -> bool:
+    return is_runner_less_cancel(job) and any(
         CAPACITY_MESSAGE in str(annotation.get("message", ""))
         for annotation in annotations
     )
@@ -54,7 +56,19 @@ def decide(
         if is_capacity_cancel(job, annotations_by_job.get(str(job.get("id")), []))
     ]
     if not candidates:
-        return {"decision": "none", "job_ids": [], "job_names": []}
+        unmatched = [
+            {
+                "job_id": job["id"],
+                "job_name": job["name"],
+                "annotations": [
+                    str(annotation.get("message", ""))
+                    for annotation in annotations_by_job.get(str(job.get("id")), [])
+                ],
+            }
+            for job in jobs
+            if is_runner_less_cancel(job)
+        ]
+        return {"decision": "none", "job_ids": [], "job_names": [], "unmatched": unmatched}
 
     result = {
         "job_ids": [job["id"] for job in candidates],

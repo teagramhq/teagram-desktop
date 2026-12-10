@@ -78,7 +78,18 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(result["decision"], "none")
 
     def test_skips_a_job_without_annotations(self):
-        self.assertEqual(run([job(1)], {})["decision"], "none")
+        result = run([job(1)], {})
+        self.assertEqual(result["decision"], "none")
+        self.assertEqual(
+            result["unmatched"],
+            [{"job_id": 1, "job_name": "MacOS (non-store)", "annotations": []}],
+        )
+
+    def test_reports_a_reworded_capacity_annotation_as_unmatched(self):
+        reworded = {"annotation_level": "failure", "message": "Runner capacity was unavailable for this job."}
+        result = run([job(1)], {1: [reworded]})
+        self.assertEqual(result["decision"], "none")
+        self.assertEqual(result["unmatched"][0]["annotations"], [reworded["message"]])
 
     def test_skips_a_failed_job(self):
         result = run([job(1, conclusion="failure")], {1: [CAPACITY]})
