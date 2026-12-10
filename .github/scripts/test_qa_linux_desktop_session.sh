@@ -272,7 +272,7 @@ prepare_run() {
 tmp_entries() {
 	local root="${1:-/tmp}"
 	find "$root" -mindepth 1 \
-		\( -path "$root/systemd-private-*" -o -path "$root/.X11-unix" -o -path "$root/.X[0-9]*-lock" \) -prune -o \
+		\( -type d -path "$root/systemd-private-*" -o -path "$root/.X11-unix" -o -path "$root/.X[0-9]*-lock" \) -prune -o \
 		-printf '%P\n' \( -type d \( ! -readable -o ! -executable \) -prune \) |
 		LC_ALL=C sort -T "$temp_dir"
 }
@@ -303,6 +303,19 @@ mkdir -p "$tmp_systemd_private_dir/tmp"
 touch "$tmp_systemd_private_dir/tmp/host-service-file"
 assert_no_new_tmp_entries "$tmp_systemd_private_before" "$tmp_regression_root"
 rm -rf -- "$tmp_systemd_private_dir"
+
+tmp_systemd_private_file_before="$(tmp_entries "$tmp_regression_root")"
+tmp_systemd_private_file="$tmp_regression_root/systemd-private-qa-session-file-${run_id}"
+touch "$tmp_systemd_private_file"
+tmp_systemd_private_file_output="${temp_dir}/tmp-systemd-private-file.log"
+if (assert_no_new_tmp_entries "$tmp_systemd_private_file_before" "$tmp_regression_root") > "$tmp_systemd_private_file_output" 2>&1; then
+	fail 'The /tmp isolation assertion should reject a regular file named like a systemd private directory.'
+fi
+grep -Fq -- "systemd-private-qa-session-file-${run_id}" "$tmp_systemd_private_file_output" || {
+	cat "$tmp_systemd_private_file_output" >&2
+	fail 'The /tmp isolation assertion should identify a regular file named like a systemd private directory.'
+}
+rm -f -- "$tmp_systemd_private_file"
 
 tmp_session_created_before="$(tmp_entries "$tmp_regression_root")"
 tmp_session_created_dir="$(mktemp -d "$tmp_regression_root/qa-session-test-created.XXXXXXXX")"
