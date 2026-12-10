@@ -728,14 +728,14 @@ void Account::clearMtpAuthorizationFailureAsync(
 			_prefsChanged = false;
 			_mapChanged = false;
 			accepted = false;
-		} else {
+		} else
 #endif
+		{
 			accepted = writePrefs(false);
 			if (_mapChanged) {
 				accepted = writeMap(false) && accepted;
 			}
 		}
-#endif
 	}
 	// The marker is the fail-closed record. It is removed only after the
 	// preference and map writes above have both succeeded, so a failed write
