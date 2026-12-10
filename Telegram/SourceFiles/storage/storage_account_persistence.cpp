@@ -716,8 +716,6 @@ void Account::clearMtpAuthorizationFailureAsync(
 		failedClearInjected = true;
 		failClearForTest = true;
 	}
-	const auto failMapForTest = qEnvironmentVariableIsSet(
-		"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_MAP_PERSISTENT");
 #endif
 	{
 		details::WriteBatchScope scope(batch, cancellation);
@@ -735,12 +733,6 @@ void Account::clearMtpAuthorizationFailureAsync(
 			accepted = writePrefs(false);
 			if (_mapChanged) {
 				accepted = writeMap(false) && accepted;
-			}
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-			if (failMapForTest) {
-				// The preferences were cleared, but the map write failed.
-				// The marker must survive this attempt.
-				accepted = false;
 			}
 		}
 #endif
@@ -1491,6 +1483,15 @@ bool Account::writeMap(bool sync) {
 	}
 
 	FileWriteDescriptor map(u"map"_q, _basePath, sync);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	if (!sync
+		&& qEnvironmentVariableIsSet(
+			"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_MAP_PERSISTENT")) {
+		// The queued map write fails inside the writer, after the preferences
+		// write of the same batch, and the batch reports that failure.
+		map.setCondition([] { return false; });
+	}
+#endif
 	map.writeData(QByteArray());
 	map.writeData(QByteArray());
 
