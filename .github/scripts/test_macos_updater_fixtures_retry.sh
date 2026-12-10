@@ -4,6 +4,10 @@ set -euo pipefail
 
 scripts_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 script="$scripts_dir/macos_updater_fixtures_retry.sh"
+# The attempt budget is the workflow's own value, so the cases below test the real limit.
+max_attempts="$(sed -n 's/^ *MAX_ATTEMPTS: "\([0-9]*\)"$/\1/p' \
+  "$scripts_dir/../workflows/macos_updater_fixtures_retry.yml")"
+[[ "$max_attempts" =~ ^[0-9]+$ ]] || { echo "No MAX_ATTEMPTS in the retry workflow."; exit 1; }
 temp_dir="$(mktemp -d)"
 trap 'rm -rf "$temp_dir"' EXIT
 
@@ -111,7 +115,7 @@ run_case() {
     FAKE_HEAD_FAIL="${FAKE_HEAD_FAIL:-}" FAKE_HEAD_SEQUENCE="${FAKE_HEAD_SEQUENCE:-}" \
     FAKE_RUN_ATTEMPT_SEQUENCE="${FAKE_RUN_ATTEMPT_SEQUENCE:-}" \
     GITHUB_REPOSITORY=teagramhq/teagram-desktop \
-    RUN_ID=48186613995 RUN_ATTEMPT="$attempt" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
+    RUN_ID=48186613995 RUN_ATTEMPT="$attempt" MAX_ATTEMPTS="$max_attempts" RETRY_DELAY_SECONDS=0 \
     EVENT_NAME="${EVENT:-pull_request}" EVENT_HEAD_SHA="$head_sha" PR_NUMBER=314 \
     GITHUB_STEP_SUMMARY="$case_dir/summary.md" \
     "$@" bash "$script" > "$case_dir/out.txt" 2>&1 || exit_code=$?
@@ -131,7 +135,10 @@ cancelled_with_steps='{"id":1,"name":"test: updater-fixtures (macos-arm64)","con
 
 run_case capacity_cancel_first_attempt 0 1
 ATTEMPT=2 run_case capacity_cancel_second_attempt 0 1
-ATTEMPT=3 run_case attempt_limit_reached 1 0
+# The old budget of three attempts stopped here; the new one retries past it.
+ATTEMPT=3 run_case retries_past_old_limit 0 1
+ATTEMPT=$((max_attempts - 1)) run_case last_retry_before_limit 0 1
+ATTEMPT="$max_attempts" run_case attempt_limit_reached 1 0
 ANNOTATIONS='[]' run_case user_cancel_without_annotation 0 0
 ANNOTATIONS='[{"message":"Some other failure"}]' run_case other_annotation 0 0
 JOBS="$cancelled_with_steps" run_case cancelled_job_with_steps 0 0
