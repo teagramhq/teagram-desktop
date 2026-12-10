@@ -27,6 +27,14 @@ done
 [[ "$EVENT_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "Refusing to retry with a malformed head SHA."
 [[ -n "$HEAD_BRANCH" ]] || fail "Refusing to retry without the run's head branch."
 
+# A dispatch can join a pull request's concurrency group through pull_request_branch.
+# The API does not report that group or the pull request's state, so a dispatch
+# retry could cancel a current PR run. Dispatched runs are never retried.
+if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+  echo "::notice::Run $RUN_ID is a manual dispatch, which can share a pull request's concurrency group without showing it; not retrying it."
+  exit 0
+fi
+
 # Reads the run's current jobs, then the annotations of each cancelled macOS job.
 collect() {
   local job_id check_run_id notes annotations
@@ -66,7 +74,8 @@ ensure_latest_attempt() {
 # share seed/<branch> and never a dispatch. A pull request run shares its head
 # repo and branch with other pull request runs. A dispatch can join a PR group through
 # pull_request_branch, which is not in the API, so every dispatch counts for pull request
-# and dispatch runs. A run started by an unrelated label skips the build job and does not count.
+# runs. Dispatched runs are never retried (see above). A run started by an unrelated label
+# skips the build job and does not count.
 newer_run() {
   local runs_json candidates candidate states
   runs_json="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" -f per_page=100 \
@@ -86,7 +95,7 @@ newer_run() {
         and ((.branch | low) == ($branch | low) or .branch == null or .branch == ""))
       or ($event == "pull_request" and .event == "pull_request"
         and ((((.repo | low) == ($repo | low)) and ((.branch | low) == ($branch | low))) or .repo == null or .repo == "" or .branch == null or .branch == ""))
-      or ((($event == "pull_request") or ($event == "workflow_dispatch")) and .event == "workflow_dispatch")
+      or ($event == "pull_request" and .event == "workflow_dispatch")
     ))
     | .id' <<<"$runs_json")" \
     || fail "Could not select the newer runs of run $RUN_ID."

@@ -330,13 +330,24 @@ write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entr
 run_case newer-dispatch-skipped-keeps-retry 0
 expect_rerun newer-dispatch-skipped-keeps-retry 1
 
-# A dispatched run that is itself capacity-cancelled is checked the same way.
+# A dispatched run is never retried: it can share a PR group through pull_request_branch,
+# which the API does not show, so a retry could cancel a current PR run.
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000010 "$REPO" - workflow_dispatch)"
 EVENT_NAME=workflow_dispatch PR_NUMBER='' run_case dispatch-run-superseded 0
 expect_rerun dispatch-run-superseded 0
+expect_text dispatch-run-superseded "$temp_dir/out.txt" "not retrying it"
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
-EVENT_NAME=workflow_dispatch PR_NUMBER='' run_case dispatch-run-retry 0
-expect_rerun dispatch-run-retry 1
+EVENT_NAME=workflow_dispatch PR_NUMBER='' run_case dispatch-run-not-retried 0
+expect_rerun dispatch-run-not-retried 0
+expect_text dispatch-run-not-retried "$temp_dir/out.txt" "not retrying it"
+
+# A dispatch retry superseded by a newer pull_request run on the same group: still never retried.
+printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000014.json"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000014)"
+EVENT_NAME=workflow_dispatch PR_NUMBER='' run_case dispatch-retry-superseded-by-pr-run 0
+expect_rerun dispatch-retry-superseded-by-pr-run 0
+expect_text dispatch-retry-superseded-by-pr-run "$temp_dir/out.txt" "not retrying it"
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
 # A newer pull request run that cannot be attributed to a repository or branch counts as superseding.
 printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":null}]}\n' > "$fixtures/run-jobs-48190000030.json"
