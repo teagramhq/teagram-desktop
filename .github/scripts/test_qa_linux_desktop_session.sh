@@ -12,6 +12,7 @@ remote_build=
 remote_run_dir=
 tmp_production_override_dir=
 tmp_unreadable_dir=
+tmp_systemd_private_dir=
 padding="$(head -c 8192 /dev/zero | /usr/bin/tr '\0' x)"
 system_path="${PATH}"
 hup_pid=
@@ -45,6 +46,9 @@ cleanup() {
 	fi
 	if [[ -n "$tmp_production_override_dir" && -d "$tmp_production_override_dir" ]]; then
 		rm -rf -- "$tmp_production_override_dir"
+	fi
+	if [[ -n "$tmp_systemd_private_dir" && -e "$tmp_systemd_private_dir" ]]; then
+		sudo -n rm -rf -- "$tmp_systemd_private_dir" || true
 	fi
 	rm -rf -- "$test_runs_root"
 	rm -rf -- "$temp_dir"
@@ -306,7 +310,10 @@ if sudo -n true 2>/dev/null; then
 	sudo -n touch "$tmp_systemd_private_dir/tmp/host-service-file"
 	assert_no_new_tmp_entries "$tmp_systemd_private_before" "$tmp_regression_root"
 	sudo -n rm -rf -- "$tmp_systemd_private_dir"
+	tmp_systemd_private_dir=
 else
+	# CI must prove the host-owned case, so a missing sudo fails there instead of skipping.
+	[[ -z "${CI:-}" ]] || fail 'The host-owned systemd private directory case needs passwordless sudo in CI.'
 	printf '%s\n' 'Skipping the host-owned systemd private directory case: passwordless sudo is needed to create a root-owned fixture.' >&2
 fi
 
