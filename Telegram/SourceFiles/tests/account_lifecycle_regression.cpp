@@ -23019,14 +23019,19 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Storage::details::ResumeWriteSchedulingForTest();
 	clearedWritesPaused = false;
 	// Process the snapshot completion so it queues the intent clear, then let
-	// the writer run the clear. Its completion stays queued.
+	// the writer run the clear's guard writes. Their completion runs on the
+	// GUI thread and only then queues the marker removal, so the marker goes
+	// away after a second drain. The final callback stays held until the key
+	// reset below.
+	QCoreApplication::processEvents();
+	Storage::details::Sync();
 	QCoreApplication::processEvents();
 	Storage::details::Sync();
 	if (clearedCancel->calls != 0
 		|| clearedCancelAccount->local()
 			   .mtpAuthorizationFailureMarkerPresent()) {
 		return failAccountLifecycle("intent clear did not remove the marker "
-									"before its completion ran");
+									"before its final callback was held");
 	}
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
 		*clearedCancelAccount);
