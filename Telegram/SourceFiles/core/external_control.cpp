@@ -291,7 +291,7 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 	if (!window) {
 		return;
 	}
-	auto content = TextWithEntities{ text };
+	auto content = TextWithEntities{text};
 	if (undo) {
 		content.text += u" "_q;
 		content.append(Ui::Text::Link(u"Undo"_q));
@@ -300,15 +300,16 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 		= std::make_shared<base::weak_ptr<Ui::Toast::Instance>>();
 	*instance = window->uiShow()->showToast({
 		.text = std::move(content),
-		.filter = [=](const auto &...) {
-			if (undo) {
-				undo();
-			}
-			if (const auto strong = instance->get()) {
-				strong->hideAnimated();
-			}
-			return false;
-		},
+		.filter =
+			[=](const auto &...) {
+				if (undo) {
+					undo();
+				}
+				if (const auto strong = instance->get()) {
+					strong->hideAnimated();
+				}
+				return false;
+			},
 		.duration = kUndoDuration,
 	});
 }
@@ -430,8 +431,7 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 				Local::writeSettings();
 			};
 			if (!Main::details::restoreProxyIfSupported(
-					proxy,
-					session ? &session->mtp().dcOptions() : nullptr,
+					proxy, session ? &session->mtp().dcOptions() : nullptr,
 					restore)) {
 				return;
 			}

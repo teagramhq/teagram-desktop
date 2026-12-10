@@ -24,9 +24,9 @@ namespace Main::details {
 }
 
 // Removing a proxy may only offer Undo when restoring it is allowed.
-[[nodiscard]] inline bool proxyRemovalRestorable(
-		const MTP::ProxyData &proxy,
-		const MTP::DcOptions *options) {
+[[nodiscard]] inline bool
+proxyRemovalRestorable(const MTP::ProxyData &proxy,
+					   const MTP::DcOptions *options) {
 	return proxySupported(proxy, options);
 }
 
