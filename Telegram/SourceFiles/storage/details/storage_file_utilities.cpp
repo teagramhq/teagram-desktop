@@ -233,9 +233,8 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 	}
 	if (!entry.removePaths.isEmpty()) {
 		if (entry.cancellation) {
-			return entry.cancellation->removeUnlessCancelled([&] {
-				return RemovePaths(entry.removePaths);
-			});
+			return entry.cancellation->removeUnlessCancelled(
+				[&] { return RemovePaths(entry.removePaths); });
 		}
 		return RemovePaths(entry.removePaths);
 	}

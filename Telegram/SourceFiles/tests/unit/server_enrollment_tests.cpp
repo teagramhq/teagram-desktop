@@ -1955,9 +1955,8 @@ TEST_CASE(ClearCanceledBeforeRemovalKeepsMarker) {
 		completed = true;
 		loop.quit();
 	});
-	const auto markerObserved = cancellation->cancelAndObserve([&] {
-		return account->mtpAuthorizationFailureMarkerPresent();
-	});
+	const auto markerObserved = cancellation->cancelAndObserve(
+		[&] { return account->mtpAuthorizationFailureMarkerPresent(); });
 	Storage::details::ResumeWriteSchedulingForTest();
 	writesPaused = false;
 	timeout.start(10'000);
@@ -2001,9 +2000,8 @@ TEST_CASE(ClearCompletedBeforeCancelObservesMarkerAbsent) {
 
 	CHECK(completed);
 	CHECK(cleared);
-	CHECK(!cancellation->cancelAndObserve([&] {
-		return account->mtpAuthorizationFailureMarkerPresent();
-	}));
+	CHECK(!cancellation->cancelAndObserve(
+		[&] { return account->mtpAuthorizationFailureMarkerPresent(); }));
 	CHECK(!account->mtpAuthorizationFailureMarkerPresent());
 }
 
