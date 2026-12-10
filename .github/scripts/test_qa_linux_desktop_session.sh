@@ -272,7 +272,7 @@ prepare_run() {
 tmp_entries() {
 	local root="${1:-/tmp}"
 	find "$root" -mindepth 1 \
-		\( -type d -path "$root/systemd-private-*" -o -path "$root/.X11-unix" -o -path "$root/.X[0-9]*-lock" \) -prune -o \
+		\( -type d -uid 0 -path "$root/systemd-private-*" -o -path "$root/.X11-unix" -o -path "$root/.X[0-9]*-lock" \) -prune -o \
 		-printf '%P\n' \( -type d \( ! -readable -o ! -executable \) -prune \) |
 		LC_ALL=C sort -T "$temp_dir"
 }
@@ -299,10 +299,29 @@ tmp_regression_root="${temp_dir}/tmp-entries-regression"
 mkdir "$tmp_regression_root"
 tmp_systemd_private_before="$(tmp_entries "$tmp_regression_root")"
 tmp_systemd_private_dir="$tmp_regression_root/systemd-private-qa-session-test.service-${run_id}"
-mkdir -p "$tmp_systemd_private_dir/tmp"
-touch "$tmp_systemd_private_dir/tmp/host-service-file"
-assert_no_new_tmp_entries "$tmp_systemd_private_before" "$tmp_regression_root"
-rm -rf -- "$tmp_systemd_private_dir"
+if sudo -n true 2>/dev/null; then
+	# systemd creates PrivateTmp directories as root, so the fixture must be root-owned too.
+	sudo -n mkdir -m 700 "$tmp_systemd_private_dir"
+	sudo -n mkdir -m 700 "$tmp_systemd_private_dir/tmp"
+	sudo -n touch "$tmp_systemd_private_dir/tmp/host-service-file"
+	assert_no_new_tmp_entries "$tmp_systemd_private_before" "$tmp_regression_root"
+	sudo -n rm -rf -- "$tmp_systemd_private_dir"
+else
+	printf '%s\n' 'Skipping the host-owned systemd private directory case: passwordless sudo is needed to create a root-owned fixture.' >&2
+fi
+
+tmp_systemd_private_owned_before="$(tmp_entries "$tmp_regression_root")"
+tmp_systemd_private_owned_dir="$tmp_regression_root/systemd-private-qa-session-owned-${run_id}"
+mkdir "$tmp_systemd_private_owned_dir"
+tmp_systemd_private_owned_output="${temp_dir}/tmp-systemd-private-owned.log"
+if (assert_no_new_tmp_entries "$tmp_systemd_private_owned_before" "$tmp_regression_root") > "$tmp_systemd_private_owned_output" 2>&1; then
+	fail 'The /tmp isolation assertion should reject a systemd private directory owned by the QA session user.'
+fi
+grep -Fq -- "systemd-private-qa-session-owned-${run_id}" "$tmp_systemd_private_owned_output" || {
+	cat "$tmp_systemd_private_owned_output" >&2
+	fail 'The /tmp isolation assertion should identify a systemd private directory owned by the QA session user.'
+}
+rm -rf -- "$tmp_systemd_private_owned_dir"
 
 tmp_systemd_private_file_before="$(tmp_entries "$tmp_regression_root")"
 tmp_systemd_private_file="$tmp_regression_root/systemd-private-qa-session-file-${run_id}"
