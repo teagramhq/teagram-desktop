@@ -291,14 +291,19 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 	if (!window) {
 		return;
 	}
-	auto content = TextWithEntities{ text + u" "_q };
-	content.append(Ui::Text::Link(u"Undo"_q));
+	auto content = TextWithEntities{ text };
+	if (undo) {
+		content.text += u" "_q;
+		content.append(Ui::Text::Link(u"Undo"_q));
+	}
 	const auto instance
 		= std::make_shared<base::weak_ptr<Ui::Toast::Instance>>();
 	*instance = window->uiShow()->showToast({
 		.text = std::move(content),
 		.filter = [=](const auto &...) {
-			undo();
+			if (undo) {
+				undo();
+			}
 			if (const auto strong = instance->get()) {
 				strong->hideAnimated();
 			}
@@ -408,22 +413,31 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 		}
 	}
 	Local::writeSettings();
-	ShowUndoToast(u"Proxy removed: "_q + ProxyLabel(proxy), [=] {
-		const auto session = App().maybePrimarySession();
-		if (!Main::details::restoreProxyIfSupported(
-				proxy, session ? &session->mtp().dcOptions() : nullptr, [=] {
-					auto &current = App().settings().proxy();
-					if (current.indexInList(proxy) < 0) {
-						current.insertToList(index, proxy);
-					}
-					if (wasSelected) {
-						App().setCurrentProxy(proxy, wasSettings);
-					}
-					Local::writeSettings();
-				})) {
-			return;
-		}
-	});
+	auto undo = Fn<void()>();
+	if (const auto primary = App().maybePrimarySession();
+		Main::details::proxyRemovalRestorable(
+			proxy, primary ? &primary->mtp().dcOptions() : nullptr)) {
+		undo = [=] {
+			const auto session = App().maybePrimarySession();
+			const auto restore = [=] {
+				auto &current = App().settings().proxy();
+				if (current.indexInList(proxy) < 0) {
+					current.insertToList(index, proxy);
+				}
+				if (wasSelected) {
+					App().setCurrentProxy(proxy, wasSettings);
+				}
+				Local::writeSettings();
+			};
+			if (!Main::details::restoreProxyIfSupported(
+					proxy,
+					session ? &session->mtp().dcOptions() : nullptr,
+					restore)) {
+				return;
+			}
+		};
+	}
+	ShowUndoToast(u"Proxy removed: "_q + ProxyLabel(proxy), std::move(undo));
 	auto object = QJsonObject();
 	object.insert(u"ok"_q, true);
 	object.insert(u"removed"_q, index);

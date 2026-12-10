@@ -2538,6 +2538,21 @@ TEST_CASE(TelegramdSessionsKeepRefusedWebProxyRestoreDeletedAndDisabled) {
 	CHECK(!enabled);
 }
 
+TEST_CASE(TelegramdSessionsOfferNoUndoForRefusedWebProxyRemoval) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	CHECK(!Main::details::proxyRemovalRestorable(web, &pinned));
+	CHECK(!Main::details::proxyRemovalRestorable(web, nullptr));
+	CHECK(Main::details::proxyRemovalRestorable(web, &stock));
+	CHECK(Main::details::proxyRemovalRestorable(socks, &pinned));
+}
+
 TEST_CASE(TelegramdSessionsCannotManageWelcomeMessages) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));
