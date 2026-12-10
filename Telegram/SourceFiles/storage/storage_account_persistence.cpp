@@ -716,6 +716,8 @@ void Account::clearMtpAuthorizationFailureAsync(
 		failedClearInjected = true;
 		failClearForTest = true;
 	}
+	const auto failMapForTest = qEnvironmentVariableIsSet(
+		"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_MAP_PERSISTENT");
 #endif
 	{
 		details::WriteBatchScope scope(batch, cancellation);
@@ -735,23 +737,45 @@ void Account::clearMtpAuthorizationFailureAsync(
 				accepted = writeMap(false) && accepted;
 			}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
+			if (failMapForTest) {
+				// The preferences were cleared, but the map write failed.
+				// The marker must survive this attempt.
+				accepted = false;
+			}
 		}
 #endif
-		details::QueueFileRemovals(std::move(paths));
 	}
+	// The marker is the fail-closed record. It is removed only after the
+	// preference and map writes above have both succeeded, so a failed write
+	// never leaves a missing marker over an unclear authorization state.
+	auto removed = crl::guard(this, [=](bool cleared) mutable {
+		// A canceled clear may have skipped its removals, so the guard
+		// stays durable and the attempt reports failure.
+		cleared = cleared && !cancellation->cancelled();
+		if (cleared) {
+			_mtpAuthorizationWriteFailed = false;
+		} else {
+			LOG(("Storage Error: could not clear the MTP authorization "
+				 "failure marker at %1.")
+					.arg(markerPaths));
+		}
+		done(cleared);
+	});
 	batch->finish(
-		accepted, crl::guard(this, [=](bool cleared) mutable {
-			// A canceled clear may have skipped its removals, so the guard
-			// stays durable and the attempt reports failure.
-			cleared = cleared && !cancellation->cancelled();
-			if (cleared) {
-				_mtpAuthorizationWriteFailed = false;
-			} else {
+		accepted, crl::guard(this, [=](bool written) mutable {
+			if (!written || cancellation->cancelled()) {
 				LOG(("Storage Error: could not clear the MTP authorization "
 					 "failure marker at %1.")
 						.arg(markerPaths));
+				done(false);
+				return;
 			}
-			done(cleared);
+			auto removal = std::make_shared<details::WriteBatch>();
+			{
+				details::WriteBatchScope scope(removal, cancellation);
+				details::QueueFileRemovals(std::move(paths));
+			}
+			removal->finish(true, std::move(removed));
 		}));
 }
 

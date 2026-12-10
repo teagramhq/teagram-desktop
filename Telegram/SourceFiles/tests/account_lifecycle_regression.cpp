@@ -21627,6 +21627,73 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"persistent authorization-clear failure fixture did not return to "
 			"a clean enrolled state");
 	}
+	// The preferences can be cleared while the map that names them fails. The
+	// marker must survive that attempt, so the restart stays closed.
+	account->setSessionUserId(UserId(4242));
+	if (!account->local().writeMtpAuthorizationFailure()) {
+		return failAccountLifecycle("could not seed the map-clear failure "
+									"marker");
+	}
+	const auto mapClearFailureVariable
+		= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_MAP_PERSISTENT");
+	qputenv(mapClearFailureVariable.constData(), "1");
+	const auto resetMapClearFailureVariable
+		= gsl::finally([&] { qunsetenv(mapClearFailureVariable.constData()); });
+	struct MapClearCompletion final {
+		bool completed = false;
+		bool result = true;
+	};
+	const auto mapClearCompletion = std::make_shared<MapClearCompletion>();
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[mapClearCompletion](bool created) {
+									mapClearCompletion->result = created;
+									mapClearCompletion->completed = true;
+								});
+	if (!WaitForRegressionCondition(
+			[&] { return mapClearCompletion->completed; })
+		|| mapClearCompletion->result || account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()) {
+		return failAccountLifecycle("map-write failure during marker clear "
+									"published a session");
+	}
+	qunsetenv(mapClearFailureVariable.constData());
+	Storage::details::Sync();
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle("could not restart after map-write "
+									"failure during marker clear");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| !account->mtp().config().blocked()
+		|| account->mtp().dcOptions().isAuthorized(2)) {
+		return failAccountLifecycle("map-write failure during marker clear "
+									"restored authorization after restart");
+	}
+	if (!Main::details::CommitServerForget(
+			&account->local(),
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4242,
+			},
+			[] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle("could not clear the map-write failure "
+									"fixture");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!account->mtp().dcOptions().unenrolled()
+		|| !HasNoAuthorizationState(account)
+		|| account->local().mtpAuthorizationWriteFailed()
+		|| !ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle("map-write failure fixture did not return "
+									"to a clean enrolled state");
+	}
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
 	if (!account->local().writeMtpAuthorizationFailure()) {
