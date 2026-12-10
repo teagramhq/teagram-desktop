@@ -22658,6 +22658,61 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	reentrantLogoutAccount.reset();
 
+	// Destroying the account from a session-value notification, after the
+	// intent marker is cleared, cancels the publishing attempt during its own
+	// teardown. Publication must not transition that completed attempt again.
+	auto reentrantDestroyAccount = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-reentrant-destroy"_q, 0);
+	reentrantDestroyAccount->prepareToStartAdded(
+		restoredBlocked->local().peekLegacyLocalKey());
+	reentrantDestroyAccount->start(
+		std::make_unique<MTP::Config>(MTP::Environment::Production));
+	reentrantDestroyAccount->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(
+			not_null<Main::Account *>(reentrantDestroyAccount.get()),
+			originalKey)
+		|| !reentrantDestroyAccount->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = 4260,
+			})) {
+		return failAccountLifecycle(
+			"could not prepare the reentrant destroy account");
+	}
+	reentrantDestroyAccount->mtp().dcPersistentKeyChanged(
+		2, RegressionAuthKey(0x5B));
+	Storage::details::Sync();
+	reentrantDestroyAccount->setSessionUserId(UserId(4260));
+	auto reentrantDestroyCompletions = 0;
+	auto reentrantDestroyResult = true;
+	auto reentrantDestroyObserved = false;
+	auto reentrantDestroySubscription = rpl::lifetime();
+	reentrantDestroyAccount->sessionValue()
+		| rpl::filter([](Main::Session *session) { return session != nullptr; })
+		| rpl::take(1)
+		| rpl::on_next(
+			[&](Main::Session *) {
+				reentrantDestroyObserved = true;
+				reentrantDestroyAccount.reset();
+			},
+			reentrantDestroySubscription);
+	reentrantDestroyAccount->createSessionAsync(
+		RegressionUser(UserId(4260), true, QString()),
+		std::make_unique<Main::SessionSettings>(), [&](bool created) {
+			reentrantDestroyResult = created;
+			++reentrantDestroyCompletions;
+		});
+	if (!WaitForRegressionCondition(
+			[&] { return reentrantDestroyCompletions > 0; })
+		|| !reentrantDestroyObserved || reentrantDestroyResult
+		|| reentrantDestroyCompletions != 1) {
+		return failAccountLifecycle(
+			"reentrant destroy did not cancel session publication once");
+	}
+	Storage::details::Sync();
+
 	// An authorization failure observed synchronously during session-value
 	// publication must complete the sign-in callback false exactly once.
 	auto publicationFailureAccount = std::make_unique<Main::Account>(

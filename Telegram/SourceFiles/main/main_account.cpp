@@ -1025,8 +1025,9 @@ void Account::finishPendingSessionCreation(
 				LOG(("MTP Error: discarded the durable authorization because "
 					 "the "
 					 "account was destroyed during session publication."));
-				if (pending->state()
-					!= PendingSessionCreation::State::RestoringIntent) {
+				// Teardown from a session-value observer may have already
+				// completed this attempt, or left it for its marker callback.
+				if (pending->active()) {
 					pending->transition(
 						PendingSessionCreation::State::Completed);
 					pending->complete(false);
