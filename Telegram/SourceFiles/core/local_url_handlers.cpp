@@ -1847,14 +1847,22 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 								 ? controller->session().mtp().environment()
 							 : primary ? primary->account().mtp().environment()
 									   : MTP::Environment::Production;
+	// The consent and open handlers can outlive this call: ConfirmationGate
+	// keeps them until the user answers. They capture only values and weak
+	// window handles, never references to the locals above.
+	const auto weakController = base::make_weak(controller);
+	const auto weakPrimary = base::make_weak(primary);
 	return FragmentLinkV1::DispatchUrl(
 		url,
 		FragmentLinkV1::UrlDispatchHandlers{
 			.showOtherServerConfirmation
-			= [&](const FragmentLinkV1::Link &link,
-				  std::function<void(bool)> confirmed)
+			= [weakController, weakPrimary](
+				const FragmentLinkV1::Link &link,
+				std::function<void(bool)> confirmed)
 				-> std::function<void()> {
-				if (!controller && !primary) {
+				const auto strongController = weakController.get();
+				const auto strongPrimary = weakPrimary.get();
+				if (!strongController && !strongPrimary) {
 					LOG(("Fragment Link Error: cannot "
 						 "show cross-server confirmation "
 						 "without an active window."));
@@ -1872,9 +1880,9 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					.cancelText = tr::lng_cancel(),
 					.title = tr::lng_fragment_link_other_server_title(),
 				});
-				const auto weakBox = controller
-										 ? controller->show(std::move(box))
-										 : primary->show(std::move(box));
+				const auto weakBox = strongController
+										 ? strongController->show(std::move(box))
+										 : strongPrimary->show(std::move(box));
 				return [weakBox] {
 					if (const auto box = weakBox.get()) {
 						box->closeBox();
@@ -1913,32 +1921,36 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					}
 				},
 			.openDefaultServer =
-				[&](const FragmentLinkV1::Link &link) {
+				[weakController, weakPrimary, click](
+					const FragmentLinkV1::Link &link) {
+					const auto strongController = weakController.get();
+					const auto strongPrimary = weakPrimary.get();
 					if (link.type == FragmentLinkV1::Type::SignUpInvite) {
 						const auto secret
 							= QString::fromLatin1(link.secret.toHex());
 						const auto origin
 							= MTP::DefaultTeagramServerDiscoveryOrigin();
 						const auto account
-							= controller ? &controller->session().account()
-										 : Core::App()
-											   .domain()
-											   .maybeLastOrSomeAuthedAccount();
+							= strongController
+								? &strongController->session().account()
+								: Core::App()
+									  .domain()
+									  .maybeLastOrSomeAuthedAccount();
 						if (account) {
 							if (!Core::App().domain().addActivated(
 									account->mtp().environment(), false, secret,
 									origin)) {
 								const auto message
 									= tr::lng_accounts_limit_title(tr::now);
-								if (controller) {
-									controller->showToast(message);
+								if (strongController) {
+									strongController->showToast(message);
 								} else {
 									Ui::Toast::Show(message);
 								}
 							}
-						} else if (primary) {
+						} else if (strongPrimary) {
 							const auto &config
-								= primary->account().mtp().config();
+								= strongPrimary->account().mtp().config();
 							const auto pin = config.customServer();
 							if (!Main::details::
 									CanReceiveDefaultServerSignupInvite(
@@ -1950,9 +1962,9 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 										tr::now));
 								return;
 							}
-							if (!primary->widget()->setSignupInviteSecret(
+							if (!strongPrimary->widget()->setSignupInviteSecret(
 									secret, origin)) {
-								primary->account().setPendingSignupInvite({
+								strongPrimary->account().setPendingSignupInvite({
 									.secret = secret,
 									.discoveryOrigin = origin,
 								});
@@ -1960,7 +1972,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 						}
 						return;
 					}
-					OpenFragmentLinkInController(link, controller, click);
+					OpenFragmentLinkInController(link, strongController, click);
 				},
 		},
 		originatingController ? &originatingPin : nullptr);

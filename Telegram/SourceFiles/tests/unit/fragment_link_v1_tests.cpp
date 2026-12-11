@@ -189,6 +189,41 @@ TEST_CASE(FragmentLinkV1ProductionDispatchWaitsForConsentBeforeNetworkWork) {
 	CHECK_EQ(connectionStarts, 1);
 }
 
+TEST_CASE(FragmentLinkV1ConfirmedOpenRunsAfterDispatchReturns) {
+	auto gate = ConfirmationGate();
+	const auto link = Link{.type = Type::Profile,
+						   .host = u"xn--bcher-kva.example"_q,
+						   .username = u"alice"_q};
+	const auto code = Encode(link);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	const auto url = u"https://web.teagram.io/"_q + *code;
+	const auto opened = std::make_shared<int>(0);
+	auto accepted = std::function<void(bool)>();
+	// The handlers are temporaries here; the gate must keep what it
+	// stored and run it after this call has returned.
+	CHECK(DispatchUrl(
+		gate, url,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const Link &, std::function<void(bool)> callback) {
+					accepted = std::move(callback);
+					return std::function<void()>([] {});
+				},
+			.openOtherServer =
+				[opened](const Link &) { ++*opened; },
+			.openDefaultServer = [opened](const Link &) { ++*opened; },
+		}));
+	CHECK_EQ(*opened, 0);
+	CHECK(accepted != nullptr);
+	if (accepted) {
+		accepted(true);
+	}
+	CHECK_EQ(*opened, 1);
+}
+
 TEST_CASE(FragmentLinkV1SamePinnedServerOpensInOriginAccount) {
 	auto gate = ConfirmationGate();
 	const auto pin = MakeLinkedServerPin();
