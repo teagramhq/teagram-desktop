@@ -22964,10 +22964,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	staleFailureAccount.reset();
 
-	// A cancel after the intent clear has removed the marker commits the
-	// attempt on disk: it restores no marker, and the reset path that issued
-	// the cancel wipes the stored authorization. Once the wipe drains, a
-	// restart must leave the account closed with no marker.
+	// A cancel after the intent clear has removed the marker still leaves the
+	// authorized snapshot on disk. The cancel restores the fail-closed marker
+	// before the reset path's wipe is queued, so a crash at any point keeps the
+	// account closed. Once both drain, a restart must still leave it closed.
 	auto clearedCancelAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-cancel-after-clear"_q, 0);
 	clearedCancelAccount->prepareToStartAdded(
@@ -23035,22 +23035,21 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
 		*clearedCancelAccount);
-	if (clearedCancel->calls != 1 || clearedCancel->result
-		|| clearedCancelAccount->sessionExists()
-		|| clearedCancelAccount->local()
-			   .mtpAuthorizationFailureMarkerPresent()) {
-		return failAccountLifecycle("cancel after the intent clear restored a "
-									"marker or published a session");
+	if (clearedCancel->calls != 0 || clearedCancelAccount->sessionExists()) {
+		return failAccountLifecycle("cancel after the intent clear published "
+									"a session");
 	}
 	for (auto drain = 0; drain < 3; ++drain) {
 		Storage::details::Sync();
 		QCoreApplication::processEvents();
 	}
-	if (clearedCancel->calls != 1
-		|| clearedCancelAccount->local()
-			   .mtpAuthorizationFailureMarkerPresent()) {
-		return failAccountLifecycle("cancel after the intent clear left a "
-									"marker after its wipe drained");
+	const auto markerPresent
+		= clearedCancelAccount->local().mtpAuthorizationFailureMarkerPresent();
+	if (clearedCancel->calls != 1 || clearedCancel->result
+		|| clearedCancelAccount->sessionExists() || !markerPresent) {
+		return failAccountLifecycle("cancel after the intent clear did not "
+									"keep the fail-closed marker after its "
+									"wipe drained");
 	}
 	clearedCancelAccount.reset();
 	auto clearedRestart = std::make_unique<Main::Account>(
@@ -23060,7 +23059,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	clearedRestart->start(
 		std::make_unique<MTP::Config>(MTP::Environment::Production));
 	if (clearedRestart->sessionExists()
-		|| clearedRestart->local().mtpAuthorizationWriteFailed()
+		|| !clearedRestart->local().mtpAuthorizationWriteFailed()
 		|| clearedRestart->mtp().dcOptions().isAuthorized(2)) {
 		return failAccountLifecycle("restart after a cancel that followed the "
 									"intent clear was not closed");
