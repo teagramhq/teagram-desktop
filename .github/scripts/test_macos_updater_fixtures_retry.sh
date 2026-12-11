@@ -4,6 +4,10 @@ set -euo pipefail
 
 scripts_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 script="$scripts_dir/macos_updater_fixtures_retry.sh"
+# The attempt budget is the workflow's own value, so the cases below test the real limit.
+max_attempts="$(sed -n 's/^ *MAX_ATTEMPTS: "\([0-9]*\)"$/\1/p' \
+  "$scripts_dir/../workflows/macos_updater_fixtures_retry.yml")"
+[[ "$max_attempts" =~ ^[0-9]+$ ]] || { echo "No MAX_ATTEMPTS in the retry workflow."; exit 1; }
 temp_dir="$(mktemp -d)"
 trap 'rm -rf "$temp_dir"' EXIT
 
@@ -111,7 +115,7 @@ run_case() {
     FAKE_HEAD_FAIL="${FAKE_HEAD_FAIL:-}" FAKE_HEAD_SEQUENCE="${FAKE_HEAD_SEQUENCE:-}" \
     FAKE_RUN_ATTEMPT_SEQUENCE="${FAKE_RUN_ATTEMPT_SEQUENCE:-}" \
     GITHUB_REPOSITORY=teagramhq/teagram-desktop \
-    RUN_ID=48186613995 RUN_ATTEMPT="$attempt" MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
+    RUN_ID=48186613995 RUN_ATTEMPT="$attempt" MAX_ATTEMPTS="$max_attempts" RETRY_DELAY_SECONDS=0 \
     EVENT_NAME="${EVENT:-pull_request}" EVENT_HEAD_SHA="$head_sha" PR_NUMBER=314 \
     GITHUB_STEP_SUMMARY="$case_dir/summary.md" \
     "$@" bash "$script" > "$case_dir/out.txt" 2>&1 || exit_code=$?
@@ -131,7 +135,14 @@ cancelled_with_steps='{"id":1,"name":"test: updater-fixtures (macos-arm64)","con
 
 run_case capacity_cancel_first_attempt 0 1
 ATTEMPT=2 run_case capacity_cancel_second_attempt 0 1
-ATTEMPT=3 run_case attempt_limit_reached 1 0
+# The old budget of three attempts stopped here; the new one retries past it.
+ATTEMPT=3 run_case retries_past_old_limit 0 1
+ATTEMPT=$((max_attempts - 1)) run_case last_retry_before_limit 0 1
+ATTEMPT="$max_attempts" run_case attempt_limit_reached 1 0
+if ! grep -q 'never got a runner' "$temp_dir/attempt_limit_reached/summary.md" 2>/dev/null; then
+  echo "FAIL attempt_limit_reached: the step summary does not say the job never got a runner"
+  failures=$((failures + 1))
+fi
 ANNOTATIONS='[]' run_case user_cancel_without_annotation 0 0
 ANNOTATIONS='[{"message":"Some other failure"}]' run_case other_annotation 0 0
 JOBS="$cancelled_with_steps" run_case cancelled_job_with_steps 0 0
@@ -140,8 +151,10 @@ JOBS='{"id":2,"name":"MacOS (non-store)","conclusion":"cancelled","steps":[],"ch
 # A delayed event for attempt 1 while attempt 3 is the latest. The latest attempt's
 # list holds a cancelled fixture job too, so only the attempt check stops the re-run.
 ATTEMPT=1 LATEST_ATTEMPT=3 run_case stale_event_superseded_attempt 0 0
-ATTEMPT=3 LATEST_ATTEMPT=4 run_case superseded_attempt_at_limit_stays_quiet 0 0
+ATTEMPT="$max_attempts" LATEST_ATTEMPT=$((max_attempts + 1)) run_case superseded_attempt_at_limit_stays_quiet 0 0
 ATTEMPT=1 FAKE_RUN_ATTEMPT_SEQUENCE="1 2" run_case attempt_superseded_during_wait 0 0
+# A superseded run at the limit is left alone, without an exhaustion error.
+ATTEMPT="$max_attempts" HEAD_NOW=6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268 run_case head_moved_at_limit 0 0
 HEAD_NOW=6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268 run_case head_moved 0 0
 FAKE_HEAD_SEQUENCE="$head_sha 6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268" run_case head_moved_after_wait 0 0
 FAKE_HEAD_SEQUENCE="$head_sha $head_sha" run_case head_stable_after_wait 0 1

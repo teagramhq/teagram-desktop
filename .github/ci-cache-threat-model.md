@@ -134,6 +134,7 @@ both before the wait and immediately before queueing. A delayed event for an
 older attempt is therefore stopped whenever a newer attempt exists at either
 check. The race remains: a newer attempt that starts between the last check
 and `gh run rerun` is not seen, so the check narrows the window to that one
-API call and does not close it. At most three attempts are allowed per run.
+API call and does not close it. At most 37 attempts are allowed per run: 36 automatic
+retries, each after a 10 minute wait, so at least 6 hours of capacity cancels.
 A failed API call stops the script with an error, so the run stays red instead
 of silently skipping the retry.
