@@ -23050,14 +23050,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			*cancelAccount);
 		const auto markerAfterCancel
 			= cancelAccount->local().mtpAuthorizationFailureMarkerPresent();
+		if (clearedCancel->calls != 0
+			|| !cancelAccount->sessionCreationPending()) {
+			return "cancel after the intent clear completed before its "
+				   "marker restore drained";
+		}
 		Storage::details::ResumeWriteSchedulingForTest();
 		if (stage == 3 && markerAfterCancel) {
 			return "cancel after the intent clear wrote the marker "
 				   "synchronously";
-		}
-		if (clearedCancel->calls != 1 || clearedCancel->result
-			|| cancelAccount->sessionExists()) {
-			return "cancel after the intent clear did not fail the attempt";
 		}
 		for (auto drain = 0; drain < 3; ++drain) {
 			Storage::details::Sync();
