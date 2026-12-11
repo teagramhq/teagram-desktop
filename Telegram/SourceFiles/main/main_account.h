@@ -71,12 +71,6 @@ public:
 	friend class ::Tests::AccountLifecycleRegressionAccess;
 #endif
 
-	enum class SessionCreationFailure {
-		Generic,
-		CacheBindingRollback,
-		RestartRequired,
-	};
-
 	[[nodiscard]] Storage::Domain &domainLocal() const;
 
 	[[nodiscard]] Storage::StartResult legacyStart(
@@ -105,9 +99,6 @@ public:
 	void createSessionAsync(const MTPUser &user,
 							std::unique_ptr<SessionSettings> settings,
 							Fn<void(bool)> done);
-	[[nodiscard]] SessionCreationFailure sessionCreationFailure() const {
-		return _sessionCreationFailure;
-	}
 	void cancelPendingSessionCreation();
 
 	void logOut();
@@ -290,8 +281,6 @@ private:
 
 	Owned<Session> _session;
 	std::shared_ptr<details::PendingSessionCreation> _pendingSessionCreation;
-	SessionCreationFailure _sessionCreationFailure
-		= SessionCreationFailure::Generic;
 	rpl::variable<Session*> _sessionValue;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;

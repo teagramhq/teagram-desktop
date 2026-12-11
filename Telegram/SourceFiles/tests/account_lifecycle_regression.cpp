@@ -22965,112 +22965,130 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	staleFailureAccount.reset();
 
 	// A cancel after the intent clear has removed the marker still leaves the
-	// authorized snapshot on disk. The cancel restores the fail-closed marker
-	// before the reset path's wipe is queued, so a crash at any point keeps the
-	// account closed. Once both drain, a restart must still leave it closed.
-	auto clearedCancelAccount = std::make_unique<Main::Account>(
-		&domain, u"lifecycle-cancel-after-clear"_q, 0);
-	clearedCancelAccount->prepareToStartAdded(
-		restoredBlocked->local().peekLegacyLocalKey());
-	clearedCancelAccount->start(
-		std::make_unique<MTP::Config>(MTP::Environment::Production));
-	clearedCancelAccount->mtp().stopForServerEnrollment();
-	const auto clearedCancelUser = UserId(4255);
-	if (!ConfigurePinnedServer(
-			not_null<Main::Account *>(clearedCancelAccount.get()), originalKey)
-		|| !clearedCancelAccount->local().ensureServerCacheBinding(
-			Storage::ServerCacheBinding{
-				.fingerprintKnown = true,
-				.fingerprint = originalFingerprint,
-				.userIdKnown = true,
-				.userId = clearedCancelUser.bare,
-			})) {
-		return failAccountLifecycle("could not prepare the cancel-after-clear "
-									"fixture");
-	}
-	clearedCancelAccount->mtp().dcPersistentKeyChanged(2,
-													   RegressionAuthKey(0x61));
-	Storage::details::Sync();
-	clearedCancelAccount->setSessionUserId(clearedCancelUser);
-	Storage::details::PauseWriteSchedulingForTest();
-	auto clearedWritesPaused = true;
-	const auto resumeClearedWrites = gsl::finally([&] {
-		if (clearedWritesPaused) {
-			Storage::details::ResumeWriteSchedulingForTest();
+	// authorized snapshot on disk. The reset's cancel queues the marker restore
+	// on the writer without waiting, so it lands before the wipe's writes. Each
+	// writer stage is canceled in turn; a failed restore is followed only by
+	// the wipe's writes, and the account must still be closed after restart.
+	const auto runClearedCancel
+		= [&](int stage, bool failRestore) -> const char * {
+		const auto name = u"lifecycle-cancel-after-clear-%1"_q.arg(stage);
+		const auto restoreVariable
+			= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_MARKER_RESTORE");
+		if (failRestore) {
+			qputenv(restoreVariable.constData(), "1");
 		}
-	});
-	struct ClearedCancelCompletion final {
-		int calls = 0;
-		bool result = true;
-	};
-	const auto clearedCancel = std::make_shared<ClearedCancelCompletion>();
-	clearedCancelAccount->createSessionAsync(
-		RegressionUser(clearedCancelUser, true, QString()),
-		std::make_unique<Main::SessionSettings>(),
-		[clearedCancel](bool created) {
-			++clearedCancel->calls;
-			clearedCancel->result = created;
-		});
-	if (clearedCancel->calls != 0
-		|| !clearedCancelAccount->sessionCreationPending()) {
-		return failAccountLifecycle("cancel-after-clear attempt did not stay "
-									"pending on its write");
-	}
-	Storage::details::ResumeWriteSchedulingForTest();
-	clearedWritesPaused = false;
-	// Process the snapshot completion so it queues the intent clear, then let
-	// the writer run the clear's guard writes. Their completion runs on the
-	// GUI thread and only then queues the marker removal, so the marker goes
-	// away after a second drain. The final callback stays held until the key
-	// reset below.
-	QCoreApplication::processEvents();
-	Storage::details::Sync();
-	QCoreApplication::processEvents();
-	Storage::details::Sync();
-	if (clearedCancel->calls != 0
-		|| clearedCancelAccount->local()
-			   .mtpAuthorizationFailureMarkerPresent()) {
-		return failAccountLifecycle("intent clear did not remove the marker "
-									"before its final callback was held");
-	}
-	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
-		*clearedCancelAccount);
-	// The marker must be durable as soon as the reset returns, before its
-	// wipe drains. A crash in that window must still leave the account closed.
-	if (clearedCancel->calls != 1 || clearedCancel->result
-		|| clearedCancelAccount->sessionExists()
-		|| !clearedCancelAccount->local()
-				.mtpAuthorizationFailureMarkerPresent()) {
-		return failAccountLifecycle("cancel after the intent clear did not "
-									"durably restore the fail-closed marker "
-									"before its wipe was queued");
-	}
-	for (auto drain = 0; drain < 3; ++drain) {
+		const auto restoreFailure
+			= gsl::finally([&] { qunsetenv(restoreVariable.constData()); });
+		auto cancelAccount = std::make_unique<Main::Account>(&domain, name, 0);
+		cancelAccount->prepareToStartAdded(
+			restoredBlocked->local().peekLegacyLocalKey());
+		cancelAccount->start(
+			std::make_unique<MTP::Config>(MTP::Environment::Production));
+		cancelAccount->mtp().stopForServerEnrollment();
+		const auto clearedCancelUser = UserId(4255 + stage);
+		if (!ConfigurePinnedServer(
+				not_null<Main::Account *>(cancelAccount.get()), originalKey)
+			|| !cancelAccount->local().ensureServerCacheBinding(
+				Storage::ServerCacheBinding{
+					.fingerprintKnown = true,
+					.fingerprint = originalFingerprint,
+					.userIdKnown = true,
+					.userId = clearedCancelUser.bare,
+				})) {
+			return "could not prepare the cancel-after-clear fixture";
+		}
+		cancelAccount->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x61));
 		Storage::details::Sync();
-		QCoreApplication::processEvents();
+		cancelAccount->setSessionUserId(clearedCancelUser);
+		Storage::details::PauseWriteSchedulingForTest();
+		auto writesPaused = true;
+		const auto resumeWrites = gsl::finally([&] {
+			if (writesPaused) {
+				Storage::details::ResumeWriteSchedulingForTest();
+			}
+		});
+		struct ClearedCancelCompletion final {
+			int calls = 0;
+			bool result = true;
+		};
+		const auto clearedCancel = std::make_shared<ClearedCancelCompletion>();
+		cancelAccount->createSessionAsync(
+			RegressionUser(clearedCancelUser, true, QString()),
+			std::make_unique<Main::SessionSettings>(),
+			[clearedCancel](bool created) {
+				++clearedCancel->calls;
+				clearedCancel->result = created;
+			});
+		if (clearedCancel->calls != 0
+			|| !cancelAccount->sessionCreationPending()) {
+			return "cancel-after-clear attempt did not stay pending on its "
+				   "write";
+		}
+		Storage::details::ResumeWriteSchedulingForTest();
+		writesPaused = false;
+		// Stage k drains the writer through its k-th stage: the snapshot, the
+		// intent clear, then the marker removal. Each later stage is queued
+		// only by delivering the previous completion on the GUI thread, so the
+		// completion of the final stage stays undelivered until after the
+		// cancel.
+		for (auto stageRound = 0; stageRound < stage; ++stageRound) {
+			if (stageRound > 0) {
+				QCoreApplication::processEvents();
+			}
+			Storage::details::Sync();
+		}
+		if (clearedCancel->calls != 0) {
+			return "cancel-after-clear attempt completed before the cancel";
+		}
+		if (stage == 3
+			&& cancelAccount->local().mtpAuthorizationFailureMarkerPresent()) {
+			return "intent clear did not remove the marker before its final "
+				   "callback was held";
+		}
+		Storage::details::PauseWriteSchedulingForTest();
+		Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
+			*cancelAccount);
+		const auto markerAfterCancel
+			= cancelAccount->local().mtpAuthorizationFailureMarkerPresent();
+		Storage::details::ResumeWriteSchedulingForTest();
+		if (stage == 3 && markerAfterCancel) {
+			return "cancel after the intent clear wrote the marker "
+				   "synchronously";
+		}
+		if (clearedCancel->calls != 1 || clearedCancel->result
+			|| cancelAccount->sessionExists()) {
+			return "cancel after the intent clear did not fail the attempt";
+		}
+		for (auto drain = 0; drain < 3; ++drain) {
+			Storage::details::Sync();
+			QCoreApplication::processEvents();
+		}
+		if (clearedCancel->calls != 1 || clearedCancel->result
+			|| cancelAccount->sessionExists()) {
+			return "cancel after the intent clear published or reran the "
+				   "attempt";
+		}
+		cancelAccount.reset();
+		auto restarted = std::make_unique<Main::Account>(&domain, name, 0);
+		restarted->prepareToStartAdded(
+			restoredBlocked->local().peekLegacyLocalKey());
+		restarted->start(
+			std::make_unique<MTP::Config>(MTP::Environment::Production));
+		if (restarted->sessionExists()
+			|| restarted->mtp().dcOptions().isAuthorized(2)) {
+			return "restart after a cancel that followed the intent clear was "
+				   "not closed";
+		}
+		return nullptr;
+	};
+	for (const auto stage : {1, 2, 3}) {
+		if (const auto reason = runClearedCancel(stage, false)) {
+			return failAccountLifecycle(reason);
+		}
 	}
-	const auto markerPresent
-		= clearedCancelAccount->local().mtpAuthorizationFailureMarkerPresent();
-	if (clearedCancel->calls != 1 || clearedCancel->result
-		|| clearedCancelAccount->sessionExists() || !markerPresent) {
-		return failAccountLifecycle("cancel after the intent clear did not "
-									"keep the fail-closed marker after its "
-									"wipe drained");
+	if (const auto reason = runClearedCancel(3, true)) {
+		return failAccountLifecycle(reason);
 	}
-	clearedCancelAccount.reset();
-	auto clearedRestart = std::make_unique<Main::Account>(
-		&domain, u"lifecycle-cancel-after-clear"_q, 0);
-	clearedRestart->prepareToStartAdded(
-		restoredBlocked->local().peekLegacyLocalKey());
-	clearedRestart->start(
-		std::make_unique<MTP::Config>(MTP::Environment::Production));
-	if (clearedRestart->sessionExists()
-		|| !clearedRestart->local().mtpAuthorizationWriteFailed()
-		|| clearedRestart->mtp().dcOptions().isAuthorized(2)) {
-		return failAccountLifecycle("restart after a cancel that followed the "
-									"intent clear was not closed");
-	}
-	clearedRestart.reset();
 
 	// User logout is asynchronous, so the publish tail must leave the session
 	// alive until loggedOut() can run its full local-data teardown.

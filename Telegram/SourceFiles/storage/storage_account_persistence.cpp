@@ -801,6 +801,13 @@ void Account::writeMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 		Tests::LifecycleWriteForRegressionTest::AuthorizationFailureMarker);
 #endif
 	_mtpAuthorizationWriteFailed = true;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	if (qEnvironmentVariableIsSet(
+			"TDESKTOP_FAIL_MTP_AUTHORIZATION_MARKER_RESTORE")) {
+		crl::on_main([done = std::move(done)]() mutable { done(false); });
+		return;
+	}
+#endif
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
 	{

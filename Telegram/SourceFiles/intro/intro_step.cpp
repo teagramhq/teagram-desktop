@@ -278,20 +278,8 @@ void Step::createSession(
 
 	const auto account = _account;
 	const auto showSessionError = crl::guard(this, [=] {
-		if (account->serverCacheBindingMismatchPending()) {
-			return;
-		}
-		switch (account->sessionCreationFailure()) {
-		case Main::Account::SessionCreationFailure::CacheBindingRollback:
-			showError(rpl::single(Lang::Hard::ServerCacheRollbackFailed()));
-			break;
-		case Main::Account::SessionCreationFailure::RestartRequired:
-			showError(
-				rpl::single(Lang::Hard::SessionCreationRestartRequired()));
-			break;
-		case Main::Account::SessionCreationFailure::Generic:
+		if (!account->serverCacheBindingMismatchPending()) {
 			showError(rpl::single(Lang::Hard::ServerError()));
-			break;
 		}
 	});
 	account->createSessionAsync(

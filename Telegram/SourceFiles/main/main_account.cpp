@@ -674,7 +674,6 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 							std::unique_ptr<SessionSettings> settings,
 							Fn<void(bool)> done,
 							bool retryCacheBindingRollback) {
-	_sessionCreationFailure = SessionCreationFailure::Generic;
 	if (!_mtp || _loggingOut || _pendingSessionCreation || _session
 		|| _sessionValue.current()) {
 		if (!_mtp) {
@@ -712,8 +711,6 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 	};
 	if (_local->serverCacheBindingRollbackBlocked()) {
 		if (!done || !retryCacheBindingRollback) {
-			_sessionCreationFailure
-				= SessionCreationFailure::CacheBindingRollback;
 			LOG(("MTP Error: refused session creation because server "
 				 "cache-binding "
 				 "rollback is pending or failed."));
@@ -722,8 +719,6 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		const auto rollbackBinding
 			= _local->serverCacheBindingRollbackBinding();
 		if (!rollbackBinding) {
-			_sessionCreationFailure
-				= SessionCreationFailure::CacheBindingRollback;
 			LOG((
 				"MTP Error: refused session creation because the failed server "
 				"cache-binding rollback has no recorded binding."));
@@ -749,10 +744,6 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 			 settingsForRetry, finish](bool rolledBack) {
 				const auto strong = weak.get();
 				if (!rolledBack) {
-					if (strong) {
-						strong->_sessionCreationFailure
-							= SessionCreationFailure::CacheBindingRollback;
-					}
 					finish(false);
 					return;
 				}
@@ -935,26 +926,12 @@ void Account::cancelPendingSessionCreation() {
 	const auto authorizationWriteStarted
 		= pending->state() == PendingSessionCreation::State::Writing
 		  || pending->state() == PendingSessionCreation::State::ClearingIntent;
-	const auto clearing
-		= pending->state() == PendingSessionCreation::State::ClearingIntent;
-	// The marker is read under the cancellation lock, so a removal either
-	// finished before this read or is skipped after it. A missing marker
-	// therefore means the clear removed the fail-closed record while the
-	// authorized snapshot is still on disk.
-	const auto clearCommitted = pending->cancellation->cancelAndObserve([&] {
-		return clearing && !_local->mtpAuthorizationFailureMarkerPresent();
-	});
-	// The reset that issued this cancel queues the replacement config and auth
-	// data right after it returns. The marker must already be durable by then,
-	// or a crash before an async restore drains restores the snapshot.
-	const auto markerRestoredSync
-		= clearCommitted && _local->writeMtpAuthorizationFailure();
-	if (clearCommitted && !markerRestoredSync) {
-		LOG(("MTP Error: could not synchronously restore the authorization "
-			 "failure marker after the intent clear."));
-	}
-	const auto shouldRestoreFailureMarker
-		= authorizationWriteStarted && !markerRestoredSync;
+	pending->cancellation->cancel();
+	// The writer runs queued writes in order. The marker restore queued here
+	// lands before any replacement write the reset queues after this cancel,
+	// so a crash after the wipe starts still leaves the account closed. A
+	// failed restore is not retried; the replacement writes close the account.
+	const auto shouldRestoreFailureMarker = authorizationWriteStarted;
 	const auto sessionWasPublished
 		= _session && (_sessionValue.current() == _session.get());
 	if (!shouldRestoreFailureMarker) {
@@ -1067,10 +1044,6 @@ void Account::finishPendingSessionCreation(
 					 "%1.")
 						.arg(reason));
 				if (pending->active()) {
-					// The durable authorization is recoverable after restart,
-					// so leave the user a clear route to finish publishing it.
-					strong->_sessionCreationFailure
-						= SessionCreationFailure::RestartRequired;
 					pending->transition(
 						PendingSessionCreation::State::Completed);
 					if (strong->_pendingSessionCreation == pending) {
