@@ -23,6 +23,43 @@ DEV_ARTIFACT_NAME = "desktop-scale-dev"
 APP_ARTIFACT_NAME = "Teagram"
 SAMPLE_FILE_NAME = "desktop-scale-sample.json"
 MAX_DEV_ARTIFACT_READS = 40
+MAX_BASE_ANCESTOR_STEPS = 5
+GITHUB_COMMIT_FILE_LIMIT = 300
+# The push paths of linux.yml, in order. A dev push starts the Linux build when
+# a changed file matches a positive pattern that no later negation excludes.
+# Keep in step with linux.yml; test_desktop_scale_check.py compares the two.
+LINUX_PUSH_PATH_FILTER = (
+    ("**", True),
+    ("docs/**", False),
+    ("**.md", False),
+    ("LEGAL", False),
+    ("LICENSE", False),
+    (".github/**", False),
+    (".github/workflows/linux.yml", True),
+    (".github/scripts/detect_linux_changes.sh", True),
+    (".github/scripts/test_detect_linux_changes.sh", True),
+    (".github/scripts/linux_libraries_image.sh", True),
+    (".github/scripts/test_linux_libraries_image.sh", True),
+    (".github/scripts/verify_built_sha.sh", True),
+    (".github/scripts/test_verify_built_sha.sh", True),
+    (".github/scripts/desktop_scale_check.py", True),
+    (".github/scripts/test_desktop_scale_check.py", True),
+    (".github/scripts/run_desktop_scale_check.sh", True),
+    ("snap/**", False),
+    ("Telegram/build/**", False),
+    ("Telegram/build/docker/centos_env/**", True),
+    ("Telegram/build/version", True),
+    ("Telegram/build/qt_version.py", True),
+    ("Telegram/build/teagram_update_manifest.py", True),
+    ("Telegram/build/changelog2appstream.py", True),
+    ("Telegram/Resources/uwp/**", False),
+    ("Telegram/Resources/winrc/**", False),
+    ("Telegram/SourceFiles/platform/win/**", False),
+    ("Telegram/SourceFiles/platform/mac/**", False),
+    ("Telegram/Telegram/**", False),
+    ("Telegram/configure.bat", False),
+    ("Telegram/Telegram.plist", False),
+)
 CONTACT_LOAD_SCENARIO = "contacts.getContacts full response"
 COLD_CHAT_OPEN_SCENARIO = "cold chat open (1 / 100 loaded messages)"
 LEGACY_SCENARIOS = {
@@ -893,46 +930,80 @@ def fetch_history(api_url, token, repository, records_output):
     return records, history_truncated, malformed_count, first_error
 
 
-def fetch_base_binary(
-    api_url,
-    token,
-    repository,
-    base_sha,
-    binary_directory,
-    require_binary=True,
-):
+class NoBaseBinaryError(ScaleCheckError):
+    pass
+
+
+def _dev_push_path_pattern(pattern):
+    regex = []
+    index = 0
+    while index < len(pattern):
+        if pattern.startswith("**", index):
+            regex.append(".*")
+            index += 2
+        elif pattern[index] == "*":
+            regex.append("[^/]*")
+            index += 1
+        else:
+            regex.append(re.escape(pattern[index]))
+            index += 1
+    return re.compile("".join(regex))
+
+
+def _dev_push_builds_linux(path):
+    builds = False
+    for pattern, include in LINUX_PUSH_PATH_FILTER:
+        if _dev_push_path_pattern(pattern).fullmatch(path):
+            builds = include
+    return builds
+
+
+def _commit_changes(api_url, token, repository, sha):
+    commit = _retry_read(
+        lambda: _api_json(api_url, token, f"/repos/{repository}/commits/{sha}"),
+        f"reading the changed files of {sha}",
+    )
+    parents = [parent.get("sha") for parent in commit.get("parents", [])]
+    files = commit.get("files", [])
+    # A merge commit or a file list GitHub truncated cannot show every path a
+    # dev push would have seen, so such a commit is never skipped.
+    if len(parents) != 1 or not parents[0] or len(files) >= GITHUB_COMMIT_FILE_LIMIT:
+        return None, None
+    paths = set()
+    for changed in files:
+        paths.add(changed.get("filename", ""))
+        if changed.get("previous_filename"):
+            paths.add(changed["previous_filename"])
+    return parents[0], paths
+
+
+def _dev_app_binary(api_url, token, repository, sha):
     runs_result = _retry_read(
         lambda: _api_json(
             api_url,
             token,
             f"/repos/{repository}/actions/runs",
             {
-                "head_sha": base_sha,
+                "head_sha": sha,
                 "branch": "dev",
                 "per_page": 100,
                 "page": 1,
             },
         ),
-        f"finding the dev run for PR base SHA {base_sha}",
+        f"finding the dev run for SHA {sha}",
     )
     runs = [
         run
         for run in runs_result.get("workflow_runs", [])
         if (
-            run.get("head_sha") == base_sha
+            run.get("head_sha") == sha
             and run.get("head_branch") == "dev"
             and Path(run.get("path", "")).name == "linux.yml"
         )
     ]
     runs.sort(key=lambda run: run.get("created_at", ""), reverse=True)
     if not runs:
-        if not require_binary:
-            return False
-        raise ScaleCheckError(
-            f"no dev Linux run or Teagram artifact matches PR base SHA {base_sha}; "
-            "rebase onto an earlier dev commit or rerun after the dev build "
-            "for this SHA completes"
-        )
+        return None
 
     completed_runs = [
         run
@@ -942,7 +1013,7 @@ def fetch_base_binary(
     run = completed_runs[0] if completed_runs else runs[0]
     run_id = run.get("id")
     if run_id is None:
-        raise ScaleCheckError(f"dev run for PR base SHA {base_sha} has no run ID")
+        raise ScaleCheckError(f"dev run for SHA {sha} has no run ID")
     binary_artifacts = _run_artifacts(api_url, token, repository, run_id)
     matching = [
         artifact
@@ -952,18 +1023,12 @@ def fetch_base_binary(
     ]
     matching.sort(key=lambda artifact: artifact.get("created_at", ""))
     if not matching:
-        if not require_binary:
-            return False
-        raise ScaleCheckError(
-            f"no dev Teagram artifact matches PR base SHA {base_sha}; "
-            "rebase onto an earlier dev commit or rerun after the dev build "
-            "for this SHA completes"
-        )
+        return None
 
     artifact = matching[-1]
     for attempt in range(2):
         try:
-            contents = _artifact_file(
+            return _artifact_file(
                 _download_artifact(
                     api_url,
                     token,
@@ -973,14 +1038,71 @@ def fetch_base_binary(
                 ),
                 "Teagram",
             )
-            break
         except (OSError, ScaleCheckError) as error:
             if attempt == 1:
                 raise ScaleCheckError(
-                    f"could not download the PR base Teagram artifact for SHA "
-                    f"{base_sha} after one retry: {error}"
+                    f"could not download the dev Teagram artifact for SHA "
+                    f"{sha} after one retry: {error}"
                 ) from error
 
+
+def _base_app_binary(api_url, token, repository, base_sha):
+    # Walks first-parent history from the PR base. A commit with no dev Linux
+    # build may be passed over only when the Linux push build would not have
+    # run for it, so the binary is always the build of a commit whose changes
+    # cannot differ in anything the Linux build compiles.
+    sha = base_sha
+    for depth in range(MAX_BASE_ANCESTOR_STEPS + 1):
+        contents = _dev_app_binary(api_url, token, repository, sha)
+        if contents is not None:
+            return sha, contents
+        if depth == MAX_BASE_ANCESTOR_STEPS:
+            break
+        parent, changed_paths = _commit_changes(api_url, token, repository, sha)
+        if parent is None:
+            raise NoBaseBinaryError(
+                f"no dev Teagram artifact matches PR base SHA {base_sha}: "
+                f"{sha} has no dev Linux build and its changed files cannot be checked"
+            )
+        built = sorted(path for path in changed_paths if _dev_push_builds_linux(path))
+        if built:
+            raise NoBaseBinaryError(
+                f"no dev Teagram artifact matches PR base SHA {base_sha}: "
+                f"{sha} has no dev Linux build and changes {built[0]}, "
+                "which the dev Linux build covers"
+            )
+        sha = parent
+    raise NoBaseBinaryError(
+        f"no dev Teagram artifact matches PR base SHA {base_sha} within "
+        f"{MAX_BASE_ANCESTOR_STEPS} first-parent commits"
+    )
+
+
+def fetch_base_binary(
+    api_url,
+    token,
+    repository,
+    base_sha,
+    binary_directory,
+    require_binary=True,
+):
+    try:
+        binary_sha, contents = _base_app_binary(
+            api_url, token, repository, base_sha
+        )
+    except NoBaseBinaryError:
+        if not require_binary:
+            return False
+        raise
+
+    if binary_sha == base_sha:
+        print(f"::notice::PR base Teagram binary is from dev commit {binary_sha}.")
+    else:
+        print(
+            f"::notice::PR base {base_sha} has no dev Linux build and its changes "
+            f"are outside the Linux push build; using the Teagram binary of dev "
+            f"commit {binary_sha}."
+        )
     directory = Path(binary_directory)
     directory.mkdir(parents=True, exist_ok=True)
     binary_path = directory / "Teagram"
@@ -1014,9 +1136,7 @@ def fetch_baseline(
         )
     if require_binary and len(records) >= MIN_DEV_RUNS and not binary_found:
         raise ScaleCheckError(
-            f"could not retrieve the PR base Teagram artifact for SHA {base_sha}; "
-            "rebase onto an earlier dev commit or rerun after the dev build "
-            "for this SHA completes"
+            f"could not retrieve the PR base Teagram artifact for SHA {base_sha}"
         )
     return records, binary_found, history_truncated, malformed_count, first_error
 

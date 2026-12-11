@@ -722,6 +722,174 @@ class DesktopScaleCheckTests(unittest.TestCase):
         )
         self.assertEqual(download.call_args.args[3], 902)
 
+    def base_lookup_api(self, commits, linux_run_shas):
+        api_calls = []
+
+        def api_json(_api, _token, endpoint, query=None):
+            api_calls.append(endpoint)
+            if endpoint.endswith("/actions/runs"):
+                sha = query["head_sha"]
+                if sha not in linux_run_shas:
+                    return {"workflow_runs": []}
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 500,
+                            "head_sha": sha,
+                            "head_branch": "dev",
+                            "path": ".github/workflows/linux.yml",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "created_at": "2026-12-11T00:00:00Z",
+                        }
+                    ]
+                }
+            if "/commits/" in endpoint:
+                return commits[endpoint.rsplit("/", 1)[1]]
+            return {
+                "artifacts": [
+                    {"id": 700, "name": "Teagram", "expired": False},
+                ]
+            }
+
+        return api_json, api_calls
+
+    def test_push_filter_mirrors_linux_yml_push_paths(self):
+        self.require_implementation()
+        workflow = (
+            Path(__file__).resolve().parents[2] / ".github/workflows/linux.yml"
+        ).read_text()
+        push_block = workflow.split("\n  push:\n", 1)[1].split("\n  schedule:\n", 1)[0]
+        parsed = []
+        for line in push_block.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("- '") and stripped.endswith("'"):
+                body = stripped[3:-1]
+                negated = body.startswith("!")
+                parsed.append((body[1:] if negated else body, not negated))
+        self.assertEqual(tuple(parsed), scale_check.LINUX_PUSH_PATH_FILTER)
+
+        self.assertTrue(
+            scale_check._dev_push_builds_linux(".github/scripts/desktop_scale_check.py")
+        )
+        self.assertFalse(scale_check._dev_push_builds_linux(".github/workflows/macos.yml"))
+        self.assertFalse(scale_check._dev_push_builds_linux("docs/notes.md"))
+        self.assertFalse(scale_check._dev_push_builds_linux("README.md"))
+        self.assertFalse(scale_check._dev_push_builds_linux("snap/teagram.yaml"))
+        self.assertTrue(scale_check._dev_push_builds_linux("Telegram/SourceFiles/core.cpp"))
+
+    def test_base_with_its_own_dev_artifact_does_not_walk_history(self):
+        self.require_implementation()
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Teagram", b"base binary")
+        api_json, api_calls = self.base_lookup_api({}, {"base-sha"})
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(
+            scale_check, "_download_artifact", return_value=archive.getvalue()
+        ):
+            found = scale_check.fetch_base_binary(
+                "https://api.github.com", "token", "owner/repo", "base-sha", directory
+            )
+            self.assertTrue(found)
+            self.assertEqual((Path(directory) / "Teagram").read_bytes(), b"base binary")
+
+        self.assertFalse(any("/commits/" in endpoint for endpoint in api_calls))
+
+    def test_base_outside_linux_build_uses_nearest_ancestor_binary(self):
+        self.require_implementation()
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Teagram", b"ancestor binary")
+        commits = {
+            "base-sha": {
+                "parents": [{"sha": "parent-sha"}],
+                "files": [
+                    {"filename": ".github/workflows/macos.yml"},
+                    {"filename": "docs/notes.md"},
+                ],
+            }
+        }
+        api_json, api_calls = self.base_lookup_api(commits, {"parent-sha"})
+        stdout = StringIO()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(
+            scale_check, "_download_artifact", return_value=archive.getvalue()
+        ), redirect_stdout(stdout):
+            found = scale_check.fetch_base_binary(
+                "https://api.github.com", "token", "owner/repo", "base-sha", directory
+            )
+            self.assertTrue(found)
+            self.assertEqual(
+                (Path(directory) / "Teagram").read_bytes(), b"ancestor binary"
+            )
+
+        self.assertIn("parent-sha", stdout.getvalue())
+        self.assertIn("base-sha", stdout.getvalue())
+        self.assertIn("/repos/owner/repo/actions/runs/500/artifacts", api_calls)
+
+    def test_base_with_product_change_before_ancestor_build_fails(self):
+        self.require_implementation()
+        commits = {
+            "base-sha": {
+                "parents": [{"sha": "parent-sha"}],
+                "files": [{"filename": "Telegram/SourceFiles/core.cpp"}],
+            }
+        }
+        api_json, api_calls = self.base_lookup_api(commits, {"parent-sha"})
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(scale_check, "_download_artifact"):
+            with self.assertRaisesRegex(
+                scale_check.ScaleCheckError,
+                "PR base SHA base-sha.*Telegram/SourceFiles/core.cpp",
+            ):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "base-sha", directory
+                )
+
+        self.assertFalse(any(endpoint.endswith("/commits/parent-sha") for endpoint in api_calls))
+
+    def test_base_walk_rejects_merge_commits_and_stops_at_the_step_limit(self):
+        self.require_implementation()
+        merge = {
+            "parents": [{"sha": "parent-sha"}, {"sha": "side-sha"}],
+            "files": [{"filename": ".github/workflows/macos.yml"}],
+        }
+        api_json, _calls = self.base_lookup_api({"base-sha": merge}, set())
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ):
+            with self.assertRaisesRegex(scale_check.ScaleCheckError, "cannot be checked"):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "base-sha", directory
+                )
+
+        commits = {}
+        for index in range(scale_check.MAX_BASE_ANCESTOR_STEPS + 2):
+            commits[f"c{index}"] = {
+                "parents": [{"sha": f"c{index + 1}"}],
+                "files": [{"filename": ".github/workflows/macos.yml"}],
+            }
+        api_json, api_calls = self.base_lookup_api(commits, set())
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ):
+            with self.assertRaisesRegex(
+                scale_check.ScaleCheckError,
+                f"within {scale_check.MAX_BASE_ANCESTOR_STEPS} first-parent commits",
+            ):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "c0", directory
+                )
+        run_lookups = [call for call in api_calls if call.endswith("/actions/runs")]
+        self.assertEqual(len(run_lookups), scale_check.MAX_BASE_ANCESTOR_STEPS + 1)
+
     def test_history_only_fetch_cli_does_not_request_a_base_binary(self):
         self.require_implementation()
         sample = make_sample()
@@ -945,7 +1113,7 @@ class DesktopScaleCheckTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(
                     scale_check.ScaleCheckError,
-                    "base SHA base-sha.*rebase.*rerun",
+                    "PR base SHA base-sha.*cannot be checked",
                 ):
                     scale_check.fetch_baseline(
                         "https://api.github.com",
