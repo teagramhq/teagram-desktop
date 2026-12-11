@@ -870,25 +870,52 @@ class DesktopScaleCheckTests(unittest.TestCase):
                     "https://api.github.com", "token", "owner/repo", "base-sha", directory
                 )
 
+    def test_base_walk_passes_a_long_run_of_skipped_commits(self):
+        self.require_implementation()
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Teagram", b"old binary")
         commits = {}
-        for index in range(scale_check.MAX_BASE_ANCESTOR_STEPS + 2):
+        for index in range(8):
             commits[f"c{index}"] = {
                 "parents": [{"sha": f"c{index + 1}"}],
                 "files": [{"filename": ".github/workflows/macos.yml"}],
             }
-        api_json, api_calls = self.base_lookup_api(commits, set())
+        api_json, api_calls = self.base_lookup_api(commits, {"c8"})
+        stdout = StringIO()
         with tempfile.TemporaryDirectory() as directory, patch.object(
             scale_check, "_api_json", side_effect=api_json
-        ):
+        ), patch.object(
+            scale_check, "_download_artifact", return_value=archive.getvalue()
+        ), redirect_stdout(stdout):
+            found = scale_check.fetch_base_binary(
+                "https://api.github.com", "token", "owner/repo", "c0", directory
+            )
+            self.assertTrue(found)
+            self.assertEqual((Path(directory) / "Teagram").read_bytes(), b"old binary")
+
+        self.assertIn("c8", stdout.getvalue())
+        run_lookups = [call for call in api_calls if call.endswith("/actions/runs")]
+        self.assertEqual(len(run_lookups), 9)
+
+    def test_base_walk_stops_when_its_time_budget_is_spent(self):
+        self.require_implementation()
+        commits = {
+            "c0": {
+                "parents": [{"sha": "c1"}],
+                "files": [{"filename": ".github/workflows/macos.yml"}],
+            }
+        }
+        api_json, _calls = self.base_lookup_api(commits, set())
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(scale_check, "BASE_WALK_SECONDS", 0):
             with self.assertRaisesRegex(
-                scale_check.ScaleCheckError,
-                f"within {scale_check.MAX_BASE_ANCESTOR_STEPS} first-parent commits",
+                scale_check.ScaleCheckError, "ran out of its 0-second budget at c0"
             ):
                 scale_check.fetch_base_binary(
                     "https://api.github.com", "token", "owner/repo", "c0", directory
                 )
-        run_lookups = [call for call in api_calls if call.endswith("/actions/runs")]
-        self.assertEqual(len(run_lookups), scale_check.MAX_BASE_ANCESTOR_STEPS + 1)
 
     def test_history_only_fetch_cli_does_not_request_a_base_binary(self):
         self.require_implementation()

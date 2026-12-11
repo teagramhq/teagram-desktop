@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import statistics
 import sys
+import time
 import traceback
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -23,7 +24,7 @@ DEV_ARTIFACT_NAME = "desktop-scale-dev"
 APP_ARTIFACT_NAME = "Teagram"
 SAMPLE_FILE_NAME = "desktop-scale-sample.json"
 MAX_DEV_ARTIFACT_READS = 40
-MAX_BASE_ANCESTOR_STEPS = 5
+BASE_WALK_SECONDS = 30
 GITHUB_COMMIT_FILE_LIMIT = 300
 # The push paths of linux.yml, in order. A dev push starts the Linux build when
 # a changed file matches a positive pattern that no later negation excludes.
@@ -1051,13 +1052,21 @@ def _base_app_binary(api_url, token, repository, base_sha):
     # build may be passed over only when the Linux push build would not have
     # run for it, so the binary is always the build of a commit whose changes
     # cannot differ in anything the Linux build compiles.
+    # The walk is bounded by time, not by commit count: a run of commits the
+    # Linux push build skips may be any length, and only the binary fetch's
+    # overall budget limits how long the lookup may take.
+    started = time.monotonic()
     sha = base_sha
-    for depth in range(MAX_BASE_ANCESTOR_STEPS + 1):
+    while True:
         contents = _dev_app_binary(api_url, token, repository, sha)
         if contents is not None:
             return sha, contents
-        if depth == MAX_BASE_ANCESTOR_STEPS:
-            break
+        if time.monotonic() - started >= BASE_WALK_SECONDS:
+            raise NoBaseBinaryError(
+                f"no dev Teagram artifact matches PR base SHA {base_sha}: the walk "
+                f"through first-parent history ran out of its {BASE_WALK_SECONDS}-second "
+                f"budget at {sha}"
+            )
         parent, changed_paths = _commit_changes(api_url, token, repository, sha)
         if parent is None:
             raise NoBaseBinaryError(
@@ -1072,10 +1081,6 @@ def _base_app_binary(api_url, token, repository, base_sha):
                 "which the dev Linux build covers"
             )
         sha = parent
-    raise NoBaseBinaryError(
-        f"no dev Teagram artifact matches PR base SHA {base_sha} within "
-        f"{MAX_BASE_ANCESTOR_STEPS} first-parent commits"
-    )
 
 
 def fetch_base_binary(
