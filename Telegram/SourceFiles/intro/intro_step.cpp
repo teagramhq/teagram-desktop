@@ -277,9 +277,8 @@ void Step::createSession(
 	settings->setDialogsFiltersEnabled(hasFilters);
 
 	const auto account = _account;
-	const auto showSessionError = crl::guard(this, [=] {
-		showError(rpl::single(Lang::Hard::ServerError()));
-	});
+	const auto showSessionError = crl::guard(
+		this, [=] { showError(rpl::single(Lang::Hard::ServerError())); });
 	account->createSessionAsync(
 		user, std::move(settings),
 		[=, photo = std::move(photo)](bool created) mutable {
