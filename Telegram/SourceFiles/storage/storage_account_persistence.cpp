@@ -833,6 +833,10 @@ void Account::writeMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 
 bool Account::writeMtpData(bool sync) {
 	Expects(_localKey != nullptr);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Tests::RecordLifecycleWriteForRegressionTest(
+		Tests::LifecycleWriteForRegressionTest::AuthorizationReplacementData);
+#endif
 
 #ifdef TDESKTOP_UNIT_TESTS
 	Expects(_serializeMtpAuthorization != nullptr);
@@ -1643,6 +1647,10 @@ bool Account::writeMap(bool sync) {
 
 bool Account::writeMtpConfig(bool sync) {
 	Expects(_localKey != nullptr);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Tests::RecordLifecycleWriteForRegressionTest(
+		Tests::LifecycleWriteForRegressionTest::AuthorizationReplacementConfig);
+#endif
 
 	Expects(_mtpConfig != nullptr);
 	const auto &config = _mtpConfig();

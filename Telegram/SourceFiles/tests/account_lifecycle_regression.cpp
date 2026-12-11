@@ -350,6 +350,7 @@ class AccountLifecycleRegressionAccess {
 namespace {
 
 auto gLifecycleWriteCounts = LifecycleWriteCountsForRegressionTest();
+auto gLifecycleWriteOrder = std::vector<LifecycleWriteForRegressionTest>();
 auto gAiComposeApplyRegressionCounts = AiComposeApplyRegressionCounts();
 auto gCallStartRegressionSnapshot = CallStartRegressionSnapshot();
 auto gCallStartRegressionIntercept = false;
@@ -774,6 +775,7 @@ void RecordSettingsDeepLinkRequestForRegressionTest(
 
 void RecordLifecycleWriteForRegressionTest(
 		LifecycleWriteForRegressionTest operation) {
+	gLifecycleWriteOrder.push_back(operation);
 	switch (operation) {
 	case LifecycleWriteForRegressionTest::AuthorizationSnapshot:
 		++gLifecycleWriteCounts.authorizationSnapshot;
@@ -787,16 +789,25 @@ void RecordLifecycleWriteForRegressionTest(
 	case LifecycleWriteForRegressionTest::CustomServerBlockMarker:
 		++gLifecycleWriteCounts.customServerBlockMarker;
 		break;
+	case LifecycleWriteForRegressionTest::AuthorizationReplacementConfig:
+	case LifecycleWriteForRegressionTest::AuthorizationReplacementData:
+		break;
 	}
 }
 
 void ResetLifecycleWriteCountsForRegressionTest() {
 	gLifecycleWriteCounts = LifecycleWriteCountsForRegressionTest();
+	gLifecycleWriteOrder.clear();
 }
 
 LifecycleWriteCountsForRegressionTest
 GetLifecycleWriteCountsForRegressionTest() {
 	return gLifecycleWriteCounts;
+}
+
+std::vector<LifecycleWriteForRegressionTest>
+GetLifecycleWriteOrderForRegressionTest() {
+	return gLifecycleWriteOrder;
 }
 
 void RecordAiComposeApplyRegressionEvent(AiComposeApplyRegressionEvent event) {
@@ -22971,7 +22982,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	// the wipe's writes, and the account must still be closed after restart.
 	const auto runClearedCancel
 		= [&](int stage, bool failRestore) -> const char * {
-		const auto name = u"lifecycle-cancel-after-clear-%1"_q.arg(stage);
+		const auto name = u"lifecycle-cancel-after-clear-%1-%2"_q.arg(stage).arg(
+			failRestore ? 1 : 0);
 		const auto restoreVariable
 			= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_MARKER_RESTORE");
 		if (failRestore) {
@@ -23046,6 +23058,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				   "callback was held";
 		}
 		Storage::details::PauseWriteSchedulingForTest();
+		const auto windowStart
+			= Tests::GetLifecycleWriteOrderForRegressionTest().size();
 		Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
 			*cancelAccount);
 		const auto markerAfterCancel
@@ -23054,6 +23068,39 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			|| !cancelAccount->sessionCreationPending()) {
 			return "cancel after the intent clear completed before its "
 				   "marker restore drained";
+		}
+		// The writer runs queued entries first in, first out, so queue order
+		// is landing order. Only writes queued by the reset are inspected.
+		const auto order = Tests::GetLifecycleWriteOrderForRegressionTest();
+		const auto writes = std::vector<Tests::LifecycleWriteForRegressionTest>(
+			std::next(order.begin(), windowStart),
+			order.end());
+		const auto isReplacement
+			= [](Tests::LifecycleWriteForRegressionTest operation) {
+				  return operation
+						  == Tests::LifecycleWriteForRegressionTest::
+							  AuthorizationReplacementConfig
+					  || operation
+						  == Tests::LifecycleWriteForRegressionTest::
+							  AuthorizationReplacementData;
+			  };
+		const auto restore = std::find(
+			writes.begin(),
+			writes.end(),
+			Tests::LifecycleWriteForRegressionTest::AuthorizationFailureMarker);
+		if (restore == writes.end()) {
+			return "cancel after the intent clear did not queue the marker "
+				   "restore";
+		}
+		if (std::find(
+				writes.begin(),
+				writes.end(),
+				Tests::LifecycleWriteForRegressionTest::
+					AuthorizationReplacementData) == writes.end()) {
+			return "reset did not queue its replacement authorization write";
+		}
+		if (std::find_if(writes.begin(), restore, isReplacement) != restore) {
+			return "a replacement write was queued before the marker restore";
 		}
 		Storage::details::ResumeWriteSchedulingForTest();
 		if (stage == 3 && markerAfterCancel) {
@@ -23083,12 +23130,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return nullptr;
 	};
 	for (const auto stage : {1, 2, 3}) {
-		if (const auto reason = runClearedCancel(stage, false)) {
-			return failAccountLifecycle(reason);
+		for (const auto failRestore : {false, true}) {
+			if (const auto reason = runClearedCancel(stage, failRestore)) {
+				return failAccountLifecycle(reason);
+			}
 		}
-	}
-	if (const auto reason = runClearedCancel(3, true)) {
-		return failAccountLifecycle(reason);
 	}
 
 	// User logout is asynchronous, so the publish tail must leave the session

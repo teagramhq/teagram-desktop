@@ -138,6 +138,8 @@ enum class LifecycleWriteForRegressionTest {
 	AuthorizationFailureFixtureConfig,
 	AuthorizationFailureMarker,
 	CustomServerBlockMarker,
+	AuthorizationReplacementConfig,
+	AuthorizationReplacementData,
 };
 
 struct LifecycleWriteCountsForRegressionTest {
@@ -187,6 +189,10 @@ void RecordLifecycleWriteForRegressionTest(
 void ResetLifecycleWriteCountsForRegressionTest();
 [[nodiscard]] LifecycleWriteCountsForRegressionTest
 GetLifecycleWriteCountsForRegressionTest();
+// Every recorded lifecycle write in the order it was queued. The writer runs
+// queued entries first in, first out, so this is the order they land in.
+[[nodiscard]] std::vector<LifecycleWriteForRegressionTest>
+GetLifecycleWriteOrderForRegressionTest();
 void RecordAiComposeApplyRegressionEvent(AiComposeApplyRegressionEvent event);
 void ResetAiComposeApplyRegressionCounts();
 [[nodiscard]] AiComposeApplyRegressionCounts
