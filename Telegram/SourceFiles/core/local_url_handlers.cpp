@@ -1841,9 +1841,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	// Start URLs and window-less clicks have no originating window; the pin
 	// then comes from the primary window's session the link opens in.
 	const auto originatingPin
-		= controller
-			  ? controller->session().mtp().config().customServer()
-			  : MTP::CustomServer();
+		= controller ? controller->session().mtp().config().customServer()
+					 : MTP::CustomServer();
 	const auto environment = controller
 								 ? controller->session().mtp().environment()
 							 : primary ? primary->account().mtp().environment()
@@ -1871,10 +1870,10 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 				}
 				auto box = Ui::MakeConfirmBox({
 					.text = sameOrigin
-						? tr::lng_fragment_link_same_server_text(
-							tr::now, lt_server, link.host)
-						: tr::lng_fragment_link_other_server_text(
-							tr::now, lt_server, link.host),
+								? tr::lng_fragment_link_same_server_text(
+									  tr::now, lt_server, link.host)
+								: tr::lng_fragment_link_other_server_text(
+									  tr::now, lt_server, link.host),
 					.confirmed =
 						[=](Fn<void()> close) {
 							close();
@@ -1883,8 +1882,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					.confirmText = tr::lng_intro_server_continue(),
 					.cancelText = tr::lng_cancel(),
 					.title = sameOrigin
-						? tr::lng_fragment_link_same_server_title()
-						: tr::lng_fragment_link_other_server_title(),
+								 ? tr::lng_fragment_link_same_server_title()
+								 : tr::lng_fragment_link_other_server_title(),
 				});
 				const auto weakBox
 					= strongController ? strongController->show(std::move(box))

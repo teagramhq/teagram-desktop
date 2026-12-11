@@ -691,8 +691,8 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 		  && MTP::CustomServerMatchesSelection(result.link.host,
 											   *originatingPin);
 	const auto showFor = [&](bool sameOrigin) {
-		return [show = handlers.showOtherServerConfirmation, sameOrigin](
-				   const Link &link, ConsentResult consent) {
+		return [show = handlers.showOtherServerConfirmation,
+				sameOrigin](const Link &link, ConsentResult consent) {
 			return show(link, sameOrigin, std::move(consent));
 		};
 	};
