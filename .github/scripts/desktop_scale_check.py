@@ -965,10 +965,27 @@ def _commit_changes(api_url, token, repository, sha):
         f"reading the changed files of {sha}",
     )
     parents = [parent.get("sha") for parent in commit.get("parents", [])]
-    files = commit.get("files", [])
-    # A merge commit or a file list GitHub truncated cannot show every path a
-    # dev push would have seen, so such a commit is never skipped.
-    if len(parents) != 1 or not parents[0] or len(files) >= GITHUB_COMMIT_FILE_LIMIT:
+    if not parents or not parents[0]:
+        return None, None
+    if len(parents) == 1:
+        files = commit.get("files", [])
+    else:
+        # The walk follows the first parent, so a merge is checked by its diff
+        # against that parent: the binary of the first parent is what it would
+        # replace. Its own file list is not used.
+        first_parent = parents[0]
+        compare = _retry_read(
+            lambda: _api_json(
+                api_url,
+                token,
+                f"/repos/{repository}/compare/{first_parent}...{sha}",
+            ),
+            f"reading the first-parent diff of {sha}",
+        )
+        files = compare.get("files", [])
+    # A file list GitHub truncated cannot show every path a dev push would have
+    # seen, so such a commit is never skipped.
+    if len(files) >= GITHUB_COMMIT_FILE_LIMIT:
         return None, None
     paths = set()
     for changed in files:
