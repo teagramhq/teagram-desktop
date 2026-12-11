@@ -212,8 +212,7 @@ TEST_CASE(FragmentLinkV1ConfirmedOpenRunsAfterDispatchReturns) {
 					accepted = std::move(callback);
 					return std::function<void()>([] {});
 				},
-			.openOtherServer =
-				[opened](const Link &) { ++*opened; },
+			.openOtherServer = [opened](const Link &) { ++*opened; },
 			.openDefaultServer = [opened](const Link &) { ++*opened; },
 		}));
 	CHECK_EQ(*opened, 0);

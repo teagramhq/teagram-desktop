@@ -1856,9 +1856,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 		url,
 		FragmentLinkV1::UrlDispatchHandlers{
 			.showOtherServerConfirmation
-			= [weakController, weakPrimary](
-				const FragmentLinkV1::Link &link,
-				std::function<void(bool)> confirmed)
+			= [weakController, weakPrimary](const FragmentLinkV1::Link &link,
+											std::function<void(bool)> confirmed)
 				-> std::function<void()> {
 				const auto strongController = weakController.get();
 				const auto strongPrimary = weakPrimary.get();
@@ -1880,9 +1879,9 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					.cancelText = tr::lng_cancel(),
 					.title = tr::lng_fragment_link_other_server_title(),
 				});
-				const auto weakBox = strongController
-										 ? strongController->show(std::move(box))
-										 : strongPrimary->show(std::move(box));
+				const auto weakBox
+					= strongController ? strongController->show(std::move(box))
+									   : strongPrimary->show(std::move(box));
 				return [weakBox] {
 					if (const auto box = weakBox.get()) {
 						box->closeBox();
@@ -1921,8 +1920,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					}
 				},
 			.openDefaultServer =
-				[weakController, weakPrimary, click](
-					const FragmentLinkV1::Link &link) {
+				[weakController, weakPrimary,
+				 click](const FragmentLinkV1::Link &link) {
 					const auto strongController = weakController.get();
 					const auto strongPrimary = weakPrimary.get();
 					if (link.type == FragmentLinkV1::Type::SignUpInvite) {
@@ -1932,10 +1931,10 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 							= MTP::DefaultTeagramServerDiscoveryOrigin();
 						const auto account
 							= strongController
-								? &strongController->session().account()
-								: Core::App()
-									  .domain()
-									  .maybeLastOrSomeAuthedAccount();
+								  ? &strongController->session().account()
+								  : Core::App()
+										.domain()
+										.maybeLastOrSomeAuthedAccount();
 						if (account) {
 							if (!Core::App().domain().addActivated(
 									account->mtp().environment(), false, secret,
@@ -1964,10 +1963,11 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 							}
 							if (!strongPrimary->widget()->setSignupInviteSecret(
 									secret, origin)) {
-								strongPrimary->account().setPendingSignupInvite({
-									.secret = secret,
-									.discoveryOrigin = origin,
-								});
+								strongPrimary->account().setPendingSignupInvite(
+									{
+										.secret = secret,
+										.discoveryOrigin = origin,
+									});
 							}
 						}
 						return;
