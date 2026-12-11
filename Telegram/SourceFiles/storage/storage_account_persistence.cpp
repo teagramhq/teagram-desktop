@@ -917,23 +917,34 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 	_mapChanged = false;
 	_prefsChanged = false;
 	_locationsChanged = false;
-	const auto tombstone = ReadServerReenrollmentTombstone(
-		_dataNameKey, BaseGlobalPath(), _localKey);
-	if (!tombstone
-		|| !IsKnownWebviewPath(tombstone->first, _databasePath,
-							   BaseGlobalPath())
-		|| !IsKnownWebviewPath(tombstone->second, _databasePath,
-							   BaseGlobalPath())) {
+	const auto fail = [&](const QString &step, const QString &path) {
+		LOG(("Storage Error: server re-enrollment cleanup failed during %1 at "
+			 "'%2'.")
+				.arg(step, path));
 		if (done) {
 			done(false);
 		}
+	};
+	const auto tombstone = ReadServerReenrollmentTombstone(
+		_dataNameKey, BaseGlobalPath(), _localKey);
+	if (!tombstone) {
+		fail(u"tombstone read"_q,
+			 BaseGlobalPath() + ServerReenrollmentTombstoneName(_dataNameKey));
+		return;
+	}
+	if (!IsKnownWebviewPath(tombstone->first, _databasePath,
+							BaseGlobalPath())) {
+		fail(u"webview bot path validation"_q, tombstone->first);
+		return;
+	}
+	if (!IsKnownWebviewPath(tombstone->second, _databasePath,
+							BaseGlobalPath())) {
+		fail(u"webview storage path validation"_q, tombstone->second);
 		return;
 	}
 	const auto writeOperation = details::BeginWriteOperation();
 	if (!writeOperation) {
-		if (done) {
-			done(false);
-		}
+		fail(u"write lease acquisition"_q, _basePath);
 		return;
 	}
 	_serverReenrollmentCleanupInProgress = true;

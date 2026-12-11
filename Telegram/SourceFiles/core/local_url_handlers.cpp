@@ -1833,16 +1833,17 @@ bool OpenFragmentLinkInController(const FragmentLinkV1::Link &link,
 
 bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	const auto click = context.value<ClickHandlerContext>();
-	const auto originatingController = click.sessionWindow.get();
-	const auto originatingPin
-		= originatingController
-			  ? originatingController->session().mtp().config().customServer()
-			  : MTP::CustomServer();
-	auto controller = originatingController;
+	auto controller = click.sessionWindow.get();
 	auto primary = Core::App().activePrimaryWindow();
 	if (!controller && primary) {
 		controller = primary->sessionController();
 	}
+	// Start URLs and window-less clicks have no originating window; the pin
+	// then comes from the primary window's session the link opens in.
+	const auto originatingPin
+		= controller
+			  ? controller->session().mtp().config().customServer()
+			  : MTP::CustomServer();
 	const auto environment = controller
 								 ? controller->session().mtp().environment()
 							 : primary ? primary->account().mtp().environment()
@@ -1857,6 +1858,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 		FragmentLinkV1::UrlDispatchHandlers{
 			.showOtherServerConfirmation
 			= [weakController, weakPrimary](const FragmentLinkV1::Link &link,
+											bool sameOrigin,
 											std::function<void(bool)> confirmed)
 				-> std::function<void()> {
 				const auto strongController = weakController.get();
@@ -1868,8 +1870,11 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					return {};
 				}
 				auto box = Ui::MakeConfirmBox({
-					.text = tr::lng_fragment_link_other_server_text(
-						tr::now, lt_server, link.host),
+					.text = sameOrigin
+						? tr::lng_fragment_link_same_server_text(
+							tr::now, lt_server, link.host)
+						: tr::lng_fragment_link_other_server_text(
+							tr::now, lt_server, link.host),
 					.confirmed =
 						[=](Fn<void()> close) {
 							close();
@@ -1877,7 +1882,9 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 						},
 					.confirmText = tr::lng_intro_server_continue(),
 					.cancelText = tr::lng_cancel(),
-					.title = tr::lng_fragment_link_other_server_title(),
+					.title = sameOrigin
+						? tr::lng_fragment_link_same_server_title()
+						: tr::lng_fragment_link_other_server_title(),
 				});
 				const auto weakBox
 					= strongController ? strongController->show(std::move(box))
@@ -1975,7 +1982,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					OpenFragmentLinkInController(link, strongController, click);
 				},
 		},
-		originatingController ? &originatingPin : nullptr);
+		controller ? &originatingPin : nullptr);
 }
 
 bool OpenConfirmedFragmentLinkV1(const FragmentLinkV1::Link &link,

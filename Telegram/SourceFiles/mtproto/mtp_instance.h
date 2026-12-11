@@ -155,10 +155,12 @@ CheckEndpointVerificationConfig(bool responseTestMode, bool expectedTestMode,
 
 [[nodiscard]] inline bool
 ShouldShowPinnedServerIdentityChange(const PinnedServerFailureReport &report,
-									 bool hasPinnedKey, bool pinAuthorized,
-									 bool inheritedPinTrust) {
+									 bool hasPinnedKey, bool pinAuthorized) {
+	// A pin copied from another account is not authorized for this one:
+	// its key mismatch takes the ordinary fingerprint flow, never the
+	// identity-change dialog that re-enrolls and wipes local data.
 	return report.failure == PinnedServerFailure::KeyMismatch && hasPinnedKey
-		   && (pinAuthorized || inheritedPinTrust);
+		   && pinAuthorized;
 }
 
 // Channel state for the pinned-server failure: holds the last report

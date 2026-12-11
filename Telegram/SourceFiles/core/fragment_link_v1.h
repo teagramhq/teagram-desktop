@@ -101,7 +101,10 @@ using ConsentResult = std::function<void(bool)>;
 using ConfirmationCloser = std::function<void()>;
 
 struct UrlDispatchHandlers {
-	std::function<ConfirmationCloser(const Link &, ConsentResult)>
+	// sameOrigin: the link names the server the originating account
+	// already uses, so accepting it opens in that account.
+	std::function<ConfirmationCloser(const Link &, bool sameOrigin,
+									 ConsentResult)>
 		showOtherServerConfirmation;
 	std::function<void(const Link &)> openOtherServer;
 	std::function<void(const Link &)> openDefaultServer;

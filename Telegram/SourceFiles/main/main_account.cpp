@@ -858,12 +858,27 @@ bool Account::beginServerReenrollment(
 
 void Account::completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
 												Fn<void(bool)> done) {
-	if (!_mtp || sessionExists() || _sessionUserId
-		|| !_mtp->dcOptions().hasInheritedPinTrust()
-		|| !_local->serverReenrollmentPending()) {
+	const auto skip = [&](const QString &reason) {
+		LOG(("MTP Error: server re-enrollment in place skipped: %1.")
+				.arg(reason));
 		if (done) {
 			done(false);
 		}
+	};
+	if (!_mtp) {
+		skip(u"no MTP instance"_q);
+		return;
+	}
+	if (sessionExists() || _sessionUserId) {
+		skip(u"an account session is active"_q);
+		return;
+	}
+	if (!_mtp->dcOptions().hasInheritedPinTrust()) {
+		skip(u"no inherited pin trust"_q);
+		return;
+	}
+	if (!_local->serverReenrollmentPending()) {
+		skip(u"no re-enrollment pending"_q);
 		return;
 	}
 	const auto environment = _mtp->environment();

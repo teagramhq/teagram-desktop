@@ -181,16 +181,12 @@ TEST_CASE(TrustedKeyMismatchUsesTheIdentityChangeFlow) {
 	const auto mismatch = Report(2, PinnedServerFailure::KeyMismatch);
 	const auto dcMismatch = Report(2, PinnedServerFailure::DcIdMismatch);
 
-	CHECK(
-		MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, true, false));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, false, true,
-													 false));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, false,
-													 false));
-	CHECK(
-		MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, false, true));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(dcMismatch, true, true,
-													 true));
+	CHECK(MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, true));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, false, true));
+	// A pin copied from another account is unauthorized here: its key
+	// mismatch takes the fingerprint flow, not the identity-change dialog.
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, false));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(dcMismatch, true, true));
 }
 
 TEST_CASE(ServerEndpointRefreshRequiresTheMainDcSession) {

@@ -690,14 +690,20 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 		  && !result.link.host.isEmpty()
 		  && MTP::CustomServerMatchesSelection(result.link.host,
 											   *originatingPin);
+	const auto showFor = [&](bool sameOrigin) {
+		return [show = handlers.showOtherServerConfirmation, sameOrigin](
+				   const Link &link, ConsentResult consent) {
+			return show(link, sameOrigin, std::move(consent));
+		};
+	};
 	if (!RequiresCrossServerConsent(result.link)) {
 		handlers.openDefaultServer(result.link);
 	} else if (sameOriginServer) {
-		gate.request(result.link, handlers.showOtherServerConfirmation,
+		gate.request(result.link, showFor(true),
 					 [open = std::move(handlers.openDefaultServer)](
 						 const Link &confirmed) { open(confirmed); });
 	} else {
-		gate.request(result.link, handlers.showOtherServerConfirmation,
+		gate.request(result.link, showFor(false),
 					 [open = std::move(handlers.openOtherServer)](
 						 const Link &confirmed) { open(confirmed); });
 	}
