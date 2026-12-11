@@ -433,7 +433,9 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 			if (!Main::details::restoreProxyIfSupported(
 					proxy, session ? &session->mtp().dcOptions() : nullptr,
 					restore)) {
-				return;
+				ShowUndoToast(
+					u"Proxy can't be restored on this account."_q,
+					Fn<void()>());
 			}
 		};
 	}
