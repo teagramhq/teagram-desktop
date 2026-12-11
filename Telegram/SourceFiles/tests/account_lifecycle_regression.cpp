@@ -23035,9 +23035,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
 		*clearedCancelAccount);
-	if (clearedCancel->calls != 0 || clearedCancelAccount->sessionExists()) {
-		return failAccountLifecycle("cancel after the intent clear published "
-									"a session");
+	// The marker must be durable as soon as the reset returns, before its
+	// wipe drains. A crash in that window must still leave the account closed.
+	if (clearedCancel->calls != 1 || clearedCancel->result
+		|| clearedCancelAccount->sessionExists()
+		|| !clearedCancelAccount->local()
+				.mtpAuthorizationFailureMarkerPresent()) {
+		return failAccountLifecycle("cancel after the intent clear did not "
+									"durably restore the fail-closed marker "
+									"before its wipe was queued");
 	}
 	for (auto drain = 0; drain < 3; ++drain) {
 		Storage::details::Sync();

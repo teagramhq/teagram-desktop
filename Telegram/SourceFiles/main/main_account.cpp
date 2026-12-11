@@ -935,12 +935,26 @@ void Account::cancelPendingSessionCreation() {
 	const auto authorizationWriteStarted
 		= pending->state() == PendingSessionCreation::State::Writing
 		  || pending->state() == PendingSessionCreation::State::ClearingIntent;
-	// Even when the intent clear already removed the marker, the snapshot on
-	// disk stays authorized until the cancellation's replacement config and
-	// auth data are durable. Restore the fail-closed marker in every case, so
-	// a crash before those writes drain leaves the account closed.
-	pending->cancellation->cancel();
-	const auto shouldRestoreFailureMarker = authorizationWriteStarted;
+	const auto clearing
+		= pending->state() == PendingSessionCreation::State::ClearingIntent;
+	// The marker is read under the cancellation lock, so a removal either
+	// finished before this read or is skipped after it. A missing marker
+	// therefore means the clear removed the fail-closed record while the
+	// authorized snapshot is still on disk.
+	const auto clearCommitted = pending->cancellation->cancelAndObserve([&] {
+		return clearing && !_local->mtpAuthorizationFailureMarkerPresent();
+	});
+	// The reset that issued this cancel queues the replacement config and auth
+	// data right after it returns. The marker must already be durable by then,
+	// or a crash before an async restore drains restores the snapshot.
+	const auto markerRestoredSync
+		= clearCommitted && _local->writeMtpAuthorizationFailure();
+	if (clearCommitted && !markerRestoredSync) {
+		LOG(("MTP Error: could not synchronously restore the authorization "
+			 "failure marker after the intent clear."));
+	}
+	const auto shouldRestoreFailureMarker
+		= authorizationWriteStarted && !markerRestoredSync;
 	const auto sessionWasPublished
 		= _session && (_sessionValue.current() == _session.get());
 	if (!shouldRestoreFailureMarker) {
