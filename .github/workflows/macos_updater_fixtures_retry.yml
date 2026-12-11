@@ -38,8 +38,9 @@ jobs:
       EVENT_NAME: ${{ github.event.workflow_run.event }}
       EVENT_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
       PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
-      # Attempts counted per run, including the first one. Two automatic retries.
-      MAX_ATTEMPTS: "3"
+      # Attempts counted per run, including the first one. 36 automatic retries, 600 s
+      # apart, cover at least 6 hours of capacity cancels.
+      MAX_ATTEMPTS: "37"
       RETRY_DELAY_SECONDS: "600"
 
     steps:
