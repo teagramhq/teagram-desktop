@@ -311,7 +311,8 @@ void Controller::showAccount(
 				const auto &dcOptions = instance->dcOptions();
 				if (MTP::ShouldShowPinnedServerIdentityChange(
 						*report, pin.key != nullptr,
-						dcOptions.isAuthorized(pin.dcId))) {
+						dcOptions.isAuthorized(pin.dcId),
+						dcOptions.hasInheritedPinTrust())) {
 					if (_serverIdentityDialogShown) {
 						return;
 					}

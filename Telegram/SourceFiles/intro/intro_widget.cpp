@@ -199,7 +199,8 @@ Widget::Widget(
 				const auto &dcOptions = instance->dcOptions();
 				if (MTP::ShouldShowPinnedServerIdentityChange(
 						*report, pin.key != nullptr,
-						dcOptions.isAuthorized(pin.dcId))) {
+						dcOptions.isAuthorized(pin.dcId),
+						dcOptions.hasInheritedPinTrust())) {
 					showServerIdentityChange(*report);
 					return;
 				}

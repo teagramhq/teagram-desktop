@@ -621,6 +621,26 @@ TEST_CASE(ExistingServerPinTrustPersistsIndependentlyOfAuthorization) {
 	CHECK(!restored.isAuthorized(server.dcId));
 }
 
+// Confirming a copied pin's identity change re-enrolls only the new account.
+// The source account's pin and trust live in its own options and are untouched.
+TEST_CASE(ConfirmedCopiedPinReplacementLeavesTheSourcePinUnchanged) {
+	const auto server = MakeCustomServer();
+	auto source = DcOptions(Environment::Production);
+	CHECK(source.setCustomServer(server));
+
+	auto linked = DcOptions(Environment::Production);
+	linked.constructUnenrolled();
+	CHECK(linked.setCustomServerFromExistingAccount(server));
+
+	linked.constructUnenrolled();
+	CHECK(!linked.hasCustomServer());
+	CHECK(!linked.hasInheritedPinTrust());
+
+	CHECK(source.hasCustomServer());
+	CHECK(MTP::SameCustomServerPin(source.customServer(), server));
+	CHECK(!source.hasInheritedPinTrust());
+}
+
 // Authorization state is server-scoped. A copied key-destruction state may
 // only be reused when the endpoint and verified key are exactly unchanged.
 TEST_CASE(AuthorizationStateCannotCrossServerPin) {
