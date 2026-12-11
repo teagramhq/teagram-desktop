@@ -22982,8 +22982,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	// the wipe's writes, and the account must still be closed after restart.
 	const auto runClearedCancel
 		= [&](int stage, bool failRestore) -> const char * {
-		const auto name = u"lifecycle-cancel-after-clear-%1-%2"_q.arg(stage).arg(
-			failRestore ? 1 : 0);
+		const auto name
+			= u"lifecycle-cancel-after-clear-%1-%2"_q.arg(stage).arg(
+				failRestore ? 1 : 0);
 		const auto restoreVariable
 			= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_MARKER_RESTORE");
 		if (failRestore) {
@@ -23073,30 +23074,27 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		// is landing order. Only writes queued by the reset are inspected.
 		const auto order = Tests::GetLifecycleWriteOrderForRegressionTest();
 		const auto writes = std::vector<Tests::LifecycleWriteForRegressionTest>(
-			std::next(order.begin(), windowStart),
-			order.end());
+			std::next(order.begin(), windowStart), order.end());
 		const auto isReplacement
 			= [](Tests::LifecycleWriteForRegressionTest operation) {
 				  return operation
-						  == Tests::LifecycleWriteForRegressionTest::
-							  AuthorizationReplacementConfig
-					  || operation
-						  == Tests::LifecycleWriteForRegressionTest::
-							  AuthorizationReplacementData;
+							 == Tests::LifecycleWriteForRegressionTest::
+								 AuthorizationReplacementConfig
+						 || operation
+								== Tests::LifecycleWriteForRegressionTest::
+									AuthorizationReplacementData;
 			  };
 		const auto restore = std::find(
-			writes.begin(),
-			writes.end(),
+			writes.begin(), writes.end(),
 			Tests::LifecycleWriteForRegressionTest::AuthorizationFailureMarker);
 		if (restore == writes.end()) {
 			return "cancel after the intent clear did not queue the marker "
 				   "restore";
 		}
-		if (std::find(
-				writes.begin(),
-				writes.end(),
-				Tests::LifecycleWriteForRegressionTest::
-					AuthorizationReplacementData) == writes.end()) {
+		if (std::find(writes.begin(), writes.end(),
+					  Tests::LifecycleWriteForRegressionTest::
+						  AuthorizationReplacementData)
+			== writes.end()) {
 			return "reset did not queue its replacement authorization write";
 		}
 		if (std::find_if(writes.begin(), restore, isReplacement) != restore) {
