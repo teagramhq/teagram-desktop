@@ -446,7 +446,8 @@ run_spoiler_cache_symlink_case() {
 	local quit_log="$case_home/quit.log"
 	local LOCK_NAME="$LOCK_NAME"
 	local IPC_SEARCH_DIRECTORY="$IPC_SEARCH_DIRECTORY"
-	local SOCKET_PATH="$IPC_DIRECTORY/Teagram-$(printf '%s' "$PROFILE" | md5 -q | cut -c1-16)"
+	local SOCKET_PATH
+	SOCKET_PATH="$IPC_DIRECTORY/Teagram-$(printf '%s' "$PROFILE" | md5 -q | cut -c1-16)"
 	local socket_bytes
 	local PROFILE_READY=false
 	local IPC_SELECTION_READY=false
@@ -1436,8 +1437,10 @@ prepare_authenticated_storage_fixtures() {
 
 verify_storage_fixture() {
 	local directory="$1"
-	local expected="$(printf '%s\n' "$directory/marker")"
-	local entries="$(find "$directory" -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort)"
+	local expected
+	expected="$(printf '%s\n' "$directory/marker")"
+	local entries
+	entries="$(find "$directory" -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort)"
 	[[ "$entries" == "$expected" ]] \
 		&& [[ "$(cat "$directory/marker")" == 'synthetic protected fixture' ]]
 }
@@ -1462,9 +1465,11 @@ verify_protected_storage_fixtures() {
 		return 1
 	fi
 	local cleanup="$storage_fixture_root/legacy-cleanup"
-	local expected="$(printf '%s\n%s\n' \
+	local expected
+	expected="$(printf '%s\n%s\n' \
 		"$cleanup/marker" "$cleanup/unrecognized-legacy-file" | LC_ALL=C sort)"
-	local entries="$(find "$cleanup" -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort)"
+	local entries
+	entries="$(find "$cleanup" -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort)"
 	if [[ "$entries" != "$expected" ]] \
 		|| [[ "$(cat "$cleanup/marker")" != 'synthetic protected fixture' ]] \
 		|| [[ "$(cat "$cleanup/unrecognized-legacy-file")" != 'legacy bytes' ]]; then
