@@ -978,6 +978,19 @@ def _commit_changes(api_url, token, repository, sha):
     return parents[0], paths
 
 
+def _dev_run_note(run):
+    run_id = run.get("id")
+    if run.get("status") != "completed":
+        return (
+            f"has dev Linux run {run_id} still {run.get('status')}, "
+            "so rerun after it completes"
+        )
+    return (
+        f"has dev Linux run {run_id} that concluded {run.get('conclusion')} "
+        "with no Teagram artifact"
+    )
+
+
 def _dev_app_binary(api_url, token, repository, sha):
     runs_result = _retry_read(
         lambda: _api_json(
@@ -1004,7 +1017,7 @@ def _dev_app_binary(api_url, token, repository, sha):
     ]
     runs.sort(key=lambda run: run.get("created_at", ""), reverse=True)
     if not runs:
-        return None
+        return None, "has no dev Linux run"
 
     completed_runs = [
         run
@@ -1024,12 +1037,12 @@ def _dev_app_binary(api_url, token, repository, sha):
     ]
     matching.sort(key=lambda artifact: artifact.get("created_at", ""))
     if not matching:
-        return None
+        return None, _dev_run_note(run)
 
     artifact = matching[-1]
     for attempt in range(2):
         try:
-            return _artifact_file(
+            contents = _artifact_file(
                 _download_artifact(
                     api_url,
                     token,
@@ -1039,6 +1052,7 @@ def _dev_app_binary(api_url, token, repository, sha):
                 ),
                 "Teagram",
             )
+            return contents, None
         except (OSError, ScaleCheckError) as error:
             if attempt == 1:
                 raise ScaleCheckError(
@@ -1057,10 +1071,13 @@ def _base_app_binary(api_url, token, repository, base_sha):
     # overall budget limits how long the lookup may take.
     started = time.monotonic()
     sha = base_sha
+    base_note = None
     while True:
-        contents = _dev_app_binary(api_url, token, repository, sha)
+        contents, note = _dev_app_binary(api_url, token, repository, sha)
         if contents is not None:
-            return sha, contents
+            return sha, contents, base_note
+        if base_note is None:
+            base_note = note
         if time.monotonic() - started >= BASE_WALK_SECONDS:
             raise NoBaseBinaryError(
                 f"no dev Teagram artifact matches PR base SHA {base_sha}: the walk "
@@ -1071,13 +1088,13 @@ def _base_app_binary(api_url, token, repository, base_sha):
         if parent is None:
             raise NoBaseBinaryError(
                 f"no dev Teagram artifact matches PR base SHA {base_sha}: "
-                f"{sha} has no dev Linux build and its changed files cannot be checked"
+                f"{sha} {note} and its changed files cannot be checked"
             )
         built = sorted(path for path in changed_paths if _dev_push_builds_linux(path))
         if built:
             raise NoBaseBinaryError(
                 f"no dev Teagram artifact matches PR base SHA {base_sha}: "
-                f"{sha} has no dev Linux build and changes {built[0]}, "
+                f"{sha} {note} and changes {built[0]}, "
                 "which the dev Linux build covers"
             )
         sha = parent
@@ -1092,7 +1109,7 @@ def fetch_base_binary(
     require_binary=True,
 ):
     try:
-        binary_sha, contents = _base_app_binary(
+        binary_sha, contents, base_note = _base_app_binary(
             api_url, token, repository, base_sha
         )
     except NoBaseBinaryError:
@@ -1104,7 +1121,7 @@ def fetch_base_binary(
         print(f"::notice::PR base Teagram binary is from dev commit {binary_sha}.")
     else:
         print(
-            f"::notice::PR base {base_sha} has no dev Linux build and its changes "
+            f"::notice::PR base {base_sha} {base_note} and its changes "
             f"are outside the Linux push build; using the Teagram binary of dev "
             f"commit {binary_sha}."
         )
