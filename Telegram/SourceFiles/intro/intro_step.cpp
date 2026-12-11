@@ -278,9 +278,7 @@ void Step::createSession(
 
 	const auto account = _account;
 	const auto showSessionError = crl::guard(this, [=] {
-		if (!account->serverCacheBindingMismatchPending()) {
-			showError(rpl::single(Lang::Hard::ServerError()));
-		}
+		showError(rpl::single(Lang::Hard::ServerError()));
 	});
 	account->createSessionAsync(
 		user, std::move(settings),
