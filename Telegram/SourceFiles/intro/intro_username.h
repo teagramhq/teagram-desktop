@@ -49,7 +49,6 @@ public:
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
-	void sessionCreationFailed() override;
 
 private:
 	void usernameChanged();
@@ -62,6 +61,7 @@ private:
 	void carryForwardAndFinish(const MTPauth_Authorization &result);
 	void passwordNeeded();
 	void reissueAndRetry();
+	void sessionCreationFailed() override;
 
 	// Pending state: the field stays readable (read-only, not disabled),
 	// the button says why nothing happens, and a status line sits in the
