@@ -1155,13 +1155,15 @@ void SessionPrivate::connectToServer(bool afterConfig) {
 		return;
 	}
 
-	_options = std::make_unique<SessionOptions>(_sessionData->options());
-	if (_options->proxy.type == ProxyData::Type::Web
-		&& !Main::details::webProxySupported(_instance->dcOptions())) {
-		_options->proxy = ProxyData();
-		_options->useHttp = true;
-		_options->useTcp = true;
+	// WHY: a WEB proxy this session can't use must not fall back to a direct
+	// route, so the selection stays visible as not connected.
+	if (Main::details::webProxyRefused(_sessionData->options().proxy,
+									   _instance->dcOptions())) {
+		setState(DisconnectedState);
+		return;
 	}
+
+	_options = std::make_unique<SessionOptions>(_sessionData->options());
 
 	const auto bareDc = BareDcId(_shiftedDcId);
 	const auto pin = _instance->dcOptions().customServer();

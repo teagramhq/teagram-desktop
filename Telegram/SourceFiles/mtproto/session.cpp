@@ -314,12 +314,7 @@ void Session::refreshOptions() {
 	const auto &settings = Core::App().settings().proxy();
 	const auto &proxy = settings.selected();
 	const auto isEnabled = settings.isEnabled();
-	const auto webProxyAllowed
-		= Main::details::webProxySupported(_instance->dcOptions());
-	const auto proxyType
-		= (isEnabled && (proxy.type != ProxyData::Type::Web || webProxyAllowed))
-			  ? proxy.type
-			  : ProxyData::Type::None;
+	const auto proxyType = isEnabled ? proxy.type : ProxyData::Type::None;
 	const auto useTcp = UseTcpForProxy(
 		proxyType,
 		_instance->dcOptions().hasCustomServer());

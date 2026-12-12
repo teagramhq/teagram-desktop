@@ -923,6 +923,8 @@ void ProxyRow::paintEvent(QPaintEvent *e) {
 			return tr::lng_proxy_unavailable(tr::now);
 		case State::WaitingForBrowser:
 			return tr::lng_proxy_web_waiting(tr::now);
+		case State::UnsupportedOnServer:
+			return tr::lng_proxy_type_unavailable_on_server(tr::now);
 		}
 		Unexpected("State in ProxyRow::paintEvent.");
 	}();
@@ -2606,6 +2608,10 @@ void ProxiesBoxController::updateView(const Item &item) {
 	const auto state = [&] {
 		if (!selected || !_settings.isEnabled()) {
 			return item.state;
+		} else if (item.data.type == Type::Web
+				   && !Main::details::webProxySupported(
+					   _account->mtp().dcOptions())) {
+			return ItemState::UnsupportedOnServer;
 		} else if (item.data.type == Type::Web) {
 			switch (MTP::WebProxy::Transport::CurrentState(item.data)) {
 			case MTP::WebProxy::Transport::State::WaitingForBrowser:

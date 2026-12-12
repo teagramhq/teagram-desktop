@@ -2570,6 +2570,22 @@ TEST_CASE(TelegramdSessionsOfferNoUndoForRefusedWebProxySelection) {
 	CHECK(Main::details::proxySelectionRestorable(MTP::ProxyData(), &pinned));
 }
 
+TEST_CASE(TelegramdSessionsConnectNowhereThroughRefusedWebProxy) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	// An enabled WEB selection must not fall back to a direct route.
+	CHECK(Main::details::webProxyRefused(web, pinned));
+	CHECK(!Main::details::webProxyRefused(web, stock));
+	CHECK(!Main::details::webProxyRefused(socks, pinned));
+	CHECK(!Main::details::webProxyRefused(MTP::ProxyData(), pinned));
+}
+
 TEST_CASE(TelegramdSessionsRefuseWebProxyUndoAfterSessionSwitch) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));

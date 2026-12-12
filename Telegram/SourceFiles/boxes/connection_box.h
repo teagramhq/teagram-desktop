@@ -64,6 +64,7 @@ public:
 		Available,
 		Unavailable,
 		WaitingForBrowser,
+		UnsupportedOnServer,
 	};
 	struct ItemView {
 		int id = 0;

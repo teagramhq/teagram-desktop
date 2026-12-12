@@ -1562,6 +1562,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_proxy_web_waiting" = "retrying built-in web transport…";
 "lng_proxy_available" = "available (ping: {ping} ms)";
 "lng_proxy_unavailable" = "not available";
+"lng_proxy_type_unavailable_on_server" = "This proxy type isn't available on this server.";
 "lng_proxy_edit" = "Edit proxy";
 "lng_proxy_menu_edit" = "Edit";
 "lng_proxy_menu_delete" = "Delete";

@@ -37,6 +37,13 @@ proxySelectionRestorable(const MTP::ProxyData &previous,
 	return proxySupported(previous, options);
 }
 
+// A session whose active WEB proxy it cannot use connects nowhere.
+[[nodiscard]] inline bool webProxyRefused(const MTP::ProxyData &active,
+										  const MTP::DcOptions &options) {
+	return (active.type == MTP::ProxyData::Type::Web)
+		   && !webProxySupported(options);
+}
+
 template <typename Restore>
 [[nodiscard]] inline bool restoreProxyIfSupported(const MTP::ProxyData &proxy,
 												  const MTP::DcOptions *options,
