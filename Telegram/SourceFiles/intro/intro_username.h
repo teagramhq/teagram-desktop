@@ -47,6 +47,13 @@ public:
 
 	[[nodiscard]] QWidget *firstTabWidget() const override;
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void startPendingForRegressionTest();
+	void sessionCreationFailedForRegressionTest();
+	[[nodiscard]] bool pendingForRegressionTest();
+	[[nodiscard]] bool usernameFieldReadOnlyForRegressionTest();
+#endif
+
 protected:
 	void resizeEvent(QResizeEvent *e) override;
 

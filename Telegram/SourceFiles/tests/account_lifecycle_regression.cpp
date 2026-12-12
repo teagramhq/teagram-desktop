@@ -108,6 +108,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "inline_bots/bot_attach_web_view.h"
 #include "intro/intro_server.h"
 #include "intro/intro_server_discovery.h"
+#include "intro/intro_username.h"
 #include "intro/intro_widget.h"
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
@@ -11580,6 +11581,7 @@ struct NativeLifecycleResults {
 			"username-input",
 			"teagram-icon-persistence",
 			"account-lifecycle-prerequisites",
+			"username-retry-unlock",
 			"legacy-cleanup-symlink",
 			"cache-callback-timeout",
 			"account-authorization-lifecycle",
@@ -20692,6 +20694,37 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	return true;
 }
 
+[[nodiscard]] bool UsernameStepRetryUnlocksAfterSessionFailure() {
+	auto &domain = Core::App().domain();
+	const auto primary = Core::App().activePrimaryWindow();
+	if (!primary || domain.accounts().size() != 1) {
+		return false;
+	}
+	auto introData = Intro::details::Data{
+		.controller = not_null<Window::Controller *>(primary),
+	};
+	auto step = Intro::details::UsernameWidget(
+		nullptr,
+		not_null<Main::Account *>(&*domain.accounts().front().account),
+		not_null<Intro::details::Data *>(&introData));
+	step.startPendingForRegressionTest();
+	if (!step.pendingForRegressionTest()
+		|| !step.usernameFieldReadOnlyForRegressionTest()) {
+		return false;
+	}
+	step.sessionCreationFailedForRegressionTest();
+	if (step.pendingForRegressionTest()
+		|| step.usernameFieldReadOnlyForRegressionTest()) {
+		return false;
+	}
+	step.startPendingForRegressionTest();
+	const auto retryLocked = step.pendingForRegressionTest()
+		&& step.usernameFieldReadOnlyForRegressionTest();
+	step.sessionCreationFailedForRegressionTest();
+	return retryLocked && !step.pendingForRegressionTest()
+		&& !step.usernameFieldReadOnlyForRegressionTest();
+}
+
 [[nodiscard]] int StartAccountLifecycleRegression(Fn<void(int)> done) {
 	auto nativeLifecycleResults = std::make_shared<NativeLifecycleResults>();
 	const auto injectedFailCases
@@ -20746,6 +20779,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"could not prepare protected cache fixtures");
 	}
 	nativeLifecycleResults->Report("account-lifecycle-prerequisites", true);
+	nativeLifecycleResults->StartCase("username-retry-unlock");
+	const auto usernameRetryUnlockPassed
+		= UsernameStepRetryUnlocksAfterSessionFailure()
+		  && !shouldInjectFailure("username-retry-unlock");
+	nativeLifecycleResults->Report("username-retry-unlock",
+								   usernameRetryUnlockPassed);
 	nativeLifecycleResults->StartCase("legacy-cleanup-symlink");
 	const auto legacyCleanupPassed
 		= RunLegacyCleanupSymlinkRegression(fixtures)
