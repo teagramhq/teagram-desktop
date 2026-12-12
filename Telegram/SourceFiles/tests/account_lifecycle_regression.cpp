@@ -23070,6 +23070,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return "cancel after the intent clear completed before its "
 				   "marker restore drained";
 		}
+		// Logout queues the cleared config right after the reset, so the same
+		// replacement config write is queued here and must follow the restore.
+		static_cast<void>(cancelAccount->local().writeMtpConfig());
 		// The writer runs queued entries first in, first out, so queue order
 		// is landing order. Only writes queued by the reset are inspected.
 		const auto order = Tests::GetLifecycleWriteOrderForRegressionTest();
@@ -23090,6 +23093,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (restore == writes.end()) {
 			return "cancel after the intent clear did not queue the marker "
 				   "restore";
+		}
+		if (std::find(writes.begin(), writes.end(),
+					  Tests::LifecycleWriteForRegressionTest::
+						  AuthorizationReplacementConfig)
+			== writes.end()) {
+			return "reset did not queue its replacement config write";
 		}
 		if (std::find(writes.begin(), writes.end(),
 					  Tests::LifecycleWriteForRegressionTest::
