@@ -446,7 +446,8 @@ run_spoiler_cache_symlink_case() {
 	local quit_log="$case_home/quit.log"
 	local LOCK_NAME="$LOCK_NAME"
 	local IPC_SEARCH_DIRECTORY="$IPC_SEARCH_DIRECTORY"
-	local SOCKET_PATH="$IPC_DIRECTORY/Teagram-$(printf '%s' "$PROFILE" | md5 -q | cut -c1-16)"
+	local SOCKET_PATH
+	SOCKET_PATH="$IPC_DIRECTORY/Teagram-$(printf '%s' "$PROFILE" | md5 -q | cut -c1-16)"
 	local socket_bytes
 	local PROFILE_READY=false
 	local IPC_SELECTION_READY=false
@@ -542,6 +543,19 @@ run_spoiler_cache_symlink_case() {
 		report_result "${case_name}_fixture_untouched" true "fixture=$fixture"
 	fi
 
+	# The refusal is only logged once the app reaches emojiCacheFolder() during
+	# startup. The IPC listener is up before that, so wait for the refusal
+	# (bounded) before asking the app to quit; a missing refusal still fails below.
+	for ((attempt = 0; attempt < 300; ++attempt)); do
+		if grep -F -q 'class=group-container callsite=emojiCacheFolder' \
+			"$START_LOG" "$PROFILE/log.txt" 2>/dev/null; then
+			break
+		fi
+		if ! kill -0 "$FIRST_PID" 2>/dev/null; then
+			break
+		fi
+		sleep 0.2
+	done
 	set +e
 	env HOME="$case_home" TMPDIR="$TEST_TMP_BASE" \
 		TDESKTOP_MAC_PROFILE_TEST_HOME="$case_home" \
@@ -1436,8 +1450,10 @@ prepare_authenticated_storage_fixtures() {
 
 verify_storage_fixture() {
 	local directory="$1"
-	local expected="$(printf '%s\n' "$directory/marker")"
-	local entries="$(find "$directory" -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort)"
+	local expected
+	expected="$(printf '%s\n' "$directory/marker")"
+	local entries
+	entries="$(find "$directory" -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort)"
 	[[ "$entries" == "$expected" ]] \
 		&& [[ "$(cat "$directory/marker")" == 'synthetic protected fixture' ]]
 }
@@ -1462,9 +1478,11 @@ verify_protected_storage_fixtures() {
 		return 1
 	fi
 	local cleanup="$storage_fixture_root/legacy-cleanup"
-	local expected="$(printf '%s\n%s\n' \
+	local expected
+	expected="$(printf '%s\n%s\n' \
 		"$cleanup/marker" "$cleanup/unrecognized-legacy-file" | LC_ALL=C sort)"
-	local entries="$(find "$cleanup" -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort)"
+	local entries
+	entries="$(find "$cleanup" -mindepth 1 -maxdepth 1 -print | LC_ALL=C sort)"
 	if [[ "$entries" != "$expected" ]] \
 		|| [[ "$(cat "$cleanup/marker")" != 'synthetic protected fixture' ]] \
 		|| [[ "$(cat "$cleanup/unrecognized-legacy-file")" != 'legacy bytes' ]]; then
@@ -2440,7 +2458,18 @@ run_start_in_tray_regression() {
 		echo 'start-in-tray startup did not report a hidden window and dismissed splash' >&2
 		return 1
 	fi
-	sleep 1
+	# Keep the one-second window: the app must stay alive for it, and the
+	# delayed checkpoint must have printed by then. Poll (bounded) rather
+	# than assume one fixed sleep covers the event-loop latency.
+	for ((attempt = 0; attempt < 50; ++attempt)); do
+		if ! process_alive "$FIRST_PID"; then
+			break
+		fi
+		if (( attempt >= 5 )) && grep -F -q "$delayed_expected" "$case_log"; then
+			break
+		fi
+		sleep 0.2
+	done
 	if ! process_alive "$FIRST_PID"; then
 		cat "$case_log" >&2
 		echo 'start-in-tray process exited after startup' >&2
