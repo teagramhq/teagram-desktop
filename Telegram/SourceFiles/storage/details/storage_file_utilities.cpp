@@ -190,17 +190,33 @@ void WriteManager::write(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSync(WriteEntry &&entry) {
-	// Queued batch work for any file, such as a marker restore, lands before
-	// this write even though it targets another file. Same-file entries are
-	// handled below, so only the prefix up to the last batch entry runs here.
+	// Queued batch work for another file, such as a marker restore, lands
+	// before this write even though it targets a different file. Same-file
+	// entries stay queued and are handled below, so a batch for this file is
+	// still dropped as before.
 	auto barrier = 0;
 	for (auto i = 0; i != int(_scheduled.size()); ++i) {
-		if (_scheduled[i].batch) {
+		if (_scheduled[i].batch && _scheduled[i].base != entry.base) {
 			barrier = i + 1;
 		}
 	}
-	for (auto i = 0; i != barrier; ++i) {
-		writeOneScheduledNow();
+	for (auto i = 0; i < barrier;) {
+		if (_scheduled[i].base == entry.base) {
+			++i;
+			continue;
+		}
+		auto queued = std::move(_scheduled[i]);
+		_scheduled.erase(_scheduled.begin() + i);
+		--barrier;
+		const auto batch = queued.batch;
+		const auto cancellation = queued.cancellation;
+		const auto written = writeNow(std::move(queued));
+		if (!written && !(cancellation && cancellation->cancelled())) {
+			_writeFailedSinceSync = true;
+		}
+		if (batch) {
+			batch->complete(written);
+		}
 	}
 	for (auto i = _scheduled.begin(); i != _scheduled.end();) {
 		if (i->base != entry.base) {
