@@ -20759,7 +20759,21 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Storage::details::Sync();
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
-	return account->sessionExists();
+	const auto retrySucceeded = account->sessionExists();
+	// Remove the authenticated fixture, so later checks on the shared domain
+	// see only the accounts they set up.
+	account->forcedLogOut();
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	const auto loggedOut = !account->sessionExists();
+	domain.removeRedundantAccounts();
+	QCoreApplication::processEvents();
+	// The account may be destroyed by now, so only its address is compared.
+	const auto removed = ranges::none_of(
+		domain.accounts(), [&](const Main::Domain::AccountWithIndex &entry) {
+			return entry.account.get() == account.get();
+		});
+	return retrySucceeded && loggedOut && removed;
 }
 
 [[nodiscard]] int StartAccountLifecycleRegression(Fn<void(int)> done) {
