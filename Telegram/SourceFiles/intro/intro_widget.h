@@ -7,13 +7,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "mtproto/sender.h"
-#include "intro/intro_username_validation.h"
-#include "ui/rp_widget.h"
-#include "ui/effects/animations.h"
-#include "window/window_lock_widgets.h"
 #include "core/core_cloud_password.h"
+#include "core/fragment_link_v1.h"
+#include "intro/intro_username_validation.h"
 #include "media/player/media_player_float.h"
+#include "mtproto/sender.h"
+#include "ui/effects/animations.h"
+#include "ui/rp_widget.h"
+#include "window/window_lock_widgets.h"
 
 #include <memory>
 #include <optional>
@@ -88,6 +89,8 @@ struct Data {
 	// sent to MTProto and is cleared by the account lifecycle.
 	QString serverSelection;
 	QString serverEndpoint;
+	QString linkedServerSelection;
+	std::optional<Core::FragmentLinkV1::Link> linkedFragmentLink;
 
 	// The phone_code_hash UsernameWidget obtained for its username, so
 	// a back-and-forward loop reuses it instead of burning another
@@ -104,6 +107,7 @@ struct Data {
 	QString signupNameError;
 	bool signupInviteError = false;
 	QString signupInviteSecret;
+	QString signupInviteDestination;
 	QString signupInviteOrigin;
 
 	rpl::event_stream<> updated;
@@ -131,12 +135,11 @@ enum class EnterPoint : uchar {
 	Qr,
 };
 
-void ShowServerIdentityChange(
-	not_null<Main::Account*> account,
-	const MTP::PinnedServerFailureReport &report,
-	std::shared_ptr<Ui::Show> show,
-	Fn<void()> resetDialog,
-	Fn<void()> failed);
+void ShowServerIdentityChange(not_null<Main::Account *> account,
+							  const MTP::PinnedServerFailureReport &report,
+							  std::shared_ptr<Ui::Show> show,
+							  Fn<void()> resetDialog, Fn<void()> failed,
+							  Fn<bool()> completeInPlace = {});
 
 class Widget
 	: public Ui::RpWidget
@@ -155,11 +158,20 @@ public:
 
 	void setInnerFocus();
 	void setSignupInviteSecret(QString secret, QString discoveryOrigin);
+	[[nodiscard]] std::optional<Core::FragmentLinkV1::Link>
+	takeLinkedFragmentLink();
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	// Test-only entry point that uses the same history/animation wiring as
 	// the production intro flow before the signup steps are driven.
 	void startSignupControlsRegressionStep();
+	[[nodiscard]] bool startReenrollmentBackNavigationRegression(
+		std::shared_ptr<int> signInCallbacks);
+	[[nodiscard]] bool completeLinkedServerReenrollmentForRegressionTest();
+	[[nodiscard]] bool retainedStepApisClearedForRegressionTest() const;
+	[[nodiscard]] bool pendingSignInBeforeMtpDestroyForRegressionTest() const;
+	[[nodiscard]] bool backToRetainedInviteForRegressionTest();
+	[[nodiscard]] bool retainedInviteApiUsesCurrentMtpForRegressionTest();
 #endif
 
 	[[nodiscard]] rpl::producer<> showSettingsRequested() const;
@@ -209,6 +221,8 @@ private:
 	void showServerIdentityChange(
 		const MTP::PinnedServerFailureReport &report);
 	void showServerCacheBindingMismatch();
+	[[nodiscard]] bool completeLinkedServerReenrollmentInPlace();
+	void releaseStepApisBeforeMtpDestroy();
 
 	// FloatDelegate
 	[[nodiscard]] auto floatPlayerDelegate()
@@ -263,6 +277,14 @@ private:
 	bool _serverReenrollmentDialogShown = false;
 	Ui::Animations::Simple _nextShownAnimation;
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool _stepApisReleasedBeforeMtpDestroyForRegressionTest = false;
+	bool _pendingSignInBeforeMtpDestroyForRegressionTest = false;
+	mtpRequestId _reenrollmentSignInRequestForRegressionTest = 0;
+	MTP::Instance *_reenrollmentMtpForRegressionTest = nullptr;
+	bool _firstReenrollmentMtpValueForRegressionTest = true;
+	bool _reenrollmentMtpReplacedForRegressionTest = false;
+#endif
 };
 
 } // namespace Intro

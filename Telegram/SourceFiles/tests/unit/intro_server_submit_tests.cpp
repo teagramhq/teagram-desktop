@@ -9,11 +9,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "intro/intro_server.h"
 
+#include <functional>
+#include <utility>
+
 namespace {
 
 using Intro::details::CanCommitServerSelection;
+using Intro::details::CanResumeSavedServer;
 using Intro::details::ServerStepIsReadOnly;
 using Intro::details::ServerStepState;
+using Intro::details::ShowServerReenrollmentFailure;
 using Intro::details::SubmitSavedServer;
 
 TEST_CASE(BrowserOnlyRefusalReopensSavedServerSelection) {
@@ -56,15 +61,49 @@ TEST_CASE(BrowserOnlyRefusalAllowsReplacingPreAuthServer) {
 	CHECK(!CanCommitServerSelection(authorized));
 }
 
+TEST_CASE(ReenrollmentMarkerBlocksSavedResumeAndServerBinding) {
+	auto pending = ServerStepState();
+	pending.serverReenrollmentPending = true;
+	CHECK(ServerStepIsReadOnly(pending));
+	CHECK(!CanResumeSavedServer(pending));
+	CHECK(!CanCommitServerSelection(pending));
+
+	auto showedError = false;
+	auto wentToUsername = false;
+	SubmitSavedServer(
+		pending, [&] { showedError = true; }, [&] { wentToUsername = true; });
+	CHECK(!showedError);
+	CHECK(!wentToUsername);
+}
+
 TEST_CASE(SubmitSavedServerShowsErrorOnRefusal) {
 	auto showedError = false;
 	auto wentToUsername = false;
 	const auto showError = [&] { showedError = true; };
 	const auto advance = [&] { wentToUsername = true; };
-	SubmitSavedServer(false, false, true, showError, advance);
+	auto refused = ServerStepState();
+	refused.browserOnlyServerRefused = true;
+	SubmitSavedServer(refused, showError, advance);
 
 	CHECK(showedError);
 	CHECK(!wentToUsername);
+}
+
+TEST_CASE(ServerReenrollmentFailureRestartsAfterAcknowledgement) {
+	auto restarted = false;
+	auto acknowledge = std::function<void()>();
+	ShowServerReenrollmentFailure(
+		[&](std::function<void()> callback) {
+			acknowledge = std::move(callback);
+		},
+		[&] { restarted = true; });
+
+	CHECK(!restarted);
+	CHECK(acknowledge != nullptr);
+	if (acknowledge) {
+		acknowledge();
+	}
+	CHECK(restarted);
 }
 
 } // namespace

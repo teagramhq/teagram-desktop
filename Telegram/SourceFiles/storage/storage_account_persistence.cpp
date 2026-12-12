@@ -229,6 +229,88 @@ ReadServerForgetTombstone(
 	};
 }
 
+[[nodiscard]] bool CompleteServerReenrollmentFiles(
+	FileKey dataNameKey, const QString &globalPath, const QString &basePath,
+	const QString &databasePath, const QString &tempPath,
+	const MTP::AuthKeyPtr &localKey,
+	const std::pair<QString, QString> &webviewPaths,
+	const Fn<void()> &beforeFinalSync,
+	const Fn<bool()> &failBeforeTombstoneRemoval = {}) {
+	const auto &[webviewBots, webviewOther] = webviewPaths;
+	const auto logFailure = [](const QString &step, const QString &path) {
+		LOG(("Storage Error: server re-enrollment cleanup failed during %1 at "
+			 "'%2'.")
+				.arg(step, path));
+	};
+	if (!IsKnownWebviewPath(webviewBots, databasePath, globalPath)) {
+		logFailure(u"webview bot path validation"_q, webviewBots);
+		return false;
+	}
+	if (!IsKnownWebviewPath(webviewOther, databasePath, globalPath)) {
+		logFailure(u"webview storage path validation"_q, webviewOther);
+		return false;
+	}
+	// Flush queued writes before removing their destinations. The account is
+	// paused while this runs, so no new server-scoped data can be admitted.
+	details::Sync();
+	const auto removePath = [&](const QString &step, const QString &path) {
+		if (RemovePath(path)) {
+			return true;
+		}
+		logFailure(step, path);
+		return false;
+	};
+	if (!removePath(u"account directory removal"_q, basePath)
+		|| !removePath(u"database directory removal"_q, databasePath)
+		|| !removePath(u"temporary directory removal"_q, tempPath)
+		|| !removePath(u"webview bot storage removal"_q, webviewBots)
+		|| !removePath(u"webview storage removal"_q, webviewOther)) {
+		return false;
+	}
+	if (!RemoveFileVariants(globalPath, ToFilePart(dataNameKey))) {
+		logFailure(u"authorization file removal"_q,
+				   globalPath + ToFilePart(dataNameKey));
+		return false;
+	}
+	if (!CheckPersistencePath(Operation::Mkdir, basePath, Q_FUNC_INFO)
+		|| !QDir().mkpath(basePath)) {
+		logFailure(u"account directory creation"_q, basePath);
+		return false;
+	}
+	FileWriteDescriptor map(u"map"_q, basePath, true);
+	map.writeData(QByteArray());
+	map.writeData(QByteArray());
+	EncryptedDescriptor mapData(0);
+	map.writeEncrypted(mapData, localKey);
+	if (!map.finish()) {
+		logFailure(u"empty map write"_q, basePath + u"map"_q);
+		return false;
+	}
+	if (!WriteMtpAuthorizationData(dataNameKey, globalPath, localKey,
+								   QByteArray(), true)) {
+		logFailure(u"empty authorization write"_q,
+				   globalPath + ToFilePart(dataNameKey));
+		return false;
+	}
+	details::Sync();
+	if (failBeforeTombstoneRemoval && failBeforeTombstoneRemoval()) {
+		logFailure(u"injected failure before tombstone removal"_q,
+				   globalPath + ServerReenrollmentTombstoneName(dataNameKey));
+		return false;
+	}
+	if (!RemoveFileVariants(globalPath,
+							ServerReenrollmentTombstoneName(dataNameKey))) {
+		logFailure(u"tombstone removal"_q,
+				   globalPath + ServerReenrollmentTombstoneName(dataNameKey));
+		return false;
+	}
+	if (beforeFinalSync) {
+		beforeFinalSync();
+	}
+	details::Sync();
+	return true;
+}
+
 } // namespace
 
 #ifdef TDESKTOP_UNIT_TESTS
@@ -269,6 +351,7 @@ Account::Account(
 , _queueMapWrite(nullptr)
 , _writeMapTimer([this] { writeMap(); })
 , _writePrefsTimer([this] { writePrefs(); }) {
+	static_cast<void>(readServerReenrollmentPending());
 }
 
 #endif // TDESKTOP_UNIT_TESTS
@@ -359,22 +442,44 @@ bool Account::writeMtpData(bool sync) {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 bool Account::mtpAuthorizationDataExistsForRegressionTest() const {
 	const auto base = BaseGlobalPath() + ToFilePart(_dataNameKey);
-	return QFileInfo::exists(base + 's')
-		|| QFileInfo::exists(base + '0')
-		|| QFileInfo::exists(base + '1');
+	return QFileInfo::exists(base + 's') || QFileInfo::exists(base + '0')
+		   || QFileInfo::exists(base + '1');
+}
+
+bool Account::serverReenrollmentTombstoneExistsForRegressionTest() const {
+	const auto base
+		= BaseGlobalPath() + ServerReenrollmentTombstoneName(_dataNameKey);
+	return QFileInfo::exists(base + 's') || QFileInfo::exists(base + '0')
+		   || QFileInfo::exists(base + '1');
 }
 
 QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 	const auto base = _basePath + kServerCacheBindingFile;
 	return {base + 's', base + '0', base + '1'};
 }
+
+void Account::setServerReenrollmentCleanupHooksForRegressionTest(
+	Fn<void()> before, Fn<void()> after) {
+	_serverReenrollmentCleanupBeforeForRegressionTest = std::move(before);
+	_serverReenrollmentCleanupAfterForRegressionTest = std::move(after);
+}
+
+void Account::failServerReenrollmentCleanupForRegressionTest() {
+	_failServerReenrollmentCleanupForRegressionTest = true;
+}
+#endif
+
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void Account::failServerReenrollmentTombstoneWriteForTest() {
+	_failServerReenrollmentTombstoneWriteForTest = true;
+}
 #endif
 
 std::optional<ServerCacheBinding> Account::readServerCacheBinding() const {
 	const auto base = _basePath + kServerCacheBindingFile;
 	const auto exists = QFileInfo::exists(base + 's')
-		|| QFileInfo::exists(base + '0')
-		|| QFileInfo::exists(base + '1');
+						|| QFileInfo::exists(base + '0')
+						|| QFileInfo::exists(base + '1');
 	if (!exists) {
 		return std::nullopt;
 	}
@@ -588,25 +693,101 @@ bool Account::writeServerReenrollmentTombstone() {
 		+ Serialize::stringSize(webviewBots)
 		+ Serialize::stringSize(webviewOther));
 	marker.stream << quint32(2) << webviewBots << webviewOther;
-	FileWriteDescriptor file(
-		ServerReenrollmentTombstoneName(_dataNameKey),
-		BaseGlobalPath(),
-		true);
+	FileWriteDescriptor file(ServerReenrollmentTombstoneName(_dataNameKey),
+							 BaseGlobalPath(), true);
 	file.writeEncrypted(marker, _localKey);
-	return file.finish();
+	auto written = file.finish();
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	if (_failServerReenrollmentTombstoneWriteForTest) {
+		_failServerReenrollmentTombstoneWriteForTest = false;
+		written = false;
+	}
+#endif
+	if (written) {
+		_serverReenrollmentPending = true;
+	} else {
+		static_cast<void>(readServerReenrollmentPending());
+	}
+	return written;
 }
 
-bool Account::serverReenrollmentPending() const {
+bool Account::readServerReenrollmentPending() {
 	const auto name = ServerReenrollmentTombstoneName(_dataNameKey);
 	const auto base = BaseGlobalPath() + name;
+	auto pending = false;
 	for (const auto suffix : {'s', '0', '1'}) {
 		const auto path = base + suffix;
 		if (!CheckPersistencePath(Operation::Stat, path, Q_FUNC_INFO)
 			|| QFileInfo::exists(path)) {
-			return true;
+			pending = true;
+			break;
 		}
 	}
-	return false;
+	_serverReenrollmentPending = pending;
+	return pending;
+}
+
+bool Account::serverReenrollmentPending() const {
+	return _serverReenrollmentPending;
+}
+
+void Account::clearServerReenrollmentMemoryState() {
+	_draftsMap.clear();
+	_draftCursorsMap.clear();
+	_draftsNotReadMap.clear();
+	_botStoragesMap.clear();
+	_botStoragesNotReadMap.clear();
+	_fileLocations.clear();
+	_fileLocationPairs.clear();
+	_fileLocationAliases.clear();
+	_downloadsSerialized.clear();
+	_downloadsSerialize = nullptr;
+	_trustedPeers.clear();
+	_trustedPayPerMessage.clear();
+	_trustedPeersRead = false;
+	_readingUserSettings = false;
+	_recentHashtagsAndBotsWereRead = false;
+	_searchSuggestionsRead = false;
+	_inlineBotsDownloadsRead = false;
+	_mediaLastPlaybackPositionsRead = false;
+	_mediaLastPlaybackPosition.clear();
+	_roundPlaceholder = QImage();
+	_webviewStorageIdBots = {};
+	_webviewStorageIdOther = {};
+	_prefs.clear();
+	_prefsKey = 0;
+	_locationsKey = 0;
+	_trustedPeersKey = 0;
+	_installedStickersKey = 0;
+	_featuredStickersKey = 0;
+	_recentStickersKey = 0;
+	_favedStickersKey = 0;
+	_archivedStickersKey = 0;
+	_archivedMasksKey = 0;
+	_savedGifsKey = 0;
+	_recentStickersKeyOld = 0;
+	_legacyBackgroundKeyDay = 0;
+	_legacyBackgroundKeyNight = 0;
+	_settingsKey = 0;
+	_recentHashtagsAndBotsKey = 0;
+	_exportSettingsKey = 0;
+	_installedMasksKey = 0;
+	_recentMasksKey = 0;
+	_installedCustomEmojiKey = 0;
+	_featuredCustomEmojiKey = 0;
+	_archivedCustomEmojiKey = 0;
+	_searchSuggestionsKey = 0;
+	_roundPlaceholderKey = 0;
+	_inlineBotsDownloadsKey = 0;
+	_mediaLastPlaybackPositionsKey = 0;
+	_oldMapVersion = 0;
+	_prefsReadFailed = false;
+	_hasStoredCustomServer = false;
+	_customServerPinUnknown = false;
+	_mtpAuthorizationWriteFailed = false;
+	_mapChanged = true;
+	_prefsChanged = false;
+	_locationsChanged = false;
 }
 
 std::unique_ptr<MTP::Config> Account::startServerReenrollment() {
@@ -692,62 +873,7 @@ bool Account::completeServerReenrollment() {
 		return false;
 	}
 
-	_draftsMap.clear();
-	_draftCursorsMap.clear();
-	_draftsNotReadMap.clear();
-	_botStoragesMap.clear();
-	_botStoragesNotReadMap.clear();
-	_fileLocations.clear();
-	_fileLocationPairs.clear();
-	_fileLocationAliases.clear();
-	_downloadsSerialized.clear();
-	_downloadsSerialize = nullptr;
-	_trustedPeers.clear();
-	_trustedPayPerMessage.clear();
-	_trustedPeersRead = false;
-	_readingUserSettings = false;
-	_recentHashtagsAndBotsWereRead = false;
-	_searchSuggestionsRead = false;
-	_inlineBotsDownloadsRead = false;
-	_mediaLastPlaybackPositionsRead = false;
-	_mediaLastPlaybackPosition.clear();
-	_roundPlaceholder = QImage();
-	_webviewStorageIdBots = {};
-	_webviewStorageIdOther = {};
-	_prefs.clear();
-	_prefsKey = 0;
-	_locationsKey = 0;
-	_trustedPeersKey = 0;
-	_installedStickersKey = 0;
-	_featuredStickersKey = 0;
-	_recentStickersKey = 0;
-	_favedStickersKey = 0;
-	_archivedStickersKey = 0;
-	_archivedMasksKey = 0;
-	_savedGifsKey = 0;
-	_recentStickersKeyOld = 0;
-	_legacyBackgroundKeyDay = 0;
-	_legacyBackgroundKeyNight = 0;
-	_settingsKey = 0;
-	_recentHashtagsAndBotsKey = 0;
-	_exportSettingsKey = 0;
-	_installedMasksKey = 0;
-	_recentMasksKey = 0;
-	_installedCustomEmojiKey = 0;
-	_featuredCustomEmojiKey = 0;
-	_archivedCustomEmojiKey = 0;
-	_searchSuggestionsKey = 0;
-	_roundPlaceholderKey = 0;
-	_inlineBotsDownloadsKey = 0;
-	_mediaLastPlaybackPositionsKey = 0;
-	_oldMapVersion = 0;
-	_prefsReadFailed = false;
-	_hasStoredCustomServer = false;
-	_customServerPinUnknown = false;
-	_mtpAuthorizationWriteFailed = false;
-	_mapChanged = true;
-	_prefsChanged = false;
-	_locationsChanged = false;
+	clearServerReenrollmentMemoryState();
 
 	// Startup normally reaches this method before a map has populated the
 	// self callback. Clear it for the same-account test path as well, so a
@@ -771,7 +897,102 @@ bool Account::completeServerReenrollment() {
 		return false;
 	}
 	details::Sync();
+	_serverReenrollmentPending = false;
 	return true;
+}
+
+void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(_owner != nullptr);
+	if (!serverReenrollmentPending()) {
+		if (done) {
+			done(true);
+		}
+		return;
+	}
+	_writeMapTimer.cancel();
+	_writePrefsTimer.cancel();
+	_writeLocationsTimer.cancel();
+	_writeSearchSuggestionsTimer.cancel();
+	_mapChanged = false;
+	_prefsChanged = false;
+	_locationsChanged = false;
+	const auto fail = [&](const QString &step, const QString &path) {
+		LOG(("Storage Error: server re-enrollment cleanup failed during %1 at "
+			 "'%2'.")
+				.arg(step, path));
+		if (done) {
+			done(false);
+		}
+	};
+	const auto tombstone = ReadServerReenrollmentTombstone(
+		_dataNameKey, BaseGlobalPath(), _localKey);
+	if (!tombstone) {
+		fail(u"tombstone read"_q,
+			 BaseGlobalPath() + ServerReenrollmentTombstoneName(_dataNameKey));
+		return;
+	}
+	if (!IsKnownWebviewPath(tombstone->first, _databasePath,
+							BaseGlobalPath())) {
+		fail(u"webview bot path validation"_q, tombstone->first);
+		return;
+	}
+	if (!IsKnownWebviewPath(tombstone->second, _databasePath,
+							BaseGlobalPath())) {
+		fail(u"webview storage path validation"_q, tombstone->second);
+		return;
+	}
+	const auto writeOperation = details::BeginWriteOperation();
+	if (!writeOperation) {
+		fail(u"write lease acquisition"_q, _basePath);
+		return;
+	}
+	_serverReenrollmentCleanupInProgress = true;
+
+	const auto weak = base::make_weak(_owner);
+	const auto dataNameKey = _dataNameKey;
+	const auto globalPath = BaseGlobalPath();
+	const auto basePath = _basePath;
+	const auto databasePath = _databasePath;
+	const auto tempPath = _tempPath;
+	const auto localKey = _localKey;
+	auto beforeFinalSync = Fn<void()>();
+	auto afterWorker = Fn<void()>();
+	auto failCleanup = false;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	beforeFinalSync
+		= base::take(_serverReenrollmentCleanupBeforeForRegressionTest);
+	afterWorker = base::take(_serverReenrollmentCleanupAfterForRegressionTest);
+	failCleanup = _failServerReenrollmentCleanupForRegressionTest;
+	_failServerReenrollmentCleanupForRegressionTest = false;
+#endif
+	crl::async([this, weak, dataNameKey, globalPath, basePath, databasePath,
+				tempPath, localKey, tombstone = *tombstone, failCleanup,
+				writeOperation = std::move(writeOperation),
+				beforeFinalSync = std::move(beforeFinalSync),
+				afterWorker = std::move(afterWorker),
+				done = std::move(done)]() mutable {
+		Expects(writeOperation != nullptr);
+		const auto completed
+			= !failCleanup
+			  && CompleteServerReenrollmentFiles(
+				  dataNameKey, globalPath, basePath, databasePath, tempPath,
+				  localKey, tombstone, beforeFinalSync);
+		if (afterWorker) {
+			afterWorker();
+		}
+		crl::on_main(weak, [this, completed, done = std::move(done)]() mutable {
+			_serverReenrollmentCleanupInProgress = false;
+			if (completed) {
+				_serverReenrollmentPending = false;
+				clearServerReenrollmentMemoryState();
+				_mapChanged = false;
+			}
+			if (done) {
+				done(completed);
+			}
+		});
+	});
 }
 
 #ifdef TDESKTOP_UNIT_TESTS
@@ -789,6 +1010,19 @@ bool Account::completeServerForgetForTest(MTP::AuthKeyPtr localKey) {
 		return false;
 	}
 	return true;
+}
+
+bool Account::completeServerReenrollmentFilesForTest(
+	Fn<bool()> failBeforeTombstoneRemoval) {
+	Expects(_localKey != nullptr);
+	const auto tombstone = ReadServerReenrollmentTombstone(
+		_dataNameKey, BaseGlobalPath(), _localKey);
+	if (!tombstone) {
+		return false;
+	}
+	return CompleteServerReenrollmentFiles(
+		_dataNameKey, BaseGlobalPath(), _basePath, _databasePath, _tempPath,
+		_localKey, *tombstone, {}, failBeforeTombstoneRemoval);
 }
 
 void Account::setServerReenrollmentInterruptionForTest(int point) {

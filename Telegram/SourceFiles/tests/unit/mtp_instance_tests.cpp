@@ -177,14 +177,35 @@ TEST_CASE(PinnedServerFailureKeepsEndpointIdentity) {
 	CHECK_EQ(channel.current()->dialledAddress, u"100.124.236.66"_q);
 }
 
-TEST_CASE(AuthorizedKeyMismatchUsesTheIdentityChangeFlow) {
+TEST_CASE(TrustedKeyMismatchUsesTheIdentityChangeFlow) {
 	const auto mismatch = Report(2, PinnedServerFailure::KeyMismatch);
 	const auto dcMismatch = Report(2, PinnedServerFailure::DcIdMismatch);
 
-	CHECK(MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, true));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, false, true));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, false));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(dcMismatch, true, true));
+	CHECK(
+		MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, true, false));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, false, true,
+													 false));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(dcMismatch, true, true,
+													 false));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(dcMismatch, true, false,
+													 true));
+}
+
+TEST_CASE(InheritedPinKeyMismatchReachesTheIdentityChangeConfirmation) {
+	const auto mismatch = Report(2, PinnedServerFailure::KeyMismatch);
+	const auto dcMismatch = Report(2, PinnedServerFailure::DcIdMismatch);
+
+	// A pin copied from another account is unauthorized here until this
+	// account confirms it. Its key mismatch must show the confirmation with
+	// both fingerprints, not the dead-end generic error.
+	CHECK(
+		MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, false, true));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, false, false,
+													 true));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, false,
+													 false));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(dcMismatch, true, false,
+													 true));
 }
 
 TEST_CASE(ServerEndpointRefreshRequiresTheMainDcSession) {
@@ -410,6 +431,25 @@ TEST_CASE(LiveEnrollmentRefusalDeliversExactlyOnce) {
 	CHECK_EQ(delivered, 1);
 	CHECK(!refusals.pending(62));
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+TEST_CASE(HeldEnrollmentRefusalRemainsPending) {
+	auto refusals = MTP::ServerEnrollmentRefusalQueue();
+	auto delivered = 0;
+	auto callbacks = MTP::ResponseHandler{
+		nullptr,
+		[&](const MTP::Error &, const MTP::Response &) {
+			++delivered;
+			return true;
+		},
+	};
+	MTP::HoldServerEnrollmentRefusalDeliveriesForRegressionTest(refusals);
+	CHECK(refusals.reject(false, 64, callbacks));
+	QCoreApplication::processEvents();
+	CHECK(refusals.pending(64));
+	CHECK_EQ(delivered, 0);
+}
+#endif
 
 TEST_CASE(DestroyedEnrollmentRefusalQueueDropsDelivery) {
 	auto delivered = 0;

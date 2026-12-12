@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_account_persistence.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "mtproto/facade.h"
 #include "mtproto/mtp_instance.h"
 #include "mtproto/mtproto_auth_key.h"
@@ -46,6 +47,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -1392,6 +1394,41 @@ TEST_CASE(ServerReenrollmentConfirmationLeavesBlockedPinUnchanged) {
 	}
 }
 
+TEST_CASE(InheritedPinTrustAllowsReenrollmentWithoutSessionAuthorization) {
+	CHECK(Main::details::CanReenrollServerPin(true, false, true));
+	CHECK(Main::details::CanReenrollServerPin(true, true, false));
+	CHECK(!Main::details::CanReenrollServerPin(true, false, false));
+	CHECK(!Main::details::CanReenrollServerPin(false, false, true));
+}
+
+TEST_CASE(LinkedServerPinSelectionRequiresMatchingHostAndValidKey) {
+	const auto selection = u"teagram.tailaa4918.ts.net"_q;
+	auto matching = MakeEndpointRefreshPin("100.124.236.66");
+	auto other = MakeEndpointRefreshPin("100.112.103.90");
+	other.serverSelection = "other.teagram.tailaa4918.ts.net";
+	auto invalid = matching;
+	invalid.key.reset();
+	const auto candidates = std::vector<MTP::CustomServer>{
+		invalid,
+		other,
+		matching,
+	};
+	const auto matches
+		= [](const QString &requested, const MTP::CustomServer &candidate) {
+			  return MTP::CustomServerMatchesSelection(requested, candidate);
+		  };
+	const auto selected
+		= Main::details::SelectLinkedServerPin(selection, candidates, matches);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(MTP::SameCustomServerPin(*selected, matching));
+	}
+	CHECK(!Main::details::SelectLinkedServerPin(
+		selection, std::vector<MTP::CustomServer>{other}, matches));
+	CHECK(!Main::details::SelectLinkedServerPin(
+		selection, std::vector<MTP::CustomServer>{invalid}, matches));
+}
+
 TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
@@ -1452,6 +1489,90 @@ TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 		databasePath);
 	restarted->readMtpDataForTest();
 	CHECK(restored.isEmpty());
+}
+
+TEST_CASE(StorageWriteOperationGateRejectsAndWaitsForStop) {
+	auto gate = Storage::details::WriteOperationGate();
+	auto lease = gate.begin();
+	CHECK(lease != nullptr);
+	auto started = QSemaphore();
+	auto finished = QSemaphore();
+	auto stopCalls = std::atomic_int(0);
+	auto stopping = std::thread([&] {
+		started.release();
+		gate.stop([&] { stopCalls.fetch_add(1); });
+		finished.release();
+	});
+	const auto threadStarted = started.tryAcquire(1, 1'000);
+	auto rejectedDuringStop = false;
+	const auto deadline
+		= std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (!rejectedDuringStop && std::chrono::steady_clock::now() < deadline) {
+		auto probe = gate.begin();
+		if (!probe) {
+			rejectedDuringStop = true;
+		} else {
+			probe.reset();
+			std::this_thread::yield();
+		}
+	}
+	const auto waitedForLease
+		= !finished.tryAcquire(1, 0) && (stopCalls.load() == 0);
+	lease.reset();
+	const auto finishedAfterRelease = finished.tryAcquire(1, 5'000);
+	stopping.join();
+	CHECK(threadStarted);
+	CHECK(rejectedDuringStop);
+	CHECK(waitedForLease);
+	CHECK(finishedAfterRelease);
+	CHECK_EQ(stopCalls.load(), 1);
+}
+
+TEST_CASE(StorageWriteOperationGateStopsWriterOnlyOnce) {
+	auto gate = Storage::details::WriteOperationGate();
+	auto stopCalls = 0;
+	gate.stop([&] { ++stopCalls; });
+	CHECK(gate.begin() == nullptr);
+	gate.stop([&] { ++stopCalls; });
+	CHECK_EQ(stopCalls, 1);
+}
+
+TEST_CASE(StorageMapWriteCoalescingUsesFullDestination) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	// Keep the signed-in map queued while the cleanup account writes its map.
+	Storage::details::PauseWritesForTest(true);
+	const auto resumeWrites
+		= gsl::finally([] { Storage::details::PauseWritesForTest(false); });
+
+	const auto signedInPath = QDir(directory.path()).filePath(u"signed-in/"_q);
+	const auto reenrollmentPath
+		= QDir(directory.path()).filePath(u"reenrollment/"_q);
+	auto queued
+		= Storage::details::FileWriteDescriptor(u"map"_q, signedInPath, false);
+	queued.writeData(QByteArray("signed-in-account-map"));
+	CHECK(queued.finish());
+
+	auto synchronous = Storage::details::FileWriteDescriptor(
+		u"map"_q, reenrollmentPath, true);
+	synchronous.writeData(QByteArray("reenrollment-account-map"));
+	CHECK(synchronous.finish());
+	Storage::details::PauseWritesForTest(false);
+	Storage::details::Sync();
+
+	auto signedIn = Storage::details::FileReadDescriptor();
+	CHECK(Storage::details::ReadFile(signedIn, u"map"_q, signedInPath));
+	QByteArray signedInMap;
+	signedIn.stream >> signedInMap;
+	CHECK(Storage::details::CheckStreamStatus(signedIn.stream));
+	CHECK_EQ(signedInMap, QByteArray("signed-in-account-map"));
+
+	auto reenrollment = Storage::details::FileReadDescriptor();
+	CHECK(Storage::details::ReadFile(reenrollment, u"map"_q, reenrollmentPath));
+	QByteArray reenrollmentMap;
+	reenrollment.stream >> reenrollmentMap;
+	CHECK(Storage::details::CheckStreamStatus(reenrollment.stream));
+	CHECK_EQ(reenrollmentMap, QByteArray("reenrollment-account-map"));
 }
 
 TEST_CASE(ServerReenrollmentWipePreservesOtherAccountsLegacyStore) {
@@ -1550,7 +1671,81 @@ TEST_CASE(ServerReenrollmentStartupEntersEnrollment) {
 	if (enrollment) {
 		CHECK(enrollment->dcOptions().unenrolled());
 		CHECK(!enrollment->hasCustomServer());
+		CHECK(!enrollment->dcOptions().isAuthorized(2));
 	}
+}
+
+TEST_CASE(ServerReenrollmentPendingStateIsCachedAfterLoad) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"/account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	{
+		auto account = MakeEnrollmentStorageAccount(basePath, key);
+		CHECK(!account->serverReenrollmentPending());
+		CHECK(account->writeServerReenrollmentTombstone());
+		CHECK(account->serverReenrollmentPending());
+	}
+
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(restarted->serverReenrollmentPending());
+	const auto markerFiles
+		= QDir(directory.path() + u"/tdata"_q)
+			  .entryList({u"server_reenrollment_*"_q}, QDir::Files);
+	CHECK(!markerFiles.isEmpty());
+	for (const auto &name : markerFiles) {
+		CHECK(QFile::remove(directory.path() + u"/tdata/"_q + name));
+	}
+	// The hot-path getter remains a snapshot. Startup or cleanup refreshes it.
+	CHECK(restarted->serverReenrollmentPending());
+	CHECK(!restarted->readServerReenrollmentPending());
+	CHECK(!restarted->serverReenrollmentPending());
+}
+
+TEST_CASE(ServerReenrollmentFailedWriteCachesLeftoverMarker) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	auto account = MakeEnrollmentStorageAccount(
+		directory.path() + u"/account/"_q, MakeEnrollmentStorageKey());
+	account->failServerReenrollmentTombstoneWriteForTest();
+	CHECK(!account->writeServerReenrollmentTombstone());
+	CHECK(account->serverReenrollmentPending());
+	CHECK(account->completeServerReenrollment());
+	CHECK(!account->serverReenrollmentPending());
+}
+
+TEST_CASE(ServerReenrollmentFailedFileStepKeepsMarkerAndSlotReserved) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto key = MakeEnrollmentStorageKey();
+	auto account
+		= MakeEnrollmentStorageAccount(directory.path() + u"/account/"_q, key);
+	CHECK(account->writeServerReenrollmentTombstone());
+	CHECK(account->serverReenrollmentPending());
+	CHECK(
+		!account->completeServerReenrollmentFilesForTest([] { return true; }));
+	CHECK(account->readServerReenrollmentPending());
+	CHECK(account->serverReenrollmentPending());
+	CHECK(!Main::details::CanReuseSessionlessAccount(
+		false, true, account->serverReenrollmentPending(), false));
 }
 
 TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
@@ -1596,6 +1791,11 @@ TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 	CHECK(pending->writeMtpConfig(true));
 	CHECK(pending->writeMtpData(true));
 	CHECK(pending->writeServerReenrollmentTombstone());
+	CHECK(pending->serverReenrollmentPending());
+	// Keep the durable marker after a failed cleanup, then ensure startup
+	// still restores this account's index while replaying the wipe.
+	pending->setServerReenrollmentInterruptionForTest(1);
+	CHECK(!pending->completeServerReenrollment());
 	CHECK(pending->serverReenrollmentPending());
 
 	const auto indices = std::vector<int>{ 0, 1 };

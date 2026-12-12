@@ -60,6 +60,19 @@ void AppConfig::start() {
 	}, _lifetime);
 }
 
+void AppConfig::beforeMtpDestroy() {
+	_frozenTrackLifetime.destroy();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	const auto hadSender = _api.has_value();
+#endif
+	_api.reset();
+	_requestId = 0;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	_senderReleasedBeforeMtpDestroyForRegressionTest
+		= hadSender && !_api.has_value();
+#endif
+}
+
 int AppConfig::quoteLengthMax() const {
 	return get<int>(u"quote_length_max"_q, 1024);
 }

@@ -18,11 +18,19 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QtEndian>
 #include <QtCore/QSaveFile>
 
+#include <condition_variable>
+#include <mutex>
+
 namespace Storage {
 namespace details {
 namespace {
 
 using Core::MacProtectedPath::Operation;
+
+WriteOperationGate &WriteOperationState() {
+	static auto state = WriteOperationGate();
+	return state;
+}
 
 [[nodiscard]] bool CheckPath(Operation operation, const QString &path) {
 	return Core::MacProtectedPath::CheckPath(operation, path,
@@ -42,7 +50,7 @@ constexpr auto kStrongIterationsCount = 100'000;
 
 struct WriteEntry {
 	QString basePath;
-	QString base;
+	QString destination;
 	QByteArray data;
 	QByteArray md5;
 };
@@ -54,8 +62,11 @@ public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	void writeSyncAll();
+#ifdef TDESKTOP_UNIT_TESTS
+	void pauseScheduledWritesForTest(bool pause);
+#endif
 
-private:
+  private:
 	void scheduleWrite();
 	void writeScheduled();
 	bool writeOneScheduledNow();
@@ -71,7 +82,9 @@ private:
 
 	crl::weak_on_thread<WriteManager> _weak;
 	std::deque<WriteEntry> _scheduled;
-
+#ifdef TDESKTOP_UNIT_TESTS
+	bool _pausedForTest = false;
+#endif
 };
 
 class AsyncWriteManager final {
@@ -80,8 +93,11 @@ public:
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	void sync();
 	void stop();
+#ifdef TDESKTOP_UNIT_TESTS
+	void pauseScheduledWritesForTest(bool pause);
+#endif
 
-private:
+  private:
 	std::optional<crl::object_on_thread<WriteManager>> _manager;
 	bool _finished = false;
 
@@ -92,7 +108,11 @@ WriteManager::WriteManager(crl::weak_on_thread<WriteManager> weak)
 }
 
 void WriteManager::write(WriteEntry &&entry) {
-	const auto i = ranges::find(_scheduled, entry.base, &WriteEntry::base);
+	const auto i
+		= ranges::find_if(_scheduled, [&](const WriteEntry &candidate) {
+			  return (candidate.basePath == entry.basePath)
+					 && (candidate.destination == entry.destination);
+		  });
 	if (i == end(_scheduled)) {
 		_scheduled.push_back(std::move(entry));
 	} else {
@@ -102,7 +122,11 @@ void WriteManager::write(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSync(WriteEntry &&entry) {
-	const auto i = ranges::find(_scheduled, entry.base, &WriteEntry::base);
+	const auto i
+		= ranges::find_if(_scheduled, [&](const WriteEntry &candidate) {
+			  return (candidate.basePath == entry.basePath)
+					 && (candidate.destination == entry.destination);
+		  });
 	if (i != end(_scheduled)) {
 		_scheduled.erase(i);
 	}
@@ -202,7 +226,7 @@ bool WriteManager::writeHeader(const QString &basePath, QFileDevice &file) {
 }
 
 QString WriteManager::path(const WriteEntry &entry, char postfix) const {
-	return entry.base + postfix;
+	return entry.destination + postfix;
 }
 
 template <typename File>
@@ -223,10 +247,24 @@ void WriteManager::scheduleWrite() {
 }
 
 void WriteManager::writeScheduled() {
+#ifdef TDESKTOP_UNIT_TESTS
+	if (_pausedForTest) {
+		return;
+	}
+#endif
 	if (writeOneScheduledNow() && !_scheduled.empty()) {
 		scheduleWrite();
 	}
 }
+
+#ifdef TDESKTOP_UNIT_TESTS
+void WriteManager::pauseScheduledWritesForTest(bool pause) {
+	_pausedForTest = pause;
+	if (!pause) {
+		writeScheduled();
+	}
+}
+#endif
 
 void AsyncWriteManager::write(WriteEntry &&entry) {
 	Expects(!_finished);
@@ -268,9 +306,78 @@ void AsyncWriteManager::stop() {
 	_finished = true;
 }
 
+#ifdef TDESKTOP_UNIT_TESTS
+void AsyncWriteManager::pauseScheduledWritesForTest(bool pause) {
+	if (!_manager) {
+		_manager.emplace();
+	}
+	_manager->with_sync([pause](WriteManager &manager) {
+		manager.pauseScheduledWritesForTest(pause);
+	});
+}
+#endif
+
 AsyncWriteManager Manager;
 
 } // namespace
+
+struct WriteOperationGate::State final {
+	std::mutex mutex;
+	std::condition_variable changed;
+	int active = 0;
+	bool stopping = false;
+	bool stopped = false;
+};
+
+WriteOperationGate::Lease::Lease(std::shared_ptr<State> state)
+	: _state(std::move(state)) {}
+
+WriteOperationGate::Lease::~Lease() {
+	auto state = std::move(_state);
+	{
+		const auto lock = std::lock_guard(state->mutex);
+		Expects(state->active > 0);
+		--state->active;
+	}
+	state->changed.notify_all();
+}
+
+WriteOperationGate::WriteOperationGate() : _state(std::make_shared<State>()) {}
+
+WriteOperationGate::Operation WriteOperationGate::begin() {
+	const auto state = _state;
+	const auto lock = std::lock_guard(state->mutex);
+	if (state->stopping) {
+		return {};
+	}
+	auto result = Operation(new Lease(state));
+	++state->active;
+	return result;
+}
+
+void WriteOperationGate::stop(Fn<void()> stopAction) {
+	const auto state = _state;
+	{
+		auto lock = std::unique_lock(state->mutex);
+		if (state->stopped) {
+			return;
+		}
+		if (state->stopping) {
+			state->changed.wait(lock, [&] { return state->stopped; });
+			return;
+		}
+		state->stopping = true;
+		state->changed.wait(lock, [&] { return (state->active == 0); });
+	}
+	stopAction();
+	{
+		const auto lock = std::lock_guard(state->mutex);
+		state->stopped = true;
+	}
+	state->changed.notify_all();
+}
+
+WriteOperation BeginWriteOperation() { return WriteOperationState().begin(); }
 
 QString ToFilePart(FileKey val) {
 	QString result;
@@ -446,7 +553,7 @@ FileWriteDescriptor::~FileWriteDescriptor() {
 }
 
 void FileWriteDescriptor::init(const QString &name) {
-	_base = _basePath + name;
+	_destination = _basePath + name;
 	_buffer.setBuffer(&_safeData);
 	const auto opened = _buffer.open(QIODevice::WriteOnly);
 	Assert(opened);
@@ -486,12 +593,11 @@ bool FileWriteDescriptor::finish() {
 
 	_buffer.close();
 
-	auto entry = WriteEntry{
-		.basePath = _basePath,
-		.base = _base,
-		.data = _safeData,
-		.md5 = QByteArray((const char*)_md5.result(), 0x10)
-	};
+	auto entry
+		= WriteEntry{.basePath = _basePath,
+					 .destination = _destination,
+					 .data = _safeData,
+					 .md5 = QByteArray((const char *)_md5.result(), 0x10)};
 	if (_sync) {
 		_success = Manager.writeSync(std::move(entry));
 	} else {
@@ -736,8 +842,14 @@ void Sync() {
 }
 
 void Finish() {
-	Manager.stop();
+	WriteOperationState().stop([] { Manager.stop(); });
 }
+
+#ifdef TDESKTOP_UNIT_TESTS
+void PauseWritesForTest(bool pause) {
+	Manager.pauseScheduledWritesForTest(pause);
+}
+#endif
 
 } // namespace details
 } // namespace Storage

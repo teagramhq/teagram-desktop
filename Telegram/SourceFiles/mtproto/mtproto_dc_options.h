@@ -51,6 +51,8 @@ struct CustomServer {
 [[nodiscard]] bool
 IsDefaultTeagramServerForOrigin(const QString &expectedOrigin,
 								const CustomServer &server);
+[[nodiscard]] bool CustomServerMatchesSelection(const QString &selection,
+												const CustomServer &server);
 
 enum class CustomServerEndpointRefreshIdentityFailure {
 	None,
@@ -218,6 +220,15 @@ public:
 	// same address. Re-applying the identical pin succeeds in both
 	// states, so startup and config rewrites go through.
 	[[nodiscard]] bool setCustomServer(const CustomServer &server);
+	// Copy a saved pin matching an explicitly confirmed linked server into a
+	// fresh account. This accepts restored metadata only while the destination
+	// is unenrolled and has no authorization, and records inherited pin trust
+	// without copying auth keys or session authorization.
+	[[nodiscard]] bool
+	setCustomServerFromExistingAccount(const CustomServer &server);
+	// This is persisted provenance/trust for an inherited pin, independent
+	// of whether this account has an authorized session on that DC.
+	[[nodiscard]] bool hasInheritedPinTrust() const;
 	[[nodiscard]] bool
 	refreshCustomServerEndpoint(const CustomServer &original,
 								const CustomServer &candidate);
@@ -254,6 +265,10 @@ private:
 	void applyCustomServerUnlocked(
 		const CustomServer &server,
 		bool allowRestoredPreviouslyAllowedLiteral = false);
+	[[nodiscard]] bool setCustomServer(const CustomServer &server,
+									   bool allowRestoredMetadata,
+									   bool requireFreshUnenrolled,
+									   bool inheritedPinTrust);
 	[[nodiscard]] bool hasCustomServerUnlocked() const;
 	[[nodiscard]] bool isAuthorizedUnlocked(DcId dcId) const;
 	[[nodiscard]] bool isCustomServerPinnedUnlocked(DcId dcId) const;
@@ -303,6 +318,7 @@ private:
 		base::flat_map<uint64, details::RSAPublicKey>> _cdnPublicKeys;
 	CustomServer _customServer;
 	base::flat_set<DcId> _authorizedDcIds;
+	bool _inheritedPinTrust = false;
 	mutable QReadWriteLock _useThroughLockers;
 
 	rpl::event_stream<DcId> _changed;

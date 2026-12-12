@@ -135,7 +135,7 @@ public:
 	void startAdded(
 		not_null<Main::Account*> account,
 		std::unique_ptr<MTP::Config> config);
-	void writeAccounts();
+	[[nodiscard]] bool writeAccounts(bool sync = false);
 	void startFromScratch();
 
 	[[nodiscard]] bool checkPasscode(const QByteArray &passcode) const;

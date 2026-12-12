@@ -32,6 +32,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/shortcuts.h"
 #include "core/sandbox.h"
 #include "core/deep_links/deep_links_router.h"
+#include "core/fragment_link_v1.h"
 #include "core/local_url_handlers.h"
 #include "core/launcher.h"
 #include "core/proxy_rotation_manager.h"
@@ -1360,6 +1361,7 @@ bool Application::canApplyLangPackWithoutRestart() const {
 }
 
 void Application::checkStartUrls() {
+	FragmentLinkV1::CancelPendingConsentForStartUrls(cRefStartUrls());
 	if (_setupEmailLock.current()) {
 		return;
 	}
@@ -1381,7 +1383,11 @@ void Application::checkStartUrls() {
 						iv().showTonSite(url.toString(), {});
 						return false;
 					} else if (_lastActivePrimaryWindow) {
-						const auto local = TryConvertUrlToLocal(url.toString());
+						const auto full = url.toString();
+						if (TryOpenFragmentLinkV1(full, {})) {
+							return false;
+						}
+						const auto local = TryConvertUrlToLocal(full);
 						return !openLocalUrl(local, {});
 					}
 					return true;

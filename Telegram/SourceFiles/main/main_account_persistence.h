@@ -29,6 +29,11 @@ enum class ServerReenrollmentPrompt {
 	bool accepted,
 	Fn<bool()> commit);
 
+// Inherited trust permits replacing a copied pin after explicit confirmation
+// without treating that fresh account as session-authorized.
+[[nodiscard]] bool CanReenrollServerPin(bool hasPinnedKey, bool pinAuthorized,
+										bool inheritedPinTrust);
+
 [[nodiscard]] bool ShouldBlockRestoredSessionWithoutServerPin(
 	bool hasRestoredUserId,
 	bool hasReadableServerPin);

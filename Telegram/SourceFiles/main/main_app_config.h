@@ -29,6 +29,19 @@ public:
 	~AppConfig();
 
 	void start();
+	void beforeMtpDestroy();
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] bool hasSenderForRegressionTest() const {
+		return _api.has_value();
+	}
+	[[nodiscard]] bool hasPendingRequestForRegressionTest() const {
+		return (_requestId != 0);
+	}
+	[[nodiscard]] bool senderReleasedBeforeMtpDestroyForRegressionTest() const {
+		return _senderReleasedBeforeMtpDestroyForRegressionTest;
+	}
+#endif
 
 	template <typename Type>
 	[[nodiscard]] Type get(const QString &key, Type fallback) const {
@@ -201,6 +214,10 @@ private:
 
 	crl::time _lastFrozenRefresh = 0;
 	rpl::lifetime _frozenTrackLifetime;
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool _senderReleasedBeforeMtpDestroyForRegressionTest = false;
+#endif
 
 	rpl::lifetime _lifetime;
 

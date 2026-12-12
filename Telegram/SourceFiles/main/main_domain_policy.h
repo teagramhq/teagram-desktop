@@ -20,6 +20,57 @@ struct SignupInviteSlot {
 	bool blocked = false;
 };
 
+struct AccountActivationSlot {
+	int index = 0;
+	bool reenrollmentPending = false;
+	bool cleanupInProgress = false;
+};
+
+template <typename Selection, typename Candidates, typename MatchesSelection>
+[[nodiscard]] auto SelectLinkedServerPin(const Selection &selection,
+										 const Candidates &candidates,
+										 MatchesSelection &&matchesSelection)
+	-> std::optional<typename Candidates::value_type> {
+	for (const auto &candidate : candidates) {
+		if (matchesSelection(selection, candidate)) {
+			return candidate;
+		}
+	}
+	return std::nullopt;
+}
+
+[[nodiscard]] constexpr bool CanActivateAccount(bool reenrollmentPending,
+												bool cleanupInProgress) {
+	return !reenrollmentPending && !cleanupInProgress;
+}
+
+[[nodiscard]] inline std::optional<int>
+SelectAccountForActivation(int preferred,
+						   const std::vector<AccountActivationSlot> &slots) {
+	for (const auto &slot : slots) {
+		if (slot.index == preferred
+			&& CanActivateAccount(slot.reenrollmentPending,
+								  slot.cleanupInProgress)) {
+			return slot.index;
+		}
+	}
+	for (const auto &slot : slots) {
+		if (CanActivateAccount(slot.reenrollmentPending,
+							   slot.cleanupInProgress)) {
+			return slot.index;
+		}
+	}
+	return std::nullopt;
+}
+
+[[nodiscard]] constexpr bool
+CanReuseSessionlessAccount(bool hasSession, bool sameEnvironment,
+						   bool reenrollmentPending,
+						   bool reenrollmentCleanupInProgress) {
+	return !hasSession && sameEnvironment && !reenrollmentPending
+		   && !reenrollmentCleanupInProgress;
+}
+
 template <typename ApplyToOpenIntro, typename QueueForIntro>
 void DeliverSignupInviteToIntro(bool newWindow, bool hasOpenIntro,
 								ApplyToOpenIntro &&applyToOpenIntro,

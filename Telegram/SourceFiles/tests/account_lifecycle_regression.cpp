@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/click_handler_types.h"
 #include "core/core_settings.h"
 #include "core/deep_links/deep_links_router.h"
+#include "core/fragment_link_v1.h"
 #include "core/local_url_conversion.h"
 #include "core/local_url_handlers.h"
 #include "core/mac_protected_path_runtime.h"
@@ -107,10 +108,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_wrap_widget.h"
 #include "inline_bots/bot_attach_web_view.h"
 #include "intro/intro_server_discovery.h"
+#include "intro/intro_widget.h"
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
 #include "lang/translate_provider.h"
 #include "logs.h"
+#include "mainwindow.h"
 #include "main/main_account.h"
 #include "main/main_app_config.h"
 #include "main/main_account_persistence.h"
@@ -208,11 +211,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QThread>
 #include <QtCore/QTimer>
+#include <QtCore/QUrl>
 #include <QtCore/QVariant>
 #include <QtGui/QAccessible>
 #include <QtGui/QAction>
 #include <QtGui/QClipboard>
 #include <QtGui/QCursor>
+#include <QtGui/QFileOpenEvent>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QKeySequence>
@@ -1409,21 +1414,41 @@ StoreRefusedDownloadHistory(not_null<Main::Account *> account,
 	if (!Core::MacProtectedPath::IntegrationTestActive()) {
 		return true;
 	}
-	if (Core::MacProtectedPath::CheckExternalPath(
-			Core::MacProtectedPath::Operation::Stat, path,
-			"Tests::DownloadHistory::fixture")) {
-		return false;
-	}
+	// This is metadata for a protected cache path. Persist the string without
+	// statting the path; the regression checks it is ignored when loaded.
 	const auto serialized = SerializeRefusedDownloadHistory(path, itemId);
-	const auto called = std::make_shared<bool>(false);
+	struct Serialization final {
+		bool ran = false;
+		QByteArray bytes;
+	};
+	const auto serialization = std::make_shared<Serialization>();
+	auto loop = QEventLoop();
+	const auto loopGuard = QPointer<QEventLoop>(&loop);
+	QTimer::singleShot(30'000, &loop, &QEventLoop::quit);
 	account->local().updateDownloads([=] {
-		*called = true;
+		serialization->ran = true;
+		serialization->bytes = serialized;
+		if (loopGuard) {
+			// writeLocations() persists synchronously after serialization.
+			// Quit through the event queue so the wait observes the completed
+			// write, not just the callback that prepares its bytes.
+			QMetaObject::invokeMethod(loopGuard.data(), &QEventLoop::quit,
+									  Qt::QueuedConnection);
+		}
 		return serialized;
 	});
-	auto loop = QEventLoop();
-	QTimer::singleShot(1500, &loop, &QEventLoop::quit);
 	loop.exec();
-	return *called && account->local().downloadsSerialized() == serialized;
+	const auto serializerBytesMatch = serialization->bytes == serialized;
+	const auto persistedBytesMatch
+		= account->local().downloadsSerialized() == serialized;
+	std::fprintf(stderr,
+				 "Download-history fixture write: serialization_ran=%d "
+				 "produced_expected_bytes=%d persisted_expected_bytes=%d.\n",
+				 serialization->ran, serializerBytesMatch, persistedBytesMatch);
+	if (!serialization->ran || !serializerBytesMatch || !persistedBytesMatch) {
+		return false;
+	}
+	return true;
 }
 
 [[nodiscard]] bool
@@ -3480,7 +3505,7 @@ RestartDomain(Main::Domain &domain,
 	if (!applicationWindows().empty()) {
 		return false;
 	}
-	domain.local().writeAccounts();
+	static_cast<void>(domain.local().writeAccounts());
 	domain.finish();
 	if (teardownWriteCounts) {
 		*teardownWriteCounts = GetLifecycleWriteCountsForRegressionTest();
@@ -3781,6 +3806,473 @@ class RegressionAccountCleanup final {
 	bool _released = false;
 	bool _cacheCleanupPassed = true;
 };
+
+[[nodiscard]] bool ReportLinkedServerLifecycleCheck(const char *name,
+													bool passed) {
+	if (!passed) {
+		std::fprintf(stderr, "Linked-server lifecycle check failed: %s.\n",
+					 name);
+	}
+	return passed;
+}
+
+[[nodiscard]] bool LinkedAccountCleanupReservesSlot(
+	Main::Domain &domain, not_null<Main::Account *> source,
+	MTP::Environment environment, const MTP::CustomServer &pin) {
+	const auto added = domain.addLinkedServerActivated(
+		environment,
+		Main::PendingLinkedServer{
+			.selection = QString::fromStdString(pin.serverSelection),
+		});
+	if (!added || domain.accounts().empty()) {
+		return ReportLinkedServerLifecycleCheck(
+			"successful-cleanup account was added", false);
+	}
+	const auto account
+		= not_null<Main::Account *>(domain.accounts().back().account.get());
+	RegressionAccountCleanup cleanup(domain, account, source);
+	const auto accountWeak = base::make_weak(account.get());
+	const auto accountIndex = [&] {
+		for (const auto &entry : domain.accounts()) {
+			if (entry.account.get() == account.get()) {
+				return entry.index;
+			}
+		}
+		return -1;
+	}();
+	const auto controller = Core::App().separateWindowFor(account);
+	if (accountIndex < 0 || !controller) {
+		return ReportLinkedServerLifecycleCheck(
+			"successful-cleanup account window was created", false);
+	}
+	account->local().failServerReenrollmentTombstoneWriteForTest();
+	if (!account->beginServerReenrollment(
+			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
+			true)
+		|| account->mtp().isServerEnrollmentNetworkAllowed()) {
+		return ReportLinkedServerLifecycleCheck(
+			"successful-cleanup account was paused", false);
+	}
+	auto entered = std::make_shared<QSemaphore>();
+	auto resume = std::make_shared<QSemaphore>();
+	auto workerFinished = std::make_shared<QSemaphore>();
+	account->local().setServerReenrollmentCleanupHooksForRegressionTest(
+		[entered, resume] {
+			entered->release();
+			resume->acquire();
+		},
+		[workerFinished] { workerFinished->release(); });
+	struct Completion final {
+		bool finished = false;
+		bool success = false;
+	};
+	const auto completion = std::make_shared<Completion>();
+	auto loop = std::make_unique<QEventLoop>();
+	const auto loopGuard = QPointer<QEventLoop>(loop.get());
+	QTimer::singleShot(30'000, loop.get(), &QEventLoop::quit);
+	account->completeServerReenrollmentInPlace(
+		{}, [completion, loopGuard](bool success) {
+			completion->finished = true;
+			completion->success = success;
+			if (loopGuard) {
+				loopGuard->quit();
+			}
+		});
+	if (!entered->tryAcquire(1, 10'000)) {
+		resume->release();
+		static_cast<void>(workerFinished->tryAcquire(1, 30'000));
+		return ReportLinkedServerLifecycleCheck(
+			"successful-cleanup worker reached its barrier", false);
+	}
+	Core::App().closeWindow(controller);
+	domain.activate(source);
+	domain.removeRedundantAccounts();
+	const auto markerRemovedBeforeCompletion
+		= accountWeak.get()
+		  && !account->local()
+				  .serverReenrollmentTombstoneExistsForRegressionTest()
+		  && account->local().serverReenrollmentPending()
+		  && account->local().serverReenrollmentCleanupInProgress();
+	const auto probe = domain.add(environment);
+	auto probeIndex = -1;
+	for (const auto &entry : domain.accounts()) {
+		if (entry.account.get() == probe.get()) {
+			probeIndex = entry.index;
+		}
+	}
+	domain.removeRedundantAccounts();
+	resume->release();
+	const auto workerFinishedInTime = workerFinished->tryAcquire(1, 30'000);
+	if (!workerFinishedInTime) {
+		return ReportLinkedServerLifecycleCheck(
+			"successful cleanup worker completion", false);
+	}
+	if (accountWeak.get() && !completion->finished) {
+		loop->exec();
+	}
+	const auto cleanupFinishedBeforeRemoval
+		= accountWeak.get()
+		  && !account->local().serverReenrollmentCleanupInProgress();
+	const auto cachedPendingClearedAfterCompletion
+		= accountWeak.get() && !account->local().serverReenrollmentPending();
+	domain.removeRedundantAccounts();
+	const auto removedAfterCleanup = accountWeak.empty();
+	const auto reused = domain.add(environment);
+	auto reusedIndex = -1;
+	for (const auto &entry : domain.accounts()) {
+		if (entry.account.get() == reused.get()) {
+			reusedIndex = entry.index;
+		}
+	}
+	domain.removeRedundantAccounts();
+	return ReportLinkedServerLifecycleCheck(
+			   "marker stayed reserved during cleanup",
+			   markerRemovedBeforeCompletion)
+		   && ReportLinkedServerLifecycleCheck("probe used a different slot",
+											   probeIndex != accountIndex)
+		   && ReportLinkedServerLifecycleCheck(
+			   "successful cleanup worker completed", workerFinishedInTime)
+		   && ReportLinkedServerLifecycleCheck(
+			   "successful cleanup callback completed", completion->finished)
+		   && ReportLinkedServerLifecycleCheck(
+			   "successful cleanup callback passed", completion->success)
+		   && ReportLinkedServerLifecycleCheck(
+			   "account was removed after cleanup", removedAfterCleanup)
+		   && ReportLinkedServerLifecycleCheck(
+			   "cleanup finished before account removal",
+			   cleanupFinishedBeforeRemoval)
+		   && ReportLinkedServerLifecycleCheck(
+			   "pending flag cleared after cleanup",
+			   cachedPendingClearedAfterCompletion)
+		   && ReportLinkedServerLifecycleCheck("released slot was reused",
+											   reusedIndex == accountIndex)
+		   && ReportLinkedServerLifecycleCheck("cleanup fixture was restored",
+											   cleanup.cleanup());
+}
+
+[[nodiscard]] bool LinkedAccountFailedCleanupReservesSlot(
+	Main::Domain &domain, not_null<Main::Account *> source,
+	MTP::Environment environment, const MTP::CustomServer &pin) {
+	const auto added = domain.addLinkedServerActivated(
+		environment,
+		Main::PendingLinkedServer{
+			.selection = QString::fromStdString(pin.serverSelection),
+		});
+	if (!added || domain.accounts().empty()) {
+		return ReportLinkedServerLifecycleCheck(
+			"failed-cleanup account was added", false);
+	}
+	const auto account
+		= not_null<Main::Account *>(domain.accounts().back().account.get());
+	RegressionAccountCleanup cleanup(domain, account, source);
+	const auto accountWeak = base::make_weak(account.get());
+	const auto accountIndex = [&] {
+		for (const auto &entry : domain.accounts()) {
+			if (entry.account.get() == account.get()) {
+				return entry.index;
+			}
+		}
+		return -1;
+	}();
+	const auto controller = Core::App().separateWindowFor(account);
+	if (accountIndex < 0 || !controller
+		|| !account->beginServerReenrollment(
+			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
+			true)) {
+		return ReportLinkedServerLifecycleCheck(
+			"failed-cleanup account was paused", false);
+	}
+	auto workerFinished = std::make_shared<QSemaphore>();
+	account->local().setServerReenrollmentCleanupHooksForRegressionTest(
+		{}, [workerFinished] { workerFinished->release(); });
+	account->local().failServerReenrollmentCleanupForRegressionTest();
+	struct Completion final {
+		bool finished = false;
+		bool success = false;
+	};
+	const auto completion = std::make_shared<Completion>();
+	auto loop = std::make_unique<QEventLoop>();
+	const auto loopGuard = QPointer<QEventLoop>(loop.get());
+	QTimer::singleShot(30'000, loop.get(), &QEventLoop::quit);
+	account->completeServerReenrollmentInPlace(
+		{}, [completion, loopGuard](bool success) {
+			completion->finished = true;
+			completion->success = success;
+			if (loopGuard) {
+				loopGuard->quit();
+			}
+		});
+	const auto workerFinishedInTime = workerFinished->tryAcquire(1, 10'000);
+	if (workerFinishedInTime && accountWeak.get() && !completion->finished) {
+		loop->exec();
+	}
+	const auto cleanupFailedWithMarker
+		= workerFinishedInTime && completion->finished && !completion->success
+		  && accountWeak.get() && account->local().serverReenrollmentPending()
+		  && !account->local().serverReenrollmentCleanupInProgress();
+	if (!workerFinishedInTime) {
+		return ReportLinkedServerLifecycleCheck(
+			"failed cleanup worker completion", false);
+	}
+	Core::App().closeWindow(controller);
+	domain.activate(source);
+	domain.removeRedundantAccounts();
+	const auto failedSlotRetained
+		= accountWeak.get() && account->local().serverReenrollmentPending();
+	const auto probe = domain.add(environment);
+	auto probeIndex = -1;
+	for (const auto &entry : domain.accounts()) {
+		if (entry.account.get() == probe.get()) {
+			probeIndex = entry.index;
+		}
+	}
+	domain.removeRedundantAccounts();
+	const auto failedSlotNotReused
+		= probeIndex != accountIndex && accountWeak.get();
+	const auto cleanupRetried
+		= accountWeak.get() && account->local().completeServerReenrollment();
+	domain.removeRedundantAccounts();
+	const auto failedAccountReleased = accountWeak.empty();
+	const auto reused = domain.add(environment);
+	auto reusedIndex = -1;
+	for (const auto &entry : domain.accounts()) {
+		if (entry.account.get() == reused.get()) {
+			reusedIndex = entry.index;
+		}
+	}
+	domain.removeRedundantAccounts();
+	return ReportLinkedServerLifecycleCheck(
+			   "failed cleanup retained its marker", cleanupFailedWithMarker)
+		   && ReportLinkedServerLifecycleCheck(
+			   "failed cleanup retained its slot", failedSlotRetained)
+		   && ReportLinkedServerLifecycleCheck(
+			   "failed cleanup slot was not reused", failedSlotNotReused)
+		   && ReportLinkedServerLifecycleCheck("cleanup retry succeeded",
+											   cleanupRetried)
+		   && ReportLinkedServerLifecycleCheck("failed account was released",
+											   failedAccountReleased)
+		   && ReportLinkedServerLifecycleCheck("retried slot was reused",
+											   reusedIndex == accountIndex)
+		   && ReportLinkedServerLifecycleCheck(
+			   "failed-cleanup fixture was restored", cleanup.cleanup());
+}
+
+[[nodiscard]] bool LinkedServerAccountKeepsAuthorizationIsolated(
+	Main::Domain &domain, not_null<Main::Account *> source,
+	MTP::Environment linkedEnvironment) {
+	const auto accountsBefore = domain.accounts().size();
+	auto &sourceMtp = source->mtp();
+	auto &sourceOptions = source->mtp().dcOptions();
+	if (source->sessionExists() || sourceOptions.hasCustomServer()
+		|| !sourceMtp.getKeysForWrite().empty()) {
+		return ReportLinkedServerLifecycleCheck(
+			"source account was ready for pin isolation", false);
+	}
+	const auto pin = MTP::CustomServer{
+		.dcId = 2,
+		.ip = "100.124.236.66",
+		.port = 2443,
+		.key = RegressionServerKey(),
+		.serverSelection = "100.124.236.66:2443",
+		.discoveryPolicy = MTP::ServerDiscoveryPolicy::LocalDirect,
+		.discoveryOrigin = "local:100.124.236.66:2443",
+	};
+	auto sourceRestored = false;
+	const auto restoreSource = [&] {
+		if (sourceRestored) {
+			return true;
+		}
+		sourceMtp.stopForServerEnrollment();
+		sourceMtp.dcPersistentKeyChanged(pin.dcId, nullptr);
+		static_cast<void>(sourceOptions.clearAuthorized());
+		sourceOptions.constructUnenrolled();
+		sourceRestored = source->local().writeMtpAuthorization()
+						 && source->local().writeMtpConfig(true);
+		return sourceRestored;
+	};
+	const auto restoreSourceOnExit
+		= gsl::finally([&] { static_cast<void>(restoreSource()); });
+	sourceMtp.stopForServerEnrollment();
+	if (!sourceOptions.setCustomServer(pin)) {
+		return ReportLinkedServerLifecycleCheck("source pin was installed",
+												false);
+	}
+	const auto sourceAuthKey = RegressionAuthKey(0x71);
+	sourceMtp.dcPersistentKeyChanged(pin.dcId, sourceAuthKey);
+	const auto sourceAuthorizationAdded
+		= sourceOptions.markAuthorized(pin.dcId);
+	const auto sourcePin = sourceOptions.customServer();
+	const auto sourceKeysBefore = sourceMtp.getKeysForWrite();
+	if (!LinkedAccountCleanupReservesSlot(domain, source, linkedEnvironment,
+										  pin)
+		|| !LinkedAccountFailedCleanupReservesSlot(domain, source,
+												   linkedEnvironment, pin)) {
+		return false;
+	}
+	const auto added = domain.addLinkedServerActivated(
+		linkedEnvironment,
+		Main::PendingLinkedServer{
+			.selection = QString::fromStdString(pin.serverSelection),
+		});
+	if (!added || domain.accounts().size() != accountsBefore + 1) {
+		return ReportLinkedServerLifecycleCheck(
+			"in-place reenrollment account was added", false);
+	}
+	auto linked
+		= not_null<Main::Account *>(domain.accounts().back().account.get());
+	RegressionAccountCleanup cleanup(domain, linked, source);
+	// Keep the refused sign-in queued while re-enrollment replaces its sender.
+	linked->mtp().holdServerEnrollmentRefusalDeliveriesForRegressionTest();
+	linked->appConfig().start();
+	const auto appConfigSenderPrepared
+		= linked->appConfig().hasSenderForRegressionTest();
+	const auto appConfigRequestPrepared
+		= linked->appConfig().hasPendingRequestForRegressionTest();
+	const auto &linkedOptions = linked->mtp().dcOptions();
+	const auto linkedPin = linkedOptions.customServer();
+	auto reenrollmentLoop = QEventLoop();
+	auto mtpValues = 0;
+	auto latestMtp = not_null<MTP::Instance *>(&linked->mtp());
+	rpl::lifetime mtpValueLifetime;
+	linked->mtpValue()
+		| rpl::on_next(
+			[&](not_null<MTP::Instance *> value) {
+				++mtpValues;
+				latestMtp = value;
+				if (mtpValues > 1) {
+					reenrollmentLoop.quit();
+				}
+			},
+			mtpValueLifetime);
+	const auto isolated
+		= linked->mtp().isTestMode() && !linked->sessionExists()
+		  && linked->mtp().getKeysForWrite().empty()
+		  && !linkedOptions.isAuthorized(pin.dcId)
+		  && linkedOptions.hasInheritedPinTrust()
+		  && MTP::SameCustomServerPin(linkedPin, sourcePin)
+		  && !source->sessionExists() && sourceAuthorizationAdded
+		  && sourceKeysBefore.size() == 1
+		  && sourceKeysBefore.front()->keyId() == sourceAuthKey->keyId()
+		  && sourceMtp.getKeysForWrite().size() == 1
+		  && sourceMtp.getKeysForWrite().front()->keyId()
+				 == sourceAuthKey->keyId()
+		  && sourceOptions.isAuthorized(pin.dcId)
+		  && !sourceOptions.hasInheritedPinTrust()
+		  && MTP::SameCustomServerPin(sourceOptions.customServer(), sourcePin);
+	const auto controller = Core::App().separateWindowFor(linked);
+	if (!controller || !controller->widget()->hasIntro()) {
+		return ReportLinkedServerLifecycleCheck(
+			"in-place reenrollment intro was opened", false);
+	}
+	auto intro = static_cast<Intro::Widget *>(nullptr);
+	for (const auto child : controller->widget()->findChildren<QWidget *>()) {
+		if (const auto found = dynamic_cast<Intro::Widget *>(child)) {
+			intro = found;
+			break;
+		}
+	}
+	if (!intro) {
+		return ReportLinkedServerLifecycleCheck(
+			"in-place reenrollment intro widget was found", false);
+	}
+	auto signInCallbacks = std::make_shared<int>(0);
+	if (!intro->startReenrollmentBackNavigationRegression(signInCallbacks)) {
+		return ReportLinkedServerLifecycleCheck(
+			"pending sign-in request was prepared", false);
+	}
+	QTimer::singleShot(30'000, &reenrollmentLoop, &QEventLoop::quit);
+	const auto oldMtp = &linked->mtp();
+	const auto reenrollmentStarted = linked->beginServerReenrollment(
+		Main::details::ServerReenrollmentPrompt::DestructiveConfirmation, true);
+	auto cleanupWasAsynchronous = false;
+	auto pausedUntilCleanup = false;
+	if (reenrollmentStarted) {
+		const auto started
+			= intro->completeLinkedServerReenrollmentForRegressionTest();
+		cleanupWasAsynchronous
+			= started && (mtpValues == 1) && (&linked->mtp() == oldMtp);
+		pausedUntilCleanup
+			= (&linked->mtp() == oldMtp)
+			  && !linked->mtp().isServerEnrollmentNetworkAllowed();
+		if (started && (mtpValues == 1)) {
+			reenrollmentLoop.exec();
+		}
+	}
+	const auto stepApisClearedBeforeDestroy
+		= intro->retainedStepApisClearedForRegressionTest();
+	const auto backNavigationReachedInvite
+		= intro->backToRetainedInviteForRegressionTest();
+	const auto retainedInviteApiUsesCurrentMtp
+		= backNavigationReachedInvite
+		  && intro->retainedInviteApiUsesCurrentMtpForRegressionTest();
+	const auto reenrollmentPassed
+		= ReportLinkedServerLifecycleCheck("cleanup ran asynchronously",
+										   cleanupWasAsynchronous)
+		  && ReportLinkedServerLifecycleCheck(
+			  "old MTProto stayed paused during cleanup", pausedUntilCleanup)
+		  && ReportLinkedServerLifecycleCheck(
+			  "replacement MTProto was published", mtpValues == 2)
+		  && ReportLinkedServerLifecycleCheck("replacement MTProto is current",
+											  &*latestMtp == &linked->mtp())
+		  && ReportLinkedServerLifecycleCheck("test environment was preserved",
+											  linked->mtp().isTestMode())
+		  && ReportLinkedServerLifecycleCheck(
+			  "replacement is unenrolled",
+			  linked->mtp().dcOptions().unenrolled())
+		  && ReportLinkedServerLifecycleCheck(
+			  "replacement has no copied pin",
+			  !linked->mtp().dcOptions().hasCustomServer())
+		  && ReportLinkedServerLifecycleCheck(
+			  "replacement has no inherited trust",
+			  !linked->mtp().dcOptions().hasInheritedPinTrust())
+		  && ReportLinkedServerLifecycleCheck(
+			  "replacement has no auth keys",
+			  linked->mtp().getKeysForWrite().empty())
+		  && ReportLinkedServerLifecycleCheck(
+			  "wipe marker cleared",
+			  !linked->local().serverReenrollmentPending())
+		  && ReportLinkedServerLifecycleCheck(
+			  "pending sign-in callback stayed suppressed",
+			  *signInCallbacks == 0)
+		  && ReportLinkedServerLifecycleCheck(
+			  "app config sender was active before replacement",
+			  appConfigSenderPrepared)
+		  && ReportLinkedServerLifecycleCheck(
+			  "app config request was pending before replacement",
+			  appConfigRequestPrepared)
+		  && ReportLinkedServerLifecycleCheck(
+			  "app config sender was released before MTP destruction",
+			  linked->appConfig()
+				  .senderReleasedBeforeMtpDestroyForRegressionTest())
+		  && ReportLinkedServerLifecycleCheck(
+			  "all step APIs were cleared before destruction",
+			  stepApisClearedBeforeDestroy)
+		  && ReportLinkedServerLifecycleCheck(
+			  "sign-in was pending before MTProto destruction",
+			  intro->pendingSignInBeforeMtpDestroyForRegressionTest())
+		  && ReportLinkedServerLifecycleCheck(
+			  "back navigation returned to retained invite",
+			  backNavigationReachedInvite)
+		  && ReportLinkedServerLifecycleCheck(
+			  "retained invite sender uses replacement MTProto",
+			  retainedInviteApiUsesCurrentMtp);
+	const auto cleaned = cleanup.cleanup();
+	const auto sourceResetSucceeded = restoreSource();
+	const auto sourceStateReset
+		= sourceOptions.unenrolled() && !sourceOptions.hasCustomServer();
+	return ReportLinkedServerLifecycleCheck(
+			   "source and linked accounts stayed isolated", isolated)
+		   && reenrollmentPassed
+		   && ReportLinkedServerLifecycleCheck(
+			   "linked account fixture cleanup succeeded", cleaned)
+		   && ReportLinkedServerLifecycleCheck(
+			   "source account state was restored", sourceResetSucceeded)
+		   && ReportLinkedServerLifecycleCheck("source MTP state was reset",
+											   sourceStateReset)
+		   && ReportLinkedServerLifecycleCheck(
+			   "linked account fixture was removed",
+			   domain.accounts().size() == accountsBefore);
+}
 
 [[nodiscard]] bool WriteCachePayload(not_null<Main::Account *> account,
 									 const Storage::Cache::Key &key,
@@ -6043,79 +6535,22 @@ template <typename Condition>
 		}
 	}
 
-	const auto stockWindowActivated
-		= ActivateWindowForRegression(app, &stockController->window(), true);
-	const auto stockFocusRestoreCheckAvailable
-		= (stockWindowActivated
-		   == WindowActivationForRegressionResult::Activated);
-	const auto activeWindowRestored
-		= (app.activeWindow() == &stockController->window());
-	const auto activePrimaryWindowRestored
-		= (app.activePrimaryWindow() == &stockController->window());
-	if (activationFailed(stockWindowActivated)
-		|| (stockFocusRestoreCheckAvailable
-			&& (!activeWindowRestored || !activePrimaryWindowRestored))) {
-		std::fprintf(stderr,
-					 "Settings deep link activation counts: active-window=%d "
-					 "active-primary-window=%d focus-check=%d expected=1/1.\n",
-					 activeWindowRestored, activePrimaryWindowRestored,
-					 stockFocusRestoreCheckAvailable);
-		std::fprintf(
-			stderr,
-			"Settings deep link regression failed: stock window did not "
-			"become active before missing-target checks.\n");
-		return false;
-	}
 	resetController(stockController);
 	QCoreApplication::processEvents();
 	const auto missingTargetContext
 		= QVariant::fromValue(ClickHandlerContext{});
 	for (const auto &url : routes) {
-		auto focusCheckAvailable = stockFocusRestoreCheckAvailable;
-		if (focusCheckAvailable) {
-			const auto activation = ActivateWindowForRegression(
-				app, &stockController->window(), true);
-			if (activationFailed(activation)) {
-				std::fprintf(stderr, "Settings deep link regression failed: "
-									 "stock window activation failed before "
-									 "missing-target check.\n");
-				return false;
-			}
-			focusCheckAvailable
-				= (activation
-				   == WindowActivationForRegressionResult::Activated);
-		}
-		if (focusCheckAvailable) {
-			auto stableSince = QElapsedTimer();
-			auto lastActivation = QElapsedTimer();
-			const auto stable = WaitForRegressionCondition(
-				[&] {
-					if ((app.activeWindow() != &stockController->window())
-						|| (app.activePrimaryWindow()
-							!= &stockController->window())) {
-						stableSince.invalidate();
-						if (!lastActivation.isValid()
-							|| (lastActivation.elapsed() >= 100)) {
-							stockController->window().activate();
-							lastActivation.start();
-						}
-						return false;
-					}
-					if (!stableSince.isValid()) {
-						stableSince.start();
-					}
-					return stableSince.elapsed() >= 100;
-				},
-				1500);
-			if (!stable && !Platform::IsApplicationActiveForRegression()) {
-				focusCheckAvailable = false;
-			} else if (!stable) {
-				std::fprintf(stderr,
-							 "Settings deep link regression failed: "
-							 "stock window activation did not settle.\n");
-				return false;
-			}
-		}
+		// A missing click target must not select another account or request
+		// window activation. macOS can change focus as a side effect of OS
+		// activation, so record Controller::activate() requests separately.
+		const auto activeAccountBeforeMissingController
+			= &app.domain().active();
+		const auto stockActivationRequestsBefore
+			= stockController->window().activationRequestsForRegressionTest();
+		const auto pinnedActivationRequestsBefore
+			= pinnedController->window().activationRequestsForRegressionTest();
+		const auto blockedActivationRequestsBefore
+			= blockedController->window().activationRequestsForRegressionTest();
 		const auto stockToastBeforeMissingController
 			= stockController
 				  ->featureUnavailableOnServerToastCallsForRegressionTest();
@@ -6125,7 +6560,6 @@ template <typename Condition>
 		const auto blockedToastBeforeMissingController
 			= blockedController
 				  ->featureUnavailableOnServerToastCallsForRegressionTest();
-		const auto activeBeforeMissingController = app.activeWindow();
 		const auto handled = app.openLocalUrl(url, missingTargetContext);
 		QCoreApplication::processEvents();
 		const auto stockToastAfterMissingController
@@ -6146,29 +6580,38 @@ template <typename Condition>
 		const auto stockLayerShown = stockController->isLayerShown();
 		const auto pinnedLayerShown = pinnedController->isLayerShown();
 		const auto blockedLayerShown = blockedController->isLayerShown();
-		const auto activeWindowChanged
-			= focusCheckAvailable
-			  && (app.activeWindow() != activeBeforeMissingController);
-		const auto unchanged = handled
-							   && (stockToastAfterMissingController
-								   == stockToastBeforeMissingController)
-							   && (pinnedToastAfterMissingController
-								   == pinnedToastBeforeMissingController)
-							   && (blockedToastAfterMissingController
-								   == blockedToastBeforeMissingController)
-							   && !stockMainSectionShown
-							   && !pinnedMainSectionShown
-							   && !blockedMainSectionShown && !stockLayerShown
-							   && !pinnedLayerShown && !blockedLayerShown
-							   && !activeWindowChanged;
+		const auto activeAccountChanged
+			= (&app.domain().active() != activeAccountBeforeMissingController);
+		const auto noWindowActivationRequested
+			= (stockController->window().activationRequestsForRegressionTest()
+			   == stockActivationRequestsBefore)
+			  && (pinnedController->window()
+					  .activationRequestsForRegressionTest()
+				  == pinnedActivationRequestsBefore)
+			  && (blockedController->window()
+					  .activationRequestsForRegressionTest()
+				  == blockedActivationRequestsBefore);
+		const auto unchanged
+			= handled
+			  && (stockToastAfterMissingController
+				  == stockToastBeforeMissingController)
+			  && (pinnedToastAfterMissingController
+				  == pinnedToastBeforeMissingController)
+			  && (blockedToastAfterMissingController
+				  == blockedToastBeforeMissingController)
+			  && !stockMainSectionShown && !pinnedMainSectionShown
+			  && !blockedMainSectionShown && !stockLayerShown
+			  && !pinnedLayerShown && !blockedLayerShown
+			  && !activeAccountChanged && noWindowActivationRequested;
 		if (!unchanged) {
 			std::fprintf(
 				stderr,
-				"Settings deep link regression failed: missing target was "
+				"Settings deep link regression failed: missing "
+				"target was "
 				"not a no-op for route=%s handled=%d "
 				"toast-delta=%d/%d/%d main-section=%d/%d/%d "
-				"layer=%d/%d/%d active-window-changed=%d focus-check=%d "
-				"restored-blocked=%d.\n",
+				"layer=%d/%d/%d active-account-changed=%d "
+				"window-activation-requested=%d restored-blocked=%d.\n",
 				url.toUtf8().constData(), handled,
 				stockToastAfterMissingController
 					- stockToastBeforeMissingController,
@@ -6178,8 +6621,8 @@ template <typename Condition>
 					- blockedToastBeforeMissingController,
 				stockMainSectionShown, pinnedMainSectionShown,
 				blockedMainSectionShown, stockLayerShown, pinnedLayerShown,
-				blockedLayerShown, activeWindowChanged, focusCheckAvailable,
-				restoredBlockedWithoutPin);
+				blockedLayerShown, activeAccountChanged,
+				!noWindowActivationRequested, restoredBlockedWithoutPin);
 			return false;
 		}
 	}
@@ -11526,6 +11969,7 @@ struct NativeLifecycleResults {
 			"account-lifecycle-prerequisites",
 			"legacy-cleanup-symlink",
 			"cache-callback-timeout",
+			"linked-server-pin-isolation",
 			"account-authorization-lifecycle",
 			"chat-participants-prerequisites",
 			"cache-concurrent-deletion",
@@ -20632,6 +21076,33 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	return true;
 }
 
+[[nodiscard]] bool OsStartUrlDispatchesV1BeforeLegacyHandling() {
+	const auto primary = Core::App().activePrimaryWindow();
+	if (!primary || primary->locked() || primary->isLayerShown()) {
+		return false;
+	}
+	const auto encoded = Core::FragmentLinkV1::Encode({
+		.type = Core::FragmentLinkV1::Type::Profile,
+		.host = u"server.example.com:8443"_q,
+		.username = u"alice"_q,
+	});
+	if (!encoded) {
+		return false;
+	}
+	const auto accountsBefore = Core::App().domain().accounts().size();
+	auto event = QFileOpenEvent(QUrl(u"https://web.teagram.io/"_q + *encoded));
+	QCoreApplication::sendEvent(QCoreApplication::instance(), &event);
+	const auto drained = WaitForMainQueueBarrier();
+	QCoreApplication::processEvents(QEventLoop::AllEvents);
+	const auto consentShown = primary->isLayerShown();
+	if (consentShown) {
+		Core::FragmentLinkV1::CancelPendingConsentForStartUrls(
+			QList<QUrl>{QUrl(u"tg://resolve?domain=alice"_q)});
+	}
+	return drained && consentShown
+		   && Core::App().domain().accounts().size() == accountsBefore;
+}
+
 [[nodiscard]] int StartAccountLifecycleRegression(Fn<void(int)> done) {
 	auto nativeLifecycleResults = std::make_shared<NativeLifecycleResults>();
 	const auto injectedFailCases
@@ -20686,6 +21157,20 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"could not prepare protected cache fixtures");
 	}
 	nativeLifecycleResults->Report("account-lifecycle-prerequisites", true);
+	nativeLifecycleResults->StartCase("v1-start-url-consent");
+	const auto startUrlPassed = OsStartUrlDispatchesV1BeforeLegacyHandling()
+								&& !shouldInjectFailure("v1-start-url-consent");
+	nativeLifecycleResults->Report("v1-start-url-consent", startUrlPassed);
+	if (!startUrlPassed) {
+		std::fprintf(stderr,
+					 "Start URL regression failed: a v1 link did not reach its "
+					 "cross-server consent prompt.\n");
+		nativeLifecycleResults->SkipUnreported(
+			"dependency-v1-start-url-consent");
+		nativeLifecycleResults->finalized = true;
+		nativeLifecycleResults->ReportSummary();
+		return 1;
+	}
 	nativeLifecycleResults->StartCase("legacy-cleanup-symlink");
 	const auto legacyCleanupPassed
 		= RunLegacyCleanupSymlinkRegression(fixtures)
@@ -21184,6 +21669,25 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 
 	nativeLifecycleResults->Report("account-authorization-lifecycle", true);
+	nativeLifecycleResults->StartCase("linked-server-pin-isolation");
+	const auto linkedServerPinIsolationPassed
+		= LinkedServerAccountKeepsAuthorizationIsolated(domain, restoredBlocked,
+														MTP::Environment::Test)
+		  && !shouldInjectFailure("linked-server-pin-isolation");
+	nativeLifecycleResults->Report("linked-server-pin-isolation",
+								   linkedServerPinIsolationPassed);
+	if (!linkedServerPinIsolationPassed) {
+		std::fprintf(
+			stderr,
+			"Account lifecycle regression failed: linked server account "
+			"shared authorization, lost a pending request, reused a cleanup "
+			"slot, or failed in-place re-enrollment.\n");
+		nativeLifecycleResults->SkipUnreported(
+			"dependency-linked-server-pin-isolation");
+		nativeLifecycleResults->finalized = true;
+		nativeLifecycleResults->ReportSummary();
+		return 1;
+	}
 	ReportCallRegressionCheckpoint("account lifecycle setup complete");
 	return StartChatParticipantsRegression(
 		domain, fixtures, std::move(nativeLifecycleResults), std::move(done));

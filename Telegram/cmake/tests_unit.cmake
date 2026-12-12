@@ -195,6 +195,10 @@ PRIVATE
     mtproto/session_private.h
 )
 
+# Match the lifecycle-only refusal-queue declaration used by mtproto_response.
+set_property(SOURCE ${src_loc}/tests/unit/mtp_instance_tests.cpp APPEND
+    PROPERTY COMPILE_DEFINITIONS TDESKTOP_LIFECYCLE_REGRESSION)
+
 if(UNIX)
     nice_target_sources(test_unit ${src_loc}
     PRIVATE

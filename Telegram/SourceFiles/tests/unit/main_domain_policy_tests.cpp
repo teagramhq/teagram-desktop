@@ -26,6 +26,40 @@ TEST_CASE(SignupInviteSlotSelectionSkipsSessionedAccounts) {
 	}
 }
 
+TEST_CASE(ReenrollmentAccountsAreNotReusableAtTheAccountLimit) {
+	using Main::details::CanReuseSessionlessAccount;
+
+	CHECK(CanReuseSessionlessAccount(false, true, false, false));
+	CHECK(!CanReuseSessionlessAccount(false, true, true, false));
+	CHECK(!CanReuseSessionlessAccount(false, true, false, true));
+	CHECK(!CanReuseSessionlessAccount(true, true, false, false));
+	CHECK(!CanReuseSessionlessAccount(false, false, false, false));
+}
+
+TEST_CASE(ReenrollmentAccountsAreNotChosenForActivation) {
+	using Main::details::AccountActivationSlot;
+	using Main::details::SelectAccountForActivation;
+
+	const auto slots = std::vector<AccountActivationSlot>{
+		{.index = 0, .reenrollmentPending = true},
+		{.index = 1, .cleanupInProgress = true},
+		{.index = 2},
+	};
+	const auto selected = SelectAccountForActivation(0, slots);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(*selected == 2);
+	}
+	CHECK(SelectAccountForActivation(2, slots) == selected);
+	CHECK(SelectAccountForActivation(1, slots) == selected);
+
+	const auto reserved = std::vector<AccountActivationSlot>{
+		{.index = 0, .reenrollmentPending = true},
+		{.index = 1, .cleanupInProgress = true},
+	};
+	CHECK(!SelectAccountForActivation(0, reserved));
+}
+
 TEST_CASE(SignupInviteSlotSelectionFailsWhenAllSlotsAreUnavailable) {
 	using Main::details::SelectSignupInviteSlot;
 	using Main::details::SignupInviteSlot;

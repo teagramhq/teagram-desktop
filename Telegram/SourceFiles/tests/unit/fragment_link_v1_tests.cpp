@@ -7,28 +7,58 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "base/bytes.h"
 #include "core/fragment_link_v1.h"
 #include "core/local_url_conversion.h"
+#include "mtproto/details/mtproto_rsa_public_key.h"
+#include "mtproto/mtproto_dc_options.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QList>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QUrl>
 
+#include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
 namespace {
 
+constexpr char kServerTestKey[]
+	= "-----BEGIN RSA PUBLIC KEY-----\n"
+	  "MIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g\n"
+	  "5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO\n"
+	  "62cECs5HKhT5DZ98K33vmWiLowc621dQuwKWSQKjWf50XYFw42h21P2KXUGyp2y/\n"
+	  "+aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5gpYc397aYp438fsJoHIgJ2lgMv5h7WY9\n"
+	  "t6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs\n"
+	  "5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB\n"
+	  "-----END RSA PUBLIC KEY-----";
+
+[[nodiscard]] MTP::CustomServer MakeLinkedServerPin() {
+	auto result = MTP::CustomServer();
+	result.key = std::make_shared<MTP::details::RSAPublicKey>(
+		bytes::make_span(kServerTestKey, sizeof(kServerTestKey) - 1));
+	result.serverSelection = "server.example.com:8443";
+	return result;
+}
+
+using Core::FragmentLinkV1::CancelPendingConsentForStartUrls;
 using Core::FragmentLinkV1::CanOpenOnDefaultServer;
+using Core::FragmentLinkV1::ConfirmationGate;
 using Core::FragmentLinkV1::Decode;
 using Core::FragmentLinkV1::DecodeUrl;
+using Core::FragmentLinkV1::DispatchUrl;
 using Core::FragmentLinkV1::Encode;
 using Core::FragmentLinkV1::IsV1UrlCandidate;
 using Core::FragmentLinkV1::Link;
 using Core::FragmentLinkV1::LinkForPath;
+using Core::FragmentLinkV1::RequiresCrossServerConsent;
 using Core::FragmentLinkV1::Type;
+using Core::FragmentLinkV1::UrlDispatchHandlers;
 using Core::FragmentLinkV1::UrlStatus;
 
 [[nodiscard]] Link ExpectedLink(const QJsonObject &input) {
@@ -105,6 +135,296 @@ TEST_CASE(FragmentLinkV1RejectsHostedLinksForOpening) {
 	}
 	CHECK(sawDefault);
 	CHECK(sawHosted);
+	CHECK(CanOpenOnDefaultServer(Link{.type = Type::Profile,
+									  .host = u"server.teagram.io:443"_q,
+									  .username = u"alice"_q}));
+	CHECK(!CanOpenOnDefaultServer(Link{.type = Type::Profile,
+									   .host = u"server.teagram.io:8443"_q,
+									   .username = u"alice"_q}));
+}
+
+TEST_CASE(FragmentLinkV1ProductionDispatchWaitsForConsentBeforeNetworkWork) {
+	auto gate = ConfirmationGate();
+	const auto link = Link{.type = Type::Profile,
+						   .host = u"xn--bcher-kva.example"_q,
+						   .username = u"alice"_q};
+	const auto code = Encode(link);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	const auto url = u"https://web.teagram.io/"_q + *code;
+	auto shownHost = QString();
+	auto accepted = std::function<void(bool)>();
+	auto discoveryRequests = 0;
+	auto connectionStarts = 0;
+	auto openedDefault = 0;
+	CHECK(DispatchUrl(
+		gate, url,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const Link &shown, bool,
+					std::function<void(bool)> callback) {
+					shownHost = shown.host;
+					accepted = std::move(callback);
+					return std::function<void()>([] {});
+				},
+			.openOtherServer =
+				[&](const Link &confirmed) {
+					CHECK(confirmed == link);
+					++discoveryRequests;
+					++connectionStarts;
+				},
+			.openDefaultServer = [&](const Link &) { ++openedDefault; },
+		}));
+	CHECK(RequiresCrossServerConsent(link));
+	CHECK_EQ(shownHost, u"xn--bcher-kva.example"_q);
+	CHECK_EQ(discoveryRequests, 0);
+	CHECK_EQ(connectionStarts, 0);
+	CHECK_EQ(openedDefault, 0);
+	CHECK(accepted != nullptr);
+	if (accepted) {
+		accepted(true);
+	}
+	CHECK_EQ(discoveryRequests, 1);
+	CHECK_EQ(connectionStarts, 1);
+}
+
+TEST_CASE(FragmentLinkV1ConfirmedOpenRunsAfterDispatchReturns) {
+	auto gate = ConfirmationGate();
+	const auto link = Link{.type = Type::Profile,
+						   .host = u"xn--bcher-kva.example"_q,
+						   .username = u"alice"_q};
+	const auto code = Encode(link);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	const auto url = u"https://web.teagram.io/"_q + *code;
+	const auto opened = std::make_shared<int>(0);
+	auto accepted = std::function<void(bool)>();
+	// The handlers are temporaries here; the gate must keep what it
+	// stored and run it after this call has returned.
+	CHECK(DispatchUrl(
+		gate, url,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const Link &, bool, std::function<void(bool)> callback) {
+					accepted = std::move(callback);
+					return std::function<void()>([] {});
+				},
+			.openOtherServer = [opened](const Link &) { ++*opened; },
+			.openDefaultServer = [opened](const Link &) { ++*opened; },
+		}));
+	CHECK_EQ(*opened, 0);
+	CHECK(accepted != nullptr);
+	if (accepted) {
+		accepted(true);
+	}
+	CHECK_EQ(*opened, 1);
+}
+
+TEST_CASE(FragmentLinkV1SamePinnedServerOpensInOriginAccount) {
+	auto gate = ConfirmationGate();
+	const auto pin = MakeLinkedServerPin();
+	const auto link = Link{.type = Type::Profile,
+						   .host = u"server.example.com:8443"_q,
+						   .username = u"alice"_q};
+	const auto code = Encode(link);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	CHECK(RequiresCrossServerConsent(link));
+	CHECK(MTP::CustomServerMatchesSelection(link.host, pin));
+	auto accepted = std::function<void(bool)>();
+	auto confirmations = 0;
+	auto openedOtherServer = 0;
+	auto openedOriginAccount = 0;
+	CHECK(DispatchUrl(
+		gate, u"https://web.teagram.io/"_q + *code,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const Link &, bool sameOrigin,
+					std::function<void(bool)> callback) {
+					CHECK(sameOrigin);
+					++confirmations;
+					accepted = std::move(callback);
+					return std::function<void()>([] {});
+				},
+			.openOtherServer = [&](const Link &) { ++openedOtherServer; },
+			.openDefaultServer =
+				[&](const Link &opened) {
+					CHECK(opened == link);
+					++openedOriginAccount;
+				},
+		},
+		&pin));
+	CHECK_EQ(confirmations, 1);
+	CHECK_EQ(openedOtherServer, 0);
+	CHECK_EQ(openedOriginAccount, 0);
+	CHECK(accepted != nullptr);
+	if (accepted) {
+		accepted(true);
+	}
+	CHECK_EQ(openedOtherServer, 0);
+	CHECK_EQ(openedOriginAccount, 1);
+}
+
+TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
+	auto gate = ConfirmationGate();
+	const auto pin = MakeLinkedServerPin();
+	const auto link = Link{.type = Type::SignUpInvite,
+						   .host = u"server.example.com:8443"_q,
+						   .secret = QByteArray(32, 's')};
+	const auto code = Encode(link);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	CHECK(RequiresCrossServerConsent(link));
+	CHECK(MTP::CustomServerMatchesSelection(link.host, pin));
+	auto confirmations = 0;
+	auto openedOtherServer = 0;
+	auto openedOriginAccount = 0;
+	CHECK(DispatchUrl(
+		gate, u"https://web.teagram.io/"_q + *code,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const Link &, bool sameOrigin, std::function<void(bool)>) {
+					CHECK(!sameOrigin);
+					++confirmations;
+					return std::function<void()>([] {});
+				},
+			.openOtherServer = [&](const Link &) { ++openedOtherServer; },
+			.openDefaultServer = [&](const Link &) { ++openedOriginAccount; },
+		},
+		&pin));
+	CHECK_EQ(confirmations, 1);
+	CHECK_EQ(openedOtherServer, 0);
+	CHECK_EQ(openedOriginAccount, 0);
+}
+
+TEST_CASE(FragmentLinkV1DefaultHostDoesNotRequireCrossServerConsent) {
+	CHECK(!RequiresCrossServerConsent(
+		Link{.type = Type::Profile, .username = u"alice"_q}));
+	CHECK(!RequiresCrossServerConsent(Link{
+		.type = Type::Profile,
+		.host = u"server.teagram.io:443"_q,
+		.username = u"alice"_q,
+	}));
+	CHECK(RequiresCrossServerConsent(Link{
+		.type = Type::Profile,
+		.host = u"other.example:443"_q,
+		.username = u"alice"_q,
+	}));
+}
+
+TEST_CASE(FragmentLinkV1ConsentBindsConfirmationToTheLatestLink) {
+	auto gate = ConfirmationGate();
+	const auto first = Link{.type = Type::Profile,
+							.host = u"first.example"_q,
+							.username = u"alice"_q};
+	const auto second = Link{.type = Type::Profile,
+							 .host = u"second.example"_q,
+							 .username = u"bob"_q};
+	auto firstConsent = std::function<void(bool)>();
+	auto secondConsent = std::function<void(bool)>();
+	auto opened = std::vector<Link>();
+	gate.request(
+		first,
+		[&](const Link &, std::function<void(bool)> callback) {
+			firstConsent = std::move(callback);
+			return std::function<void()>([] {});
+		},
+		[&](const Link &confirmed) { opened.push_back(confirmed); });
+	gate.cancel();
+	gate.request(
+		second,
+		[&](const Link &, std::function<void(bool)> callback) {
+			secondConsent = std::move(callback);
+			return std::function<void()>([] {});
+		},
+		[&](const Link &confirmed) { opened.push_back(confirmed); });
+
+	CHECK(opened.empty());
+	if (firstConsent) {
+		firstConsent(true);
+	}
+	CHECK(opened.empty());
+	if (secondConsent) {
+		secondConsent(true);
+	}
+	CHECK_EQ(int(opened.size()), 1);
+	if (!opened.empty()) {
+		CHECK(opened.front() == second);
+	}
+}
+
+TEST_CASE(FragmentLinkV1NonV1DispatchCancelsPendingConsent) {
+	auto gate = ConfirmationGate();
+	const auto first = Link{.type = Type::Profile,
+							.host = u"first.example"_q,
+							.username = u"alice"_q};
+	auto firstConsent = std::function<void(bool)>();
+	auto opened = 0;
+	auto closedBoxes = 0;
+	gate.request(
+		first,
+		[&](const Link &, std::function<void(bool)> callback) {
+			firstConsent = std::move(callback);
+			return std::function<void()>([&] { ++closedBoxes; });
+		},
+		[&](const Link &) { ++opened; });
+
+	const auto handled = DispatchUrl(
+		gate, u"https://web.teagram.io/turnstile.html?token=abc"_q,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation
+			= [](const Link &, bool,
+				 auto) { return std::function<void()>([] {}); },
+			.openOtherServer = [&](const Link &) { ++opened; },
+			.openDefaultServer = [&](const Link &) { ++opened; },
+		});
+	CHECK(!handled);
+	CHECK_EQ(closedBoxes, 1);
+	if (firstConsent) {
+		firstConsent(true);
+	}
+	CHECK_EQ(opened, 0);
+}
+
+TEST_CASE(FragmentLinkV1OsStartUrlCancelsPendingConsent) {
+	const auto link = Link{.type = Type::Profile,
+						   .host = u"first.example"_q,
+						   .username = u"alice"_q};
+	const auto code = Encode(link);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	auto firstConsent = std::function<void(bool)>();
+	auto closedBoxes = 0;
+	auto opened = 0;
+	CHECK(DispatchUrl(
+		u"https://web.teagram.io/"_q + *code,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const Link &, bool, std::function<void(bool)> consent) {
+					firstConsent = std::move(consent);
+					return std::function<void()>([&] { ++closedBoxes; });
+				},
+			.openOtherServer = [&](const Link &) { ++opened; },
+			.openDefaultServer = [&](const Link &) { ++opened; },
+		}));
+	CHECK_EQ(closedBoxes, 0);
+	CancelPendingConsentForStartUrls(
+		QList<QUrl>{QUrl(u"tg://resolve?domain=bob"_q)});
+	CHECK_EQ(closedBoxes, 1);
+	if (firstConsent) {
+		firstConsent(true);
+	}
+	CHECK_EQ(opened, 0);
 }
 
 TEST_CASE(FragmentLinkV1UrlGateRejectsMalformedAndHostedUrls) {

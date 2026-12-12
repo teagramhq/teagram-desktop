@@ -625,9 +625,8 @@ rpl::producer<Session*> Account::sessionChanges() const {
 }
 
 rpl::producer<not_null<MTP::Instance*>> Account::mtpValue() const {
-	return _mtpValue.value() | rpl::map([](MTP::Instance *instance) {
-		return not_null{ instance };
-	});
+	return _mtpValue.value()
+		   | rpl::map([](const auto &value) { return not_null{value.first}; });
 }
 
 rpl::producer<not_null<MTP::Instance*>> Account::mtpMainSessionValue() const {
@@ -827,17 +826,99 @@ bool Account::beginServerReenrollment(
 		if (!_mtp) {
 			return false;
 		}
-		const auto pin = _mtp->dcOptions().customServer();
-		if (!pin.key || !_mtp->dcOptions().isAuthorized(pin.dcId)) {
+		const auto &dcOptions = _mtp->dcOptions();
+		const auto pin = dcOptions.customServer();
+		if (!details::CanReenrollServerPin(pin.key != nullptr,
+										   dcOptions.isAuthorized(pin.dcId),
+										   dcOptions.hasInheritedPinTrust())) {
+			return false;
+		}
+		// Persist this account's index before creating its durable wipe marker.
+		// A failed cleanup must still reserve the same slot after a restart.
+		if (!_domain->local().writeAccounts(true)) {
+			LOG(("MTP Error: could not persist the account list before "
+				 "server re-enrollment."));
 			return false;
 		}
 		if (!_local->writeServerReenrollmentTombstone()) {
-			return false;
+			if (_local->serverReenrollmentPending()) {
+				LOG(("MTP Warning: server re-enrollment marker rewrite "
+					 "failed; the existing marker remains."));
+			} else {
+				LOG(("MTP Error: could not persist a server re-enrollment "
+					 "marker."));
+				return false;
+			}
 		}
 		cancelServerEndpointRefresh();
 		_mtp->stopForServerEnrollment();
 		return true;
 	});
+}
+
+void Account::completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
+												Fn<void(bool)> done) {
+	const auto skip = [&](const QString &reason) {
+		LOG(("MTP Error: server re-enrollment in place skipped: %1.")
+				.arg(reason));
+		if (done) {
+			done(false);
+		}
+	};
+	if (!_mtp) {
+		skip(u"no MTP instance"_q);
+		return;
+	}
+	if (sessionExists() || _sessionUserId) {
+		skip(u"an account session is active"_q);
+		return;
+	}
+	if (!_mtp->dcOptions().hasInheritedPinTrust()) {
+		skip(u"no inherited pin trust"_q);
+		return;
+	}
+	if (!_local->serverReenrollmentPending()) {
+		skip(u"no re-enrollment pending"_q);
+		return;
+	}
+	const auto environment = _mtp->environment();
+	cancelServerEndpointRefresh();
+	_mtp->stopForServerEnrollment();
+	const auto weak = base::make_weak(this);
+	_local->completeServerReenrollmentAsync(
+		[=, beforeMtpDestroy = std::move(beforeMtpDestroy),
+		 done = std::move(done)](bool completed) mutable {
+			if (!weak) {
+				return;
+			}
+			if (beforeMtpDestroy) {
+				beforeMtpDestroy();
+			}
+			weak->_appConfig->beforeMtpDestroy();
+			auto previous = base::take(weak->_mtp);
+			previous = nullptr;
+			weak->_mtpForKeysDestroy = nullptr;
+			weak->_mtpForKeysDestroyPin.reset();
+			weak->_mtpFields = MTP::Instance::Fields();
+			weak->_mtpKeysToDestroy.clear();
+			weak->_mtpKeysToDestroyPin.reset();
+			weak->_sessionUserId = 0;
+			weak->_sessionUserSerialized = {};
+			weak->_sessionUserStreamVersion = 0;
+			weak->_storedSessionSettings.reset();
+			weak->_restoredSession = false;
+			weak->_serverCacheBindingMismatchPending = false;
+			auto config = std::make_unique<MTP::Config>(environment);
+			if (completed) {
+				config->dcOptions().constructUnenrolled();
+			} else {
+				config->dcOptions().constructBlocked();
+			}
+			const auto started = weak->startMtp(std::move(config), true);
+			if (done) {
+				done(completed && started);
+			}
+		});
 }
 
 bool Account::startMtp(
@@ -976,7 +1057,7 @@ bool Account::startMtp(
 		session->changes().sendNotifications();
 	}
 
-	_mtpValue = _mtp.get();
+	_mtpValue = std::make_pair(_mtp.get(), ++_mtpValueGeneration);
 	return true;
 }
 
@@ -1173,6 +1254,14 @@ void Account::setPendingSignupInvite(PendingSignupInvite invite) {
 
 PendingSignupInvite Account::takePendingSignupInvite() {
 	return base::take(_pendingSignupInvite);
+}
+
+void Account::setPendingLinkedServer(PendingLinkedServer linkedServer) {
+	_pendingLinkedServer = std::move(linkedServer);
+}
+
+PendingLinkedServer Account::takePendingLinkedServer() {
+	return base::take(_pendingLinkedServer);
 }
 
 MTP::ServerEndpointRefreshEligibility

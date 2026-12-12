@@ -108,7 +108,18 @@ void Domain::accountAddedInStorage(AccountWithIndex accountWithIndex) {
 }
 
 void Domain::activateFromStorage(int index) {
-	_accountToActivate = index;
+	auto slots = std::vector<details::AccountActivationSlot>();
+	slots.reserve(_accounts.size());
+	for (const auto &[accountIndex, account] : _accounts) {
+		slots.push_back({
+			.index = accountIndex,
+			.reenrollmentPending = account->local().serverReenrollmentPending(),
+			.cleanupInProgress
+			= account->local().serverReenrollmentCleanupInProgress(),
+		});
+	}
+	_accountToActivate
+		= details::SelectAccountForActivation(index, slots).value_or(index);
 }
 
 int Domain::activeForStorage() const {
@@ -129,12 +140,24 @@ void Domain::resetWithForgottenPasscode() {
 void Domain::activateAfterStarting() {
 	Expects(started());
 
+	// Keep one account active only so startup can construct its intro
+	// window when every slot is reserved. A pending cleanup account stays
+	// network-paused, and the saved-server and selection guards reject
+	// resume and commit.
 	auto toActivate = _accounts.front().account.get();
+	auto safeToActivate = (Account *)nullptr;
 	for (const auto &[index, account] : _accounts) {
-		if (index == _accountToActivate) {
-			toActivate = account.get();
+		if (details::CanActivateAccount(
+				account->local().serverReenrollmentPending(),
+				account->local().serverReenrollmentCleanupInProgress())) {
+			if (!safeToActivate || index == _accountToActivate) {
+				safeToActivate = account.get();
+			}
 		}
 		watchSession(account.get());
+	}
+	if (safeToActivate) {
+		toActivate = safeToActivate;
 	}
 
 	activate(toActivate);
@@ -269,6 +292,12 @@ void Domain::scheduleUpdateUnreadBadge() {
 }
 
 not_null<Main::Account*> Domain::add(MTP::Environment environment) {
+	return addWithConfig(environment, false, nullptr);
+}
+
+not_null<Main::Account *>
+Domain::addWithConfig(MTP::Environment environment, bool linkedServer,
+					  const MTP::CustomServer *pinnedServer) {
 	Expects(started());
 	Expects(_accounts.size() < kPremiumMaxAccounts);
 
@@ -280,29 +309,41 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 		mainDcId = account->mtp().mainDcId();
 		return cloneConfig(account->mtp().config());
 	};
-	// A new account never inherits another one's pinned custom server:
-	// the endpoint and key are per-account state the user has to enter
-	// and verify, and copying them would silently point an account the
-	// user meant for Telegram at a private server.
+	// Ordinary new accounts never inherit another account's custom server.
+	// Linked-server accounts take a separate fresh-config path below and
+	// copy a pin only when its saved selection matches the confirmed link.
 	const auto usable = [&](not_null<Account*> account) {
 		const auto &config = account->mtp().config();
 		return (account->mtp().environment() == environment)
 			&& !config.hasCustomServer()
 			&& !config.blocked();
 	};
-	auto config = [&] {
-		if (usable(_active.current())) {
-			return accountConfig(_active.current());
-		}
-		for (const auto &[index, account] : _accounts) {
-			if (usable(account.get())) {
-				return accountConfig(account.get());
+	auto config = std::unique_ptr<MTP::Config>();
+	if (linkedServer) {
+		config = std::make_unique<MTP::Config>(environment);
+		config->dcOptions().constructUnenrolled();
+		if (pinnedServer) {
+			if (!config->dcOptions().setCustomServerFromExistingAccount(
+					*pinnedServer)) {
+				Unexpected("Failed to copy an existing linked-server pin.");
 			}
+			mainDcId = pinnedServer->dcId;
 		}
-		return (environment == MTP::Environment::Production)
-			? cloneConfig(Core::App().fallbackProductionConfig())
-			: std::make_unique<MTP::Config>(environment);
-	}();
+	} else {
+		config = [&] {
+			if (usable(_active.current())) {
+				return accountConfig(_active.current());
+			}
+			for (const auto &[index, account] : _accounts) {
+				if (usable(account.get())) {
+					return accountConfig(account.get());
+				}
+			}
+			return (environment == MTP::Environment::Production)
+					   ? cloneConfig(Core::App().fallbackProductionConfig())
+					   : std::make_unique<MTP::Config>(environment);
+		}();
+	}
 	auto index = 0;
 	while (ranges::contains(_accounts, index, &AccountWithIndex::index)) {
 		++index;
@@ -324,6 +365,30 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 	}
 
 	return account;
+}
+
+bool Domain::addLinkedServerActivated(MTP::Environment environment,
+									  PendingLinkedServer linkedServer) {
+	Expects(started());
+	if (accounts().size() >= maxAccounts()
+		|| linkedServer.selection.isEmpty()) {
+		return false;
+	}
+	auto candidates = std::vector<MTP::CustomServer>();
+	candidates.reserve(_accounts.size());
+	for (const auto &[index, account] : _accounts) {
+		candidates.push_back(account->mtp().config().customServer());
+	}
+	const auto pinnedServer = details::SelectLinkedServerPin(
+		linkedServer.selection, candidates,
+		[](const QString &selection, const MTP::CustomServer &candidate) {
+			return MTP::CustomServerMatchesSelection(selection, candidate);
+		});
+	const auto account = addWithConfig(environment, true,
+									   pinnedServer ? &*pinnedServer : nullptr);
+	account->setPendingLinkedServer(std::move(linkedServer));
+	Core::App().ensureSeparateWindowFor(account);
+	return true;
 }
 
 bool Domain::addActivated(MTP::Environment environment, bool newWindow,
@@ -367,8 +432,11 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 		return true;
 	} else if (signupInviteSecret.isEmpty()) {
 		for (auto &[index, account] : accounts()) {
-			if (!account->sessionExists()
-				&& account->mtp().environment() == environment) {
+			if (details::CanReuseSessionlessAccount(
+					account->sessionExists(),
+					account->mtp().environment() == environment,
+					account->local().serverReenrollmentPending(),
+					account->local().serverReenrollmentCleanupInProgress())) {
 				added(account.get());
 				return true;
 			}
@@ -381,11 +449,19 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			const auto account = item.account.get();
 			const auto &config = account->mtp().config();
 			const auto pin = config.customServer();
+			const auto hasSession = account->sessionExists();
+			const auto sameEnvironment
+				= account->mtp().environment() == environment;
 			slots.push_back({
-				.hasSession = account->sessionExists(),
-				.sameEnvironment = account->mtp().environment() == environment,
+				.hasSession = hasSession,
+				.sameEnvironment = sameEnvironment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
-				.blocked = config.blocked(),
+				.blocked
+				= config.blocked()
+				  || !details::CanReuseSessionlessAccount(
+					  hasSession, sameEnvironment,
+					  account->local().serverReenrollmentPending(),
+					  account->local().serverReenrollmentCleanupInProgress()),
 			});
 		}
 		if (const auto selected = details::SelectSignupInviteSlot(slots)) {
@@ -438,8 +514,12 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 			if (that) {
 				that->close();
 			}
-		} else if (!another
-			|| (other->sessionExists() && !another->sessionExists())) {
+		} else if (details::CanActivateAccount(
+					   other->local().serverReenrollmentPending(),
+					   other->local().serverReenrollmentCleanupInProgress())
+				   && (!another
+					   || (other->sessionExists()
+						   && !another->sessionExists()))) {
 			another = other;
 		}
 	}
@@ -472,11 +552,16 @@ void Domain::removeRedundantAccounts() {
 
 	const auto was = _accounts.size();
 	for (auto i = _accounts.begin(); i != _accounts.end();) {
+		const auto reenrollmentPending
+			= i->account->local().serverReenrollmentPending();
 		// The active account may not have a window during startup or a
-		// headless regression, but dropping it invalidates _active.
+		// headless regression, but dropping it invalidates _active. A pending
+		// re-enrollment marker also reserves this account's index until its
+		// wipe completes.
 		if (i->account.get() == _active.current()
 			|| Core::App().separateWindowFor(not_null(i->account.get()))
-			|| i->account->sessionExists()) {
+			|| i->account->sessionExists() || reenrollmentPending
+			|| i->account->local().serverReenrollmentCleanupInProgress()) {
 			++i;
 			continue;
 		}
@@ -564,7 +649,7 @@ void Domain::scheduleWriteAccounts() {
 	_writeAccountsScheduled = true;
 	crl::on_main(&Core::App(), [=] {
 		_writeAccountsScheduled = false;
-		_local->writeAccounts();
+		static_cast<void>(_local->writeAccounts());
 	});
 }
 

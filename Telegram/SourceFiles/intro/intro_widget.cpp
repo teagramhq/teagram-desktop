@@ -15,6 +15,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_signup_invite.h"
 #include "intro/intro_signup_terms.h"
 #include "intro/intro_password_check.h"
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "intro/intro_username.h"
+#include "mtproto/facade.h"
+#endif
 #include "lang/lang_keys.h"
 #include "lang/lang_instance.h"
 #include "lang/lang_cloud_manager.h"
@@ -51,6 +55,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/qt/qt_common_adapters.h"
 
 #include <memory>
+#include <utility>
 
 namespace Intro {
 namespace {
@@ -115,6 +120,15 @@ Widget::Widget(
 	const auto pendingInvite = _account->takePendingSignupInvite();
 	getData()->signupInviteSecret = pendingInvite.secret;
 	getData()->signupInviteOrigin = pendingInvite.discoveryOrigin;
+	const auto linkedServer = _account->takePendingLinkedServer();
+	getData()->serverSelection = linkedServer.selection;
+	getData()->linkedServerSelection = linkedServer.selection;
+	getData()->linkedFragmentLink = std::move(linkedServer.link);
+	if (!linkedServer.inviteSecret.isEmpty()) {
+		getData()->signupInviteSecret = linkedServer.inviteSecret;
+		getData()->signupInviteDestination = linkedServer.selection;
+		getData()->signupInviteOrigin.clear();
+	}
 
 	_account->mtpValue(
 	) | rpl::on_next([=](not_null<MTP::Instance*> instance) {
@@ -169,28 +183,38 @@ Widget::Widget(
 	// send the user off to check their connection: a key mismatch in
 	// particular can be something on the path answering for the
 	// server, and retrying through it is the one wrong reaction.
-	_account->mtp().pinnedServerFailure(
-	) | rpl::on_next([=](
-			std::optional<MTP::PinnedServerFailureReport> report) {
-		if (!report) {
-			return;
-		}
-		const auto pin = _account->mtp().dcOptions().customServer();
-		if (MTP::ShouldShowPinnedServerIdentityChange(
-			*report,
-			pin.key != nullptr,
-			_account->mtp().dcOptions().isAuthorized(pin.dcId))) {
-			showServerIdentityChange(*report);
-			return;
-		}
-		const auto text = (
-			report->failure == MTP::PinnedServerFailure::KeyMismatch
-		)	? tr::lng_intro_server_key_mismatch(tr::now)
-		: tr::lng_intro_server_dc_mismatch(tr::now);
-		getStep()->showError(rpl::single(text));
-	}, lifetime());
+	_account->mtpValue() | rpl::map([](not_null<MTP::Instance *> instance) {
+		return instance->pinnedServerFailure() | rpl::map([=](auto report) {
+				   return std::make_pair(instance, std::move(report));
+			   });
+	}) | rpl::flatten_latest()
+		| rpl::on_next(
+			[=](const auto &value) {
+				const auto instance = value.first;
+				const auto &report = value.second;
+				if (!report) {
+					return;
+				}
+				const auto pin = instance->dcOptions().customServer();
+				const auto &dcOptions = instance->dcOptions();
+				if (MTP::ShouldShowPinnedServerIdentityChange(
+						*report, pin.key != nullptr,
+						dcOptions.isAuthorized(pin.dcId),
+						dcOptions.hasInheritedPinTrust())) {
+					showServerIdentityChange(*report);
+					return;
+				}
+				const auto text
+					= (report->failure == MTP::PinnedServerFailure::KeyMismatch)
+						  ? tr::lng_intro_server_key_mismatch(tr::now)
+						  : tr::lng_intro_server_dc_mismatch(tr::now);
+				getStep()->showError(rpl::single(text));
+			},
+			lifetime());
 
-	_account->mtp().browserOnlyServerRefused()
+	_account->mtpValue() | rpl::map([](not_null<MTP::Instance *> instance) {
+		return instance->browserOnlyServerRefused();
+	}) | rpl::flatten_latest()
 		| rpl::on_next(
 			[=] { getStep()->showError(tr::lng_intro_server_browser_only()); },
 			lifetime());
@@ -243,6 +267,84 @@ void Widget::startSignupControlsRegressionStep() {
 		details::StackAction::Forward,
 		details::Animate::Forward);
 }
+
+bool Widget::startReenrollmentBackNavigationRegression(
+	std::shared_ptr<int> signInCallbacks) {
+	if (getData()->linkedServerSelection.isEmpty()) {
+		const auto pin = _account->mtp().dcOptions().customServer();
+		if (pin.key == nullptr) {
+			return false;
+		}
+		getData()->linkedServerSelection
+			= QString::fromStdString(pin.serverSelection);
+	}
+	_reenrollmentMtpForRegressionTest = &_account->mtp();
+	_account->mtpValue()
+		| rpl::on_next(
+			[=](not_null<MTP::Instance *>) {
+				if (_firstReenrollmentMtpValueForRegressionTest) {
+					_firstReenrollmentMtpValueForRegressionTest = false;
+				} else {
+					_reenrollmentMtpReplacedForRegressionTest = true;
+				}
+			},
+			lifetime());
+	moveToStep(new details::InviteWidget(this, _account, getData()),
+			   details::StackAction::Forward, details::Animate::Forward);
+	static_cast<void>(getStep()->api());
+	moveToStep(new details::SignUpNameWidget(this, _account, getData()),
+			   details::StackAction::Forward, details::Animate::Forward);
+	static_cast<void>(getStep()->api());
+	moveToStep(new details::UsernameWidget(this, _account, getData()),
+			   details::StackAction::Forward, details::Animate::Forward);
+	auto request = getStep()->api().request(MTPauth_SignIn(
+		MTP_flags(0), MTP_string(u"reenrollment-test-user"_q),
+		MTP_bytes(QByteArray("reenrollment-test-hash")), MTP_string(QString()),
+		MTP_emailVerificationCode(MTP_string(QString()))));
+	const auto requestId
+		= request
+			  .done([signInCallbacks](const MTPauth_Authorization &) {
+				  ++*signInCallbacks;
+			  })
+			  .fail(
+				  [signInCallbacks](const MTP::Error &) { ++*signInCallbacks; })
+			  .handleAllErrors()
+			  .send();
+	_reenrollmentSignInRequestForRegressionTest = requestId;
+	return getStep()->api().pending(requestId);
+}
+
+bool Widget::completeLinkedServerReenrollmentForRegressionTest() {
+	return completeLinkedServerReenrollmentInPlace();
+}
+
+bool Widget::retainedStepApisClearedForRegressionTest() const {
+	return _stepApisReleasedBeforeMtpDestroyForRegressionTest;
+}
+
+bool Widget::pendingSignInBeforeMtpDestroyForRegressionTest() const {
+	return _pendingSignInBeforeMtpDestroyForRegressionTest;
+}
+
+bool Widget::backToRetainedInviteForRegressionTest() {
+	while (!dynamic_cast<details::InviteWidget *>(getStep())) {
+		if (_stepHistory.size() < 2) {
+			return false;
+		}
+		// Finish transitions synchronously in this fixture so the regression
+		// exercises history navigation without depending on paint timing.
+		if (getStep()->animating()) {
+			getStep()->showFast();
+		}
+		backRequested();
+	}
+	return true;
+}
+
+bool Widget::retainedInviteApiUsesCurrentMtpForRegressionTest() {
+	const auto invite = dynamic_cast<details::InviteWidget *>(getStep());
+	return invite && (&invite->api().instance() == &_account->mtp());
+}
 #endif
 
 not_null<Media::Player::FloatDelegate*> Widget::floatPlayerDelegate() {
@@ -250,8 +352,8 @@ not_null<Media::Player::FloatDelegate*> Widget::floatPlayerDelegate() {
 }
 
 auto Widget::floatPlayerSectionDelegate()
--> not_null<Media::Player::FloatSectionDelegate*> {
-	return static_cast<Media::Player::FloatSectionDelegate*>(this);
+	-> not_null<Media::Player::FloatSectionDelegate *> {
+	return static_cast<Media::Player::FloatSectionDelegate *>(this);
 }
 
 not_null<Ui::RpWidget*> Widget::floatPlayerWidget() {
@@ -414,6 +516,7 @@ void Widget::setInnerFocus() {
 
 void Widget::setSignupInviteSecret(QString secret, QString discoveryOrigin) {
 	_data.signupInviteSecret = std::move(secret);
+	_data.signupInviteDestination.clear();
 	_data.signupInviteOrigin = std::move(discoveryOrigin);
 	if (const auto invite = dynamic_cast<details::InviteWidget *>(getStep())) {
 		invite->setInviteSecret(_data.signupInviteSecret);
@@ -421,6 +524,10 @@ void Widget::setSignupInviteSecret(QString secret, QString discoveryOrigin) {
 		moveToStep(new details::InviteWidget(this, _account, getData()),
 				   details::StackAction::Forward, details::Animate::Forward);
 	}
+}
+
+std::optional<Core::FragmentLinkV1::Link> Widget::takeLinkedFragmentLink() {
+	return base::take(_data.linkedFragmentLink);
 }
 
 void Widget::setupStep() {
@@ -651,13 +758,11 @@ void Widget::showSignupTerms(Fn<void()> accept, Fn<void()> decline) {
 			box->lifetime());
 }
 
-void ShowServerReenrollmentPrompt(
-		not_null<Main::Account*> account,
-		QString warningTitle,
-		QString warningText,
-		std::shared_ptr<Ui::Show> show,
-		Fn<void()> resetDialog,
-		Fn<void()> failed) {
+void ShowServerReenrollmentPrompt(not_null<Main::Account *> account,
+								  QString warningTitle, QString warningText,
+								  std::shared_ptr<Ui::Show> show,
+								  Fn<void()> resetDialog, Fn<void()> failed,
+								  Fn<bool()> completeInPlace) {
 	if (!show) {
 		resetDialog();
 		return;
@@ -700,7 +805,9 @@ void ShowServerReenrollmentPrompt(
 						true);
 					box->closeBox();
 					if (started) {
-						Core::Restart();
+						if (!completeInPlace || !completeInPlace()) {
+							Core::Restart();
+						}
 					} else if (failed) {
 						failed();
 					}
@@ -745,12 +852,11 @@ void ShowServerReenrollmentPrompt(
 	}));
 }
 
-void ShowServerIdentityChange(
-		not_null<Main::Account*> account,
-		const MTP::PinnedServerFailureReport &report,
-		std::shared_ptr<Ui::Show> show,
-		Fn<void()> resetDialog,
-		Fn<void()> failed) {
+void ShowServerIdentityChange(not_null<Main::Account *> account,
+							  const MTP::PinnedServerFailureReport &report,
+							  std::shared_ptr<Ui::Show> show,
+							  Fn<void()> resetDialog, Fn<void()> failed,
+							  Fn<bool()> completeInPlace) {
 	const auto pinned = QString::number(
 		qint64(report.pinnedFingerprint));
 	const auto presented = QString::number(
@@ -773,12 +879,9 @@ void ShowServerIdentityChange(
 				: report.dialledAddress);
 	}
 	ShowServerReenrollmentPrompt(
-		account,
-		tr::lng_intro_server_identity_title(tr::now),
-		std::move(text),
-		std::move(show),
-		std::move(resetDialog),
-		std::move(failed));
+		account, tr::lng_intro_server_identity_title(tr::now), std::move(text),
+		std::move(show), std::move(resetDialog), std::move(failed),
+		std::move(completeInPlace));
 }
 
 void Widget::showServerIdentityChange(
@@ -790,9 +893,7 @@ void Widget::showServerIdentityChange(
 
 	const auto weak = base::make_weak(this);
 	ShowServerIdentityChange(
-		_account,
-		report,
-		_data.controller->uiShow(),
+		_account, report, _data.controller->uiShow(),
 		[weak] {
 			if (weak) {
 				weak->_serverReenrollmentDialogShown = false;
@@ -803,7 +904,118 @@ void Widget::showServerIdentityChange(
 				weak->getStep()->showError(
 					tr::lng_intro_server_reenrollment_failed());
 			}
+		},
+		[weak] {
+			return weak && weak->completeLinkedServerReenrollmentInPlace();
 		});
+}
+
+bool Widget::completeLinkedServerReenrollmentInPlace() {
+	if (getData()->linkedServerSelection.isEmpty()
+		|| _account->sessionExists()) {
+		return false;
+	}
+	setEnabled(false);
+	if (_api && _nearestDcRequestId) {
+		_api->request(base::take(_nearestDcRequestId)).cancel();
+	}
+	_api.reset();
+	getData()->phone.clear();
+	getData()->phoneHash.clear();
+	getData()->codeByFragmentUrl.clear();
+	getData()->callStatus = CallStatus::Disabled;
+	getData()->callTimeout = 0;
+	getData()->codeLength = 5;
+	getData()->codeByTelegram = false;
+	getData()->pwdState = {};
+	getData()->usernameCode.drop();
+	getData()->signupName.clear();
+	getData()->usernameError.clear();
+	getData()->signupNameError.clear();
+	getData()->email.clear();
+	getData()->emailPatternSetup.clear();
+	getData()->emailPatternLogin.clear();
+	getData()->emailStatus = EmailStatus::None;
+	getData()->signupInviteError = false;
+	getData()->termsLock = Window::TermsLock();
+	getData()->serverSelection = getData()->linkedServerSelection;
+	getData()->serverEndpoint.clear();
+	const auto weak = base::make_weak(this);
+	_account->completeServerReenrollmentInPlace(
+		[weak] {
+			if (!weak) {
+				return;
+			}
+			weak->releaseStepApisBeforeMtpDestroy();
+		},
+		[weak](bool completed) {
+			if (!weak) {
+				return;
+			}
+			weak->_serverReenrollmentDialogShown = false;
+			if (!completed) {
+				Intro::details::ShowServerReenrollmentFailure(
+					[weak](Fn<void()> acknowledge) {
+						if (!weak) {
+							acknowledge();
+							return;
+						}
+						const auto show = weak->_data.controller->uiShow();
+						if (!show) {
+							acknowledge();
+							return;
+						}
+						show->show(Box([=](not_null<Ui::GenericBox *> box) {
+							box->setTitle(
+								tr::lng_intro_server_identity_title(tr::now));
+							box->setCloseByEscape(false);
+							box->setCloseByOutsideClick(false);
+							box->addRow(
+								object_ptr<Ui::FlatLabel>(
+									box.get(),
+									tr::lng_intro_server_reenrollment_failed(),
+									st::boxLabel),
+								st::boxPadding);
+							box->addButton(tr::lng_box_ok(), [=] {
+								box->closeBox();
+								acknowledge();
+							});
+						}));
+					},
+					[] { Core::Restart(); });
+				return;
+			}
+			weak->moveToStep(new details::ServerWidget(
+								 weak.get(), weak->_account, weak->getData()),
+							 details::StackAction::Replace,
+							 details::Animate::Back);
+			weak->setEnabled(true);
+		});
+	return true;
+}
+
+void Widget::releaseStepApisBeforeMtpDestroy() {
+	// Hidden history steps can retain senders too. Release every sender after
+	// durable cleanup and immediately before the account replaces MTProto.
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	auto allReleased = (&_account->mtp() == _reenrollmentMtpForRegressionTest)
+					   && !_reenrollmentMtpReplacedForRegressionTest;
+	if (_reenrollmentSignInRequestForRegressionTest) {
+		_pendingSignInBeforeMtpDestroyForRegressionTest
+			= getStep()->api().pending(
+				_reenrollmentSignInRequestForRegressionTest);
+	}
+#endif
+	getStep()->finished();
+	for (const auto step : _stepHistory) {
+		step->apiClear();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		allReleased = allReleased && !step->hasApiSenderForRegressionTest();
+#endif
+	}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	_stepApisReleasedBeforeMtpDestroyForRegressionTest = allReleased;
+#endif
 }
 
 void Widget::showServerCacheBindingMismatch() {
@@ -814,8 +1026,7 @@ void Widget::showServerCacheBindingMismatch() {
 
 	const auto weak = base::make_weak(this);
 	ShowServerReenrollmentPrompt(
-		_account,
-		tr::lng_intro_server_cache_binding_title(tr::now),
+		_account, tr::lng_intro_server_cache_binding_title(tr::now),
 		tr::lng_intro_server_cache_binding_changed(tr::now),
 		_data.controller->uiShow(),
 		[weak] {
@@ -828,6 +1039,9 @@ void Widget::showServerCacheBindingMismatch() {
 				weak->getStep()->showError(
 					tr::lng_intro_server_reenrollment_failed());
 			}
+		},
+		[weak] {
+			return weak && weak->completeLinkedServerReenrollmentInPlace();
 		});
 }
 
