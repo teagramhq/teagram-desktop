@@ -138,8 +138,8 @@ QWidget *UsernameWidget::firstTabWidget() const {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 void UsernameWidget::startPendingForRegressionTest() { startPending(); }
 
-void UsernameWidget::sessionCreationFailedForRegressionTest() {
-	sessionCreationFailed();
+void UsernameWidget::createSessionForRegressionTest(const MTPUser &user) {
+	createSession(user, QImage(), {}, false);
 }
 
 bool UsernameWidget::pendingForRegressionTest() { return _pending.current(); }

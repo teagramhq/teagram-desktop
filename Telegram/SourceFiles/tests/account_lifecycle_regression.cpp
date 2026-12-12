@@ -20697,31 +20697,69 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 [[nodiscard]] bool UsernameStepRetryUnlocksAfterSessionFailure() {
 	auto &domain = Core::App().domain();
 	const auto primary = Core::App().activePrimaryWindow();
-	if (!primary || domain.accounts().size() != 1) {
+	if (!primary) {
+		return false;
+	}
+	const auto account = domain.add(MTP::Environment::Production);
+	const auto user = RegressionUser(UserId(4242), true, QString());
+	// A first attempt whose authorization write is still pending makes the
+	// step's own session creation take the real refusal path.
+	const auto blockingCompletion = std::make_shared<bool>(false);
+	account->createSessionAsync(user, std::make_unique<Main::SessionSettings>(),
+								[=](bool) { *blockingCompletion = true; });
+	if (!account->sessionCreationPending()) {
 		return false;
 	}
 	auto introData = Intro::details::Data{
 		.controller = not_null<Window::Controller *>(primary),
 	};
 	auto step = Intro::details::UsernameWidget(
-		nullptr, not_null<Main::Account *>(&*domain.accounts().front().account),
-		not_null<Intro::details::Data *>(&introData));
+		nullptr, account, not_null<Intro::details::Data *>(&introData));
+	const auto buttonText = [&] {
+		auto text = QString();
+		auto lifetime = rpl::lifetime();
+		step.nextButtonText()
+			| rpl::on_next([&](QString value) { text = std::move(value); },
+						   lifetime);
+		return text;
+	};
+	const auto nextText = tr::lng_intro_next(tr::now);
+	const auto waitText = tr::lng_intro_please_wait(tr::now);
 	step.startPendingForRegressionTest();
 	if (!step.pendingForRegressionTest()
-		|| !step.usernameFieldReadOnlyForRegressionTest()) {
+		|| !step.usernameFieldReadOnlyForRegressionTest()
+		|| buttonText() != waitText) {
 		return false;
 	}
-	step.sessionCreationFailedForRegressionTest();
+	// Runs the real Step::createSession. Its refusal reaches the failure
+	// callback, which must stop the pending state and unlock the step.
+	step.createSessionForRegressionTest(user);
 	if (step.pendingForRegressionTest()
-		|| step.usernameFieldReadOnlyForRegressionTest()) {
+		|| step.usernameFieldReadOnlyForRegressionTest()
+		|| buttonText() != nextText) {
+		return false;
+	}
+	// Let the blocking attempt finish, so the retry is not refused.
+	account->cancelPendingSessionCreation();
+	for (auto i = 0; i < 4 && account->sessionCreationPending(); ++i) {
+		Storage::details::Sync();
+		QCoreApplication::processEvents();
+	}
+	if (!*blockingCompletion || account->sessionCreationPending()) {
 		return false;
 	}
 	step.startPendingForRegressionTest();
-	const auto retryLocked = step.pendingForRegressionTest()
-							 && step.usernameFieldReadOnlyForRegressionTest();
-	step.sessionCreationFailedForRegressionTest();
-	return retryLocked && !step.pendingForRegressionTest()
-		   && !step.usernameFieldReadOnlyForRegressionTest();
+	if (!step.pendingForRegressionTest()
+		|| !step.usernameFieldReadOnlyForRegressionTest()
+		|| buttonText() != waitText) {
+		return false;
+	}
+	// The retry reaches a real successful session creation.
+	step.createSessionForRegressionTest(user);
+	Storage::details::Sync();
+	QCoreApplication::processEvents();
+	QCoreApplication::processEvents();
+	return account->sessionExists();
 }
 
 [[nodiscard]] int StartAccountLifecycleRegression(Fn<void(int)> done) {

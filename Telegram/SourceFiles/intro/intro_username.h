@@ -49,7 +49,7 @@ public:
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void startPendingForRegressionTest();
-	void sessionCreationFailedForRegressionTest();
+	void createSessionForRegressionTest(const MTPUser &user);
 	[[nodiscard]] bool pendingForRegressionTest();
 	[[nodiscard]] bool usernameFieldReadOnlyForRegressionTest();
 #endif
