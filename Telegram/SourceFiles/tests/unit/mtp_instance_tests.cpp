@@ -181,14 +181,14 @@ TEST_CASE(TrustedKeyMismatchUsesTheIdentityChangeFlow) {
 	const auto mismatch = Report(2, PinnedServerFailure::KeyMismatch);
 	const auto dcMismatch = Report(2, PinnedServerFailure::DcIdMismatch);
 
-	CHECK(MTP::ShouldShowPinnedServerIdentityChange(
-		mismatch, true, true, false));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(
-		mismatch, false, true, false));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(
-		dcMismatch, true, true, false));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(
-		dcMismatch, true, false, true));
+	CHECK(
+		MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, true, false));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, false, true,
+													 false));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(dcMismatch, true, true,
+													 false));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(dcMismatch, true, false,
+													 true));
 }
 
 TEST_CASE(InheritedPinKeyMismatchReachesTheIdentityChangeConfirmation) {
@@ -198,14 +198,14 @@ TEST_CASE(InheritedPinKeyMismatchReachesTheIdentityChangeConfirmation) {
 	// A pin copied from another account is unauthorized here until this
 	// account confirms it. Its key mismatch must show the confirmation with
 	// both fingerprints, not the dead-end generic error.
-	CHECK(MTP::ShouldShowPinnedServerIdentityChange(
-		mismatch, true, false, true));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(
-		mismatch, false, false, true));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(
-		mismatch, true, false, false));
-	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(
-		dcMismatch, true, false, true));
+	CHECK(
+		MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, false, true));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, false, false,
+													 true));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, false,
+													 false));
+	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(dcMismatch, true, false,
+													 true));
 }
 
 TEST_CASE(ServerEndpointRefreshRequiresTheMainDcSession) {
