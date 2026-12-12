@@ -3563,4 +3563,62 @@ TEST_CASE(TelegramStickerBotTokenRetriesFailedPreferenceWrites) {
 	CHECK(!Storage::AccountTestPeer::TokenClearPending(*fresh));
 }
 
+TEST_CASE(QueuedMarkerRestoreIsNotCoalescedWithLaterReplacement) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	const auto basePath = directory.path() + QDir::separator();
+	auto order = std::vector<int>();
+	const auto record = [&](int step) {
+		return [&order, step] {
+			order.push_back(step);
+			return true;
+		};
+	};
+
+	Storage::details::PauseWriteSchedulingForTest();
+	Storage::details::FileWriteDescriptor older(u"replacement"_q, basePath,
+												false);
+	older.setCondition(record(1));
+	older.writeData(QByteArray("older"));
+	CHECK(older.finish());
+
+	auto batch = std::make_shared<Storage::details::WriteBatch>();
+	auto cancellation = std::make_shared<Storage::details::WriteCancellation>();
+	{
+		Storage::details::WriteBatchScope scope(batch, cancellation);
+		Storage::details::QueueFileOperation(u"marker"_q, basePath, record(2));
+	}
+	batch->finish(true, [](bool) {});
+
+	Storage::details::FileWriteDescriptor newer(u"replacement"_q, basePath,
+												false);
+	newer.setCondition(record(3));
+	newer.writeData(QByteArray("newer"));
+	CHECK(newer.finish());
+
+	Storage::details::ResumeWriteSchedulingForTest();
+	Storage::details::Sync();
+	const auto expected = std::vector<int>{1, 2, 3};
+	CHECK(order == expected);
+}
+
+TEST_CASE(ReplacementSyncWriteLandsAfterQueuedMarkerRestore) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	const auto basePath = directory.path() + QDir::separator();
+	const auto key = MakeEnrollmentStorageKey();
+	auto account = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray("replacement-authorization"); });
+	CHECK(!account->mtpAuthorizationFailureMarkerPresent());
+
+	// Pin replacement queues the marker restore, then writes the replacement
+	// authorization synchronously while that restore is still queued.
+	Storage::details::PauseWriteSchedulingForTest();
+	account->writeMtpAuthorizationFailureAsync([](bool) {});
+	CHECK(account->writeMtpData(true));
+	CHECK(account->mtpAuthorizationFailureMarkerPresent());
+	Storage::details::ResumeWriteSchedulingForTest();
+	Storage::details::Sync();
+}
+
 } // namespace

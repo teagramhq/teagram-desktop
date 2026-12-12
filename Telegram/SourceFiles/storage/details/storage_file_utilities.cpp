@@ -167,10 +167,12 @@ void WriteManager::write(WriteEntry &&entry) {
 		scheduleWrite();
 		return;
 	}
+	// A queued batch entry for any file, such as a marker restore, is a
+	// barrier: an older write before it must not be replaced by this one.
 	auto searchFrom = _scheduled.begin();
 	for (auto current = _scheduled.begin(); current != _scheduled.end();
 		 ++current) {
-		if (current->batch && current->base == entry.base) {
+		if (current->batch) {
 			searchFrom = current;
 			++searchFrom;
 		}
@@ -188,6 +190,18 @@ void WriteManager::write(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSync(WriteEntry &&entry) {
+	// Queued batch work for any file, such as a marker restore, lands before
+	// this write even though it targets another file. Same-file entries are
+	// handled below, so only the prefix up to the last batch entry runs here.
+	auto barrier = 0;
+	for (auto i = 0; i != int(_scheduled.size()); ++i) {
+		if (_scheduled[i].batch) {
+			barrier = i + 1;
+		}
+	}
+	for (auto i = 0; i != barrier; ++i) {
+		writeOneScheduledNow();
+	}
 	for (auto i = _scheduled.begin(); i != _scheduled.end();) {
 		if (i->base != entry.base) {
 			++i;
