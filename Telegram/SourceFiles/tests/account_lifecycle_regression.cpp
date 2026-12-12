@@ -20704,8 +20704,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		.controller = not_null<Window::Controller *>(primary),
 	};
 	auto step = Intro::details::UsernameWidget(
-		nullptr,
-		not_null<Main::Account *>(&*domain.accounts().front().account),
+		nullptr, not_null<Main::Account *>(&*domain.accounts().front().account),
 		not_null<Intro::details::Data *>(&introData));
 	step.startPendingForRegressionTest();
 	if (!step.pendingForRegressionTest()
@@ -20719,10 +20718,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	step.startPendingForRegressionTest();
 	const auto retryLocked = step.pendingForRegressionTest()
-		&& step.usernameFieldReadOnlyForRegressionTest();
+							 && step.usernameFieldReadOnlyForRegressionTest();
 	step.sessionCreationFailedForRegressionTest();
 	return retryLocked && !step.pendingForRegressionTest()
-		&& !step.usernameFieldReadOnlyForRegressionTest();
+		   && !step.usernameFieldReadOnlyForRegressionTest();
 }
 
 [[nodiscard]] int StartAccountLifecycleRegression(Fn<void(int)> done) {

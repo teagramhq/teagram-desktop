@@ -54,7 +54,7 @@ public:
 	[[nodiscard]] bool usernameFieldReadOnlyForRegressionTest();
 #endif
 
-protected:
+  protected:
 	void resizeEvent(QResizeEvent *e) override;
 
 private:

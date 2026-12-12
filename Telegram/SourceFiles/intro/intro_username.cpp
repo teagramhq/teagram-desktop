@@ -136,17 +136,13 @@ QWidget *UsernameWidget::firstTabWidget() const {
 }
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-void UsernameWidget::startPendingForRegressionTest() {
-	startPending();
-}
+void UsernameWidget::startPendingForRegressionTest() { startPending(); }
 
 void UsernameWidget::sessionCreationFailedForRegressionTest() {
 	sessionCreationFailed();
 }
 
-bool UsernameWidget::pendingForRegressionTest() {
-	return _pending.current();
-}
+bool UsernameWidget::pendingForRegressionTest() { return _pending.current(); }
 
 bool UsernameWidget::usernameFieldReadOnlyForRegressionTest() {
 	return _username->rawTextEdit()->isReadOnly();
