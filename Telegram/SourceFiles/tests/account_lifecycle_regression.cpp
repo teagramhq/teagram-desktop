@@ -23072,7 +23072,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		}
 		// Logout queues the cleared config right after the reset, so the same
 		// replacement config write is queued here and must follow the restore.
-		static_cast<void>(cancelAccount->local().writeMtpConfig());
+		if (!cancelAccount->local().writeMtpConfig()) {
+			return "cleared cancel could not queue its replacement config";
+		}
 		// The writer runs queued entries first in, first out, so queue order
 		// is landing order. Only writes queued by the reset are inspected.
 		const auto order = Tests::GetLifecycleWriteOrderForRegressionTest();
