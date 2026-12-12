@@ -206,6 +206,9 @@ public:
 	void setUpdatesHandler(Fn<void(const Response&)> handler);
 	void setGlobalFailHandler(
 		Fn<void(const Error&, const Response&)> handler);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void triggerGlobalFailHandlerForRegressionTest();
+#endif
 	void setStateChangedHandler(Fn<void(ShiftedDcId shiftedDcId, int32 state)> handler);
 	void setSessionResetHandler(Fn<void(ShiftedDcId shiftedDcId)> handler);
 	void clearGlobalHandlers();
@@ -2203,6 +2206,17 @@ void Instance::Private::setGlobalFailHandler(
 	_globalFailHandler = std::move(handler);
 }
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void Instance::Private::triggerGlobalFailHandlerForRegressionTest() {
+	if (_globalFailHandler) {
+		_globalFailHandler(
+			Error::Local("AUTH_KEY_UNREGISTERED",
+						 "Regression test revoked the main DC authorization."),
+			Response{});
+	}
+}
+#endif
+
 void Instance::Private::setStateChangedHandler(
 		Fn<void(ShiftedDcId shiftedDcId, int32 state)> handler) {
 	_stateChangedHandler = std::move(handler);
@@ -2516,6 +2530,12 @@ void Instance::setGlobalFailHandler(
 		Fn<void(const Error&, const Response&)> handler) {
 	_private->setGlobalFailHandler(std::move(handler));
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void Instance::triggerGlobalFailHandlerForRegressionTest() {
+	_private->triggerGlobalFailHandlerForRegressionTest();
+}
+#endif
 
 void Instance::setStateChangedHandler(
 		Fn<void(ShiftedDcId shiftedDcId, int32 state)> handler) {

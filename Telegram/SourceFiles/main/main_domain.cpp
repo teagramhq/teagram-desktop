@@ -449,7 +449,13 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 }
 
 bool Domain::removePasscodeIfEmpty() {
-	if (_accounts.size() != 1 || _active.current()->sessionExists()) {
+	if (_accounts.size() != 1) {
+		return false;
+	}
+	const auto account = _active.current();
+	// The stored identity remains an account while async startup restore runs.
+	if (!account || account->sessionExists()
+		|| account->willHaveSessionUniqueId(nullptr) != 0) {
 		return false;
 	}
 	Local::reset();
@@ -476,7 +482,9 @@ void Domain::removeRedundantAccounts() {
 		// headless regression, but dropping it invalidates _active.
 		if (i->account.get() == _active.current()
 			|| Core::App().separateWindowFor(not_null(i->account.get()))
-			|| i->account->sessionExists()) {
+			|| i->account->sessionExists()
+			|| i->account->sessionCreationPending()
+			|| i->account->storedSessionRestorePending()) {
 			++i;
 			continue;
 		}
@@ -489,6 +497,27 @@ void Domain::removeRedundantAccounts() {
 		_accountsChanges.fire({});
 	}
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+bool Domain::removePendingAccountForRegressionTest(
+	not_null<Account *> account) {
+	if (account.get() == _active.current()
+		|| !account->sessionCreationPending()) {
+		return false;
+	}
+	const auto i = ranges::find(
+		_accounts, account.get(),
+		[](const AccountWithIndex &entry) { return entry.account.get(); });
+	if (i == end(_accounts)) {
+		return false;
+	}
+	checkForLastProductionConfig(i->account.get());
+	_accounts.erase(i);
+	scheduleWriteAccounts();
+	_accountsChanges.fire({});
+	return true;
+}
+#endif
 
 void Domain::checkForLastProductionConfig(
 		not_null<Main::Account*> account) {

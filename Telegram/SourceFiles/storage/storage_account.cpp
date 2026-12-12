@@ -76,6 +76,8 @@ using Database = Cache::Database;
 constexpr auto kDelayedWriteTimeout = crl::time(1000);
 constexpr auto kWriteSearchSuggestionsDelay = 5 * crl::time(1000);
 constexpr auto kMaxSavedPlaybackPositions = 256;
+const auto kMtpAuthorizationWriteFailedFilePrefix
+	= u"mtp_authorization_write_failed"_q;
 
 constexpr auto kStickersVersionTag = quint32(-1);
 constexpr auto kStickersSerializeVersion = 4;
@@ -928,6 +930,11 @@ void Account::reset() {
 		wvother
 	] {
 		for (const auto &name : names) {
+			// Only the durable clear operation may remove this
+			// fail-closed marker.
+			if (name.startsWith(kMtpAuthorizationWriteFailedFilePrefix)) {
+				continue;
+			}
 			if (!name.endsWith(u"map0"_q)
 				&& !name.endsWith(u"map1"_q)
 				&& !name.endsWith(u"maps"_q)
@@ -1345,6 +1352,12 @@ std::unique_ptr<MTP::Config> Account::readMtpConfig() {
 	}
 	return MTP::Config::FromSerialized(serialized);
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+std::unique_ptr<MTP::Config> Account::readMtpConfigForRegressionTest() {
+	return readMtpConfig();
+}
+#endif
 
 template <typename Callback>
 void EnumerateDrafts(

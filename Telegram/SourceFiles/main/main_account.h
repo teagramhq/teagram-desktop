@@ -20,6 +20,9 @@ class QTimer;
 namespace Storage {
 class Account;
 class Domain;
+namespace details {
+class WriteCancellation;
+} // namespace details
 enum class StartResult : uchar;
 } // namespace Storage
 
@@ -42,6 +45,7 @@ namespace Main {
 
 namespace details {
 enum class ServerReenrollmentPrompt;
+struct PendingSessionCreation;
 } // namespace details
 
 class Domain;
@@ -78,6 +82,12 @@ public:
 	void start(std::unique_ptr<MTP::Config> config);
 
 	[[nodiscard]] uint64 willHaveSessionUniqueId(MTP::Config *config) const;
+	[[nodiscard]] bool storedSessionRestorePending() const {
+		return _storedSessionRestorePending;
+	}
+	[[nodiscard]] bool sessionCreationPending() const {
+		return bool(_pendingSessionCreation);
+	}
 	bool createSession(
 		const MTPUser &user,
 		std::unique_ptr<SessionSettings> settings = nullptr);
@@ -86,6 +96,10 @@ public:
 		QByteArray serialized,
 		int streamVersion,
 		std::unique_ptr<SessionSettings> settings);
+	void createSessionAsync(const MTPUser &user,
+							std::unique_ptr<SessionSettings> settings,
+							Fn<void(bool)> done);
+	void cancelPendingSessionCreation();
 
 	void logOut();
 	void forcedLogOut();
@@ -138,6 +152,8 @@ public:
 
 	// Serialization.
 	[[nodiscard]] QByteArray serializeMtpAuthorization() const;
+	[[nodiscard]] std::optional<QByteArray>
+	serializeMtpAuthorization(UserId userId) const;
 	void setMtpAuthorization(const QByteArray &serialized);
 	// Write the wipe intent before stopping the pinned account. The next
 	// launch owns the destructive cleanup and only then returns to enrollment.
@@ -198,6 +214,11 @@ private:
 		QByteArray serialized,
 		int streamVersion,
 		std::unique_ptr<SessionSettings> settings);
+	bool createSession(const MTPUser &user, QByteArray serialized,
+					   int streamVersion,
+					   std::unique_ptr<SessionSettings> settings,
+					   Fn<void(bool)> done,
+					   bool retryCacheBindingRollback = true);
 	void watchProxyChanges();
 	void watchSessionChanges();
 	bool checkForUpdates(const MTP::Response &message);
@@ -205,6 +226,10 @@ private:
 
 	void destroyMtpKeys(MTP::AuthKeysList &&keys);
 	void discardStaleAuthorizationState();
+	[[nodiscard]] bool isCurrent(
+		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
+	void rollbackPendingServerCacheBinding(
+		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	[[nodiscard]] bool authorizationStateMatchesCurrentPin(
 		const std::optional<MTP::CustomServer> &pin) const;
 	void resetAuthorizationKeys();
@@ -220,11 +245,26 @@ private:
 
 	void loggedOut();
 	void destroySession(DestroyReason reason);
+	void finishPendingSessionCreation(
+		const std::shared_ptr<details::PendingSessionCreation> &pending,
+		bool committed, bool cacheBindingFailed = false);
+	void clearPendingSessionCreationIntent(
+		const std::shared_ptr<details::PendingSessionCreation> &pending,
+		int retriesLeft);
+	void finishPendingSessionCreationAfterFailureMarker(
+		const std::shared_ptr<details::PendingSessionCreation> &pending,
+		bool written);
+	void writePendingSessionCreationFailureMarker(
+		const std::shared_ptr<details::PendingSessionCreation> &pending);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void recordPendingAuthorizationFailureForRegressionTest();
+#endif
 
 	const not_null<Domain*> _domain;
 	const std::unique_ptr<Storage::Account> _local;
 
 	std::unique_ptr<MTP::Instance> _mtp;
+	uint64 _mtpGeneration = 0;
 	rpl::variable<MTP::Instance*> _mtpValue;
 	std::unique_ptr<MTP::Instance> _mtpForKeysDestroy;
 	std::unique_ptr<MTP::Instance> _mtpForEndpointVerification;
@@ -240,6 +280,7 @@ private:
 	Owned<AppConfig> _appConfig;
 
 	Owned<Session> _session;
+	std::shared_ptr<details::PendingSessionCreation> _pendingSessionCreation;
 	rpl::variable<Session*> _sessionValue;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
@@ -249,6 +290,7 @@ private:
 	QByteArray _sessionUserSerialized;
 	int32 _sessionUserStreamVersion = 0;
 	Owned<SessionSettings> _storedSessionSettings;
+	bool _storedSessionRestorePending = false;
 	MTP::Instance::Fields _mtpFields;
 	MTP::AuthKeysList _mtpKeysToDestroy;
 	std::optional<MTP::CustomServer> _mtpKeysToDestroyPin;

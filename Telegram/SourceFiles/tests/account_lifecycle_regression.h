@@ -135,12 +135,16 @@ void RecordSettingsDeepLinkRequestForRegressionTest(
 
 enum class LifecycleWriteForRegressionTest {
 	AuthorizationSnapshot,
+	AuthorizationFailureFixtureConfig,
 	AuthorizationFailureMarker,
 	CustomServerBlockMarker,
+	AuthorizationReplacementConfig,
+	AuthorizationReplacementData,
 };
 
 struct LifecycleWriteCountsForRegressionTest {
 	int authorizationSnapshot = 0;
+	int authorizationFailureFixtureConfig = 0;
 	int authorizationFailureMarker = 0;
 	int customServerBlockMarker = 0;
 };
@@ -185,6 +189,10 @@ void RecordLifecycleWriteForRegressionTest(
 void ResetLifecycleWriteCountsForRegressionTest();
 [[nodiscard]] LifecycleWriteCountsForRegressionTest
 GetLifecycleWriteCountsForRegressionTest();
+// Every recorded lifecycle write in the order it was queued. The writer runs
+// queued entries first in, first out, so this is the order they land in.
+[[nodiscard]] std::vector<LifecycleWriteForRegressionTest>
+GetLifecycleWriteOrderForRegressionTest();
 void RecordAiComposeApplyRegressionEvent(AiComposeApplyRegressionEvent event);
 void ResetAiComposeApplyRegressionCounts();
 [[nodiscard]] AiComposeApplyRegressionCounts

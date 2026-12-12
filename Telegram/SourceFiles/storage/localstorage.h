@@ -50,6 +50,7 @@ namespace Local {
 
 void start();
 void sync();
+void syncAsync(Fn<void(bool)> done);
 void finish();
 
 void writeSettings();

@@ -79,6 +79,9 @@ public:
 	// Drops session-less accounts that have no window open for them,
 	// except for the active account.
 	void removeRedundantAccounts();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool removePendingAccountForRegressionTest(not_null<Account *> account);
+#endif
 
 	// Interface for Storage::Domain.
 	void accountAddedInStorage(AccountWithIndex accountWithIndex);

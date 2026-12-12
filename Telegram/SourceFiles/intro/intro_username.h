@@ -47,7 +47,14 @@ public:
 
 	[[nodiscard]] QWidget *firstTabWidget() const override;
 
-protected:
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void startPendingForRegressionTest();
+	void createSessionForRegressionTest(const MTPUser &user);
+	[[nodiscard]] bool pendingForRegressionTest();
+	[[nodiscard]] bool usernameFieldReadOnlyForRegressionTest();
+#endif
+
+  protected:
 	void resizeEvent(QResizeEvent *e) override;
 
 private:
@@ -61,6 +68,7 @@ private:
 	void carryForwardAndFinish(const MTPauth_Authorization &result);
 	void passwordNeeded();
 	void reissueAndRetry();
+	void sessionCreationFailed() override;
 
 	// Pending state: the field stays readable (read-only, not disabled),
 	// the button says why nothing happens, and a status line sits in the

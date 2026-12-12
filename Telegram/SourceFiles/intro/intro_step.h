@@ -152,6 +152,9 @@ protected:
 	}
 	void finish(const MTPauth_Authorization &auth, QImage &&photo = {});
 	void finish(const MTPUser &user, QImage &&photo = {});
+	// Runs before the server error is shown, so a step can leave its
+	// pending state first.
+	virtual void sessionCreationFailed() {}
 	void createSession(
 		const MTPUser &user,
 		QImage photo,
