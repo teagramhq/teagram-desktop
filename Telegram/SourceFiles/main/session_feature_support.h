@@ -30,6 +30,13 @@ proxyRemovalRestorable(const MTP::ProxyData &proxy,
 	return proxySupported(proxy, options);
 }
 
+// Undo of a selection change re-selects only a supported proxy.
+[[nodiscard]] inline bool
+proxySelectionRestorable(const MTP::ProxyData &previous,
+						 const MTP::DcOptions *options) {
+	return proxySupported(previous, options);
+}
+
 template <typename Restore>
 [[nodiscard]] inline bool restoreProxyIfSupported(const MTP::ProxyData &proxy,
 												  const MTP::DcOptions *options,

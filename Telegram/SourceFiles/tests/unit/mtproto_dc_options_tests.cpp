@@ -2553,6 +2553,23 @@ TEST_CASE(TelegramdSessionsOfferNoUndoForRefusedWebProxyRemoval) {
 	CHECK(Main::details::proxyRemovalRestorable(socks, &pinned));
 }
 
+TEST_CASE(TelegramdSessionsOfferNoUndoForRefusedWebProxySelection) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	// Undo must not re-select a WEB proxy this session refuses.
+	CHECK(!Main::details::proxySelectionRestorable(web, &pinned));
+	CHECK(!Main::details::proxySelectionRestorable(web, nullptr));
+	CHECK(Main::details::proxySelectionRestorable(web, &stock));
+	CHECK(Main::details::proxySelectionRestorable(socks, &pinned));
+	CHECK(Main::details::proxySelectionRestorable(MTP::ProxyData(), &pinned));
+}
+
 TEST_CASE(TelegramdSessionsRefuseWebProxyUndoAfterSessionSwitch) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));
