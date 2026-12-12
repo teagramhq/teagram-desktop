@@ -2569,6 +2569,30 @@ TEST_CASE(TelegramdSessionsRefuseWebProxyUndoAfterSessionSwitch) {
 	CHECK(!restored);
 }
 
+TEST_CASE(TelegramdSessionsReportRefusedWebProxyUndo) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+
+	auto restored = false;
+	auto feedback = std::vector<QString>();
+	const auto restore = [&] { restored = true; };
+	const auto report = [&](const QString &text) { feedback.push_back(text); };
+
+	CHECK(!Main::details::undoProxyRemoval(web, &pinned, restore, report));
+	CHECK(!restored);
+	CHECK(feedback.size() == 1);
+	CHECK(feedback.front() == u"Proxy can't be restored on this account."_q);
+
+	feedback.clear();
+	CHECK(Main::details::undoProxyRemoval(web, &stock, restore, report));
+	CHECK(restored);
+	CHECK(feedback.empty());
+}
+
 TEST_CASE(TelegramdSessionsCannotManageWelcomeMessages) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));

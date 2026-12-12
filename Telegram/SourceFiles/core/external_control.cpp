@@ -430,12 +430,9 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 				}
 				Local::writeSettings();
 			};
-			if (!Main::details::restoreProxyIfSupported(
-					proxy, session ? &session->mtp().dcOptions() : nullptr,
-					restore)) {
-				ShowUndoToast(u"Proxy can't be restored on this account."_q,
-							  Fn<void()>());
-			}
+			Main::details::undoProxyRemoval(
+				proxy, session ? &session->mtp().dcOptions() : nullptr, restore,
+				[](const QString &text) { ShowUndoToast(text, Fn<void()>()); });
 		};
 	}
 	ShowUndoToast(u"Proxy removed: "_q + ProxyLabel(proxy), std::move(undo));

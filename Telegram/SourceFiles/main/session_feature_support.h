@@ -41,6 +41,20 @@ template <typename Restore>
 	return true;
 }
 
+// Undo of a removed proxy: restores it, or reports the refusal through
+// `feedback` so the user is told why nothing happened.
+template <typename Restore, typename Feedback>
+inline bool undoProxyRemoval(const MTP::ProxyData &proxy,
+							 const MTP::DcOptions *options, Restore &&restore,
+							 Feedback &&feedback) {
+	if (restoreProxyIfSupported(proxy, options,
+								std::forward<Restore>(restore))) {
+		return true;
+	}
+	feedback(u"Proxy can't be restored on this account."_q);
+	return false;
+}
+
 [[nodiscard]] inline bool callLinkAllowed(const MTP::DcOptions &options) {
 	return callsSupported(options);
 }
