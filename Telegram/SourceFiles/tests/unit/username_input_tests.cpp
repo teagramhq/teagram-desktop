@@ -47,6 +47,7 @@ class UsernameInputIntegration final : public Ui::Integration {
 	void unregisterLeaveSubscription(not_null<QWidget *>) override {}
 
 	QString emojiCacheFolder() override { return QString(); }
+	QString fontsCacheFolder() override { return {}; }
 
 	QString openglCheckFilePath() override { return QString(); }
 

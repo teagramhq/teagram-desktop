@@ -46,6 +46,8 @@ public:
 		Type type,
 		const QMap<QString, QString> &fields);
 
+	[[nodiscard]] static ProxyData ProxyFromLink(const QString &link);
+
 	static object_ptr<Ui::BoxContent> CreateOwningBox(
 		not_null<Main::Account*> account,
 		const QString &highlightId = QString());
@@ -58,8 +60,11 @@ public:
 		Connecting,
 		Online,
 		Checking,
+		NotTested,
 		Available,
-		Unavailable
+		Unavailable,
+		WaitingForBrowser,
+		UnsupportedOnServer,
 	};
 	struct ItemView {
 		int id = 0;
@@ -71,16 +76,19 @@ public:
 		bool deleted = false;
 		bool supportsShare = false;
 		bool supportsCalls = false;
+		bool web = false;
+		bool canOpenBrowser = false;
 		ItemState state = ItemState::Checking;
 
 	};
 
 	void deleteItem(int id);
 	void deleteItems();
-	void restoreItem(int id);
+	bool restoreItem(int id);
 	void shareItem(int id, bool qr);
 	void shareItems();
 	void applyItem(int id);
+	void openBrowser(int id);
 	object_ptr<Ui::BoxContent> editItemBox(int id);
 	object_ptr<Ui::BoxContent> addNewItemBox();
 	bool setProxySettings(ProxyData::Settings value);
@@ -100,17 +108,17 @@ public:
 	~ProxiesBoxController();
 
 private:
-	using Checker = MTP::details::ConnectionPointer;
-	struct Item {
-		int id = 0;
-		ProxyData data;
-		bool deleted = false;
-		Checker checker;
-		Checker checkerv6;
-		ItemState state = ItemState::Checking;
-		int ping = 0;
-
-	};
+  [[nodiscard]] bool webProxyAllowed() const;
+  using Checker = MTP::details::ConnectionPointer;
+  struct Item {
+	  int id = 0;
+	  ProxyData data;
+	  bool deleted = false;
+	  Checker checker;
+	  Checker checkerv6;
+	  ItemState state = ItemState::Checking;
+	  int ping = 0;
+  };
 
 	std::vector<Item>::iterator findById(int id);
 	std::vector<Item>::iterator findByProxy(const ProxyData &proxy);

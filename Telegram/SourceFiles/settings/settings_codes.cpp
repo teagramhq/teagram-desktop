@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/mac_protected_path_access.h"
 #include "core/mac_protected_path_runtime.h"
 #include "mtproto/mtp_instance.h"
+#include "mtproto/web_proxy/web_proxy_transport.h"
 #include "mtproto/mtproto_dc_options.h"
 #include "core/file_utilities.h"
 #include "core/update_checker.h"
@@ -178,6 +179,12 @@ auto GenerateCodes() {
 		Ui::Toast::Show(now
 			? u"Fast buttons mode enabled."_q
 			: u"Fast buttons mode disabled."_q);
+	});
+	codes.emplace(u"externalweb"_q, [](SessionController *window) {
+		const auto disabled = MTP::WebProxy::Transport::ToggleWebviewDisabled();
+		Ui::Toast::Show(disabled
+			? u"WebView transport blocked."_q
+			: u"WebView transport unblocked."_q);
 	});
 
 	auto audioFilters = u"Audio files (*.wav *.mp3);;"_q + FileDialog::AllFilesFilter();

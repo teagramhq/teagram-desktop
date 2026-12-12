@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "calls/group/calls_choose_join_as.h"
 #include "calls/group/calls_group_call.h"
 #include "calls/group/calls_group_rtmp.h"
+#include "chat_helpers/compose/compose_show.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "mtproto/mtproto_dh_utils.h"
@@ -28,9 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "lang/lang_keys.h"
 #include "ui/boxes/confirm_box.h"
-#include "calls/group/calls_group_call.h"
 #include "calls/group/calls_group_panel.h"
-#include "calls/calls_call.h"
 #include "calls/calls_panel.h"
 #include "data/data_user.h"
 #include "data/data_group_call.h"
@@ -125,6 +124,9 @@ DhConfig Instance::Delegate::getDhConfig() const {
 
 void Instance::Delegate::callFinished(not_null<Call*> call) {
 	crl::on_main(call, [=] {
+		if (call->ratingInPanel()) {
+			return;
+		}
 		_instance->destroyCall(call);
 	});
 }
@@ -250,6 +252,10 @@ void Instance::startOutgoingCall(
 		return;
 	}
 	requestPermissionsOrFail(crl::guard(this, [=] {
+		if (activateCurrentCall()
+			|| (!args.isConfirmed && activateUnconfirmedCall(user))) {
+			return;
+		}
 		createCall(user, Call::Type::Outgoing, args);
 	}), args.video);
 }
@@ -979,6 +985,16 @@ bool Instance::activateCurrentCall(const QString &joinHash) {
 	return false;
 }
 
+bool Instance::activateUnconfirmedCall(not_null<UserData*> user) {
+	if (_currentCall
+		&& _currentCall->user() == user
+		&& _currentCall->state() == Call::State::WaitingUserConfirmation) {
+		_currentCallPanel->showAndActivate();
+		return true;
+	}
+	return false;
+}
+
 bool Instance::minimizeCurrentActiveCall() {
 	if (inCall() && _currentCallPanel->isActive()) {
 		_currentCallPanel->minimize();
@@ -1007,6 +1023,15 @@ bool Instance::closeCurrentActiveCall() {
 		return true;
 	}
 	return false;
+}
+
+void Instance::hidePanelLayers() {
+	if (_currentCallPanel) {
+		_currentCallPanel->uiShow()->hideLayer();
+	}
+	if (_currentGroupCallPanel) {
+		_currentGroupCallPanel->uiShow()->hideLayer();
+	}
 }
 
 Call *Instance::currentCall() const {

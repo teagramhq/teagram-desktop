@@ -34,7 +34,7 @@ constexpr auto MacSupportDirectoryName = "Teagram"_cs;
 #else  // TDESKTOP_TEAGRAM
 constexpr auto MacSupportDirectoryName = AppName;
 #endif // TDESKTOP_TEAGRAM
-constexpr auto AppVersion = 7000009;
-constexpr auto AppVersionStr = "7.0.9";
+constexpr auto AppVersion = 7002009;
+constexpr auto AppVersionStr = "7.2.9";
 constexpr auto AppBetaVersion = false;
 constexpr auto AppAlphaVersion = TDESKTOP_ALPHA_VERSION;

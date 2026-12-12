@@ -1,14 +1,72 @@
 #pragma once
 
 #include "mtproto/mtproto_dc_options.h"
+#include "mtproto/mtproto_proxy_data.h"
 
 #include <optional>
+#include <utility>
 
 namespace Main::details {
 
 [[nodiscard]] inline bool callsSupported(
 		const MTP::DcOptions &options) {
 	return !(options.hasCustomServer() || options.blocked());
+}
+
+[[nodiscard]] inline bool webProxySupported(const MTP::DcOptions &options) {
+	return !(options.hasCustomServer() || options.blocked());
+}
+
+[[nodiscard]] inline bool proxySupported(const MTP::ProxyData &proxy,
+										 const MTP::DcOptions *options) {
+	return (proxy.type != MTP::ProxyData::Type::Web)
+		   || (options && webProxySupported(*options));
+}
+
+// Removing a proxy may only offer Undo when restoring it is allowed.
+[[nodiscard]] inline bool
+proxyRemovalRestorable(const MTP::ProxyData &proxy,
+					   const MTP::DcOptions *options) {
+	return proxySupported(proxy, options);
+}
+
+// Undo of a selection change re-selects only a supported proxy.
+[[nodiscard]] inline bool
+proxySelectionRestorable(const MTP::ProxyData &previous,
+						 const MTP::DcOptions *options) {
+	return proxySupported(previous, options);
+}
+
+// A session whose active WEB proxy it cannot use connects nowhere.
+[[nodiscard]] inline bool webProxyRefused(const MTP::ProxyData &active,
+										  const MTP::DcOptions &options) {
+	return (active.type == MTP::ProxyData::Type::Web)
+		   && !webProxySupported(options);
+}
+
+template <typename Restore>
+[[nodiscard]] inline bool restoreProxyIfSupported(const MTP::ProxyData &proxy,
+												  const MTP::DcOptions *options,
+												  Restore &&restore) {
+	if (!proxySupported(proxy, options)) {
+		return false;
+	}
+	std::forward<Restore>(restore)();
+	return true;
+}
+
+// Undo of a removed proxy: restores it, or reports the refusal through
+// `feedback` so the user is told why nothing happened.
+template <typename Restore, typename Feedback>
+inline bool undoProxyRemoval(const MTP::ProxyData &proxy,
+							 const MTP::DcOptions *options, Restore &&restore,
+							 Feedback &&feedback) {
+	if (restoreProxyIfSupported(proxy, options,
+								std::forward<Restore>(restore))) {
+		return true;
+	}
+	feedback(u"Proxy can't be restored on this account."_q);
+	return false;
 }
 
 [[nodiscard]] inline bool callLinkAllowed(const MTP::DcOptions &options) {
@@ -144,6 +202,11 @@ chatThemeEditingSupported(const MTP::DcOptions &options) {
 
 [[nodiscard]] inline bool
 scheduledMessagesSupported(const MTP::DcOptions &options) {
+	return !(options.hasCustomServer() || options.blocked());
+}
+
+[[nodiscard]] inline bool
+welcomeMessagesSupported(const MTP::DcOptions &options) {
 	return !(options.hasCustomServer() || options.blocked());
 }
 
