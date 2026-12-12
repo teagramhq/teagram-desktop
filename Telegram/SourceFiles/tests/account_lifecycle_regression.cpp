@@ -20701,6 +20701,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return false;
 	}
 	const auto account = domain.add(MTP::Environment::Production);
+	const auto accountRef = base::make_weak(account.get());
+	const auto fixtureCleanup = gsl::finally([&] {
+		if (const auto current = accountRef.get()) {
+			current->forcedLogOut();
+		}
+		Storage::details::Sync();
+		QCoreApplication::processEvents();
+		domain.removeRedundantAccounts();
+		QCoreApplication::processEvents();
+	});
 	const auto user = RegressionUser(UserId(4242), true, QString());
 	// A first attempt whose authorization write is still pending makes the
 	// step's own session creation take the real refusal path.
