@@ -49,6 +49,7 @@ public:
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
+	void sessionCreationFailed() override;
 
 private:
 	void usernameChanged();

@@ -129,6 +129,8 @@ void UsernameWidget::resizeEvent(QResizeEvent *e) {
 	}
 }
 
+void UsernameWidget::sessionCreationFailed() { stopPending(); }
+
 QWidget *UsernameWidget::firstTabWidget() const {
 	return _username.data();
 }
