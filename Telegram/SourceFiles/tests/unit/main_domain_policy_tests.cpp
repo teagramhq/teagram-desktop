@@ -160,3 +160,12 @@ TEST_CASE(SignupInviteQueuesWhenNoIntroIsOpen) {
 	CHECK(!liveIntroCalled);
 	CHECK_EQ(pendingInvite, u"signup-secret"_q);
 }
+
+TEST_CASE(PendingConfirmedLinkWaitsForAnUnlockedMainWindow) {
+	using Main::details::CanOpenPendingConfirmedLink;
+
+	CHECK(CanOpenPendingConfirmedLink(true, false, false));
+	CHECK(!CanOpenPendingConfirmedLink(true, true, false));
+	CHECK(!CanOpenPendingConfirmedLink(true, false, true));
+	CHECK(!CanOpenPendingConfirmedLink(false, false, false));
+}

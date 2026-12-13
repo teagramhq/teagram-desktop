@@ -4205,6 +4205,13 @@ class RegressionAccountCleanup final {
 	const auto retainedInviteApiUsesCurrentMtp
 		= backNavigationReachedInvite
 		  && intro->retainedInviteApiUsesCurrentMtpForRegressionTest();
+	const auto sourceKeepsPinAndAuthorization
+		= MTP::SameCustomServerPin(sourceOptions.customServer(), sourcePin)
+		  && sourceOptions.isAuthorized(pin.dcId)
+		  && !sourceOptions.hasInheritedPinTrust() && !source->sessionExists()
+		  && sourceMtp.getKeysForWrite().size() == 1
+		  && sourceMtp.getKeysForWrite().front()->keyId()
+				 == sourceAuthKey->keyId();
 	const auto reenrollmentPassed
 		= ReportLinkedServerLifecycleCheck("cleanup ran asynchronously",
 										   cleanupWasAsynchronous)
@@ -4255,7 +4262,14 @@ class RegressionAccountCleanup final {
 			  backNavigationReachedInvite)
 		  && ReportLinkedServerLifecycleCheck(
 			  "retained invite sender uses replacement MTProto",
-			  retainedInviteApiUsesCurrentMtp);
+			  retainedInviteApiUsesCurrentMtp)
+		  && ReportLinkedServerLifecycleCheck(
+			  "source pin and authorization stayed after replacement",
+			  sourceKeepsPinAndAuthorization)
+		  && ReportLinkedServerLifecycleCheck(
+			  "replacement does not carry the source pin",
+			  !MTP::SameCustomServerPin(
+				  linked->mtp().dcOptions().customServer(), sourcePin));
 	const auto cleaned = cleanup.cleanup();
 	const auto sourceResetSucceeded = restoreSource();
 	const auto sourceStateReset

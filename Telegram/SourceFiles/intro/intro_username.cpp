@@ -278,6 +278,9 @@ void UsernameWidget::submit() {
 			|| mine.key->fingerprint() != theirs.key->fingerprint()) {
 			continue;
 		}
+		if (const auto linked = base::take(getData()->linkedFragmentLink)) {
+			raw->setPendingConfirmedFragmentLink(*linked);
+		}
 		crl::on_main(raw, [=] {
 			Core::App().domain().activate(raw);
 		});

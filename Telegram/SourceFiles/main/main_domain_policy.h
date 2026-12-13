@@ -108,4 +108,10 @@ SelectSignupInviteSlot(const std::vector<SignupInviteSlot> &slots) {
 	return std::nullopt;
 }
 
+[[nodiscard]] constexpr bool
+CanOpenPendingConfirmedLink(bool hasMainWindow, bool passcodeLocked,
+							bool setupEmailLocked) {
+	return hasMainWindow && !passcodeLocked && !setupEmailLocked;
+}
+
 } // namespace Main::details

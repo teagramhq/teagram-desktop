@@ -32,6 +32,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "main/main_account.h" // Account::sessionValue.
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "mainwidget.h"
 #include "ui/boxes/confirm_box.h"
 #include "boxes/connection_box.h"
@@ -181,6 +182,31 @@ void MainWindow::preventOrInvoke(Fn<void()> callback) {
 	callback();
 }
 
+void MainWindow::openPendingLinkedFragmentLink() {
+	if (!Main::details::CanOpenPendingConfirmedLink(
+			_main != nullptr, _passcodeLock != nullptr,
+			_setupEmailLock != nullptr)) {
+		return;
+	}
+	if (const auto linked = account().takePendingConfirmedFragmentLink()) {
+		_pendingLinkedFragmentLink = linked;
+	}
+	if (!_pendingLinkedFragmentLink) {
+		return;
+	}
+	const auto link = *_pendingLinkedFragmentLink;
+	_pendingLinkedFragmentLink.reset();
+	if (const auto controller = sessionController()) {
+		if (!Core::OpenConfirmedFragmentLinkV1(link, controller)) {
+			LOG(("Fragment Link Error: a confirmed link did not open."));
+		}
+	} else {
+		LOG(("Fragment Link Error: dropping a confirmed link "
+			 "because the window has no session controller."));
+		Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+	}
+}
+
 void MainWindow::setupPasscodeLock() {
 	auto animated = (_main || _intro);
 	auto oldContentCache = animated ? grabForSlideAnimation() : QPixmap();
@@ -251,6 +277,7 @@ void MainWindow::clearSetupEmailLock() {
 		_main->show();
 		updateControlsGeometry();
 		_main->showAnimated(std::move(oldContentCache), true);
+		openPendingLinkedFragmentLink();
 	}
 }
 
@@ -275,6 +302,7 @@ void MainWindow::clearPasscodeLock() {
 		_main->show();
 		updateControlsGeometry();
 		_main->showAnimated(std::move(oldContentCache), true);
+		openPendingLinkedFragmentLink();
 		Core::App().checkStartUrls();
 	}
 }
@@ -377,20 +405,7 @@ void MainWindow::setupMain(
 		} else {
 			_main->activate();
 		}
-		if (_pendingLinkedFragmentLink) {
-			if (const auto controller = sessionController()) {
-				const auto opened = Core::OpenConfirmedFragmentLinkV1(
-					*_pendingLinkedFragmentLink, controller);
-				if (opened) {
-					_pendingLinkedFragmentLink.reset();
-				}
-			} else {
-				_pendingLinkedFragmentLink.reset();
-				LOG(("Fragment Link Error: dropping a confirmed link "
-					 "because the window has no session controller."));
-				Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
-			}
-		}
+		openPendingLinkedFragmentLink();
 		Core::App().checkStartUrls();
 	}
 	fixOrder();

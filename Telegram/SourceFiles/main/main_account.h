@@ -165,6 +165,9 @@ public:
 	[[nodiscard]] PendingSignupInvite takePendingSignupInvite();
 	void setPendingLinkedServer(PendingLinkedServer linkedServer);
 	[[nodiscard]] PendingLinkedServer takePendingLinkedServer();
+	void setPendingConfirmedFragmentLink(Core::FragmentLinkV1::Link link);
+	[[nodiscard]] std::optional<Core::FragmentLinkV1::Link>
+	takePendingConfirmedFragmentLink();
 	[[nodiscard]] bool hasPendingLinkedServer() const {
 		return !_pendingLinkedServer.selection.isEmpty();
 	}
@@ -262,6 +265,7 @@ private:
 	Fn<void(QString)> _handleLoginCode = nullptr;
 	PendingSignupInvite _pendingSignupInvite;
 	PendingLinkedServer _pendingLinkedServer;
+	std::optional<Core::FragmentLinkV1::Link> _pendingConfirmedFragmentLink;
 
 	UserId _sessionUserId = 0;
 	QByteArray _sessionUserSerialized;

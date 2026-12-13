@@ -137,6 +137,7 @@ private:
 	void applyInitialWorkMode();
 	void ensureLayerCreated();
 	void destroyLayer();
+	void openPendingLinkedFragmentLink();
 
 	void themeUpdated(const Window::Theme::BackgroundUpdate &data);
 

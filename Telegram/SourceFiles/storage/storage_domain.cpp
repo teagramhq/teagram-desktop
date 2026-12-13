@@ -195,13 +195,14 @@ Domain::StartModernResult Domain::startModern(
 		auto config = account->prepareToStart(_localKey);
 		const auto sessionId = account->willHaveSessionUniqueId(
 			config.get());
+		const auto serverIdentity
+			= config ? MTP::CustomServerIdentity(config->customServer())
+					 : std::string();
 		// A pending wipe deliberately has no session id. Keep it even if
 		// another unenrolled slot already contributed the zero sentinel.
 		const auto wasEmpty = selector.empty();
-		if (selector.keep(
-				sessionId,
-				pendingServerReenrollment,
-				entry.isLast)) {
+		if (selector.keep(sessionId, serverIdentity, pendingServerReenrollment,
+						  entry.isLast)) {
 			if (wasEmpty) {
 				active = entry.index;
 			}

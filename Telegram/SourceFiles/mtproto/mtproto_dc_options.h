@@ -102,6 +102,7 @@ BuildCustomServerFromDiscovery(const ServerSelectionCheck &selection,
 	const CustomServer &right);
 [[nodiscard]] bool SameCustomServerEndpoint(const CustomServer &left,
 											const CustomServer &right);
+[[nodiscard]] std::string CustomServerIdentity(const CustomServer &server);
 
 enum class DcType {
 	Regular,

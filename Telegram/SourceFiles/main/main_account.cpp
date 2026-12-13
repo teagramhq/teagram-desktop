@@ -1256,6 +1256,15 @@ PendingSignupInvite Account::takePendingSignupInvite() {
 	return base::take(_pendingSignupInvite);
 }
 
+void Account::setPendingConfirmedFragmentLink(Core::FragmentLinkV1::Link link) {
+	_pendingConfirmedFragmentLink = std::move(link);
+}
+
+std::optional<Core::FragmentLinkV1::Link>
+Account::takePendingConfirmedFragmentLink() {
+	return base::take(_pendingConfirmedFragmentLink);
+}
+
 void Account::setPendingLinkedServer(PendingLinkedServer linkedServer) {
 	_pendingLinkedServer = std::move(linkedServer);
 }

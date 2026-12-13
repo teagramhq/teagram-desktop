@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDataStream>
 
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace MTP {
@@ -96,32 +98,27 @@ struct AccountList final {
 }
 
 class AccountStartupSelector final {
-public:
-	[[nodiscard]] bool keep(
-			uint64 sessionId,
-			bool pendingServerReenrollment,
-			bool isLastAccount) {
-		if (!ShouldKeepAccountOnStartup(
-				sessionId,
-				pendingServerReenrollment,
-				_sessions.empty(),
-				isLastAccount)) {
+  public:
+	[[nodiscard]] bool keep(uint64 sessionId, const std::string &serverIdentity,
+							bool pendingServerReenrollment,
+							bool isLastAccount) {
+		if (!ShouldKeepAccountOnStartup(sessionId, pendingServerReenrollment,
+										_sessions.empty(), isLastAccount)) {
 			return false;
 		}
+		const auto key = std::make_pair(sessionId, serverIdentity);
 		if (pendingServerReenrollment) {
-			_sessions.emplace(sessionId);
-		} else if (!_sessions.emplace(sessionId).second) {
+			_sessions.emplace(key);
+		} else if (!_sessions.emplace(key).second) {
 			return false;
 		}
 		return true;
 	}
 
-	[[nodiscard]] bool empty() const {
-		return _sessions.empty();
-	}
+	[[nodiscard]] bool empty() const { return _sessions.empty(); }
 
-private:
-	base::flat_set<uint64> _sessions;
+  private:
+	base::flat_set<std::pair<uint64, std::string>> _sessions;
 };
 
 } // namespace details

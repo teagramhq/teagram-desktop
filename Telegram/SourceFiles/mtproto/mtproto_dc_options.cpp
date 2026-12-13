@@ -298,6 +298,15 @@ bool SameCustomServerEndpoint(const CustomServer &left,
 		   && left.webSocketOnly == right.webSocketOnly;
 }
 
+std::string CustomServerIdentity(const CustomServer &server) {
+	if (server.empty()) {
+		return std::string();
+	}
+	return (server.hostname.empty() ? server.ip : server.hostname) + '|'
+		   + std::to_string(server.port) + '|'
+		   + std::to_string(server.key->fingerprint());
+}
+
 // Whether two pins name the same server: the same endpoint identity and
 // the same key bytes. The fingerprint alone would do in practice, but a
 // pin decision should not rest on a digest.
