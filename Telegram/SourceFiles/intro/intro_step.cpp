@@ -281,18 +281,11 @@ void Step::createSession(
 		sessionCreationFailed();
 		showError(rpl::single(Lang::Hard::ServerError()));
 	});
-	const auto stopWaiting = crl::guard(this, [=] { sessionCreationFailed(); });
 	account->createSessionAsync(
 		user, std::move(settings),
 		[=, photo = std::move(photo)](bool created) mutable {
 			if (!created) {
-				// A cache-binding mismatch already shows its own prompt
-				// with the explanation, so do not stack a second error line.
-				if (account->serverCacheBindingMismatchPending()) {
-					stopWaiting();
-				} else {
-					showSessionError();
-				}
+				showSessionError();
 				return;
 			}
 			account->local().enforceModernStorageIdBots();
