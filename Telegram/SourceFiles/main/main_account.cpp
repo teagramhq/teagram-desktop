@@ -870,13 +870,16 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		[=] {
 			if (!local().writeMtpAuthorizationFailure()) {
 				LOG(("MTP Error: could not persist the authorization failure "
-					"marker; keeping the account closed."));
+					 "marker; keeping the account closed for this run, but "
+					 "restart closure is not guaranteed."));
 			}
 			LOG(("MTP Error: could not synchronously persist the authorization "
 				"state; keeping the account closed."));
 			if (markedAuthorized) {
 				restoreOptions();
 				if (!local().writeMtpConfig(true)) {
+					LOG(("MTP Error: could not persist the restored config; "
+						 "the account is not guaranteed closed on restart."));
 					_mtp->dcOptions().constructBlocked();
 				}
 			} else {
@@ -1107,7 +1110,8 @@ void Account::finishPendingSessionCreation(
 		} else if (pending->writeFailure
 				   == Storage::MtpAuthorizationWriteFailure::Intent) {
 			LOG(("MTP Error: could not persist the write-ahead authorization "
-				 "intent; keeping the account closed."));
+				 "intent; keeping the account closed for this run, but restart "
+				 "closure is not guaranteed."));
 		} else if (pending->writeFailure
 				   == Storage::MtpAuthorizationWriteFailure::Snapshot) {
 			LOG(("MTP Error: could not persist the authorization snapshot; "
