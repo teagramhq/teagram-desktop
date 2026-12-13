@@ -80,6 +80,10 @@ enum class MtpAuthorizationWriteFailure {
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetServerCacheBindingRollbackFailuresForTest(int failures);
 #endif
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void SetMtpAuthorizationClearFailuresForTest(int failures);
+[[nodiscard]] int MtpAuthorizationClearFailuresRemainingForTest();
+#endif
 
 struct MessageDraft {
 	FullReplyTo reply;

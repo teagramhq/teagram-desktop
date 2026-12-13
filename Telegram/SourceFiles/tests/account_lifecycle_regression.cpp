@@ -20745,11 +20745,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return false;
 	}
 	account->cancelPendingSessionCreation();
-	for (auto i = 0; i < 4 && account->sessionCreationPending(); ++i) {
-		static_cast<void>(Storage::details::Sync());
-		QCoreApplication::processEvents();
-	}
-	if (!*blockingCompletion || account->sessionCreationPending()) {
+	if (!WaitForRegressionCondition([&] { return *blockingCompletion; })
+		|| account->sessionCreationPending()) {
 		return false;
 	}
 	step.startPendingForRegressionTest();
@@ -20760,8 +20757,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	step.createSessionForRegressionTest(user);
 	static_cast<void>(Storage::details::Sync());
-	QCoreApplication::processEvents();
-	QCoreApplication::processEvents();
 	const auto retrySucceeded
 		= WaitForRegressionCondition([&] {
 			  const auto current = accountRef.get();
@@ -21797,11 +21792,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("could not seed the authorization failure "
 									"marker for retry coverage");
 	}
-	const auto clearFailureVariable
-		= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_ONCE");
-	qputenv(clearFailureVariable.constData(), "1");
-	const auto resetClearFailureVariable
-		= gsl::finally([&] { qunsetenv(clearFailureVariable.constData()); });
+	Storage::SetMtpAuthorizationClearFailuresForTest(1);
+	const auto resetClearFailures = gsl::finally(
+		[] { Storage::SetMtpAuthorizationClearFailuresForTest(0); });
 	Storage::details::PauseWriteSchedulingForTest();
 	auto successfulWritesPaused = true;
 	const auto resumeSuccessfulWrites = gsl::finally([&] {
@@ -21855,7 +21848,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"failed authorization marker clear was not retried");
 	}
-	qunsetenv(clearFailureVariable.constData());
+	if (Storage::MtpAuthorizationClearFailuresRemainingForTest() != 0) {
+		return failAccountLifecycle(
+			"injected authorization marker clear failure did not fire");
+	}
 	const auto storedAuthorizationUserId
 		= account->local().storedMtpAuthorizationUserIdForRegressionTest();
 	if (!storedAuthorizationUserId || *storedAuthorizationUserId != 4242) {

@@ -122,6 +122,21 @@ std::atomic<int> ServerCacheBindingRollbackFailuresForTest = 0;
 }
 #endif
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+std::atomic<int> MtpAuthorizationClearFailuresForTest = 0;
+
+[[nodiscard]] bool ShouldFailMtpAuthorizationClearForTest() {
+	auto failures = MtpAuthorizationClearFailuresForTest.load();
+	while (failures > 0) {
+		if (MtpAuthorizationClearFailuresForTest.compare_exchange_weak(
+				failures, failures - 1)) {
+			return true;
+		}
+	}
+	return false;
+}
+#endif
+
 void MarkServerCacheBindingRollbackPending(const QString &path,
 										   ServerCacheBinding binding) {
 	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
@@ -286,8 +301,8 @@ RemoveServerCacheBindingIfMatches(const QString &basePath,
 }
 
 [[nodiscard]] std::optional<ServerCacheBinding>
-ReadServerCacheBinding(const QString &basePath,
-					   const MTP::AuthKeyPtr &localKey) {
+ReadServerCacheBinding(const QString &basePath, const MTP::AuthKeyPtr &localKey,
+					   bool *unreadable = nullptr) {
 	const auto base = basePath + kServerCacheBindingFile;
 	const auto exists = QFileInfo::exists(base + 's')
 						|| QFileInfo::exists(base + '0')
@@ -299,6 +314,11 @@ ReadServerCacheBinding(const QString &basePath,
 	FileReadDescriptor marker;
 	if (!ReadEncryptedFile(marker, kServerCacheBindingFile, basePath,
 						   localKey)) {
+		LOG(("Storage Error: could not read server cache binding '%1'.")
+				.arg(base));
+		if (unreadable) {
+			*unreadable = true;
+		}
 		return ServerCacheBinding();
 	}
 
@@ -311,6 +331,11 @@ ReadServerCacheBinding(const QString &basePath,
 		>> userId;
 	if (!CheckStreamStatus(marker.stream) || !marker.stream.atEnd()
 		|| version != 1 || fingerprintKnown > 1 || userIdKnown > 1) {
+		LOG(("Storage Error: could not decode server cache binding '%1'.")
+				.arg(base));
+		if (unreadable) {
+			*unreadable = true;
+		}
 		return ServerCacheBinding();
 	}
 	return ServerCacheBinding{
@@ -435,6 +460,16 @@ ReadServerForgetTombstone(
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetServerCacheBindingRollbackFailuresForTest(int failures) {
 	ServerCacheBindingRollbackFailuresForTest.store(std::max(0, failures));
+}
+#endif
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void SetMtpAuthorizationClearFailuresForTest(int failures) {
+	MtpAuthorizationClearFailuresForTest.store(std::max(0, failures));
+}
+
+int MtpAuthorizationClearFailuresRemainingForTest() {
+	return MtpAuthorizationClearFailuresForTest.load();
 }
 #endif
 
@@ -722,13 +757,7 @@ void Account::clearMtpAuthorizationFailureAsync(
 	auto mapSerial = uint64(0);
 	const auto mapSerialBefore = _mapWriteSerial;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	auto failClearForTest = false;
-	static auto failedClearInjected = false;
-	if (qEnvironmentVariableIsSet("TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_ONCE")
-		&& !failedClearInjected) {
-		failedClearInjected = true;
-		failClearForTest = true;
-	}
+	const auto failClearForTest = ShouldFailMtpAuthorizationClearForTest();
 #endif
 	{
 		details::WriteBatchScope scope(batch, cancellation);
@@ -966,7 +995,15 @@ void Account::ensureServerCacheBindingAsync(
 						.arg(bindingPath));
 				return false;
 			}
-			const auto current = ReadServerCacheBinding(basePath, localKey);
+			auto unreadable = false;
+			const auto current
+				= ReadServerCacheBinding(basePath, localKey, &unreadable);
+			if (unreadable) {
+				LOG(("Storage Error: refused to write server cache binding "
+					 "'%1' because the existing marker is unreadable.")
+						.arg(bindingPath));
+				return false;
+			}
 			if (current && !SameServerCacheBinding(*current, binding)) {
 				LOG(("Storage Error: refused to write server cache binding "
 					 "'%1' because another binding exists.")
@@ -1375,7 +1412,15 @@ bool Account::completeServerReenrollment() {
 			ServerReenrollmentTombstoneName(_dataNameKey))) {
 		return false;
 	}
-	return details::Sync();
+	// The writes above are synchronous and report their own results. Sync()
+	// also reports a failure left behind by an unrelated write, so it only
+	// flushes here and logs that case instead of failing this completion.
+	if (!details::Sync()) {
+		LOG(("Storage Error: sync after server re-enrollment cleanup for "
+			 "'%1' reported an earlier failed write.")
+				.arg(_basePath));
+	}
+	return true;
 }
 
 #ifdef TDESKTOP_UNIT_TESTS

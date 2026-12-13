@@ -69,6 +69,8 @@ void RunWriteBeforeCommitHookForTest() {
 			result = false;
 		} else if (QFileInfo::exists(path)) {
 			if (!CheckPath(Operation::Unlink, path)) {
+				LOG(("Storage Error: could not remove %1: unlink denied.")
+						.arg(path));
 				result = false;
 			} else {
 				QFile file(path);

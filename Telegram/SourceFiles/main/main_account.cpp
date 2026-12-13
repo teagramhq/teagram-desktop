@@ -1360,17 +1360,23 @@ std::optional<QByteArray>
 Account::serializeMtpAuthorization(UserId userId) const {
 	auto result = serializeMtpAuthorization();
 	if (result.isEmpty()) {
+		LOG(("MTP Error: authorization snapshot has an empty key set."));
 		return std::nullopt;
 	}
 	auto stream = QDataStream(&result, QIODevice::ReadWrite);
 	stream.setVersion(QDataStream::Qt_5_1);
 	if (stream.skipRawData(sizeof(quint64)) != sizeof(quint64)) {
+		LOG(("MTP Error: authorization snapshot is too short to carry the "
+			 "user id."));
 		return std::nullopt;
 	}
 	stream << quint64(userId.bare);
-	return (stream.status() == QDataStream::Ok)
-			   ? std::optional<QByteArray>(std::move(result))
-			   : std::nullopt;
+	if (stream.status() != QDataStream::Ok) {
+		LOG(("MTP Error: authorization snapshot stream failed with status %1.")
+				.arg(int(stream.status())));
+		return std::nullopt;
+	}
+	return std::optional<QByteArray>(std::move(result));
 }
 
 void Account::setSessionUserId(UserId userId) {
@@ -1551,6 +1557,9 @@ bool Account::startMtp(
 					if (!rejectedPublished
 						&& (_pendingSessionCreation != pending
 							|| !pending->active())) {
+						LOG(("MTP Error: global failure %1 ignored for a "
+							 "replaced or inactive session creation.")
+								.arg(errorType));
 						return;
 					}
 					if (!pending->authorizationFailureHandled

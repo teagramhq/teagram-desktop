@@ -2248,6 +2248,76 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 	CHECK(reused->serverCacheBindingRollbackBlocked());
 }
 
+TEST_CASE(CorruptServerCacheBindingMarkerRefusesWrite) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	const auto other = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 303,
+		.userIdKnown = true,
+		.userId = 404,
+	};
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(account->ensureServerCacheBinding(binding));
+	const auto marker = basePath + u"server_cache_bindings"_q;
+	auto corruptedFiles = 0;
+	for (const auto suffix : {'s', '0', '1'}) {
+		const auto path = marker + suffix;
+		if (!QFileInfo::exists(path)) {
+			continue;
+		}
+		QFile file(path);
+		CHECK(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+		CHECK(file.write("bad", 3) == 3);
+		file.close();
+		++corruptedFiles;
+	}
+	CHECK(corruptedFiles > 0);
+
+	auto completed = false;
+	auto result = true;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->ensureServerCacheBindingAsync(
+		other, std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
+	if (!completed) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(completed);
+	CHECK(!result);
+	for (const auto suffix : {'s', '0', '1'}) {
+		const auto path = marker + suffix;
+		if (!QFileInfo::exists(path)) {
+			continue;
+		}
+		QFile file(path);
+		CHECK(file.open(QIODevice::ReadOnly));
+		CHECK(file.readAll() == "bad");
+	}
+}
+
 [[nodiscard]] bool RunServerCacheBindingRollbackRetry(int rollbackFailures,
 													  bool expectSuccess) {
 	QTemporaryDir directory;
@@ -2766,7 +2836,9 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 		batchDone = true;
 		maybeQuit();
 	});
-	static_cast<void>(Storage::details::Sync());
+	// Sync() keeps reporting an unacknowledged failure until SyncAsync()
+	// acknowledges it, so an unrelated caller of Sync() sees it too.
+	const auto unrelatedSyncResult = Storage::details::Sync();
 	Storage::details::SyncAsync([&](bool written) {
 		laterSyncResult = written;
 		laterSyncDone = true;
@@ -2779,6 +2851,7 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	CHECK(batchDone);
 	CHECK(laterSyncDone);
 	CHECK(!batchResult);
+	CHECK(!unrelatedSyncResult);
 	CHECK(!laterSyncResult);
 
 	auto afterFailureAcknowledged = false;
@@ -2794,6 +2867,7 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	}
 	CHECK(afterFailureAcknowledged);
 	CHECK(afterFailureResult);
+	CHECK(Storage::details::Sync());
 	CHECK(!batchResult);
 }
 
