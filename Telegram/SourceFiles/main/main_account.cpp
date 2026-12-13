@@ -1631,6 +1631,7 @@ bool Account::startMtp(
 	if (restoringSession) {
 		_storedSessionRestorePending = true;
 		const auto instance = _mtp.get();
+		const auto generation = _mtpGeneration;
 		const auto weak = base::make_weak(this);
 		if (!createSession(
 				MakeStoredSessionUser(_sessionUserId, _sessionUserSerialized,
@@ -1638,9 +1639,10 @@ bool Account::startMtp(
 				_sessionUserSerialized, _sessionUserStreamVersion,
 				(_storedSessionSettings ? std::move(_storedSessionSettings)
 										: std::make_unique<SessionSettings>()),
-				[weak, instance](bool committed) {
+				[weak, instance, generation](bool committed) {
 					const auto strong = weak.get();
-					if (!strong || strong->_mtp.get() != instance) {
+					if (!strong || strong->_mtp.get() != instance
+						|| strong->_mtpGeneration != generation) {
 						return;
 					}
 					if (!committed) {
@@ -1660,6 +1662,7 @@ bool Account::startMtp(
 					instance->resume();
 					const auto resumed = weak.get();
 					if (!resumed || resumed->_mtp.get() != instance
+						|| resumed->_mtpGeneration != generation
 						|| !resumed->sessionExists()
 						|| !instance->isServerEnrollmentNetworkAllowed()) {
 						return;
