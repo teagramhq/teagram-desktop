@@ -67,6 +67,7 @@ public:
 	[[nodiscard]] bool hasIntro() const;
 	[[nodiscard]] bool setSignupInviteSecret(const QString &secret,
 											 const QString &discoveryOrigin);
+	void openPendingLinkedFragmentLink();
 	void setupMain(MsgId singlePeerShowAtMsgId, QPixmap oldContentCache);
 
 	void showSettings();
@@ -137,7 +138,6 @@ private:
 	void applyInitialWorkMode();
 	void ensureLayerCreated();
 	void destroyLayer();
-	void openPendingLinkedFragmentLink();
 
 	void themeUpdated(const Window::Theme::BackgroundUpdate &data);
 

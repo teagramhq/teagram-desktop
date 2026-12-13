@@ -290,10 +290,30 @@ bool CustomServerMatchesSelection(const QString &selection,
 		   && requested.operationalPort == stored.operationalPort;
 }
 
+namespace {
+
+[[nodiscard]] std::string NormalizedSelectionEndpoint(
+		const CustomServer &server) {
+	if (server.serverSelection.empty()) {
+		return std::string();
+	}
+	const auto checked = CheckServerSelection(
+		QString::fromStdString(server.serverSelection));
+	if (!checked.valid()) {
+		return server.serverSelection;
+	}
+	return checked.host.toStdString() + '|'
+		+ std::to_string(checked.operationalPort);
+}
+
+} // namespace
+
 bool SameCustomServerEndpoint(const CustomServer &left,
 							  const CustomServer &right) {
 	return left.hostname == right.hostname && left.ip == right.ip
 		   && left.port == right.port && left.ipv6 == right.ipv6
+		   && NormalizedSelectionEndpoint(left)
+			   == NormalizedSelectionEndpoint(right)
 		   && left.webSocketEndpoint == right.webSocketEndpoint
 		   && left.webSocketOnly == right.webSocketOnly;
 }
@@ -304,7 +324,15 @@ std::string CustomServerIdentity(const CustomServer &server) {
 	}
 	return (server.hostname.empty() ? server.ip : server.hostname) + '|'
 		   + std::to_string(server.port) + '|'
+		   + NormalizedSelectionEndpoint(server) + '|'
 		   + std::to_string(server.key->fingerprint());
+}
+
+uint64 CustomServerSessionTag(const CustomServer &server) {
+	if (server.empty() || !server.key || !server.key->valid()) {
+		return 0;
+	}
+	return (uint64(server.key->fingerprint()) % 0xFFFFULL + 1ULL) << 40;
 }
 
 // Whether two pins name the same server: the same endpoint identity and

@@ -18,6 +18,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "base/random.h"
 #include "core/application.h"
+#include "boxes/abstract_box.h"
+#include "ui/boxes/confirm_box.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
@@ -1099,6 +1101,32 @@ void ServerWidget::commitBinding(
 		// A concurrent authorization, binding or wipe won the race. The
 		// existing account remains immutable and this candidate is discarded.
 		discoveryFailed(false);
+		return;
+	}
+	const auto confirmed = getData()->confirmedServerFingerprint;
+	const auto presented = server->key ? server->key->fingerprint() : 0;
+	if (details::ServerFingerprintNeedsConfirmation(confirmed, presented)) {
+		const auto weak = base::make_weak(this);
+		Ui::show(Ui::MakeConfirmBox({
+			.text = tr::lng_intro_server_identity_changed(
+				tr::now,
+				lt_pinned_fingerprint,
+				QString::number(qint64(confirmed)),
+				lt_presented_fingerprint,
+				QString::number(qint64(presented))),
+			.confirmed = [weak, presented](Fn<void()> &&close) {
+				if (weak) {
+					weak->getData()->confirmedServerFingerprint = presented;
+					weak->submit();
+				}
+				close();
+			},
+			.cancelled = [weak] {
+				if (weak) {
+					weak->discoveryFailed(false);
+				}
+			},
+		}));
 		return;
 	}
 	auto previousMainDcId = server->dcId;

@@ -803,7 +803,7 @@ TEST_CASE(EndpointRefreshIdentityAllowsEndpointChangesOnly) {
 TEST_CASE(EndpointRefreshDetectsAnUnchangedEndpoint) {
 	const auto original = MakeEndpointRefreshPin("100.124.236.66");
 	auto candidate = original;
-	candidate.serverSelection += "/other-selection";
+	candidate.serverSelection = " " + candidate.serverSelection + " ";
 	CHECK(SameCustomServerEndpoint(original, candidate));
 
 	candidate = original;
@@ -815,6 +815,29 @@ TEST_CASE(EndpointRefreshDetectsAnUnchangedEndpoint) {
 	candidate = original;
 	candidate.webSocketOnly = true;
 	CHECK(!SameCustomServerEndpoint(original, candidate));
+}
+
+TEST_CASE(DistinctSelectionsSharingAnEndpointAreDistinctServers) {
+	auto original = MakeEndpointRefreshPin("100.124.236.66");
+	original.serverSelection = "alpha.tailaa4918.ts.net";
+	auto candidate = original;
+	candidate.serverSelection = "beta.tailaa4918.ts.net";
+	CHECK(!SameCustomServerEndpoint(original, candidate));
+	CHECK(!SameCustomServerEndpoint(candidate, original));
+	CHECK(!SameCustomServerPin(original, candidate));
+	CHECK(CustomServerIdentity(original) != CustomServerIdentity(candidate));
+}
+
+TEST_CASE(SessionTagSeparatesServersSharingAUserId) {
+	const auto original = MakeEndpointRefreshPin("100.124.236.66");
+	auto other = original;
+	other.key = std::make_shared<details::RSAPublicKey>(
+		bytes::make_span(kDifferentEnrollmentServerKey,
+						 sizeof(kDifferentEnrollmentServerKey) - 1));
+	CHECK(CustomServerSessionTag(CustomServer()) == 0);
+	CHECK(CustomServerSessionTag(original) != 0);
+	CHECK(CustomServerSessionTag(original) != CustomServerSessionTag(other));
+	CHECK(CustomServerSessionTag(original) < (uint64(1) << 56));
 }
 
 TEST_CASE(EndpointIdentityIncludesHostnameOnTheSameAddress) {

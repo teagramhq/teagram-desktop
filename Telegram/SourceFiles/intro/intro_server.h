@@ -82,6 +82,12 @@ CanCommitServerSelection(const ServerStepState &state) {
 		   && (!state.hasCustomServer || state.browserOnlyServerRefused);
 }
 
+[[nodiscard]] inline bool ServerFingerprintNeedsConfirmation(
+		uint64 confirmed,
+		uint64 presented) {
+	return confirmed != 0 && presented != confirmed;
+}
+
 class ServerWidget final : public Step {
 public:
 	ServerWidget(

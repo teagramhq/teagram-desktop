@@ -249,6 +249,10 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 				_account->logOut();
 				crl::on_main(raw, [=] {
 					Core::App().domain().activate(raw);
+					if (const auto window = Core::App().separateWindowFor(
+							not_null(raw))) {
+						window->widget()->openPendingLinkedFragmentLink();
+					}
 					Local::sync();
 				});
 				return;

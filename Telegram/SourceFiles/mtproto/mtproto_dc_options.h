@@ -103,6 +103,7 @@ BuildCustomServerFromDiscovery(const ServerSelectionCheck &selection,
 [[nodiscard]] bool SameCustomServerEndpoint(const CustomServer &left,
 											const CustomServer &right);
 [[nodiscard]] std::string CustomServerIdentity(const CustomServer &server);
+[[nodiscard]] uint64 CustomServerSessionTag(const CustomServer &server);
 
 enum class DcType {
 	Regular,

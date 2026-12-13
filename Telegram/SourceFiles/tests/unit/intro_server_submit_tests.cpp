@@ -17,6 +17,7 @@ namespace {
 using Intro::details::CanCommitServerSelection;
 using Intro::details::CanResumeSavedServer;
 using Intro::details::ServerStepIsReadOnly;
+using Intro::details::ServerFingerprintNeedsConfirmation;
 using Intro::details::ServerStepState;
 using Intro::details::ShowServerReenrollmentFailure;
 using Intro::details::SubmitSavedServer;
@@ -59,6 +60,13 @@ TEST_CASE(BrowserOnlyRefusalAllowsReplacingPreAuthServer) {
 	auto authorized = refused;
 	authorized.hasSession = true;
 	CHECK(!CanCommitServerSelection(authorized));
+}
+
+TEST_CASE(ConfirmedFingerprintRequiresFreshConfirmationWhenItChanges) {
+	CHECK(!ServerFingerprintNeedsConfirmation(0, 42));
+	CHECK(!ServerFingerprintNeedsConfirmation(42, 42));
+	CHECK(ServerFingerprintNeedsConfirmation(42, 43));
+	CHECK(ServerFingerprintNeedsConfirmation(42, 0));
 }
 
 TEST_CASE(ReenrollmentMarkerBlocksSavedResumeAndServerBinding) {

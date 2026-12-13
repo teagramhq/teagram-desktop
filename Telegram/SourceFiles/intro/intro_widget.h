@@ -90,6 +90,7 @@ struct Data {
 	QString serverSelection;
 	QString serverEndpoint;
 	QString linkedServerSelection;
+	uint64 confirmedServerFingerprint = 0;
 	std::optional<Core::FragmentLinkV1::Link> linkedFragmentLink;
 
 	// The phone_code_hash UsernameWidget obtained for its username, so

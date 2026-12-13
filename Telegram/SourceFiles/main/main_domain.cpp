@@ -370,8 +370,11 @@ Domain::addWithConfig(MTP::Environment environment, bool linkedServer,
 bool Domain::addLinkedServerActivated(MTP::Environment environment,
 									  PendingLinkedServer linkedServer) {
 	Expects(started());
-	if (accounts().size() >= maxAccounts()
-		|| linkedServer.selection.isEmpty()) {
+	if (linkedServer.selection.isEmpty()) {
+		return false;
+	}
+	removeRedundantAccounts();
+	if (accounts().size() >= maxAccounts()) {
 		return false;
 	}
 	auto candidates = std::vector<MTP::CustomServer>();
@@ -477,6 +480,8 @@ void Domain::watchSession(not_null<Account*> account) {
 	) | rpl::filter([=](Session *session) {
 		return session != nullptr;
 	}) | rpl::on_next([=](Session *session) {
+		scheduleWriteAccounts();
+
 		session->data().unreadBadgeChanges(
 		) | rpl::on_next([=] {
 			scheduleUpdateUnreadBadge();
