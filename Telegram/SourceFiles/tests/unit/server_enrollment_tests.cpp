@@ -2273,7 +2273,7 @@ TEST_CASE(CorruptServerCacheBindingMarkerRefusesWrite) {
 	};
 	auto account = MakeEnrollmentStorageAccount(basePath, key);
 	CHECK(account->ensureServerCacheBinding(binding));
-	const auto marker = basePath + u"server_cache_bindings"_q;
+	const auto marker = basePath + u"server_cache_binding"_q;
 	auto corruptedFiles = 0;
 	for (const auto suffix : {'s', '0', '1'}) {
 		const auto path = marker + suffix;
