@@ -38,6 +38,12 @@ namespace {
 using namespace details;
 using Core::MacProtectedPath::Operation;
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+// Set only while the clear batch queues its map write, so an injected map
+// failure does not also reject the intent that the same attempt writes first.
+bool gFailClearBatchMapWrite = false;
+#endif
+
 [[nodiscard]] bool CheckPersistencePath(Operation operation,
 										const QString &path,
 										const char *callsite) {
@@ -732,9 +738,15 @@ void Account::clearMtpAuthorizationFailureAsync(
 #endif
 		{
 			accepted = writePrefs(false);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+			gFailClearBatchMapWrite = true;
+#endif
 			if (_mapChanged) {
 				accepted = writeMap(false) && accepted;
 			}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+			gFailClearBatchMapWrite = false;
+#endif
 		}
 	}
 	// The marker is the fail-closed record. It is removed only after the
@@ -1495,11 +1507,12 @@ bool Account::writeMap(bool sync) {
 
 	FileWriteDescriptor map(u"map"_q, _basePath, sync);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	if (!sync
+	if (!sync && gFailClearBatchMapWrite
 		&& qEnvironmentVariableIsSet(
 			"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_MAP_PERSISTENT")) {
-		// The queued map write fails inside the writer, after the preferences
-		// write of the same batch, and the batch reports that failure.
+		// The queued map write of the clear batch fails inside the writer,
+		// after the preferences write of the same batch, and the batch reports
+		// that failure. The intent batch's map write is not injected.
 		map.setCondition([] { return false; });
 	}
 #endif

@@ -20769,13 +20769,23 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Storage::details::Sync();
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
-	const auto retrySucceeded = account->sessionExists();
+	const auto retrySucceeded
+		= WaitForRegressionCondition([&] {
+			  const auto current = accountRef.get();
+			  return !current || current->sessionExists()
+					 || !current->sessionCreationPending();
+		  })
+		  && accountRef.get() && accountRef.get()->sessionExists();
 	// Remove the authenticated fixture, so later checks on the shared domain
-	// see only the accounts they set up.
-	account->forcedLogOut();
+	// see only the accounts they set up. forcedLogOut() schedules the removal
+	// of the redundant account, so read its state before any event pump.
+	const auto current = accountRef.get();
+	if (current) {
+		current->forcedLogOut();
+	}
+	const auto loggedOut = current && !current->sessionExists();
 	Storage::details::Sync();
 	QCoreApplication::processEvents();
-	const auto loggedOut = !account->sessionExists();
 	domain.removeRedundantAccounts();
 	QCoreApplication::processEvents();
 	// The account may be destroyed by now, so only its address is compared.
@@ -21464,11 +21474,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"sign-in did not retry the stale binding before opening user 4242");
 	}
+	// forcedLogOut() schedules the removal of the redundant account, so the
+	// event pumps below may destroy it. Read its state before pumping.
 	rollbackRetryAccount->forcedLogOut();
+	const auto retryLoggedOut
+		= !rollbackRetryAccount->sessionExists()
+		  && HasNoAuthorizationState(rollbackRetryAccount);
 	Storage::details::Sync();
 	QCoreApplication::processEvents();
-	if (rollbackRetryAccount->sessionExists()
-		|| !HasNoAuthorizationState(rollbackRetryAccount)) {
+	if (!retryLoggedOut) {
 		return failAccountLifecycle(
 			"cache-binding retry fixture did not clear its session");
 	}
@@ -21755,6 +21769,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		bool result = true;
 	};
 	const auto mapClearCompletion = std::make_shared<MapClearCompletion>();
+	ResetLifecycleWriteCountsForRegressionTest();
 	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
 								std::make_unique<Main::SessionSettings>(),
 								[mapClearCompletion](bool created) {
@@ -21767,6 +21782,14 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| !account->local().mtpAuthorizationWriteFailed()) {
 		return failAccountLifecycle("map-write failure during marker clear "
 									"published a session");
+	}
+	// The failure must come from the clear batch, not the intent: the intent
+	// and the authorization snapshot both reached the writer before it.
+	const auto mapClearCounts = GetLifecycleWriteCountsForRegressionTest();
+	if (mapClearCounts.authorizationFailureMarker < 1
+		|| mapClearCounts.authorizationSnapshot < 1) {
+		return failAccountLifecycle("map-write failure during marker clear "
+									"did not follow a committed snapshot");
 	}
 	qunsetenv(mapClearFailureVariable.constData());
 	Storage::details::Sync();
@@ -22807,12 +22830,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			reentrantLogoutResult = created;
 			reentrantLogoutCompletion = true;
 		});
-	Storage::details::Sync();
-	QCoreApplication::processEvents();
-	Storage::details::Sync();
-	QCoreApplication::processEvents();
-	Storage::details::Sync();
-	QCoreApplication::processEvents();
+	// Intent, snapshot, prefs and map clear, then the marker removal.
+	for (auto round = 0; round < 4; ++round) {
+		Storage::details::Sync();
+		QCoreApplication::processEvents();
+	}
 	if (!reentrantLogoutObserved || reentrantLogoutCompletion
 		|| reentrantLogoutAccount->sessionExists()) {
 		return failAccountLifecycle(
@@ -23139,11 +23161,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		}
 		Storage::details::ResumeWriteSchedulingForTest();
 		writesPaused = false;
-		// Stage k drains the writer through its k-th stage: the snapshot, the
-		// intent clear, then the marker removal. Each later stage is queued
-		// only by delivering the previous completion on the GUI thread, so the
-		// completion of the final stage stays undelivered until after the
-		// cancel.
+		// Stage k drains the writer through its k-th stage: the intent, the
+		// snapshot, the intent clear (prefs and map), then the marker removal.
+		// Each later stage is queued only by delivering the previous
+		// completion on the GUI thread, so the completion of the final stage
+		// stays undelivered until after the cancel. The marker is gone only
+		// once the removal stage has landed.
 		for (auto stageRound = 0; stageRound < stage; ++stageRound) {
 			if (stageRound > 0) {
 				QCoreApplication::processEvents();
@@ -23153,10 +23176,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (clearedCancel->calls != 0) {
 			return "cancel-after-clear attempt completed before the cancel";
 		}
-		if (stage == 3
+		if (stage == 4
 			&& cancelAccount->local().mtpAuthorizationFailureMarkerPresent()) {
-			return "intent clear did not remove the marker before its final "
-				   "callback was held";
+			return "marker removal did not land before its final callback was "
+				   "held";
 		}
 		Storage::details::PauseWriteSchedulingForTest();
 		const auto windowStart
@@ -23212,7 +23235,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return "a replacement write was queued before the marker restore";
 		}
 		Storage::details::ResumeWriteSchedulingForTest();
-		if (stage == 3 && markerAfterCancel) {
+		if (stage == 4 && markerAfterCancel) {
 			return "cancel after the intent clear wrote the marker "
 				   "synchronously";
 		}
@@ -23226,11 +23249,22 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				   "attempt";
 		}
 		cancelAccount.reset();
+		// Load the persisted authorization the way startup does, so the
+		// restart sees the snapshot that the reset left behind.
 		auto restarted = std::make_unique<Main::Account>(&domain, name, 0);
-		restarted->prepareToStartAdded(
+		auto restartConfig = restarted->prepareToStart(
 			restoredBlocked->local().peekLegacyLocalKey());
-		restarted->start(
-			std::make_unique<MTP::Config>(MTP::Environment::Production));
+		if (!restartConfig) {
+			restartConfig
+				= std::make_unique<MTP::Config>(MTP::Environment::Production);
+		}
+		restarted->start(std::move(restartConfig));
+		if (!WaitForRegressionCondition([&] {
+				return !restarted->storedSessionRestorePending()
+					   && !restarted->sessionCreationPending();
+			})) {
+			return "restart did not settle its stored-session restore";
+		}
 		if (restarted->sessionExists()
 			|| restarted->mtp().dcOptions().isAuthorized(2)) {
 			return "restart after a cancel that followed the intent clear was "
@@ -23238,7 +23272,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		}
 		return nullptr;
 	};
-	for (const auto stage : {1, 2, 3}) {
+	for (const auto stage : {1, 2, 3, 4}) {
 		for (const auto failRestore : {false, true}) {
 			if (const auto reason = runClearedCancel(stage, failRestore)) {
 				return failAccountLifecycle(reason);
@@ -23381,12 +23415,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			reentrantResult = created;
 			reentrantCompletion = true;
 		});
-	Storage::details::Sync();
-	QCoreApplication::processEvents();
-	Storage::details::Sync();
-	QCoreApplication::processEvents();
-	Storage::details::Sync();
-	QCoreApplication::processEvents();
+	// Intent, snapshot, prefs and map clear, then the marker removal.
+	for (auto round = 0; round < 4; ++round) {
+		Storage::details::Sync();
+		QCoreApplication::processEvents();
+	}
 	if (!reentrantDestroyedOnPublish || !reentrantWeak.empty()
 		|| reentrantCompletion
 		|| GetLifecycleWriteCountsForRegressionTest().authorizationFailureMarker

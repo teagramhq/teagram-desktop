@@ -725,40 +725,58 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 			done(false);
 			return true;
 		}
+		// Reserve the attempt before the asynchronous rollback starts. A
+		// logout, a server rejection or a second creation now finds it
+		// pending, and the retry below resumes only while it still is.
+		auto reservation = std::make_shared<PendingSessionCreation>(
+			PendingSessionCreation::Params{
+				.mtp = _mtp.get(),
+				.mtpGeneration = _mtpGeneration,
+				.pin = customServer,
+				.userId = userId,
+				.user = user,
+				.serialized = serialized,
+				.streamVersion = streamVersion,
+				.settings = std::move(settings),
+				.done = std::move(done),
+			});
+		_pendingSessionCreation = reservation;
 		const auto weak = base::make_weak(this);
-		const auto instance = _mtp.get();
-		const auto generation = _mtpGeneration;
-		const auto pin = customServer;
-		auto completion = std::make_shared<Fn<void(bool)>>(std::move(done));
-		const auto finish = [completion](bool result) {
-			if (auto callback = base::take(*completion)) {
-				callback(result);
-			}
-		};
-		const auto settingsForRetry
-			= std::make_shared<std::unique_ptr<SessionSettings>>(
-				std::move(settings));
 		_local->rollbackServerCacheBindingAsync(
-			*rollbackBinding,
-			[weak, instance, generation, pin, user, serialized, streamVersion,
-			 settingsForRetry, finish](bool rolledBack) {
+			*rollbackBinding, [weak, reservation](bool rolledBack) {
 				const auto strong = weak.get();
-				if (!rolledBack) {
-					finish(false);
+				const auto resumable
+					= strong && rolledBack
+					  && strong->_pendingSessionCreation == reservation
+					  && reservation->active()
+					  && !reservation->cancellation->cancelled()
+					  && !reservation->authorizationFailureObserved()
+					  && !strong->_loggingOut && strong->isCurrent(reservation);
+				if (!resumable) {
+					if (strong
+						&& strong->_pendingSessionCreation == reservation) {
+						strong->_pendingSessionCreation = nullptr;
+					}
+					if (reservation->active()) {
+						reservation->transition(
+							PendingSessionCreation::State::Completed);
+					}
+					reservation->complete(false);
 					return;
 				}
-				if (!strong || !strong->_mtp
-					|| strong->_mtpGeneration != generation
-					|| strong->_mtp.get() != instance || strong->_loggingOut
-					|| !SameAuthorizationPin(
-						pin, strong->_mtp->dcOptions().customServer())) {
-					finish(false);
-					return;
-				}
-				if (!strong->createSession(user, serialized, streamVersion,
-										   std::move(*settingsForRetry), finish,
-										   false)) {
-					finish(false);
+				strong->_pendingSessionCreation = nullptr;
+				const auto resumed = strong->createSession(
+					reservation->user, reservation->serialized,
+					reservation->streamVersion,
+					std::move(reservation->settings),
+					[reservation](bool committed) {
+						reservation->complete(committed);
+					},
+					false);
+				if (!resumed) {
+					reservation->transition(
+						PendingSessionCreation::State::Completed);
+					reservation->complete(false);
 				}
 			});
 		return true;
@@ -2261,9 +2279,12 @@ void Account::cancelServerEndpointRefresh() {
 void Account::resetAuthorizationKeys() {
 	Expects(_mtp != nullptr);
 	cancelPendingSessionCreation();
-	if (sessionExists()) {
+	if (sessionExists() || _storedSessionRestorePending) {
 		// A Session keeps senders bound to its MTP instance. Tear it down while
 		// that instance is still alive before replacing the instance below.
+		// A canceled stored-session restore publishes nothing, but it still
+		// holds the stored identity; clear it here, or startMtp() replays the
+		// restore on the replacement instance.
 		destroySession(DestroyReason::Quitting);
 	}
 	cancelServerEndpointRefresh();
