@@ -111,7 +111,7 @@ MainWindow::MainWindow(not_null<Window::Controller*> controller)
 	// its main widget, so a confirmed link queued for it opens from here.
 	Core::App().domain().activeChanges()
 		| rpl::filter([=](not_null<Main::Account *> active) {
-			  return (active.get() == &account());
+			  return (active.get() == id().account);
 		  })
 		| rpl::on_next([=] { openPendingLinkedFragmentLink(); }, lifetime());
 
