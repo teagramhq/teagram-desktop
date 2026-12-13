@@ -767,27 +767,26 @@ void Account::clearMtpAuthorizationFailureAsync(
 		}
 		done(cleared);
 	});
-	batch->finish(
-		accepted, crl::guard(this, [=](bool written) mutable {
-			if (!written || cancellation->cancelled()) {
-				if (!written && !cancellation->cancelled()) {
-					LOG(("Storage Error: could not clear the MTP "
-						 "authorization failure marker at %1.")
-							.arg(markerPaths));
-				}
-				_mapChanged = true;
-				done(false);
-				return;
-			}
-			_mapWriteConfirmedSerial
-				= std::max(_mapWriteConfirmedSerial, mapSerial);
-			auto removal = std::make_shared<details::WriteBatch>();
-			{
-				details::WriteBatchScope scope(removal, cancellation);
-				details::QueueFileRemovals(std::move(paths));
-			}
-			removal->finish(true, std::move(removed));
-		}));
+	batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
+					  if (!written || cancellation->cancelled()) {
+						  if (!written && !cancellation->cancelled()) {
+							  LOG(("Storage Error: could not clear the MTP "
+								   "authorization failure marker at %1.")
+									  .arg(markerPaths));
+						  }
+						  _mapChanged = true;
+						  done(false);
+						  return;
+					  }
+					  _mapWriteConfirmedSerial
+						  = std::max(_mapWriteConfirmedSerial, mapSerial);
+					  auto removal = std::make_shared<details::WriteBatch>();
+					  {
+						  details::WriteBatchScope scope(removal, cancellation);
+						  details::QueueFileRemovals(std::move(paths));
+					  }
+					  removal->finish(true, std::move(removed));
+				  }));
 }
 
 bool Account::writeMtpAuthorizationFailure() {
