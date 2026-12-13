@@ -637,13 +637,13 @@ void Account::writeMtpAuthorizationAsync(
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
 	auto mapSerial = uint64(0);
+	const auto mapSerialBefore = _mapWriteSerial;
 	{
 		details::WriteBatchScope scope(batch, cancellation);
 		writePref<bool>(kMtpAuthorizationWriteFailedPref, true);
 		accepted = writePrefs(false);
 		if (_mapChanged) {
 			accepted = writeMap(false) && accepted;
-			mapSerial = _mapWriteSerial;
 		}
 		EncryptedDescriptor marker(sizeof(quint32));
 		marker.stream << quint32(1);
@@ -651,6 +651,9 @@ void Account::writeMtpAuthorizationAsync(
 								 false);
 		file.writeEncrypted(marker, _localKey);
 		accepted = file.finish() && accepted;
+	}
+	if (_mapWriteSerial != mapSerialBefore) {
+		mapSerial = _mapWriteSerial;
 	}
 	batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
 					  if (!written || cancellation->cancelled()) {
@@ -727,6 +730,7 @@ void Account::clearMtpAuthorizationFailureAsync(
 	}
 #endif
 	auto mapSerial = uint64(0);
+	const auto mapSerialBefore = _mapWriteSerial;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	auto failClearForTest = false;
 	static auto failedClearInjected = false;
@@ -756,12 +760,14 @@ void Account::clearMtpAuthorizationFailureAsync(
 #endif
 			if (_mapChanged) {
 				accepted = writeMap(false) && accepted;
-				mapSerial = _mapWriteSerial;
 			}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 			gFailClearBatchMapWrite = false;
 #endif
 		}
+	}
+	if (_mapWriteSerial != mapSerialBefore) {
+		mapSerial = _mapWriteSerial;
 	}
 	// The marker is the fail-closed record. It is removed only after the
 	// preference and map writes above have both succeeded, so a failed write

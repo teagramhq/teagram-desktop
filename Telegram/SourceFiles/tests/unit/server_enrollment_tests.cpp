@@ -2705,6 +2705,7 @@ TEST_CASE(PostAuthCanceledEarlierMapWriteIsIncludedInNextIntent) {
 	// The canceled map write did not confirm the map, so the next intent must
 	// carry it again and rewrite the sentinel.
 	CHECK(WriteMapSentinel(basePath));
+	CHECK(MapIsSentinel(basePath));
 	CHECK(RunAuthorizationWrite(
 		*account, std::make_shared<Storage::details::WriteCancellation>()));
 	CHECK(!MapIsSentinel(basePath));
@@ -2736,6 +2737,7 @@ TEST_CASE(PostAuthFailedEarlierMapWriteIsIncludedInNextIntent) {
 	// The failed map write did not confirm the map, so the next intent must
 	// carry it again and rewrite the sentinel.
 	CHECK(WriteMapSentinel(basePath));
+	CHECK(MapIsSentinel(basePath));
 	CHECK(RunAuthorizationWrite(
 		*account, std::make_shared<Storage::details::WriteCancellation>()));
 	CHECK(!MapIsSentinel(basePath));
