@@ -139,7 +139,7 @@ public:
 	}
 #endif
 
-protected:
+  protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 
