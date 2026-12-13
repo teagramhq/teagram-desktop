@@ -78,6 +78,10 @@ struct AccountTestPeer {
 	static bool TokenClearPending(const Account &account) {
 		return account._telegramStickerBotTokenClearPending;
 	}
+	static void MarkMapChanged(Account &account) { account._mapChanged = true; }
+	static bool MapChanged(const Account &account) {
+		return account._mapChanged;
+	}
 };
 
 } // namespace Storage
@@ -2557,6 +2561,184 @@ TEST_CASE(PostAuthAuthorizationTeardownBeforeCompletionKeepsRestartBlocked) {
 	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(restarted->mtpAuthorizationWriteFailed());
+}
+
+[[nodiscard]] bool RunAuthorizationWrite(
+	Storage::Account &account,
+	std::shared_ptr<Storage::details::WriteCancellation> cancellation) {
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto completed = false;
+	auto result = false;
+	account.writeMtpAuthorizationAsync(std::move(cancellation),
+									   [&](bool written) {
+										   result = written;
+										   completed = true;
+										   loop.quit();
+									   });
+	if (!completed) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	return completed && result;
+}
+
+[[nodiscard]] bool RunAuthorizationClear(Storage::Account &account) {
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto completed = false;
+	auto result = false;
+	account.clearMtpAuthorizationFailureAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool cleared) {
+			result = cleared;
+			completed = true;
+			loop.quit();
+		});
+	if (!completed) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	return completed && result;
+}
+
+// A sentinel map written before a batch shows whether that batch rewrote it:
+// a map write replaces the sentinel with a serialized map.
+[[nodiscard]] bool WriteMapSentinel(const QString &basePath) {
+	Storage::details::FileWriteDescriptor file(u"map"_q, basePath, true);
+	file.writeData(QByteArray("sentinel"));
+	return file.finish();
+}
+
+[[nodiscard]] bool MapIsSentinel(const QString &basePath) {
+	Storage::details::FileReadDescriptor stored;
+	if (!Storage::details::ReadFile(stored, u"map"_q, basePath)) {
+		return false;
+	}
+	auto persisted = QByteArray();
+	stored.stream >> persisted;
+	return persisted == QByteArray("sentinel");
+}
+
+TEST_CASE(PostAuthCurrentMapIsNotRewrittenByIntentOrClear) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
+									   nullptr, nullptr, [] { return true; });
+
+	// The first intent carries the dirty map, and its completion confirms it.
+	Storage::AccountTestPeer::MarkMapChanged(*account);
+	CHECK(RunAuthorizationWrite(
+		*account, std::make_shared<Storage::details::WriteCancellation>()));
+	CHECK(!Storage::AccountTestPeer::MapChanged(*account));
+
+	// With the map current, a restore's intent and the clear both leave it
+	// alone.
+	CHECK(WriteMapSentinel(basePath));
+	CHECK(RunAuthorizationWrite(
+		*account, std::make_shared<Storage::details::WriteCancellation>()));
+	CHECK(MapIsSentinel(basePath));
+	CHECK(RunAuthorizationClear(*account));
+	CHECK(MapIsSentinel(basePath));
+}
+
+TEST_CASE(PostAuthCanceledEarlierMapWriteIsIncludedInNextIntent) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
+									   nullptr, nullptr, [] { return true; });
+	Storage::AccountTestPeer::MarkMapChanged(*account);
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	// The canceled intent queues the dirty map, then is canceled before the
+	// writer runs it.
+	const auto canceled
+		= std::make_shared<Storage::details::WriteCancellation>();
+	auto canceledCompleted = false;
+	auto canceledResult = true;
+	account->writeMtpAuthorizationAsync(canceled, [&](bool written) {
+		canceledResult = written;
+		canceledCompleted = true;
+		loop.quit();
+	});
+	canceled->cancel();
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	timeout.start(10'000);
+	loop.exec();
+	timeout.stop();
+
+	CHECK(canceledCompleted);
+	CHECK(!canceledResult);
+	Storage::details::Sync();
+
+	// The canceled map write did not confirm the map, so the next intent must
+	// carry it again and rewrite the sentinel.
+	CHECK(WriteMapSentinel(basePath));
+	CHECK(RunAuthorizationWrite(
+		*account, std::make_shared<Storage::details::WriteCancellation>()));
+	CHECK(!MapIsSentinel(basePath));
+}
+
+TEST_CASE(PostAuthFailedEarlierMapWriteIsIncludedInNextIntent) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	// A directory where the map's temporary file goes makes that map write
+	// fail, so the intent batch reports failure.
+	CHECK(QDir().mkpath(basePath + u"maps"_q));
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
+									   nullptr, nullptr, [] { return true; });
+	Storage::AccountTestPeer::MarkMapChanged(*account);
+
+	CHECK(!RunAuthorizationWrite(
+		*account, std::make_shared<Storage::details::WriteCancellation>()));
+	Storage::details::Sync();
+	CHECK(QDir(basePath + u"maps"_q).removeRecursively());
+
+	// The failed map write did not confirm the map, so the next intent must
+	// carry it again and rewrite the sentinel.
+	CHECK(WriteMapSentinel(basePath));
+	CHECK(RunAuthorizationWrite(
+		*account, std::make_shared<Storage::details::WriteCancellation>()));
+	CHECK(!MapIsSentinel(basePath));
 }
 
 TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
