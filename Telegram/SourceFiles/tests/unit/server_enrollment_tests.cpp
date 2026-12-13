@@ -3334,6 +3334,26 @@ TEST_CASE(ForgetServerReportsFailedQueuedWriteAndStaysPending) {
 	}
 	CHECK(!account->beginServerForget(binding));
 	CHECK(account->serverForgetPending());
+
+	// The injected failure stays recorded until a SyncAsync reports it, so
+	// consume it here instead of leaking it into later tests in this process.
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto reported = false;
+	auto reportedResult = true;
+	Storage::details::SyncAsync([&](bool written) {
+		reportedResult = written;
+		reported = true;
+		loop.quit();
+	});
+	if (!reported) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(reported);
+	CHECK(!reportedResult);
 	account.reset();
 
 	auto restarted
