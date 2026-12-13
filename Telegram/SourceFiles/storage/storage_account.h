@@ -559,6 +559,11 @@ private:
 	base::Timer _writeLocationsTimer;
 	base::Timer _writeSearchSuggestionsTimer;
 	bool _mapChanged = false;
+	// Serial of the last queued map write, and of the last one that a
+	// completed batch confirmed as written. The writer runs queued entries in
+	// order, so a confirmed serial covers every map write queued before it.
+	uint64 _mapWriteSerial = 0;
+	uint64 _mapWriteConfirmedSerial = 0;
 	bool _prefsChanged = false;
 	bool _locationsChanged = false;
 

@@ -21764,6 +21764,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	qputenv(mapClearFailureVariable.constData(), "1");
 	const auto resetMapClearFailureVariable
 		= gsl::finally([&] { qunsetenv(mapClearFailureVariable.constData()); });
+	// After a confirmed intent the clear batch no longer carries the map on its
+	// own, so this seam makes it carry the map that the failure is injected in.
+	const auto forceClearMapVariable
+		= QByteArray("TDESKTOP_FORCE_MTP_AUTHORIZATION_CLEAR_MAP");
+	qputenv(forceClearMapVariable.constData(), "1");
+	const auto resetForceClearMap
+		= gsl::finally([&] { qunsetenv(forceClearMapVariable.constData()); });
 	struct MapClearCompletion final {
 		bool completed = false;
 		bool result = true;
@@ -21792,6 +21799,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"did not follow a committed snapshot");
 	}
 	qunsetenv(mapClearFailureVariable.constData());
+	qunsetenv(forceClearMapVariable.constData());
 	Storage::details::Sync();
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle("could not restart after map-write "

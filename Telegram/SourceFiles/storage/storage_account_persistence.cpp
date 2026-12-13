@@ -628,20 +628,22 @@ void Account::writeMtpAuthorizationAsync(
 	Tests::RecordLifecycleWriteForRegressionTest(
 		Tests::LifecycleWriteForRegressionTest::AuthorizationFailureMarker);
 #endif
-	// Each intent transaction must include both records. A canceled queued
-	// batch may have already cleared these dirty flags before its callback
-	// runs.
+	// The intent always carries the prefs record. It carries the map only
+	// while the map is dirty, or while an earlier map write is not yet
+	// confirmed by a batch that completed as written.
 	_prefsChanged = true;
-	_mapChanged = true;
+	_mapChanged = _mapChanged || (_mapWriteSerial != _mapWriteConfirmedSerial);
 	_mtpAuthorizationWriteFailed = true;
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
+	auto mapSerial = uint64(0);
 	{
 		details::WriteBatchScope scope(batch, cancellation);
 		writePref<bool>(kMtpAuthorizationWriteFailedPref, true);
 		accepted = writePrefs(false);
 		if (_mapChanged) {
 			accepted = writeMap(false) && accepted;
+			mapSerial = _mapWriteSerial;
 		}
 		EncryptedDescriptor marker(sizeof(quint32));
 		marker.stream << quint32(1);
@@ -664,6 +666,8 @@ void Account::writeMtpAuthorizationAsync(
 						  }
 						  finish(false);
 					  } else {
+						  _mapWriteConfirmedSerial
+							  = std::max(_mapWriteConfirmedSerial, mapSerial);
 						  writeSnapshot();
 					  }
 				  }));
@@ -710,10 +714,19 @@ void Account::clearMtpAuthorizationFailureAsync(
 		paths.push_back(base + suffix);
 	}
 	const auto markerPaths = paths.join(u", "_q);
-	// A previous failed batch may have consumed these dirty flags before its
-	// completion callback ran. Every clear attempt must persist both records.
+	// Every clear attempt persists the prefs record. The map record is carried
+	// while it is dirty, or while an earlier map write is not yet confirmed.
 	_prefsChanged = true;
-	_mapChanged = true;
+	_mapChanged = _mapChanged || (_mapWriteSerial != _mapWriteConfirmedSerial);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	// Test seam: the intent has already confirmed the map, so the clear batch
+	// carries it only when a test asks for it.
+	if (qEnvironmentVariableIsSet(
+			"TDESKTOP_FORCE_MTP_AUTHORIZATION_CLEAR_MAP")) {
+		_mapChanged = true;
+	}
+#endif
+	auto mapSerial = uint64(0);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	auto failClearForTest = false;
 	static auto failedClearInjected = false;
@@ -743,6 +756,7 @@ void Account::clearMtpAuthorizationFailureAsync(
 #endif
 			if (_mapChanged) {
 				accepted = writeMap(false) && accepted;
+				mapSerial = _mapWriteSerial;
 			}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 			gFailClearBatchMapWrite = false;
@@ -771,9 +785,14 @@ void Account::clearMtpAuthorizationFailureAsync(
 				LOG(("Storage Error: could not clear the MTP authorization "
 					 "failure marker at %1.")
 						.arg(markerPaths));
+				// The map write may not have reached disk, so the next
+				// attempt carries it again.
+				_mapChanged = true;
 				done(false);
 				return;
 			}
+			_mapWriteConfirmedSerial
+				= std::max(_mapWriteConfirmedSerial, mapSerial);
 			auto removal = std::make_shared<details::WriteBatch>();
 			{
 				details::WriteBatchScope scope(removal, cancellation);
@@ -1650,6 +1669,9 @@ bool Account::writeMap(bool sync) {
 		}
 	}
 	map.writeEncrypted(mapData, _localKey);
+	if (!sync) {
+		++_mapWriteSerial;
+	}
 	if (!map.finish()) {
 		return false;
 	}
