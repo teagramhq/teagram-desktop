@@ -722,6 +722,409 @@ class DesktopScaleCheckTests(unittest.TestCase):
         )
         self.assertEqual(download.call_args.args[3], 902)
 
+    def base_lookup_api(self, commits, linux_run_shas, compares=None):
+        api_calls = []
+        compares = compares or {}
+
+        def api_json(_api, _token, endpoint, query=None):
+            api_calls.append(endpoint)
+            if "/compare/" in endpoint:
+                return compares[endpoint.rsplit("...", 1)[1]]
+            if endpoint.endswith("/actions/runs"):
+                sha = query["head_sha"]
+                if sha not in linux_run_shas:
+                    return {"workflow_runs": []}
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 500,
+                            "head_sha": sha,
+                            "head_branch": "dev",
+                            "path": ".github/workflows/linux.yml",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "created_at": "2026-12-11T00:00:00Z",
+                        }
+                    ]
+                }
+            if "/commits/" in endpoint:
+                return commits[endpoint.rsplit("/", 1)[1]]
+            return {
+                "artifacts": [
+                    {"id": 700, "name": "Teagram", "expired": False},
+                ]
+            }
+
+        return api_json, api_calls
+
+    def test_push_filter_mirrors_linux_yml_push_paths(self):
+        self.require_implementation()
+        workflow = (
+            Path(__file__).resolve().parents[2] / ".github/workflows/linux.yml"
+        ).read_text()
+        push_block = workflow.split("\n  push:\n", 1)[1].split("\n  schedule:\n", 1)[0]
+        parsed = []
+        for line in push_block.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("- '") and stripped.endswith("'"):
+                body = stripped[3:-1]
+                negated = body.startswith("!")
+                parsed.append((body[1:] if negated else body, not negated))
+        self.assertEqual(tuple(parsed), scale_check.LINUX_PUSH_PATH_FILTER)
+
+        self.assertTrue(
+            scale_check._dev_push_builds_linux(".github/scripts/desktop_scale_check.py")
+        )
+        self.assertFalse(scale_check._dev_push_builds_linux(".github/workflows/macos.yml"))
+        self.assertFalse(scale_check._dev_push_builds_linux("docs/notes.md"))
+        self.assertFalse(scale_check._dev_push_builds_linux("README.md"))
+        self.assertFalse(scale_check._dev_push_builds_linux("snap/teagram.yaml"))
+        self.assertTrue(scale_check._dev_push_builds_linux("Telegram/SourceFiles/core.cpp"))
+
+    def test_base_with_its_own_dev_artifact_does_not_walk_history(self):
+        self.require_implementation()
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Teagram", b"base binary")
+        api_json, api_calls = self.base_lookup_api({}, {"base-sha"})
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(
+            scale_check, "_download_artifact", return_value=archive.getvalue()
+        ):
+            found = scale_check.fetch_base_binary(
+                "https://api.github.com", "token", "owner/repo", "base-sha", directory
+            )
+            self.assertTrue(found)
+            self.assertEqual((Path(directory) / "Teagram").read_bytes(), b"base binary")
+
+        self.assertFalse(any("/commits/" in endpoint for endpoint in api_calls))
+
+    def test_base_outside_linux_build_uses_nearest_ancestor_binary(self):
+        self.require_implementation()
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Teagram", b"ancestor binary")
+        commits = {
+            "base-sha": {
+                "parents": [{"sha": "parent-sha"}],
+                "files": [
+                    {"filename": ".github/workflows/macos.yml"},
+                    {"filename": "docs/notes.md"},
+                ],
+            }
+        }
+        api_json, api_calls = self.base_lookup_api(commits, {"parent-sha"})
+        stdout = StringIO()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(
+            scale_check, "_download_artifact", return_value=archive.getvalue()
+        ), redirect_stdout(stdout):
+            found = scale_check.fetch_base_binary(
+                "https://api.github.com", "token", "owner/repo", "base-sha", directory
+            )
+            self.assertTrue(found)
+            self.assertEqual(
+                (Path(directory) / "Teagram").read_bytes(), b"ancestor binary"
+            )
+
+        self.assertIn("parent-sha", stdout.getvalue())
+        self.assertIn("base-sha", stdout.getvalue())
+        self.assertIn("/repos/owner/repo/actions/runs/500/artifacts", api_calls)
+
+    def test_base_with_product_change_before_ancestor_build_fails(self):
+        self.require_implementation()
+        commits = {
+            "base-sha": {
+                "parents": [{"sha": "parent-sha"}],
+                "files": [{"filename": "Telegram/SourceFiles/core.cpp"}],
+            }
+        }
+        api_json, api_calls = self.base_lookup_api(commits, {"parent-sha"})
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(scale_check, "_download_artifact"):
+            with self.assertRaisesRegex(
+                scale_check.ScaleCheckError,
+                "PR base SHA base-sha.*Telegram/SourceFiles/core.cpp",
+            ):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "base-sha", directory
+                )
+
+        self.assertFalse(any(endpoint.endswith("/commits/parent-sha") for endpoint in api_calls))
+
+    def test_base_rename_out_of_a_product_path_still_fails(self):
+        self.require_implementation()
+        commits = {
+            "base-sha": {
+                "parents": [{"sha": "parent-sha"}],
+                "files": [
+                    {
+                        "filename": "docs/core.cpp",
+                        "previous_filename": "Telegram/SourceFiles/core.cpp",
+                    }
+                ],
+            }
+        }
+        api_json, _calls = self.base_lookup_api(commits, {"parent-sha"})
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(scale_check, "_download_artifact"):
+            with self.assertRaisesRegex(
+                scale_check.ScaleCheckError,
+                "PR base SHA base-sha.*Telegram/SourceFiles/core.cpp",
+            ):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "base-sha", directory
+                )
+
+    def test_base_commit_with_truncated_file_list_cannot_be_skipped(self):
+        self.require_implementation()
+        files = [
+            {"filename": f".github/workflows/file-{index}.yml"} for index in range(300)
+        ]
+        commits = {"base-sha": {"parents": [{"sha": "parent-sha"}], "files": files}}
+        api_json, _calls = self.base_lookup_api(commits, {"parent-sha"})
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(scale_check, "_download_artifact"):
+            with self.assertRaisesRegex(
+                scale_check.ScaleCheckError,
+                "PR base SHA base-sha.*cannot be checked",
+            ):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "base-sha", directory
+                )
+
+    def test_product_commit_between_base_and_artifact_fails_naming_it(self):
+        self.require_implementation()
+        commits = {
+            "base-sha": {
+                "parents": [{"sha": "middle-sha"}],
+                "files": [{"filename": "docs/notes.md"}],
+            },
+            "middle-sha": {
+                "parents": [{"sha": "artifact-sha"}],
+                "files": [{"filename": "Telegram/SourceFiles/core.cpp"}],
+            },
+        }
+        api_json, _calls = self.base_lookup_api(commits, {"artifact-sha"})
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(scale_check, "_download_artifact"):
+            with self.assertRaisesRegex(
+                scale_check.ScaleCheckError,
+                "PR base SHA base-sha.*middle-sha.*Telegram/SourceFiles/core.cpp",
+            ):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "base-sha", directory
+                )
+
+    def base_lookup_api_with_running_base(self, commits):
+        running = {
+            "id": 501,
+            "head_sha": "base-sha",
+            "head_branch": "dev",
+            "path": ".github/workflows/linux.yml",
+            "status": "in_progress",
+            "conclusion": None,
+            "created_at": "2026-12-11T00:00:00Z",
+        }
+        lookup, _calls = self.base_lookup_api(commits, {"parent-sha"})
+
+        def api_json(api, token, endpoint, query=None):
+            if endpoint.endswith("/actions/runs") and query["head_sha"] == "base-sha":
+                return {"workflow_runs": [running]}
+            if endpoint.endswith("/actions/runs/501/artifacts"):
+                return {"artifacts": []}
+            return lookup(api, token, endpoint, query)
+
+        return api_json
+
+    def test_base_run_still_running_is_named_in_the_error_and_the_notice(self):
+        self.require_implementation()
+        product = {
+            "base-sha": {
+                "parents": [{"sha": "parent-sha"}],
+                "files": [{"filename": "Telegram/SourceFiles/core.cpp"}],
+            }
+        }
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check,
+            "_api_json",
+            side_effect=self.base_lookup_api_with_running_base(product),
+        ), patch.object(scale_check, "_download_artifact"):
+            with self.assertRaisesRegex(
+                scale_check.ScaleCheckError,
+                "base-sha has dev Linux run 501 still in_progress, "
+                "so rerun after it completes",
+            ):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "base-sha", directory
+                )
+
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Teagram", b"ancestor binary")
+        docs = {
+            "base-sha": {
+                "parents": [{"sha": "parent-sha"}],
+                "files": [{"filename": "docs/notes.md"}],
+            }
+        }
+        stdout = StringIO()
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check,
+            "_api_json",
+            side_effect=self.base_lookup_api_with_running_base(docs),
+        ), patch.object(
+            scale_check, "_download_artifact", return_value=archive.getvalue()
+        ), redirect_stdout(stdout):
+            found = scale_check.fetch_base_binary(
+                "https://api.github.com", "token", "owner/repo", "base-sha", directory
+            )
+            self.assertTrue(found)
+
+        self.assertIn(
+            "PR base base-sha has dev Linux run 501 still in_progress, "
+            "so rerun after it completes and its changes",
+            stdout.getvalue(),
+        )
+        self.assertIn("parent-sha", stdout.getvalue())
+
+    def merge_base_commit(self):
+        return {
+            "parents": [{"sha": "parent-sha"}, {"sha": "side-sha"}],
+            "files": [],
+        }
+
+    def test_docs_only_merge_falls_back_to_its_first_parent_binary(self):
+        self.require_implementation()
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Teagram", b"first parent binary")
+        commits = {"base-sha": self.merge_base_commit()}
+        compares = {"base-sha": {"files": [{"filename": "docs/notes.md"}]}}
+        api_json, api_calls = self.base_lookup_api(
+            commits, {"parent-sha"}, compares
+        )
+        stdout = StringIO()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(
+            scale_check, "_download_artifact", return_value=archive.getvalue()
+        ), redirect_stdout(stdout):
+            found = scale_check.fetch_base_binary(
+                "https://api.github.com", "token", "owner/repo", "base-sha", directory
+            )
+            self.assertTrue(found)
+            self.assertEqual(
+                (Path(directory) / "Teagram").read_bytes(), b"first parent binary"
+            )
+
+        self.assertIn("parent-sha", stdout.getvalue())
+        self.assertIn(
+            "/repos/owner/repo/compare/parent-sha...base-sha", api_calls
+        )
+
+    def test_merge_with_product_change_against_first_parent_fails(self):
+        self.require_implementation()
+        commits = {"base-sha": self.merge_base_commit()}
+        compares = {
+            "base-sha": {"files": [{"filename": "Telegram/SourceFiles/core.cpp"}]}
+        }
+        api_json, _calls = self.base_lookup_api(commits, {"parent-sha"}, compares)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(scale_check, "_download_artifact"):
+            with self.assertRaisesRegex(
+                scale_check.ScaleCheckError,
+                "PR base SHA base-sha.*Telegram/SourceFiles/core.cpp",
+            ):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "base-sha", directory
+                )
+
+    def test_merge_with_truncated_first_parent_diff_cannot_be_checked(self):
+        self.require_implementation()
+        commits = {"base-sha": self.merge_base_commit()}
+        compares = {
+            "base-sha": {
+                "files": [
+                    {"filename": f"docs/note-{index}.md"} for index in range(300)
+                ]
+            }
+        }
+        api_json, _calls = self.base_lookup_api(commits, {"parent-sha"}, compares)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(scale_check, "_download_artifact"):
+            with self.assertRaisesRegex(
+                scale_check.ScaleCheckError,
+                "PR base SHA base-sha.*cannot be checked",
+            ):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "base-sha", directory
+                )
+
+    def test_base_walk_passes_a_long_run_of_skipped_commits(self):
+        self.require_implementation()
+        archive = BytesIO()
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("Teagram", b"old binary")
+        commits = {}
+        for index in range(8):
+            commits[f"c{index}"] = {
+                "parents": [{"sha": f"c{index + 1}"}],
+                "files": [{"filename": ".github/workflows/macos.yml"}],
+            }
+        api_json, api_calls = self.base_lookup_api(commits, {"c8"})
+        stdout = StringIO()
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(
+            scale_check, "_download_artifact", return_value=archive.getvalue()
+        ), redirect_stdout(stdout):
+            found = scale_check.fetch_base_binary(
+                "https://api.github.com", "token", "owner/repo", "c0", directory
+            )
+            self.assertTrue(found)
+            self.assertEqual((Path(directory) / "Teagram").read_bytes(), b"old binary")
+
+        self.assertIn("c8", stdout.getvalue())
+        run_lookups = [call for call in api_calls if call.endswith("/actions/runs")]
+        self.assertEqual(len(run_lookups), 9)
+
+    def test_base_walk_stops_when_its_time_budget_is_spent(self):
+        self.require_implementation()
+        commits = {
+            "c0": {
+                "parents": [{"sha": "c1"}],
+                "files": [{"filename": ".github/workflows/macos.yml"}],
+            }
+        }
+        api_json, _calls = self.base_lookup_api(commits, set())
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            scale_check, "_api_json", side_effect=api_json
+        ), patch.object(scale_check, "BASE_WALK_SECONDS", 0):
+            with self.assertRaisesRegex(
+                scale_check.ScaleCheckError, "ran out of its 0-second budget at c0"
+            ):
+                scale_check.fetch_base_binary(
+                    "https://api.github.com", "token", "owner/repo", "c0", directory
+                )
+
     def test_history_only_fetch_cli_does_not_request_a_base_binary(self):
         self.require_implementation()
         sample = make_sample()
@@ -945,7 +1348,7 @@ class DesktopScaleCheckTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(
                     scale_check.ScaleCheckError,
-                    "base SHA base-sha.*rebase.*rerun",
+                    "PR base SHA base-sha.*cannot be checked",
                 ):
                     scale_check.fetch_baseline(
                         "https://api.github.com",
