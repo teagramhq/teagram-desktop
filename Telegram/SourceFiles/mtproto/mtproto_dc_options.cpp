@@ -296,18 +296,18 @@ bool CustomServerMatchesSelection(const QString &selection,
 
 namespace {
 
-[[nodiscard]] std::string NormalizedSelectionEndpoint(
-		const CustomServer &server) {
+[[nodiscard]] std::string
+NormalizedSelectionEndpoint(const CustomServer &server) {
 	if (server.serverSelection.empty()) {
 		return std::string();
 	}
-	const auto checked = CheckServerSelection(
-		QString::fromStdString(server.serverSelection));
+	const auto checked
+		= CheckServerSelection(QString::fromStdString(server.serverSelection));
 	if (!checked.valid()) {
 		return server.serverSelection;
 	}
 	return checked.host.toStdString() + '|'
-		+ std::to_string(checked.operationalPort);
+		   + std::to_string(checked.operationalPort);
 }
 
 } // namespace
@@ -317,7 +317,7 @@ bool SameCustomServerEndpoint(const CustomServer &left,
 	return left.hostname == right.hostname && left.ip == right.ip
 		   && left.port == right.port && left.ipv6 == right.ipv6
 		   && NormalizedSelectionEndpoint(left)
-			   == NormalizedSelectionEndpoint(right)
+				  == NormalizedSelectionEndpoint(right)
 		   && left.webSocketEndpoint == right.webSocketEndpoint
 		   && left.webSocketOnly == right.webSocketOnly;
 }

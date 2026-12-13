@@ -476,23 +476,21 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 }
 
 void Domain::watchSession(not_null<Account*> account) {
-	account->sessionValue(
-	) | rpl::filter([=](Session *session) {
-		return session != nullptr;
-	}) | rpl::on_next([=](Session *session) {
-		scheduleWriteAccounts();
+	account->sessionValue()
+		| rpl::filter([=](Session *session) { return session != nullptr; })
+		| rpl::on_next(
+			[=](Session *session) {
+				scheduleWriteAccounts();
 
-		session->data().unreadBadgeChanges(
-		) | rpl::on_next([=] {
-			scheduleUpdateUnreadBadge();
-		}, session->lifetime());
+				session->data().unreadBadgeChanges()
+					| rpl::on_next([=] { scheduleUpdateUnreadBadge(); },
+								   session->lifetime());
 
-		Data::AmPremiumValue(
-			session
-		) | rpl::on_next([=] {
-			_lastMaxAccounts = maxAccounts();
-		}, session->lifetime());
-	}, account->lifetime());
+				Data::AmPremiumValue(session)
+					| rpl::on_next([=] { _lastMaxAccounts = maxAccounts(); },
+								   session->lifetime());
+			},
+			account->lifetime());
 
 	account->sessionChanges(
 	) | rpl::filter([=](Session *session) {

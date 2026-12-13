@@ -282,8 +282,8 @@ void UsernameWidget::submit() {
 		}
 		crl::on_main(raw, [=] {
 			Core::App().domain().activate(raw);
-			if (const auto window = Core::App().separateWindowFor(
-					not_null(raw))) {
+			if (const auto window
+				= Core::App().separateWindowFor(not_null(raw))) {
 				window->widget()->openPendingLinkedFragmentLink();
 			}
 		});

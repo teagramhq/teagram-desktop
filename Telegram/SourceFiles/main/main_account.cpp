@@ -438,10 +438,9 @@ uint64 Account::willHaveSessionUniqueId(MTP::Config *config) const {
 		return 0;
 	}
 	return _sessionUserId.bare
-		| (config
-			? MTP::CustomServerSessionTag(config->customServer())
-			: 0ULL)
-		| (config && config->isTestMode() ? 0x0100'0000'0000'0000ULL : 0ULL);
+		   | (config ? MTP::CustomServerSessionTag(config->customServer())
+					 : 0ULL)
+		   | (config && config->isTestMode() ? 0x0100'0000'0000'0000ULL : 0ULL);
 }
 
 bool Account::createSession(

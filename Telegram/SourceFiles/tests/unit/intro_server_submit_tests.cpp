@@ -16,8 +16,8 @@ namespace {
 
 using Intro::details::CanCommitServerSelection;
 using Intro::details::CanResumeSavedServer;
-using Intro::details::ServerStepIsReadOnly;
 using Intro::details::ServerFingerprintNeedsConfirmation;
+using Intro::details::ServerStepIsReadOnly;
 using Intro::details::ServerStepState;
 using Intro::details::ShowServerReenrollmentFailure;
 using Intro::details::SubmitSavedServer;

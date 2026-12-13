@@ -842,7 +842,7 @@ TEST_CASE(SessionTagSeparatesServersSharingAKeyAndUserId) {
 	CHECK(CustomServerSessionTag(original) == CustomServerSessionTag(original));
 	CHECK(CustomServerSessionTag(original) != CustomServerSessionTag(other));
 	CHECK(CustomServerSessionTag(original)
-		!= CustomServerSessionTag(sameAddress));
+		  != CustomServerSessionTag(sameAddress));
 }
 
 TEST_CASE(SessionTagIsUniqueAcrossManyServerIdentities) {
@@ -850,8 +850,8 @@ TEST_CASE(SessionTagIsUniqueAcrossManyServerIdentities) {
 	auto seen = std::set<uint64>();
 	for (auto i = 0; i < 4000; ++i) {
 		auto server = base;
-		server.serverSelection = "host" + std::to_string(i)
-			+ ".tailaa4918.ts.net";
+		server.serverSelection
+			= "host" + std::to_string(i) + ".tailaa4918.ts.net";
 		const auto tag = CustomServerSessionTag(server);
 		CHECK(tag != 0);
 		CHECK(tag < (uint64(1) << 56));

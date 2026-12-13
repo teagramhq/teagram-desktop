@@ -423,8 +423,8 @@ bool Session::isTestMode() const {
 uint64 Session::uniqueId() const {
 	// See also Account::willHaveSessionUniqueId.
 	return userId().bare
-		| MTP::CustomServerSessionTag(mtp().dcOptions().customServer())
-		| (isTestMode() ? 0x0100'0000'0000'0000ULL : 0ULL);
+		   | MTP::CustomServerSessionTag(mtp().dcOptions().customServer())
+		   | (isTestMode() ? 0x0100'0000'0000'0000ULL : 0ULL);
 }
 
 UserId Session::userId() const {

@@ -1109,23 +1109,23 @@ void ServerWidget::commitBinding(
 		const auto weak = base::make_weak(this);
 		Ui::show(Ui::MakeConfirmBox({
 			.text = tr::lng_intro_server_identity_changed(
-				tr::now,
-				lt_pinned_fingerprint,
-				QString::number(qint64(confirmed)),
-				lt_presented_fingerprint,
+				tr::now, lt_pinned_fingerprint,
+				QString::number(qint64(confirmed)), lt_presented_fingerprint,
 				QString::number(qint64(presented))),
-			.confirmed = [weak, presented](Fn<void()> &&close) {
-				if (weak) {
-					weak->getData()->confirmedServerFingerprint = presented;
-					weak->submit();
-				}
-				close();
-			},
-			.cancelled = [weak] {
-				if (weak) {
-					weak->discoveryFailed(false);
-				}
-			},
+			.confirmed =
+				[weak, presented](Fn<void()> &&close) {
+					if (weak) {
+						weak->getData()->confirmedServerFingerprint = presented;
+						weak->submit();
+					}
+					close();
+				},
+			.cancelled =
+				[weak] {
+					if (weak) {
+						weak->discoveryFailed(false);
+					}
+				},
 		}));
 		return;
 	}
