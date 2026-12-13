@@ -141,7 +141,7 @@ class AsyncWriteManager final {
 public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
-	void sync();
+	[[nodiscard]] bool sync();
 	void syncAsync(Fn<void(bool)> done);
 	void stop();
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
@@ -167,8 +167,6 @@ void WriteManager::write(WriteEntry &&entry) {
 		scheduleWrite();
 		return;
 	}
-	// A queued batch entry for any file, such as a marker restore, is a
-	// barrier: an older write before it must not be replaced by this one.
 	auto searchFrom = _scheduled.begin();
 	for (auto current = _scheduled.begin(); current != _scheduled.end();
 		 ++current) {
@@ -190,10 +188,6 @@ void WriteManager::write(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSync(WriteEntry &&entry) {
-	// Queued batch work for another file, such as a marker restore, lands
-	// before this write even though it targets a different file. Same-file
-	// entries stay queued and are handled below, so a batch for this file is
-	// still dropped as before.
 	auto barrier = 0;
 	for (auto i = 0; i != int(_scheduled.size()); ++i) {
 		if (_scheduled[i].batch && _scheduled[i].base != entry.base) {
@@ -288,9 +282,6 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 #ifdef TDESKTOP_UNIT_TESTS
 				RunWriteBeforeCommitHookForTest();
 #endif
-				// Cancellation never waits here. If it races with this final
-				// check, lifecycle cleanup is queued on this same writer after
-				// the current entry and therefore wins in FIFO order.
 				if (entry.cancellation && entry.cancellation->cancelled()) {
 					return false;
 				}
@@ -465,12 +456,13 @@ bool AsyncWriteManager::writeSync(WriteEntry &&entry) {
 	return result;
 }
 
-void AsyncWriteManager::sync() {
+bool AsyncWriteManager::sync() {
+	auto result = true;
 	if (_manager) {
-		_manager->with_sync([](WriteManager &manager) {
-			static_cast<void>(manager.writeSyncAll());
-		});
+		_manager->with_sync(
+			[&](WriteManager &manager) { result = manager.writeSyncAll(); });
 	}
+	return result;
 }
 
 void AsyncWriteManager::syncAsync(Fn<void(bool)> done) {
@@ -489,7 +481,7 @@ void AsyncWriteManager::syncAsync(Fn<void(bool)> done) {
 
 void AsyncWriteManager::stop() {
 	if (_manager) {
-		sync();
+		static_cast<void>(sync());
 		_manager.reset();
 	}
 	_finished = true;
@@ -1104,9 +1096,7 @@ bool ReadEncryptedFile(
 	return ReadEncryptedFile(result, ToFilePart(fkey), basePath, key);
 }
 
-void Sync() {
-	Manager.sync();
-}
+bool Sync() { return Manager.sync(); }
 
 void SyncAsync(Fn<void(bool)> done) { Manager.syncAsync(std::move(done)); }
 

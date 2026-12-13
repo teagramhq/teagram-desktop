@@ -22,9 +22,6 @@ namespace details {
 
 class WriteCancellation final {
   public:
-	// Never waits. A removal in progress may hold _mutex, but the flag is set
-	// lock-free. Restoration is queued by the caller on the same writer, so it
-	// runs after that removal.
 	void cancel() noexcept {
 		_cancelled.store(true, std::memory_order_release);
 	}
@@ -183,7 +180,7 @@ bool ReadEncryptedFile(
 	const QString &basePath,
 	const MTP::AuthKeyPtr &key);
 
-void Sync();
+[[nodiscard]] bool Sync();
 void SyncAsync(Fn<void(bool)> done);
 void Finish();
 

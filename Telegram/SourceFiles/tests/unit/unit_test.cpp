@@ -171,8 +171,6 @@ int main(int argc, char *argv[]) {
 	auto integration = Test::Unit::Integration(argc, argv);
 	base::Integration::Set(&integration);
 
-	// crl::on_main callbacks (storage write completions, for one) only run
-	// once a processor drains the main queue, and only one may exist.
 	auto mainQueue = Ui::MainQueueProcessor();
 
 	auto failed = 0;

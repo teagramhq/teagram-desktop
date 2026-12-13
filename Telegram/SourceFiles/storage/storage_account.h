@@ -123,6 +123,7 @@ public:
 	[[nodiscard]] int oldMapVersion() const {
 		return _oldMapVersion;
 	}
+	[[nodiscard]] const QString &dataName() const { return _dataName; }
 
 	[[nodiscard]] QString tempDirectory() const;
 	[[nodiscard]] QString supportModePath() const;
@@ -177,10 +178,6 @@ public:
 	[[nodiscard]] bool
 	writeTelegramStickerBotToken(const Core::TelegramBotToken &token);
 	[[nodiscard]] bool clearTelegramStickerBotToken();
-	// The durable authorization boundary used by post-auth and clean
-	// teardown. The pin marker/config and authorization snapshot are
-	// durable before the post-auth path exposes a session or teardown
-	// closes one.
 	bool writeMtpAuthorization();
 	void writeMtpAuthorizationAsync(
 		std::shared_ptr<details::WriteCancellation> cancellation,
@@ -194,10 +191,6 @@ public:
 	void clearMtpAuthorizationFailureAsync(
 		std::shared_ptr<details::WriteCancellation> cancellation,
 		Fn<void(bool)> done);
-	// Persist a fail-closed marker when the final authorization snapshot
-	// could not be written. This marker is independent of the config blob
-	// and must survive a restart before any network or account request is
-	// admitted.
 	bool writeMtpAuthorizationFailure();
 	void writeMtpAuthorizationFailureAsync(Fn<void(bool)> done);
 	[[nodiscard]] bool mtpAuthorizationFailureMarkerPresent() const;
@@ -559,9 +552,6 @@ private:
 	base::Timer _writeLocationsTimer;
 	base::Timer _writeSearchSuggestionsTimer;
 	bool _mapChanged = false;
-	// Serial of the last queued map write, and of the last one that a
-	// completed batch confirmed as written. The writer runs queued entries in
-	// order, so a confirmed serial covers every map write queued before it.
 	uint64 _mapWriteSerial = 0;
 	uint64 _mapWriteConfirmedSerial = 0;
 	bool _prefsChanged = false;

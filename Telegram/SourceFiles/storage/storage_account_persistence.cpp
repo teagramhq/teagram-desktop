@@ -39,8 +39,6 @@ using namespace details;
 using Core::MacProtectedPath::Operation;
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-// Set only while the clear batch queues its map write, so an injected map
-// failure does not also reject the intent that the same attempt writes first.
 bool gFailClearBatchMapWrite = false;
 #endif
 
@@ -628,9 +626,6 @@ void Account::writeMtpAuthorizationAsync(
 	Tests::RecordLifecycleWriteForRegressionTest(
 		Tests::LifecycleWriteForRegressionTest::AuthorizationFailureMarker);
 #endif
-	// The intent always carries the prefs record. It carries the map only
-	// while the map is dirty, or while an earlier map write is not yet
-	// confirmed by a batch that completed as written.
 	_prefsChanged = true;
 	_mapChanged = _mapChanged || (_mapWriteSerial != _mapWriteConfirmedSerial);
 	_mtpAuthorizationWriteFailed = true;
@@ -705,7 +700,6 @@ void Account::clearMtpAuthorizationFailureAsync(
 	}
 #endif
 	if (cancellation->cancelled()) {
-		// A canceled attempt keeps the fail-closed marker it already has.
 		crl::on_main([done = std::move(done)]() mutable { done(false); });
 		return;
 	}
@@ -717,13 +711,9 @@ void Account::clearMtpAuthorizationFailureAsync(
 		paths.push_back(base + suffix);
 	}
 	const auto markerPaths = paths.join(u", "_q);
-	// Every clear attempt persists the prefs record. The map record is carried
-	// while it is dirty, or while an earlier map write is not yet confirmed.
 	_prefsChanged = true;
 	_mapChanged = _mapChanged || (_mapWriteSerial != _mapWriteConfirmedSerial);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	// Test seam: the intent has already confirmed the map, so the clear batch
-	// carries it only when a test asks for it.
 	if (qEnvironmentVariableIsSet(
 			"TDESKTOP_FORCE_MTP_AUTHORIZATION_CLEAR_MAP")) {
 		_mapChanged = true;
@@ -745,9 +735,6 @@ void Account::clearMtpAuthorizationFailureAsync(
 		writePref<bool>(kMtpAuthorizationWriteFailedPref, false);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 		if (failClearForTest) {
-			// Simulate failed writes after the dirty state was consumed by the
-			// first queued attempt. The retry must make both records dirty
-			// again.
 			_prefsChanged = false;
 			_mapChanged = false;
 			accepted = false;
@@ -769,12 +756,7 @@ void Account::clearMtpAuthorizationFailureAsync(
 	if (_mapWriteSerial != mapSerialBefore) {
 		mapSerial = _mapWriteSerial;
 	}
-	// The marker is the fail-closed record. It is removed only after the
-	// preference and map writes above have both succeeded, so a failed write
-	// never leaves a missing marker over an unclear authorization state.
 	auto removed = crl::guard(this, [=](bool cleared) mutable {
-		// A canceled clear may have skipped its removals, so the guard
-		// stays durable and the attempt reports failure.
 		cleared = cleared && !cancellation->cancelled();
 		if (cleared) {
 			_mtpAuthorizationWriteFailed = false;
@@ -791,8 +773,6 @@ void Account::clearMtpAuthorizationFailureAsync(
 				LOG(("Storage Error: could not clear the MTP authorization "
 					 "failure marker at %1.")
 						.arg(markerPaths));
-				// The map write may not have reached disk, so the next
-				// attempt carries it again.
 				_mapChanged = true;
 				done(false);
 				return;
@@ -1155,13 +1135,17 @@ bool Account::completeServerForget() {
 		|| !clearMtpAuthorizationFailureMarker()) {
 		return false;
 	}
-	details::Sync();
+	if (!details::Sync()) {
+		return false;
+	}
 	if (!RemoveFileVariants(
 			BaseGlobalPath(),
 			ServerForgetTombstoneName(_dataNameKey))) {
 		return false;
 	}
-	details::Sync();
+	if (!details::Sync()) {
+		return false;
+	}
 	_serverForgetBlocked = false;
 	return true;
 }
@@ -1376,8 +1360,7 @@ bool Account::completeServerReenrollment() {
 			ServerReenrollmentTombstoneName(_dataNameKey))) {
 		return false;
 	}
-	details::Sync();
-	return true;
+	return details::Sync();
 }
 
 #ifdef TDESKTOP_UNIT_TESTS
@@ -1535,9 +1518,6 @@ bool Account::writeMap(bool sync) {
 	if (!sync && gFailClearBatchMapWrite
 		&& qEnvironmentVariableIsSet(
 			"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_MAP_PERSISTENT")) {
-		// The queued map write of the clear batch fails inside the writer,
-		// after the preferences write of the same batch, and the batch reports
-		// that failure. The intent batch's map write is not injected.
 		map.setCondition([] { return false; });
 	}
 #endif

@@ -288,7 +288,6 @@ void Step::createSession(
 				showSessionError();
 				return;
 			}
-			// Publishing the session may already have destroyed this step.
 			account->local().enforceModernStorageIdBots();
 			auto &session = account->session();
 			session.data().chatsFilters().setPreloaded(filters, tagsEnabled);
@@ -304,10 +303,12 @@ void Step::createSession(
 			if (session.supportMode()) {
 				PrepareSupportMode(&session);
 			}
-			Local::syncAsync([](bool written) {
+			const auto dataName = account->local().dataName();
+			Local::syncAsync([dataName](bool written) {
 				if (!written) {
 					LOG(("Local Storage Error: could not flush post-auth "
-						 "state."));
+						 "state for account '%1'.")
+							.arg(dataName));
 				}
 			});
 		});

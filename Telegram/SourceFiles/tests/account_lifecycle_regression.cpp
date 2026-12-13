@@ -1463,7 +1463,6 @@ StoreRefusedDownloadHistory(not_null<Main::Account *> account,
 }
 
 [[nodiscard]] bool PreserveExistingCachePathForFixture(const QString &path) {
-	// Earlier lifecycle cases can leave cache data in recycled account slots.
 	const auto info = QFileInfo(path);
 	if (!info.exists() && !info.isSymLink()) {
 		return true;
@@ -3536,7 +3535,7 @@ RestartDomain(Main::Domain &domain,
 	if (teardownWriteCounts) {
 		*teardownWriteCounts = GetLifecycleWriteCountsForRegressionTest();
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (pauseWritesOnStart) {
 		Storage::details::PauseWriteSchedulingForTest();
 		if (writesPaused) {
@@ -20706,14 +20705,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (const auto current = accountRef.get()) {
 			current->forcedLogOut();
 		}
-		Storage::details::Sync();
+		static_cast<void>(Storage::details::Sync());
 		QCoreApplication::processEvents();
 		domain.removeRedundantAccounts();
 		QCoreApplication::processEvents();
 	});
 	const auto user = RegressionUser(UserId(4242), true, QString());
-	// A first attempt whose authorization write is still pending makes the
-	// step's own session creation take the real refusal path.
 	const auto blockingCompletion = std::make_shared<bool>(false);
 	account->createSessionAsync(user, std::make_unique<Main::SessionSettings>(),
 								[=](bool) { *blockingCompletion = true; });
@@ -20741,18 +20738,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| buttonText() != waitText) {
 		return false;
 	}
-	// Runs the real Step::createSession. Its refusal reaches the failure
-	// callback, which must stop the pending state and unlock the step.
 	step.createSessionForRegressionTest(user);
 	if (step.pendingForRegressionTest()
 		|| step.usernameFieldReadOnlyForRegressionTest()
 		|| buttonText() != nextText) {
 		return false;
 	}
-	// Let the blocking attempt finish, so the retry is not refused.
 	account->cancelPendingSessionCreation();
 	for (auto i = 0; i < 4 && account->sessionCreationPending(); ++i) {
-		Storage::details::Sync();
+		static_cast<void>(Storage::details::Sync());
 		QCoreApplication::processEvents();
 	}
 	if (!*blockingCompletion || account->sessionCreationPending()) {
@@ -20764,9 +20758,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| buttonText() != waitText) {
 		return false;
 	}
-	// The retry reaches a real successful session creation.
 	step.createSessionForRegressionTest(user);
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
 	const auto retrySucceeded
@@ -20776,19 +20769,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					 || !current->sessionCreationPending();
 		  })
 		  && accountRef.get() && accountRef.get()->sessionExists();
-	// Remove the authenticated fixture, so later checks on the shared domain
-	// see only the accounts they set up. forcedLogOut() schedules the removal
-	// of the redundant account, so read its state before any event pump.
 	const auto current = accountRef.get();
 	if (current) {
 		current->forcedLogOut();
 	}
 	const auto loggedOut = current && !current->sessionExists();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
 	domain.removeRedundantAccounts();
 	QCoreApplication::processEvents();
-	// The account may be destroyed by now, so only its address is compared.
 	const auto removed = ranges::none_of(
 		domain.accounts(), [&](const Main::Domain::AccountWithIndex &entry) {
 			return entry.account.get() == account.get();
@@ -20870,7 +20859,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 
 	// This is the production post-auth caller. It must keep the session
-	// unpublished until the asynchronous authorization write completes.
 	auto account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	const auto cacheKey = Storage::Cache::Key{
@@ -20958,7 +20946,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("could not pin the test server");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	Storage::details::PauseWriteSchedulingForTest();
 	auto writesPaused = true;
 	const auto resumeWrites = gsl::finally([&] {
@@ -20966,8 +20954,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			Storage::details::ResumeWriteSchedulingForTest();
 		}
 	});
-	// This key-write request is queued before createSessionAsync, then runs
-	// while the first-login cache binding is still pending.
 	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5C));
 	account->setSessionUserId(UserId(4242));
 	auto earlyWriteCompletion = false;
@@ -20981,7 +20967,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"authorization persistence");
 	}
 	QCoreApplication::processEvents();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	const auto pendingConfig
 		= account->local().readMtpConfigForRegressionTest();
 	if (account->local().mtpAuthorizationDataExistsForRegressionTest()
@@ -20993,11 +20979,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	account->cancelPendingSessionCreation();
 	Storage::details::ResumeWriteSchedulingForTest();
 	writesPaused = false;
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
-	// This fixture set a synthetic restored user above. Clear it before the
-	// key-reset case so reset cannot synchronously restore a session.
 	account->setSessionUserId(UserId());
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
 	if (!ConfigurePinnedServer(account, originalKey)) {
@@ -21060,10 +21044,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"account-removal fixture did not leave session creation pending");
 	}
-	// Drain the provisional binding write, then remove the account before its
-	// main-thread completion can run. This races cancellation after the
-	// writer's final cancellation check and requires rollback on that writer.
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (pendingRemoval->local().checkServerCacheBinding(originalFingerprint,
 														4243)
 		!= Storage::ServerCacheBindingStatus::Match) {
@@ -21098,7 +21079,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	removalWritesPaused = false;
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (ranges::any_of(pendingRemovalBindingFiles, [](const QString &path) {
 			return QFileInfo::exists(path);
 		})) {
@@ -21118,10 +21099,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"account removal restored pending authorization on restart");
 	}
 
-	// Forced logout must cancel the queued production session creation before
-	// it can publish or leave authorization state that restores on restart.
-	// RestartDomain creates a fresh MTP instance, so stop its live connection
-	// attempts until this fixture explicitly triggers the auth-failure handler.
 	account->mtp().stopForServerEnrollment();
 	if (!account->local().ensureServerCacheBinding(Storage::ServerCacheBinding{
 			.fingerprintKnown = true,
@@ -21159,7 +21136,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("forced-logout fixture did not leave an "
 									"authorization write pending");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (!WaitForRegressionCondition([&] {
 			return GetLifecycleWriteCountsForRegressionTest()
 					   .authorizationSnapshot
@@ -21179,7 +21156,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"unexpected number of authorization "
 									"snapshots");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
 	Storage::details::ResumeWriteSchedulingForTest();
 	logoutWritesPaused = false;
@@ -21191,7 +21168,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"the main-DC auth failure handler retained the pending session");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
 	const auto snapshotsAfterFailure
@@ -21200,7 +21177,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"forced logout allowed a late session or authorization snapshot");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	const auto savedLogoutConfig
 		= account->local().readMtpConfigForRegressionTest();
 	if (!savedLogoutConfig || savedLogoutConfig->dcOptions().isAuthorized(2)) {
@@ -21234,8 +21211,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
-	// Account teardown may rewrite an empty snapshot after Forget; ensure it
-	// cannot restore the user from the failed pending authorization.
 	const auto storedAuthorizationUser
 		= account->local().storedMtpAuthorizationUserIdForRegressionTest();
 	if (!account->mtp().dcOptions().unenrolled()
@@ -21247,8 +21222,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"forced-logout fixture did not return to a clean enrolled state");
 	}
 
-	// Commit a server pin through the production intro binding path while
-	// authorization persistence is pending.
 	const auto replacementAccount = domain.add(MTP::Environment::Production);
 	replacementAccount->mtp().stopForServerEnrollment();
 	const auto replacementKey = RegressionOtherServerKey();
@@ -21331,8 +21304,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"server-pin replacement allowed late authorization publication");
 	}
-	// Keep the blocked account active across restart. The other logged-out
-	// account is redundant and may be removed during startup cleanup.
 	domain.activate(replacementAccount);
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle(
@@ -21414,8 +21385,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"pin-replacement fixture did not return to a clean enrolled state");
 	}
 
-	// A failed provisional binding rollback must be retried with that stale
-	// binding before another user can bind the same account slot.
 	const auto rollbackRetryAccount = domain.add(MTP::Environment::Production);
 	rollbackRetryAccount->mtp().stopForServerEnrollment();
 	if (!ConfigurePinnedServer(rollbackRetryAccount, originalKey)) {
@@ -21474,13 +21443,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"sign-in did not retry the stale binding before opening user 4242");
 	}
-	// forcedLogOut() schedules the removal of the redundant account, so the
-	// event pumps below may destroy it. Read its state before pumping.
 	rollbackRetryAccount->forcedLogOut();
 	const auto retryLoggedOut
 		= !rollbackRetryAccount->sessionExists()
 		  && HasNoAuthorizationState(rollbackRetryAccount);
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
 	if (!retryLoggedOut) {
 		return failAccountLifecycle(
@@ -21499,8 +21466,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"cache-binding retry cleanup left authorization state behind");
 	}
 
-	// Exercise successful publication at the account layer, then prove the
-	// same authorization and self user restore from durable storage.
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
 	Storage::details::PauseWriteSchedulingForTest();
@@ -21524,11 +21489,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									rejectedPublicationCompletion->completed
 										= true;
 								});
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	Tests::AccountLifecycleRegressionAccess::recordPendingAuthorizationFailure(
 		*account);
 	QCoreApplication::processEvents();
@@ -21541,7 +21506,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	rejectedPublicationWritesPaused = false;
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (!WaitForRegressionCondition(
 			[&] { return rejectedPublicationCompletion->completed; })
 		|| rejectedPublicationCompletion->result || account->sessionExists()
@@ -21586,10 +21551,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"rejected authorization publication fixture did not return to a "
 			"clean enrolled state");
 	}
-	// Cancel after the intent clear has reached the writer but before its main
-	// thread completion runs. The queued clear must not win over the
-	// cancellation's fail-closed marker, and completion must wait for that
-	// marker to become durable.
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
 	Storage::details::PauseWriteSchedulingForTest();
@@ -21611,11 +21572,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									cancellationCompletion->result = created;
 									cancellationCompletion->completed = true;
 								});
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	const auto writesBeforeCancellation
 		= GetLifecycleWriteCountsForRegressionTest();
 	if (cancellationCompletion->completed || account->sessionExists()
@@ -21636,7 +21597,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	cancellationWritesPaused = false;
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (!WaitForRegressionCondition(
 			[&] { return cancellationCompletion->completed; })
 		|| cancellationCompletion->result || account->sessionExists()
@@ -21709,7 +21670,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"failure published a session");
 	}
 	qunsetenv(persistentClearFailureVariable.constData());
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle("could not restart after persistent "
 									"authorization marker-clear failure");
@@ -21752,8 +21713,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"persistent authorization-clear failure fixture did not return to "
 			"a clean enrolled state");
 	}
-	// The preferences can be cleared while the map that names them fails. The
-	// marker must survive that attempt, so the restart stays closed.
 	account->setSessionUserId(UserId(4242));
 	if (!account->local().writeMtpAuthorizationFailure()) {
 		return failAccountLifecycle("could not seed the map-clear failure "
@@ -21764,8 +21723,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	qputenv(mapClearFailureVariable.constData(), "1");
 	const auto resetMapClearFailureVariable
 		= gsl::finally([&] { qunsetenv(mapClearFailureVariable.constData()); });
-	// After a confirmed intent the clear batch no longer carries the map on its
-	// own, so this seam makes it carry the map that the failure is injected in.
 	const auto forceClearMapVariable
 		= QByteArray("TDESKTOP_FORCE_MTP_AUTHORIZATION_CLEAR_MAP");
 	qputenv(forceClearMapVariable.constData(), "1");
@@ -21790,8 +21747,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("map-write failure during marker clear "
 									"published a session");
 	}
-	// The failure must come from the clear batch, not the intent: the intent
-	// and the authorization snapshot both reached the writer before it.
 	const auto mapClearCounts = GetLifecycleWriteCountsForRegressionTest();
 	if (mapClearCounts.authorizationFailureMarker < 1
 		|| mapClearCounts.authorizationSnapshot < 1) {
@@ -21800,7 +21755,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	qunsetenv(mapClearFailureVariable.constData());
 	qunsetenv(forceClearMapVariable.constData());
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle("could not restart after map-write "
 									"failure during marker clear");
@@ -21915,7 +21870,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		}
 		Core::App().settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
 	});
-	// Startup must keep protection intact while the restored session is hidden.
 	const auto restorePasscode = QByteArray("lifecycle-passcode");
 	domain.local().setPasscode(restorePasscode);
 	Core::App().settings().setSystemUnlockEnabled(true);
@@ -21969,7 +21923,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	domain.local().setPasscode(QByteArray());
 	Core::App().settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
 	account->forcedLogOut();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (account->sessionExists() || !HasNoAuthorizationState(account)) {
 		return failAccountLifecycle(
 			"could not clear the successful async session fixture");
@@ -21998,12 +21952,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("successful-session fixture did not return "
 									"to a clean enrolled state");
 	}
-	// The preceding forced logout queued redundant-account cleanup. Drain that
-	// callback before adding session-less fixture slots, or it can erase them
-	// while their asynchronous authorization writes are pending.
 	QCoreApplication::processEvents();
-	// The saved active slot is empty and will be filtered on startup. Keep both
-	// authorized secondary accounts while their stored sessions are restoring.
 	struct StoredSessionCompletion final {
 		bool completed = false;
 		bool committed = false;
@@ -22029,8 +21978,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 								   });
 		return true;
 	};
-	// Slot 0 still owns the earlier user's cache binding. Reserve it so these
-	// two restored identities use never-enrolled storage slots.
 	const auto reservedSlot = domain.add(MTP::Environment::Production);
 	const auto secondary = domain.add(MTP::Environment::Production);
 	const auto tertiary = domain.add(MTP::Environment::Production);
@@ -22183,7 +22130,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	restoredSecondary->forcedLogOut();
 	restoredTertiary->forcedLogOut();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (!Main::details::CommitServerForget(
 			&restoredSecondary->local(),
 			Storage::ServerCacheBinding{
@@ -22252,8 +22199,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	qunsetenv(failureVariable.constData());
 
-	// The failed post-auth write already persisted the block marker; leaving
-	// it in place verifies startup restores that durable block.
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle(
 			"could not restart after the post-auth write failure");
@@ -22556,9 +22501,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"confirmed identity change did not discard the old cache binding");
 	}
 
-	// Resetting authorization from a session-value observer must tear down the
-	// session that has just been published and remain fail-closed after
-	// restart.
 	const auto observerResetUser = UserId(5253);
 	const auto observerResetBinding = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,
@@ -22576,7 +22518,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	observerResetAccount->mtp().dcPersistentKeyChanged(2,
 													   RegressionAuthKey(0x5D));
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	observerResetAccount->setSessionUserId(observerResetUser);
 	auto observerResetStarted = false;
 	auto observerResetCompletion = false;
@@ -22604,7 +22546,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"observer-driven key reset retained the published session");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (!observerResetAccount->local().mtpAuthorizationWriteFailed()) {
 		return failAccountLifecycle(
 			"observer-driven key reset did not persist its fail-closed marker");
@@ -22629,8 +22571,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"could not clear the observer-driven key-reset fixture");
 	}
 
-	// Re-enrollment keeps the same MTP and pin during the notification, so its
-	// cancellation flag must prevent the publish tail from clearing the marker.
 	const auto observerReenrollmentUser = observerResetUser;
 	const auto observerReenrollmentBinding = observerResetBinding;
 	auto observerReenrollmentAccount
@@ -22643,7 +22583,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	observerReenrollmentAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5F));
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	observerReenrollmentAccount->setSessionUserId(observerReenrollmentUser);
 	auto observerReenrollmentStarted = false;
 	auto observerReenrollmentCompletion = false;
@@ -22674,7 +22614,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"observer-driven re-enrollment retained the published session");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (!observerReenrollmentAccount->local().mtpAuthorizationWriteFailed()
 		|| !observerReenrollmentAccount->local().serverReenrollmentPending()) {
 		return failAccountLifecycle("observer-driven re-enrollment did not "
@@ -22785,8 +22725,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"could not reset the synthetic account after blocked-state checks");
 	}
 
-	// Logging out from a session-value notification must still cancel the
-	// publishing attempt and persist its fail-closed marker.
 	auto reentrantLogoutAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-reentrant-logout"_q, 0);
 	reentrantLogoutAccount->prepareToStartAdded(
@@ -22809,7 +22747,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	reentrantLogoutAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5F));
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	reentrantLogoutAccount->setSessionUserId(UserId(4252));
 	auto reentrantLogoutCompletion = false;
 	auto reentrantLogoutResult = true;
@@ -22838,9 +22776,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			reentrantLogoutResult = created;
 			reentrantLogoutCompletion = true;
 		});
-	// Intent, snapshot, prefs and map clear, then the marker removal.
 	for (auto round = 0; round < 4; ++round) {
-		Storage::details::Sync();
+		static_cast<void>(Storage::details::Sync());
 		QCoreApplication::processEvents();
 	}
 	if (!reentrantLogoutObserved || reentrantLogoutCompletion
@@ -22850,14 +22787,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	reentrantLogoutWritesPaused = false;
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (!WaitForRegressionCondition([&] { return reentrantLogoutCompletion; })
 		|| reentrantLogoutResult || reentrantLogoutAccount->sessionExists()) {
 		return failAccountLifecycle(
 			"reentrant logout did not cancel session publication");
 	}
-	Storage::details::Sync();
-	// The write-ahead intent and reentrant cancellation each record a marker.
+	static_cast<void>(Storage::details::Sync());
 	if (!reentrantLogoutAccount->local().mtpAuthorizationWriteFailed()
 		|| GetLifecycleWriteCountsForRegressionTest().authorizationFailureMarker
 			   != 2) {
@@ -22866,9 +22802,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	reentrantLogoutAccount.reset();
 
-	// Destroying the account from a session-value notification, after the
-	// intent marker is cleared, cancels the publishing attempt during its own
-	// teardown. Publication must not transition that completed attempt again.
 	auto reentrantDestroyAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-reentrant-destroy"_q, 0);
 	reentrantDestroyAccount->prepareToStartAdded(
@@ -22891,7 +22824,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	reentrantDestroyAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5B));
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	reentrantDestroyAccount->setSessionUserId(UserId(4260));
 	auto reentrantDestroyCompletions = 0;
 	auto reentrantDestroyResult = true;
@@ -22919,10 +22852,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"reentrant destroy did not cancel session publication once");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 
-	// An authorization failure observed synchronously during session-value
-	// publication must complete the sign-in callback false exactly once.
 	auto publicationFailureAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-publication-auth-failure"_q, 0);
 	publicationFailureAccount->prepareToStartAdded(
@@ -22946,7 +22877,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	publicationFailureAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5C));
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	publicationFailureAccount->setSessionUserId(publicationFailureUser);
 	auto publicationFailurePublished = false;
 	auto publicationFailureSessionCleared = false;
@@ -22991,7 +22922,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"did not complete false once "
 									"and close the account");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
 	const auto publicationFailureConfig
 		= publicationFailureAccount->local().readMtpConfigForRegressionTest();
@@ -23003,11 +22934,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	publicationFailureAccount.reset();
 
-	// A failure queued for attempt A must not log out attempt B. A's cache
-	// binding is written up front so A reaches Writing and cancel leaves it
-	// pending on its failure marker. The failure is queued after the marker
-	// completion is posted but before it runs. That completion starts B from
-	// inside A's callback, so the queued callback then sees B pending.
 	auto staleFailureAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-stale-failure-token"_q, 0);
 	staleFailureAccount->prepareToStartAdded(
@@ -23030,7 +22956,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	staleFailureAccount->mtp().dcPersistentKeyChanged(2,
 													  RegressionAuthKey(0x60));
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	staleFailureAccount->setSessionUserId(staleFailureUser);
 	Storage::details::PauseWriteSchedulingForTest();
 	auto staleWritesPaused = true;
@@ -23074,14 +23000,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	staleWritesPaused = false;
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (staleAttemptA->calls != 0
 		|| !staleFailureAccount->sessionCreationPending()) {
 		return failAccountLifecycle("canceled attempt A ran its completion "
 									"before the event loop");
 	}
-	// The marker completion is queued now and attempt A is still pending, so
-	// the failure queued here runs after A's completion and after B starts.
 	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(
 		*staleFailureAccount);
 	QCoreApplication::processEvents();
@@ -23105,11 +23029,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	staleFailureAccount.reset();
 
-	// A cancel after the intent clear has removed the marker still leaves the
-	// authorized snapshot on disk. The reset's cancel queues the marker restore
-	// on the writer without waiting, so it lands before the wipe's writes. Each
-	// writer stage is canceled in turn; a failed restore is followed only by
-	// the wipe's writes, and the account must still be closed after restart.
 	const auto runClearedCancel
 		= [&](int stage, bool failRestore) -> const char * {
 		const auto name
@@ -23141,7 +23060,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return "could not prepare the cancel-after-clear fixture";
 		}
 		cancelAccount->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x61));
-		Storage::details::Sync();
+		static_cast<void>(Storage::details::Sync());
 		cancelAccount->setSessionUserId(clearedCancelUser);
 		Storage::details::PauseWriteSchedulingForTest();
 		auto writesPaused = true;
@@ -23169,17 +23088,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		}
 		Storage::details::ResumeWriteSchedulingForTest();
 		writesPaused = false;
-		// Stage k drains the writer through its k-th stage: the intent, the
-		// snapshot, the intent clear (prefs and map), then the marker removal.
-		// Each later stage is queued only by delivering the previous
-		// completion on the GUI thread, so the completion of the final stage
-		// stays undelivered until after the cancel. The marker is gone only
-		// once the removal stage has landed.
 		for (auto stageRound = 0; stageRound < stage; ++stageRound) {
 			if (stageRound > 0) {
 				QCoreApplication::processEvents();
 			}
-			Storage::details::Sync();
+			static_cast<void>(Storage::details::Sync());
 		}
 		if (clearedCancel->calls != 0) {
 			return "cancel-after-clear attempt completed before the cancel";
@@ -23201,13 +23114,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return "cancel after the intent clear completed before its "
 				   "marker restore drained";
 		}
-		// Logout queues the cleared config right after the reset, so the same
-		// replacement config write is queued here and must follow the restore.
 		if (!cancelAccount->local().writeMtpConfig()) {
 			return "cleared cancel could not queue its replacement config";
 		}
-		// The writer runs queued entries first in, first out, so queue order
-		// is landing order. Only writes queued by the reset are inspected.
 		const auto order = Tests::GetLifecycleWriteOrderForRegressionTest();
 		const auto writes = std::vector<Tests::LifecycleWriteForRegressionTest>(
 			std::next(order.begin(), windowStart), order.end());
@@ -23248,7 +23157,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				   "synchronously";
 		}
 		for (auto drain = 0; drain < 3; ++drain) {
-			Storage::details::Sync();
+			static_cast<void>(Storage::details::Sync());
 			QCoreApplication::processEvents();
 		}
 		if (clearedCancel->calls != 1 || clearedCancel->result
@@ -23257,8 +23166,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				   "attempt";
 		}
 		cancelAccount.reset();
-		// Load the persisted authorization the way startup does, so the
-		// restart sees the snapshot that the reset left behind.
 		auto restarted = std::make_unique<Main::Account>(&domain, name, 0);
 		auto restartConfig = restarted->prepareToStart(
 			restoredBlocked->local().peekLegacyLocalKey());
@@ -23288,8 +23195,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		}
 	}
 
-	// User logout is asynchronous, so the publish tail must leave the session
-	// alive until loggedOut() can run its full local-data teardown.
 	auto reentrantUserLogoutAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-reentrant-user-logout"_q, 0);
 	reentrantUserLogoutAccount->prepareToStartAdded(
@@ -23324,7 +23229,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	reentrantUserLogoutAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5D));
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	reentrantUserLogoutAccount->setSessionUserId(UserId(4250));
 	auto reentrantUserLogoutPublished = false;
 	auto reentrantUserLogoutFinished = false;
@@ -23357,7 +23262,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"reentrant user logout skipped or stalled its session teardown");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	const auto userIdAfterLogout
 		= reentrantUserLogoutAccount->local()
 			  .storedMtpAuthorizationUserIdForRegressionTest();
@@ -23370,9 +23275,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	reentrantUserLogoutAccount.reset();
 
-	// A session-value subscriber can synchronously destroy its account while
-	// publication is notifying observers. The completion must wait for the
-	// fail-closed marker even when the account weak pointer has expired.
 	auto reentrantAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-reentrant-publication"_q, 0);
 	reentrantAccount->prepareToStartAdded(
@@ -23393,7 +23295,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"could not prepare the reentrant publication account");
 	}
 	reentrantAccount->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5E));
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	reentrantAccount->setSessionUserId(UserId(4251));
 	auto reentrantDestroyedOnPublish = false;
 	auto reentrantCompletion = false;
@@ -23423,9 +23325,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			reentrantResult = created;
 			reentrantCompletion = true;
 		});
-	// Intent, snapshot, prefs and map clear, then the marker removal.
 	for (auto round = 0; round < 4; ++round) {
-		Storage::details::Sync();
+		static_cast<void>(Storage::details::Sync());
 		QCoreApplication::processEvents();
 	}
 	if (!reentrantDestroyedOnPublish || !reentrantWeak.empty()
@@ -23437,18 +23338,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	reentrantWritesPaused = false;
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	if (!WaitForRegressionCondition([&] { return reentrantCompletion; })
 		|| !reentrantDestroyedOnPublish || !reentrantWeak.empty()
 		|| reentrantResult) {
 		return failAccountLifecycle("session publication did not survive "
 									"reentrant account destruction");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 
-	// A session-value observer that logs out the just-published session
-	// completes the pending attempt. The publish tail must then leave it
-	// finished instead of completing it a second time.
 	auto reentrantLogOutAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-reentrant-logout"_q, 0);
 	reentrantLogOutAccount->prepareToStartAdded(
@@ -23471,7 +23369,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	reentrantLogOutAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x60));
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	reentrantLogOutAccount->setSessionUserId(UserId(4252));
 	auto reentrantLogOutStarted = false;
 	auto reentrantLogOutCompletion = false;
@@ -23498,7 +23396,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"reentrant logout retained a published session");
 	}
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 
 	nativeLifecycleResults->Report("account-authorization-lifecycle", true);
 	ReportCallRegressionCheckpoint("account lifecycle setup complete");

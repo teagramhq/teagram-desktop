@@ -2100,8 +2100,6 @@ TEST_CASE(PostAuthIntentFailureRetriesPrefsAndMapBeforeSnapshot) {
 		firstResult = written;
 		firstCompleted = true;
 	});
-	// Cancel the first intent while its entries are still queued, then start
-	// the retry before the first batch can deliver its completion callback.
 	firstCancellation->cancel();
 	account->writeMtpAuthorizationAsync(
 		std::make_shared<Storage::details::WriteCancellation>(),
@@ -2606,8 +2604,6 @@ TEST_CASE(PostAuthAuthorizationTeardownBeforeCompletionKeepsRestartBlocked) {
 	return completed && result;
 }
 
-// A sentinel map written before a batch shows whether that batch rewrote it:
-// a map write replaces the sentinel with a serialized map.
 [[nodiscard]] bool WriteMapSentinel(const QString &basePath) {
 	Storage::details::FileWriteDescriptor file(u"map"_q, basePath, true);
 	file.writeData(QByteArray("sentinel"));
@@ -2638,14 +2634,11 @@ TEST_CASE(PostAuthCurrentMapIsNotRewrittenByIntentOrClear) {
 		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
 									   nullptr, nullptr, [] { return true; });
 
-	// The first intent carries the dirty map, and its completion confirms it.
 	Storage::AccountTestPeer::MarkMapChanged(*account);
 	CHECK(RunAuthorizationWrite(
 		*account, std::make_shared<Storage::details::WriteCancellation>()));
 	CHECK(!Storage::AccountTestPeer::MapChanged(*account));
 
-	// With the map current, a restore's intent and the clear both leave it
-	// alone.
 	CHECK(WriteMapSentinel(basePath));
 	CHECK(RunAuthorizationWrite(
 		*account, std::make_shared<Storage::details::WriteCancellation>()));
@@ -2680,8 +2673,6 @@ TEST_CASE(PostAuthCanceledEarlierMapWriteIsIncludedInNextIntent) {
 			Storage::details::ResumeWriteSchedulingForTest();
 		}
 	});
-	// The canceled intent queues the dirty map, then is canceled before the
-	// writer runs it.
 	const auto canceled
 		= std::make_shared<Storage::details::WriteCancellation>();
 	auto canceledCompleted = false;
@@ -2702,8 +2693,6 @@ TEST_CASE(PostAuthCanceledEarlierMapWriteIsIncludedInNextIntent) {
 	CHECK(!canceledResult);
 	Storage::details::Sync();
 
-	// The canceled map write did not confirm the map, so the next intent must
-	// carry it again and rewrite the sentinel.
 	CHECK(WriteMapSentinel(basePath));
 	CHECK(MapIsSentinel(basePath));
 	CHECK(RunAuthorizationWrite(
@@ -2721,8 +2710,6 @@ TEST_CASE(PostAuthFailedEarlierMapWriteIsIncludedInNextIntent) {
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
-	// A directory where the map's temporary file goes makes that map write
-	// fail, so the intent batch reports failure.
 	CHECK(QDir().mkpath(basePath + u"maps"_q));
 	auto account
 		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
@@ -2734,8 +2721,6 @@ TEST_CASE(PostAuthFailedEarlierMapWriteIsIncludedInNextIntent) {
 	Storage::details::Sync();
 	CHECK(QDir(basePath + u"maps"_q).removeRecursively());
 
-	// The failed map write did not confirm the map, so the next intent must
-	// carry it again and rewrite the sentinel.
 	CHECK(WriteMapSentinel(basePath));
 	CHECK(MapIsSentinel(basePath));
 	CHECK(RunAuthorizationWrite(
@@ -2781,7 +2766,6 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 		batchDone = true;
 		maybeQuit();
 	});
-	// An unrelated synchronous drain must not consume this batch's failure.
 	Storage::details::Sync();
 	Storage::details::SyncAsync([&](bool written) {
 		laterSyncResult = written;
@@ -3032,29 +3016,21 @@ TEST_CASE(PostAuthAuthorizationCommitFailureKeepsSessionClosed) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
 	auto writes = 0;
 	auto account = MakeEnrollmentStorageAccount(
-		basePath,
-		MakeEnrollmentStorageKey(),
-		nullptr,
-		nullptr,
-		[&] {
+		basePath, MakeEnrollmentStorageKey(), nullptr, nullptr, [&] {
 			++writes;
 			return false;
 		});
 	auto published = false;
 	auto failed = false;
 	const auto result = Main::details::CommitPostAuthMtpAuthorization(
-		account.get(),
-		[&] { published = true; },
-		[&] {
-			failed = account->writeMtpAuthorizationFailure();
-		});
+		account.get(), [&] { published = true; },
+		[&] { failed = account->writeMtpAuthorizationFailure(); });
 
 	CHECK(!result);
 	CHECK_EQ(writes, 1);
@@ -3063,9 +3039,8 @@ TEST_CASE(PostAuthAuthorizationCommitFailureKeepsSessionClosed) {
 	CHECK(account->mtpAuthorizationWriteFailed());
 	account.reset();
 
-	auto restarted = MakeEnrollmentStorageAccount(
-		basePath,
-		MakeEnrollmentStorageKey());
+	auto restarted
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey());
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
@@ -3076,18 +3051,14 @@ TEST_CASE(CleanTeardownAuthorizationCommitFailureKeepsLastState) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
 	const auto serialized = QByteArray("last-durable-auth-key");
 	auto account = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		[serialized] { return serialized; },
-		nullptr,
+		basePath, key, [serialized] { return serialized; }, nullptr,
 		[] { return false; });
 	CHECK(account->writeMtpConfig(true));
 	CHECK(account->writeMtpData(true));
@@ -3095,8 +3066,7 @@ TEST_CASE(CleanTeardownAuthorizationCommitFailureKeepsLastState) {
 	auto published = false;
 	auto blocked = false;
 	const auto result = Main::details::CommitTeardownMtpAuthorization(
-		account.get(),
-		[&] { published = true; },
+		account.get(), [&] { published = true; },
 		[&] {
 			blocked = account->writeMtpAuthorizationFailure();
 			published = false;
@@ -3110,9 +3080,7 @@ TEST_CASE(CleanTeardownAuthorizationCommitFailureKeepsLastState) {
 
 	auto restored = QByteArray();
 	auto restarted = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		[] { return QByteArray(); },
+		basePath, key, [] { return QByteArray(); },
 		[&](const QByteArray &value) { restored = value; });
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(restarted->mtpAuthorizationWriteFailed());
@@ -3129,9 +3097,8 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto databasePath = directory.path() + u"database/"_q;
@@ -3156,14 +3123,8 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 		CHECK(config->dcOptions().markAuthorized(2));
 		fingerprint = config->dcOptions().customServer().key->fingerprint();
 		auto account = std::make_unique<Storage::Account>(
-			basePath,
-			key,
-			std::move(config),
-			false,
-			[serialized] { return serialized; },
-			nullptr,
-			nullptr,
-			QString(),
+			basePath, key, std::move(config), false,
+			[serialized] { return serialized; }, nullptr, nullptr, QString(),
 			databasePath);
 		CHECK(account->writeMtpConfig(true));
 		CHECK(account->writeMtpData(true));
@@ -3178,12 +3139,8 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 
 	auto restored = QByteArray();
 	auto restarted = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		[] { return QByteArray(); },
-		[&](const QByteArray &value) { restored = value; },
-		nullptr,
-		QString(),
+		basePath, key, [] { return QByteArray(); },
+		[&](const QByteArray &value) { restored = value; }, nullptr, QString(),
 		databasePath);
 	auto cleanupCompleted = false;
 	auto skippedMtpData = true;
@@ -3201,9 +3158,7 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 				restarted->readMtpDataForTest();
 			}
 		},
-		[&] {
-			cleanupCompleted = QFile::remove(cleanupCanaryPath);
-		},
+		[&] { cleanupCompleted = QFile::remove(cleanupCanaryPath); },
 		[] { return true; },
 		[&] {
 			Storage::AccountTestPeer::ReadStoredCustomServerPin(*restarted);
@@ -3343,6 +3298,48 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 	CHECK(restored.isEmpty());
 	CHECK(finalRestart->checkServerCacheBinding(fingerprint, 4242)
 		== Storage::ServerCacheBindingStatus::Match);
+}
+
+TEST_CASE(ForgetServerReportsFailedQueuedWriteAndStaysPending) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto databasePath = directory.path() + u"database/"_q;
+	CHECK(QDir().mkpath(basePath));
+	CHECK(QDir().mkpath(databasePath));
+
+	const auto key = MakeEnrollmentStorageKey();
+	const auto fingerprint
+		= MakeEnrollmentConfig()->dcOptions().customServer().key->fingerprint();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = fingerprint,
+		.userIdKnown = true,
+		.userId = 4242,
+	};
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
+									   QString(), databasePath, true);
+	{
+		auto failing = Storage::details::FileWriteDescriptor(u"forget-probe"_q,
+															 basePath);
+		failing.setCondition([] { return false; });
+		failing.writeData(QByteArray("queued-write"));
+	}
+	CHECK(!account->beginServerForget(binding));
+	CHECK(account->serverForgetPending());
+	account.reset();
+
+	auto restarted
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
+									   QString(), databasePath, true);
+	CHECK(restarted->serverForgetPending());
 }
 
 TEST_CASE(ForgetServerTransitionReplaysAfterInterruption) {
@@ -3795,8 +3792,6 @@ TEST_CASE(ReplacementSyncWriteLandsAfterQueuedMarkerRestore) {
 		basePath, key, [] { return QByteArray("replacement-authorization"); });
 	CHECK(!account->mtpAuthorizationFailureMarkerPresent());
 
-	// Pin replacement queues the marker restore, then writes the replacement
-	// authorization synchronously while that restore is still queued.
 	Storage::details::PauseWriteSchedulingForTest();
 	account->writeMtpAuthorizationFailureAsync([](bool) {});
 	CHECK(account->writeMtpData(true));

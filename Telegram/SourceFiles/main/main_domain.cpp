@@ -453,7 +453,6 @@ bool Domain::removePasscodeIfEmpty() {
 		return false;
 	}
 	const auto account = _active.current();
-	// The stored identity remains an account while async startup restore runs.
 	if (!account || account->sessionExists()
 		|| account->willHaveSessionUniqueId(nullptr) != 0) {
 		return false;

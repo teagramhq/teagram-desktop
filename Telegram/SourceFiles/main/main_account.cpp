@@ -158,24 +158,13 @@ enum class PinFailure {
 	const auto flags
 		= MTPDuser::Flag::f_self
 		  | (phone.isEmpty() ? MTPDuser::Flag() : MTPDuser::Flag::f_phone);
-	return MTP_user(MTP_flags(flags), MTP_long(userId.bare),
-					MTPlong(),	 // access_hash
-					MTPstring(), // first_name
-					MTPstring(), // last_name
-					MTPstring(), // username
-					MTP_string(phone), MTPUserProfilePhoto(), MTPUserStatus(),
-					MTPint(), // bot_info_version
-					MTPVector<MTPRestrictionReason>(),
-					MTPstring(), // bot_inline_placeholder
-					MTPstring(), // lang_code
+	return MTP_user(MTP_flags(flags), MTP_long(userId.bare), MTPlong(),
+					MTPstring(), MTPstring(), MTPstring(), MTP_string(phone),
+					MTPUserProfilePhoto(), MTPUserStatus(), MTPint(),
+					MTPVector<MTPRestrictionReason>(), MTPstring(), MTPstring(),
 					MTPEmojiStatus(), MTPVector<MTPUsername>(),
-					MTPRecentStory(),
-					MTPPeerColor(), // color
-					MTPPeerColor(), // profile_color
-					MTPint(),		// bot_active_users
-					MTPlong(),		// bot_verification_icon
-					MTPlong(),		// send_paid_messages_stars
-					MTPlong());		// linked_community_id
+					MTPRecentStory(), MTPPeerColor(), MTPPeerColor(), MTPint(),
+					MTPlong(), MTPlong(), MTPlong());
 }
 
 [[nodiscard]] bool SameAuthorizationPin(const MTP::CustomServer &left,
@@ -244,8 +233,6 @@ struct details::PendingSessionCreation final {
 	Fn<void(bool)> done;
 	bool writeMtpDataOnCompletion = false;
 	bool writeMtpConfigOnCompletion = false;
-	// Set when this attempt's session was published, so a rejection observed
-	// during publication still logs out the session it published.
 	bool sessionPublished = false;
 	std::optional<Storage::MtpAuthorizationWriteFailure> writeFailure;
 	std::atomic<AuthorizationState> authorizationState
@@ -255,7 +242,6 @@ struct details::PendingSessionCreation final {
 		= std::make_shared<Storage::details::WriteCancellation>();
 
 	[[nodiscard]] State state() const { return _state; }
-	// False once a canceled attempt is restoring its failure marker or done.
 	[[nodiscard]] bool active() const {
 		return _state != State::Completed && _state != State::RestoringIntent;
 	}
@@ -725,9 +711,6 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 			done(false);
 			return true;
 		}
-		// Reserve the attempt before the asynchronous rollback starts. A
-		// logout, a server rejection or a second creation now finds it
-		// pending, and the retry below resumes only while it still is.
 		auto reservation = std::make_shared<PendingSessionCreation>(
 			PendingSessionCreation::Params{
 				.mtp = _mtp.get(),
@@ -935,9 +918,6 @@ void Account::cancelPendingSessionCreation() {
 		return;
 	}
 	if (pending->state() == PendingSessionCreation::State::RestoringIntent) {
-		// Failure cleanup already canceled the attempt and is persisting the
-		// fail-closed marker. Keep its completion pending until that write
-		// ends.
 		return;
 	}
 	const auto current = isCurrent(pending);
@@ -1003,9 +983,6 @@ void Account::finishPendingSessionCreation(
 	}
 	if (committed && valid) {
 		if (pending->state() == PendingSessionCreation::State::Writing) {
-			// A successful snapshot is still provisional until the write-ahead
-			// intent is durably removed. Startup treats that marker as a reason
-			// to keep the account closed.
 			pending->transition(PendingSessionCreation::State::ClearingIntent);
 			clearPendingSessionCreationIntent(pending, 1);
 			return;
@@ -1030,8 +1007,6 @@ void Account::finishPendingSessionCreation(
 				LOG(("MTP Error: discarded the durable authorization because "
 					 "the "
 					 "account was destroyed during session publication."));
-				// Teardown from a session-value observer may have already
-				// completed this attempt, or left it for its marker callback.
 				if (pending->active()) {
 					pending->transition(
 						PendingSessionCreation::State::Completed);
@@ -1069,9 +1044,6 @@ void Account::finishPendingSessionCreation(
 					}
 				}
 				if (pending->authorizationFailureObserved()) {
-					// The queued global-failure handler owns
-					// normal logout teardown. Keep the published
-					// Session alive until it clears local state.
 					if (pending->state()
 						== PendingSessionCreation::State::Completed) {
 						pending->complete(false);
@@ -1177,7 +1149,6 @@ void Account::writePendingSessionCreationFailureMarker(
 	const std::shared_ptr<PendingSessionCreation> &pending) {
 	Expects(pending != nullptr);
 	Expects(pending->state() == PendingSessionCreation::State::RestoringIntent);
-	// The pending attempt must complete even if publication destroys this.
 	const auto weak = base::make_weak(this);
 	_local->writeMtpAuthorizationFailureAsync([weak, pending](bool written) {
 		if (const auto strong = weak.get()) {
@@ -1227,8 +1198,6 @@ void Account::clearPendingSessionCreationIntent(
 			}
 			LOG(("MTP Error: could not durably clear the pending authorization "
 				 "failure marker; rolling the attempt back."));
-			// Rolls back the DC state and any provisional cache binding, then
-			// restores the fail-closed marker.
 			cancelPendingSessionCreation();
 		}));
 }
@@ -1573,10 +1542,6 @@ bool Account::startMtp(
 			if (const auto pending = _pendingSessionCreation;
 				pending && pending->recordAuthorizationFailure()) {
 				crl::on_main(this, [=] {
-					// A canceled attempt can be replaced on the same instance
-					// and pin, so only the attempt still pending may log out.
-					// A rejection during publication clears the attempt but
-					// leaves its published session live; that one logs out.
 					const auto rejectedPublished
 						= pending->sessionPublished && _session;
 					if (!rejectedPublished
@@ -1651,9 +1616,6 @@ bool Account::startMtp(
 	}
 
 	if (restoringSession) {
-		// Keep the stored identity in the account list until restore either
-		// publishes a session or its stored identity is cleared. Startup may
-		// activate a fallback while this account's durable write is pending.
 		_storedSessionRestorePending = true;
 		const auto instance = _mtp.get();
 		const auto weak = base::make_weak(this);
@@ -1787,10 +1749,6 @@ void Account::loggedOut() {
 			_mtp->dcOptions().constructUnenrolled();
 		}
 		resetAuthorizationKeys();
-		// A failed pending authorization can have reached disk before its
-		// server rejection is handled. The in-memory options are restored by
-		// then, so clearAuthorized() may report false even though the saved
-		// config still marks the server DC authorized.
 		if (clearedAuthorization || unbound
 			|| local().mtpAuthorizationWriteFailed()) {
 			if (!local().writeMtpConfig()) {
@@ -2280,11 +2238,6 @@ void Account::resetAuthorizationKeys() {
 	Expects(_mtp != nullptr);
 	cancelPendingSessionCreation();
 	if (sessionExists() || _storedSessionRestorePending) {
-		// A Session keeps senders bound to its MTP instance. Tear it down while
-		// that instance is still alive before replacing the instance below.
-		// A canceled stored-session restore publishes nothing, but it still
-		// holds the stored identity; clear it here, or startMtp() replays the
-		// restore on the replacement instance.
 		destroySession(DestroyReason::Quitting);
 	}
 	cancelServerEndpointRefresh();

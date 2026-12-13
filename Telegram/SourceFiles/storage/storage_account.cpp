@@ -922,16 +922,9 @@ void Account::reset() {
 	writeMap();
 	writeMtpData();
 
-	crl::async([
-		base = _basePath,
-		temp = _tempPath,
-		names = std::move(names),
-		wvbots,
-		wvother
-	] {
+	crl::async([base = _basePath, temp = _tempPath, names = std::move(names),
+				wvbots, wvother] {
 		for (const auto &name : names) {
-			// Only the durable clear operation may remove this
-			// fail-closed marker.
 			if (name.startsWith(kMtpAuthorizationWriteFailedFilePrefix)) {
 				continue;
 			}

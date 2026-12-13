@@ -364,9 +364,7 @@ bool _readOldMtpData(bool remove, ReadSettingsContext &context) {
 
 } // namespace
 
-void sync() {
-	Storage::details::Sync();
-}
+void sync() { static_cast<void>(Storage::details::Sync()); }
 
 void syncAsync(Fn<void(bool)> done) {
 	Storage::details::SyncAsync(std::move(done));
