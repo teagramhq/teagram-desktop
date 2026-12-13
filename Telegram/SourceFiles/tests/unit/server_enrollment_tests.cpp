@@ -50,6 +50,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -828,16 +830,34 @@ TEST_CASE(DistinctSelectionsSharingAnEndpointAreDistinctServers) {
 	CHECK(CustomServerIdentity(original) != CustomServerIdentity(candidate));
 }
 
-TEST_CASE(SessionTagSeparatesServersSharingAUserId) {
+TEST_CASE(SessionTagSeparatesServersSharingAKeyAndUserId) {
 	const auto original = MakeEndpointRefreshPin("100.124.236.66");
 	auto other = original;
-	other.key = std::make_shared<details::RSAPublicKey>(
-		bytes::make_span(kDifferentEnrollmentServerKey,
-						 sizeof(kDifferentEnrollmentServerKey) - 1));
+	other.serverSelection = "other.tailaa4918.ts.net";
+	auto sameAddress = original;
+	sameAddress.serverSelection = "alias.tailaa4918.ts.net";
 	CHECK(CustomServerSessionTag(CustomServer()) == 0);
 	CHECK(CustomServerSessionTag(original) != 0);
-	CHECK(CustomServerSessionTag(original) != CustomServerSessionTag(other));
 	CHECK(CustomServerSessionTag(original) < (uint64(1) << 56));
+	CHECK(CustomServerSessionTag(original) == CustomServerSessionTag(original));
+	CHECK(CustomServerSessionTag(original) != CustomServerSessionTag(other));
+	CHECK(CustomServerSessionTag(original)
+		!= CustomServerSessionTag(sameAddress));
+}
+
+TEST_CASE(SessionTagIsUniqueAcrossManyServerIdentities) {
+	const auto base = MakeEndpointRefreshPin("100.124.236.66");
+	auto seen = std::set<uint64>();
+	for (auto i = 0; i < 4000; ++i) {
+		auto server = base;
+		server.serverSelection = "host" + std::to_string(i)
+			+ ".tailaa4918.ts.net";
+		const auto tag = CustomServerSessionTag(server);
+		CHECK(tag != 0);
+		CHECK(tag < (uint64(1) << 56));
+		CHECK(seen.insert(tag).second);
+		CHECK(CustomServerSessionTag(server) == tag);
+	}
 }
 
 TEST_CASE(EndpointIdentityIncludesHostnameOnTheSameAddress) {

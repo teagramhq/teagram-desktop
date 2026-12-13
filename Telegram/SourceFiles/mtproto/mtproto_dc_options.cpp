@@ -17,6 +17,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QUrl>
 #include <QtNetwork/QHostAddress>
 
+#include <map>
+#include <mutex>
+#include <set>
+
 namespace MTP {
 namespace {
 
@@ -332,7 +336,29 @@ uint64 CustomServerSessionTag(const CustomServer &server) {
 	if (server.empty() || !server.key || !server.key->valid()) {
 		return 0;
 	}
-	return (uint64(server.key->fingerprint()) % 0xFFFFULL + 1ULL) << 40;
+	static std::mutex SessionTagMutex;
+	static std::map<std::string, uint64> SessionTagSlots;
+	static std::set<uint64> SessionTagUsedSlots;
+
+	const auto identity = CustomServerIdentity(server);
+	const auto lock = std::lock_guard(SessionTagMutex);
+	const auto found = SessionTagSlots.find(identity);
+	if (found != end(SessionTagSlots)) {
+		return found->second << 40;
+	}
+	auto hash = uint64(14695981039346656037ULL);
+	for (const auto ch : identity) {
+		hash = (hash ^ uint8(ch)) * 1099511628211ULL;
+	}
+	constexpr auto kSlotCount = uint64(0xFFFF);
+	Expects(SessionTagUsedSlots.size() < kSlotCount);
+	auto slot = hash % kSlotCount + 1;
+	while (SessionTagUsedSlots.contains(slot)) {
+		slot = slot % kSlotCount + 1;
+	}
+	SessionTagUsedSlots.insert(slot);
+	SessionTagSlots.emplace(identity, slot);
+	return slot << 40;
 }
 
 // Whether two pins name the same server: the same endpoint identity and
