@@ -1183,20 +1183,21 @@ bool Account::completeServerForget() {
 		return false;
 	}
 	const auto tombstone = ServerForgetTombstoneName(_dataNameKey);
+	// The writes above are synchronous and report their own results. Sync()
+	// also reports a failure left behind by an unrelated write, so it only
+	// flushes here and logs that case instead of failing this completion.
 	if (!details::Sync()) {
-		LOG(("Storage Error: could not sync before removing the server "
-			 "forget tombstone '%1'.")
+		LOG(("Storage Error: sync before removing the server forget tombstone "
+			 "'%1' reported an earlier failed write.")
 				.arg(tombstone));
-		return false;
 	}
 	if (!RemoveFileVariants(BaseGlobalPath(), tombstone)) {
 		return false;
 	}
 	if (!details::Sync()) {
-		LOG(("Storage Error: could not sync after removing the server "
-			 "forget tombstone '%1'.")
+		LOG(("Storage Error: sync after removing the server forget tombstone "
+			 "'%1' reported an earlier failed write.")
 				.arg(tombstone));
-		return false;
 	}
 	_serverForgetBlocked = false;
 	return true;

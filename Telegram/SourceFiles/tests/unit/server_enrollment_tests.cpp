@@ -3374,7 +3374,7 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 		== Storage::ServerCacheBindingStatus::Match);
 }
 
-TEST_CASE(ForgetServerReportsFailedQueuedWriteAndStaysPending) {
+TEST_CASE(ForgetServerSucceedsAfterUnrelatedFailedWrite) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 
@@ -3406,11 +3406,12 @@ TEST_CASE(ForgetServerReportsFailedQueuedWriteAndStaysPending) {
 		failing.setCondition([] { return false; });
 		failing.writeData(QByteArray("queued-write"));
 	}
-	CHECK(!account->beginServerForget(binding));
-	CHECK(account->serverForgetPending());
+	CHECK(account->beginServerForget(binding));
+	CHECK(!account->serverForgetPending());
 
-	// The injected failure stays recorded until a SyncAsync reports it, so
-	// consume it here instead of leaking it into later tests in this process.
+	// Forget does not consume the unrelated failure: the session path's next
+	// SyncAsync still reports it, and that acknowledgement clears it here so
+	// it does not leak into later tests in this process.
 	auto loop = QEventLoop();
 	auto timeout = QTimer();
 	timeout.setSingleShot(true);
@@ -3433,7 +3434,7 @@ TEST_CASE(ForgetServerReportsFailedQueuedWriteAndStaysPending) {
 	auto restarted
 		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
 									   QString(), databasePath, true);
-	CHECK(restarted->serverForgetPending());
+	CHECK(!restarted->serverForgetPending());
 }
 
 TEST_CASE(ForgetServerTransitionReplaysAfterInterruption) {
