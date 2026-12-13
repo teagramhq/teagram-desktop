@@ -111,6 +111,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_username.h"
 #include "intro/intro_widget.h"
 #include "iv/iv_rich_page.h"
+#include "lang/lang_hardcoded.h"
 #include "lang/lang_keys.h"
 #include "lang/translate_provider.h"
 #include "logs.h"
@@ -11581,6 +11582,7 @@ struct NativeLifecycleResults {
 			"teagram-icon-persistence",
 			"account-lifecycle-prerequisites",
 			"username-retry-unlock",
+			"username-mismatch-error-line",
 			"legacy-cleanup-symlink",
 			"cache-callback-timeout",
 			"account-authorization-lifecycle",
@@ -20780,6 +20782,73 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	return retrySucceeded && loggedOut && removed;
 }
 
+[[nodiscard]] bool UsernameStepShowsServerErrorOnCacheBindingMismatch() {
+	auto &domain = Core::App().domain();
+	const auto primary = Core::App().activePrimaryWindow();
+	if (!primary) {
+		return false;
+	}
+	const auto account = domain.add(MTP::Environment::Production);
+	const auto accountRef = base::make_weak(account.get());
+	const auto fixtureCleanup = gsl::finally([&] {
+		if (const auto current = accountRef.get()) {
+			current->forcedLogOut();
+		}
+		static_cast<void>(Storage::details::Sync());
+		QCoreApplication::processEvents();
+		domain.removeRedundantAccounts();
+		QCoreApplication::processEvents();
+	});
+	const auto user = RegressionUser(UserId(4242), true, QString());
+	account->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(account, RegressionServerKey())
+		|| !account->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = RegressionOtherServerKey()->fingerprint(),
+				.userIdKnown = true,
+				.userId = 4242,
+			})) {
+		return false;
+	}
+	auto introData = Intro::details::Data{
+		.controller = not_null<Window::Controller *>(primary),
+	};
+	auto step = Intro::details::UsernameWidget(
+		nullptr, account, not_null<Intro::details::Data *>(&introData));
+	const auto buttonText = [&] {
+		auto text = QString();
+		auto lifetime = rpl::lifetime();
+		step.nextButtonText()
+			| rpl::on_next([&](QString value) { text = std::move(value); },
+						   lifetime);
+		return text;
+	};
+	const auto nextText = tr::lng_intro_next(tr::now);
+	const auto waitText = tr::lng_intro_please_wait(tr::now);
+	const auto serverError = Lang::Hard::ServerError();
+	const auto submitAfterMismatch = [&] {
+		step.startPendingForRegressionTest();
+		if (!step.pendingForRegressionTest()
+			|| !step.usernameFieldReadOnlyForRegressionTest()
+			|| buttonText() != waitText) {
+			return false;
+		}
+		step.createSessionForRegressionTest(user);
+		return !step.pendingForRegressionTest()
+			   && !step.usernameFieldReadOnlyForRegressionTest()
+			   && buttonText() == nextText
+			   && step.errorTextForRegressionTest() == serverError
+			   && !account->sessionCreationPending()
+			   && !account->sessionExists()
+			   && account->serverCacheBindingMismatchPending();
+	};
+	if (!submitAfterMismatch()) {
+		return false;
+	}
+	return submitAfterMismatch();
+}
+
 [[nodiscard]] int StartAccountLifecycleRegression(Fn<void(int)> done) {
 	auto nativeLifecycleResults = std::make_shared<NativeLifecycleResults>();
 	const auto injectedFailCases
@@ -20840,6 +20909,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		  && !shouldInjectFailure("username-retry-unlock");
 	nativeLifecycleResults->Report("username-retry-unlock",
 								   usernameRetryUnlockPassed);
+	nativeLifecycleResults->StartCase("username-mismatch-error-line");
+	const auto usernameMismatchErrorPassed
+		= UsernameStepShowsServerErrorOnCacheBindingMismatch()
+		  && !shouldInjectFailure("username-mismatch-error-line");
+	nativeLifecycleResults->Report("username-mismatch-error-line",
+								   usernameMismatchErrorPassed);
 	nativeLifecycleResults->StartCase("legacy-cleanup-symlink");
 	const auto legacyCleanupPassed
 		= RunLegacyCleanupSymlinkRegression(fixtures)

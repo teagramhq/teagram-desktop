@@ -133,6 +133,11 @@ public:
 	void hideError() {
 		showError(rpl::single(QString()));
 	}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] QString errorTextForRegressionTest() {
+		return _errorText.current();
+	}
+#endif
 
 protected:
 	void paintEvent(QPaintEvent *e) override;
