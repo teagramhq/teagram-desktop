@@ -108,6 +108,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_wrap_widget.h"
 #include "inline_bots/bot_attach_web_view.h"
 #include "intro/intro_server_discovery.h"
+#include "intro/intro_step.h"
 #include "intro/intro_widget.h"
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
@@ -21117,6 +21118,115 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		   && Core::App().domain().accounts().size() == accountsBefore;
 }
 
+[[nodiscard]] Core::FragmentLinkV1::Link ConfirmedRegressionLink() {
+	return Core::FragmentLinkV1::Link{
+		.type = Core::FragmentLinkV1::Type::Profile,
+		.host = u"server.example.com:8443"_q,
+		.username = u"alice"_q,
+	};
+}
+
+// Exposes the protected post-auth finish path of a real intro step.
+class RegressionFinishProbeStep final : public Intro::details::Step {
+  public:
+	RegressionFinishProbeStep(QWidget *parent,
+							  not_null<Main::Account *> account,
+							  not_null<Intro::details::Data *> data)
+		: Step(parent, account, data) {}
+
+	void finishWithUser(const MTPUser &user) { finish(user); }
+
+  protected:
+	void submit() override {}
+};
+
+// An account whose window is already built must take a link queued for it
+// on the activation that brings it forward, without a main window rebuild.
+[[nodiscard]] bool
+ConfirmedLinkOpensWhenOpenAccountActivates(not_null<Main::Account *> fallback) {
+	auto &domain = Core::App().domain();
+	const auto selfId = UserId(4344);
+	const auto open = domain.add(MTP::Environment::Production);
+	open->mtp().stopForServerEnrollment();
+	open->setSessionUserId(selfId);
+	if (!open->createSession(RegressionUser(selfId, true, QString()),
+							 std::make_unique<Main::SessionSettings>())) {
+		return ReportLinkedServerLifecycleCheck(
+			"confirmed-link open account session was created", false);
+	}
+	RegressionAccountCleanup openCleanup(domain, open, fallback);
+	const auto openWindow = Core::App().ensureSeparateWindowFor(open);
+	const auto drained = WaitForMainQueueBarrier();
+	const auto windowReady
+		= drained && openWindow && openWindow->sessionController();
+	if (!ReportLinkedServerLifecycleCheck(
+			"confirmed-link open account window has a main widget",
+			windowReady)) {
+		return false;
+	}
+	domain.activate(fallback);
+	open->setPendingConfirmedFragmentLink(ConfirmedRegressionLink());
+	domain.activate(open);
+	const auto consumed = open->takePendingConfirmedFragmentLink();
+	return ReportLinkedServerLifecycleCheck(
+		"activating the open account consumed its confirmed link",
+		!consumed.has_value());
+}
+
+// The sign-in resolved to an account that already exists here, so the link
+// must move to that account's pending slot and not die with the new intro.
+[[nodiscard]] bool ConfirmedLinkTransfersToExistingAccountAfterSignIn(
+	not_null<Main::Account *> fallback) {
+	auto &domain = Core::App().domain();
+	const auto selfId = UserId(4345);
+	const auto existing = domain.add(MTP::Environment::Production);
+	existing->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(existing, RegressionServerKey())) {
+		return ReportLinkedServerLifecycleCheck(
+			"confirmed-link dedup target pinned", false);
+	}
+	existing->setSessionUserId(selfId);
+	if (!existing->createSession(RegressionUser(selfId, true, QString()),
+								 std::make_unique<Main::SessionSettings>())) {
+		return ReportLinkedServerLifecycleCheck(
+			"confirmed-link dedup target session was created", false);
+	}
+	RegressionAccountCleanup existingCleanup(domain, existing, fallback);
+
+	const auto source = domain.add(MTP::Environment::Production);
+	source->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(source, RegressionServerKey())) {
+		return ReportLinkedServerLifecycleCheck(
+			"confirmed-link sign-in account pinned", false);
+	}
+	RegressionAccountCleanup sourceCleanup(domain, source, fallback);
+
+	const auto window = Core::App().activePrimaryWindow();
+	if (!window) {
+		return ReportLinkedServerLifecycleCheck(
+			"confirmed-link intro has a primary window", false);
+	}
+	auto data = std::make_unique<Intro::details::Data>(Intro::details::Data{
+		.controller = not_null<Window::Controller *>(window),
+		.accountBeforeIntro = base::make_weak(fallback.get()),
+	});
+	const auto link = ConfirmedRegressionLink();
+	data->linkedFragmentLink = link;
+	auto step = std::make_unique<RegressionFinishProbeStep>(
+		window->widget(), source, not_null<Intro::details::Data *>(data.get()));
+	step->finishWithUser(RegressionUser(selfId, true, QString()));
+	const auto transferred = existing->takePendingConfirmedFragmentLink();
+	const auto movedFromIntro = !data->linkedFragmentLink.has_value();
+	step.reset();
+	return ReportLinkedServerLifecycleCheck(
+			   "post-auth dedup moved the confirmed link to the existing "
+			   "account",
+			   transferred.has_value() && *transferred == link)
+		   && ReportLinkedServerLifecycleCheck(
+			   "post-auth dedup took the confirmed link out of the intro",
+			   movedFromIntro);
+}
+
 [[nodiscard]] int StartAccountLifecycleRegression(Fn<void(int)> done) {
 	auto nativeLifecycleResults = std::make_shared<NativeLifecycleResults>();
 	const auto injectedFailCases
@@ -21197,6 +21307,21 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"Protected storage regression failed: legacy cleanup followed "
 			"a protected account-directory symlink.\n");
 	}
+	nativeLifecycleResults->StartCase("confirmed-link-open-activation");
+	const auto confirmedLinkActivationPassed
+		= ConfirmedLinkOpensWhenOpenAccountActivates(not_null<Main::Account *>(
+			  domain.accounts().front().account.get()))
+		  && !shouldInjectFailure("confirmed-link-open-activation");
+	nativeLifecycleResults->Report("confirmed-link-open-activation",
+								   confirmedLinkActivationPassed);
+	nativeLifecycleResults->StartCase("confirmed-link-dedup-transfer");
+	const auto confirmedLinkTransferPassed
+		= ConfirmedLinkTransfersToExistingAccountAfterSignIn(
+			  not_null<Main::Account *>(
+				  domain.accounts().front().account.get()))
+		  && !shouldInjectFailure("confirmed-link-dedup-transfer");
+	nativeLifecycleResults->Report("confirmed-link-dedup-transfer",
+								   confirmedLinkTransferPassed);
 
 	// This is the production post-auth caller. It must keep the session
 	// unpublished when the synchronous authorization write is refused.
