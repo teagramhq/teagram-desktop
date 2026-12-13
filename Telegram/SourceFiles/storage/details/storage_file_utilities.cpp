@@ -232,6 +232,9 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 			continue;
 		}
 		const auto batch = i->batch;
+		LOG(("Storage Error: dropped queued batch write for '%1' superseded "
+			 "by a synchronous write for '%2'.")
+				.arg(i->base, entry.base));
 		i = _scheduled.erase(i);
 		if (batch) {
 			batch->complete(false);

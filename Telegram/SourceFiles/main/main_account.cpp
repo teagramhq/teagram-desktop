@@ -298,8 +298,8 @@ struct details::PendingSessionCreation final {
 		}
 		if (!written) {
 			LOG(("MTP Error: could not persist the authorization failure "
-				 "marker; "
-				 "keeping the account closed."));
+				 "marker; the account is not guaranteed closed across "
+				 "restart."));
 		}
 		transition(State::Completed);
 		complete(false);
@@ -1634,9 +1634,10 @@ bool Account::startMtp(
 						if (!strong->_serverCacheBindingMismatchPending) {
 							instance->dcOptions().constructBlocked();
 						}
-						LOG(("MTP Error: stored authorization could not be "
-							 "restored; "
-							 "keeping the account blocked."));
+						LOG(("MTP Error: stored authorization for account '%1' "
+							 "could not be restored; keeping the account "
+							 "blocked.")
+								.arg(strong->local().dataName()));
 						return;
 					}
 					strong->_sessionUserSerialized = {};
@@ -1666,8 +1667,9 @@ bool Account::startMtp(
 			if (!_serverCacheBindingMismatchPending) {
 				_mtp->dcOptions().constructBlocked();
 			}
-			LOG(("MTP Error: stored authorization could not be restored; "
-				"keeping the account blocked."));
+			LOG(("MTP Error: stored authorization for account '%1' "
+				 "could not be restored; keeping the account blocked.")
+					.arg(local().dataName()));
 			return false;
 		}
 	}

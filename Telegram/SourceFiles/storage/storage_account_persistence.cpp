@@ -760,7 +760,7 @@ void Account::clearMtpAuthorizationFailureAsync(
 		cleared = cleared && !cancellation->cancelled();
 		if (cleared) {
 			_mtpAuthorizationWriteFailed = false;
-		} else {
+		} else if (!cancellation->cancelled()) {
 			LOG(("Storage Error: could not clear the MTP authorization "
 				 "failure marker at %1.")
 					.arg(markerPaths));
@@ -770,9 +770,11 @@ void Account::clearMtpAuthorizationFailureAsync(
 	batch->finish(
 		accepted, crl::guard(this, [=](bool written) mutable {
 			if (!written || cancellation->cancelled()) {
-				LOG(("Storage Error: could not clear the MTP authorization "
-					 "failure marker at %1.")
-						.arg(markerPaths));
+				if (!written && !cancellation->cancelled()) {
+					LOG(("Storage Error: could not clear the MTP "
+						 "authorization failure marker at %1.")
+							.arg(markerPaths));
+				}
 				_mapChanged = true;
 				done(false);
 				return;
@@ -960,10 +962,19 @@ void Account::ensureServerCacheBindingAsync(
 		file.setCondition([=] {
 			if (ServerCacheBindingRollbackPending(bindingPath)
 				|| ServerCacheBindingRollbackFailed(bindingPath)) {
+				LOG(("Storage Error: refused to write server cache binding "
+					 "'%1' while its rollback is pending or failed.")
+						.arg(bindingPath));
 				return false;
 			}
 			const auto current = ReadServerCacheBinding(basePath, localKey);
-			return !current || SameServerCacheBinding(*current, binding);
+			if (current && !SameServerCacheBinding(*current, binding)) {
+				LOG(("Storage Error: refused to write server cache binding "
+					 "'%1' because another binding exists.")
+						.arg(bindingPath));
+				return false;
+			}
+			return true;
 		});
 		accepted = file.finish();
 	}
@@ -1135,15 +1146,20 @@ bool Account::completeServerForget() {
 		|| !clearMtpAuthorizationFailureMarker()) {
 		return false;
 	}
+	const auto tombstone = ServerForgetTombstoneName(_dataNameKey);
 	if (!details::Sync()) {
+		LOG(("Storage Error: could not sync before removing the server "
+			 "forget tombstone '%1'.")
+				.arg(tombstone));
 		return false;
 	}
-	if (!RemoveFileVariants(
-			BaseGlobalPath(),
-			ServerForgetTombstoneName(_dataNameKey))) {
+	if (!RemoveFileVariants(BaseGlobalPath(), tombstone)) {
 		return false;
 	}
 	if (!details::Sync()) {
+		LOG(("Storage Error: could not sync after removing the server "
+			 "forget tombstone '%1'.")
+				.arg(tombstone));
 		return false;
 	}
 	_serverForgetBlocked = false;

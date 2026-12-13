@@ -307,7 +307,8 @@ void Step::createSession(
 			Local::syncAsync([dataName](bool written) {
 				if (!written) {
 					LOG(("Local Storage Error: could not flush post-auth "
-						 "state for account '%1'.")
+						 "state (session settings, chat filters, app config) "
+						 "for account '%1'; that state may be lost.")
 							.arg(dataName));
 				}
 			});
