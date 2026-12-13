@@ -453,14 +453,12 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 	const auto wasSettings = proxies.settings();
 	App().setCurrentProxy(proxy, MTP::ProxyData::Settings::Enabled);
 	Local::writeSettings();
-	auto undo = Fn<void()>();
-	if (Main::details::proxySelectionRestorable(
-			wasSelected, session ? &session->mtp().dcOptions() : nullptr)) {
-		undo = [=] {
+	auto undo = Main::details::proxySelectionUndo(
+		wasSelected, session ? &session->mtp().dcOptions() : nullptr,
+		Fn<void()>([=] {
 			App().setCurrentProxy(wasSelected, wasSettings);
 			Local::writeSettings();
-		};
-	}
+		}));
 	ShowUndoToast(u"Proxy enabled: "_q + ProxyLabel(proxy), std::move(undo));
 	auto object = QJsonObject();
 	object.insert(u"ok"_q, true);
@@ -501,14 +499,12 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 	App().setCurrentProxy(wasSelected, MTP::ProxyData::Settings::Disabled);
 	Local::writeSettings();
 	const auto session = App().maybePrimarySession();
-	auto undo = Fn<void()>();
-	if (Main::details::proxySelectionRestorable(
-			wasSelected, session ? &session->mtp().dcOptions() : nullptr)) {
-		undo = [=] {
+	auto undo = Main::details::proxySelectionUndo(
+		wasSelected, session ? &session->mtp().dcOptions() : nullptr,
+		Fn<void()>([=] {
 			App().setCurrentProxy(wasSelected, wasSettings);
 			Local::writeSettings();
-		};
-	}
+		}));
 	ShowUndoToast(u"Proxy disabled."_q, std::move(undo));
 	auto object = QJsonObject();
 	object.insert(u"ok"_q, true);

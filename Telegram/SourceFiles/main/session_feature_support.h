@@ -37,6 +37,17 @@ proxySelectionRestorable(const MTP::ProxyData &previous,
 	return proxySupported(previous, options);
 }
 
+// Returns the undo callback only when it may be offered, else an empty one.
+template <typename Undo>
+[[nodiscard]] inline Undo proxySelectionUndo(const MTP::ProxyData &previous,
+											 const MTP::DcOptions *options,
+											 Undo undo) {
+	if (!proxySelectionRestorable(previous, options)) {
+		return Undo();
+	}
+	return undo;
+}
+
 // A session whose active WEB proxy it cannot use connects nowhere.
 [[nodiscard]] inline bool webProxyRefused(const MTP::ProxyData &active,
 										  const MTP::DcOptions &options) {
