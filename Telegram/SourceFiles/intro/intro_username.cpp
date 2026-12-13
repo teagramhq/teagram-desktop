@@ -269,11 +269,8 @@ void UsernameWidget::submit() {
 			continue;
 		}
 		const auto &theirs = raw->mtp().dcOptions().customServer();
-		if (mine.empty()
-			|| theirs.empty()
-			|| mine.ip != theirs.ip
-			|| mine.port != theirs.port
-			|| !mine.key
+		if (mine.empty() || theirs.empty()
+			|| !MTP::SameCustomServerEndpoint(mine, theirs) || !mine.key
 			|| !theirs.key
 			|| mine.key->fingerprint() != theirs.key->fingerprint()) {
 			continue;

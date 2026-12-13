@@ -817,6 +817,15 @@ TEST_CASE(EndpointRefreshDetectsAnUnchangedEndpoint) {
 	CHECK(!SameCustomServerEndpoint(original, candidate));
 }
 
+TEST_CASE(EndpointIdentityIncludesHostnameOnTheSameAddress) {
+	auto original = MakeEndpointRefreshPin("100.124.236.66");
+	original.hostname = "teagram.tailaa4918.ts.net";
+	auto candidate = original;
+	candidate.hostname = "other.tailaa4918.ts.net";
+	CHECK(!SameCustomServerEndpoint(original, candidate));
+	CHECK(!SameCustomServerEndpoint(candidate, original));
+}
+
 TEST_CASE(EndpointRefreshPreservesAuthorizationForSameServerIdentity) {
 	auto options = DcOptions(Environment::Production);
 	const auto original = MakeEndpointRefreshPin("100.124.236.66");

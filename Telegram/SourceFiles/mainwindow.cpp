@@ -107,6 +107,14 @@ MainWindow::MainWindow(not_null<Window::Controller*> controller)
 		Ui::ForceFullRepaint(this);
 	}, lifetime());
 
+	// Activating an account whose window is already open does not rebuild
+	// its main widget, so a confirmed link queued for it opens from here.
+	Core::App().domain().activeChanges()
+		| rpl::filter([=](not_null<Main::Account *> active) {
+			  return (active.get() == &account());
+		  })
+		| rpl::on_next([=] { openPendingLinkedFragmentLink(); }, lifetime());
+
 	setAttribute(Qt::WA_OpaquePaintEvent);
 }
 
