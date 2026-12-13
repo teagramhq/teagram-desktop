@@ -2691,7 +2691,7 @@ TEST_CASE(PostAuthCanceledEarlierMapWriteIsIncludedInNextIntent) {
 
 	CHECK(canceledCompleted);
 	CHECK(!canceledResult);
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 
 	CHECK(WriteMapSentinel(basePath));
 	CHECK(MapIsSentinel(basePath));
@@ -2718,7 +2718,7 @@ TEST_CASE(PostAuthFailedEarlierMapWriteIsIncludedInNextIntent) {
 
 	CHECK(!RunAuthorizationWrite(
 		*account, std::make_shared<Storage::details::WriteCancellation>()));
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	CHECK(QDir(basePath + u"maps"_q).removeRecursively());
 
 	CHECK(WriteMapSentinel(basePath));
@@ -2731,7 +2731,7 @@ TEST_CASE(PostAuthFailedEarlierMapWriteIsIncludedInNextIntent) {
 TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 
 	const auto blockerPath = directory.path() + u"not-a-directory"_q;
 	QFile blocker(blockerPath);
@@ -2766,7 +2766,7 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 		batchDone = true;
 		maybeQuit();
 	});
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	Storage::details::SyncAsync([&](bool written) {
 		laterSyncResult = written;
 		laterSyncDone = true;
@@ -2800,7 +2800,7 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 TEST_CASE(NonBatchWriteDoesNotMoveAheadOfBatchForSameBase) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 
 	const auto basePath = directory.path() + u"/"_q;
 	Storage::details::PauseWriteSchedulingForTest();
@@ -2868,7 +2868,7 @@ TEST_CASE(NonBatchWriteDoesNotMoveAheadOfBatchForSameBase) {
 TEST_CASE(SyncWriteRemovesInterleavedQueuedWritesForSameBase) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 
 	const auto basePath = directory.path() + u"/"_q;
 	Storage::details::PauseWriteSchedulingForTest();
@@ -2938,7 +2938,7 @@ TEST_CASE(SyncWriteRemovesInterleavedQueuedWritesForSameBase) {
 TEST_CASE(CancelDuringCommitDoesNotBlockAndSkipsWrite) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 
 	const auto basePath = directory.path() + u"/"_q;
 	const auto cancellation
@@ -2998,7 +2998,7 @@ TEST_CASE(CancelDuringCommitDoesNotBlockAndSkipsWrite) {
 		hookCondition.notify_all();
 	}
 	cancelThread.join();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	Storage::details::SetWriteBeforeCommitForTest({});
 	QCoreApplication::processEvents();
 	CHECK(batchDone);
@@ -3778,7 +3778,7 @@ TEST_CASE(QueuedMarkerRestoreIsNotCoalescedWithLaterReplacement) {
 	CHECK(newer.finish());
 
 	Storage::details::ResumeWriteSchedulingForTest();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 	const auto expected = std::vector<int>{1, 2, 3};
 	CHECK(order == expected);
 }
@@ -3797,7 +3797,7 @@ TEST_CASE(ReplacementSyncWriteLandsAfterQueuedMarkerRestore) {
 	CHECK(account->writeMtpData(true));
 	CHECK(account->mtpAuthorizationFailureMarkerPresent());
 	Storage::details::ResumeWriteSchedulingForTest();
-	Storage::details::Sync();
+	static_cast<void>(Storage::details::Sync());
 }
 
 } // namespace
