@@ -1464,9 +1464,11 @@ TEST_CASE(InheritedPinTrustAllowsReenrollmentWithoutSessionAuthorization) {
 	CHECK(!Main::details::CanReenrollServerPin(false, false, true));
 }
 
-// Confirming a copied pin's identity change replaces only the new account's
-// stored pin. Both accounts are read back from disk, so the source account's
-// pin, authorization and trust must survive the replacement on storage.
+// Confirming a copied pin's identity change runs the account-local operations
+// the confirm box runs: the destructive gate, the durable tombstone and the
+// in-place completion. The presented key is then enrolled on the new account
+// only. Both accounts are read back from disk, so the source account's pin,
+// authorization and trust must survive the replacement on storage.
 TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
@@ -1476,8 +1478,13 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto sourcePath = directory.path() + u"source/"_q;
-	const auto linkedPath = directory.path() + u"linked/"_q;
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	const auto sourcePath = tdataPath + u"source/"_q;
+	const auto linkedPath = tdataPath + u"linked/"_q;
+	const auto sourceTempPath = tdataPath + u"temp_source/"_q;
+	const auto linkedTempPath = tdataPath + u"temp_linked/"_q;
+	const auto sourceDatabasePath = tdataPath + u"user_source/"_q;
+	const auto linkedDatabasePath = tdataPath + u"user_linked/"_q;
 	const auto key = MakeEnrollmentStorageKey();
 	const auto sourcePin = MakeEndpointRefreshPin("100.124.236.66");
 	auto replacementPin = MakeEndpointRefreshPin("100.112.103.90");
@@ -1491,7 +1498,8 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 	CHECK(sourceConfig->dcOptions().markAuthorized(2));
 	auto source = std::make_unique<Storage::Account>(
 		sourcePath, key, std::move(sourceConfig), false,
-		[] { return QByteArray("source-server-auth-key"); });
+		[] { return QByteArray("source-server-auth-key"); }, nullptr, nullptr,
+		sourceTempPath, sourceDatabasePath, quint64(1));
 	CHECK(source->writeMtpConfig(true));
 	CHECK(source->writeMtpData(true));
 
@@ -1502,15 +1510,38 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 	CHECK(linkedConfig->dcOptions().setCustomServerFromExistingAccount(
 		sourcePin));
 	CHECK(linkedConfig->dcOptions().hasInheritedPinTrust());
-
-	// The confirmed identity change wipes the copied pin, then enrolls the
-	// presented key on the new account only.
-	linkedConfig->dcOptions().constructUnenrolled();
-	CHECK(linkedConfig->dcOptions().setCustomServer(replacementPin));
 	auto linked = std::make_unique<Storage::Account>(
 		linkedPath, key, std::move(linkedConfig), false,
-		[] { return QByteArray("linked-server-auth-key"); });
+		[] { return QByteArray("linked-server-auth-key"); }, nullptr, nullptr,
+		linkedTempPath, linkedDatabasePath, quint64(2));
 	CHECK(linked->writeMtpConfig(true));
+
+	// Confirming the identity change passes the same destructive gate, then
+	// writes the durable tombstone before the in-place completion runs.
+	CHECK(Main::details::CanReenrollServerPin(true, false, true));
+	auto tombstoneCalls = 0;
+	CHECK(Main::details::CommitServerReenrollment(
+		Main::details::ServerReenrollmentPrompt::DestructiveConfirmation, true,
+		[&] {
+			++tombstoneCalls;
+			return linked->writeServerReenrollmentTombstone();
+		}));
+	CHECK_EQ(tombstoneCalls, 1);
+	CHECK(linked->serverReenrollmentPending());
+	CHECK(linked->completeServerReenrollment());
+	CHECK(!linked->serverReenrollmentPending());
+	linked.reset();
+
+	// The new account restarts unenrolled and enrolls the presented key only.
+	auto replacementConfig
+		= std::make_shared<MTP::Config>(MTP::Environment::Production);
+	replacementConfig->dcOptions().constructUnenrolled();
+	CHECK(replacementConfig->dcOptions().setCustomServer(replacementPin));
+	auto restarted = std::make_unique<Storage::Account>(
+		linkedPath, key, std::move(replacementConfig), false,
+		[] { return QByteArray("linked-server-auth-key"); }, nullptr, nullptr,
+		linkedTempPath, linkedDatabasePath, quint64(2));
+	CHECK(restarted->writeMtpConfig(true));
 
 	const auto storedSource = ReadEnrollmentConfig(sourcePath, key);
 	const auto storedLinked = ReadEnrollmentConfig(linkedPath, key);
