@@ -338,6 +338,7 @@ auto gLifecycleWriteCounts = LifecycleWriteCountsForRegressionTest();
 auto gAiComposeApplyRegressionCounts = AiComposeApplyRegressionCounts();
 auto gCallStartRegressionSnapshot = CallStartRegressionSnapshot();
 auto gCallStartRegressionIntercept = false;
+auto gConfirmedFragmentLinkOpens = 0;
 auto gTranslationRpcCounts = TranslationRpcCountsForRegressionTest();
 BoostRequestCaptureForRegressionTest *gBoostRequestCapture = nullptr;
 
@@ -682,6 +683,10 @@ void RecordCallLinkChannelOpenedForRegressionTest(const PeerData *peer) {
 void RecordFeatureUnavailableToastForRegressionTest() {
 	gCallStartRegressionSnapshot.navigationEvents.push_back(
 		SessionNavigationRegressionEvent::FeatureUnavailableToast);
+}
+
+void RecordConfirmedFragmentLinkOpenForRegressionTest() {
+	++gConfirmedFragmentLinkOpens;
 }
 
 void RecordSettingsMyProfileRouteForRegressionTest(
@@ -21164,13 +21169,18 @@ ConfirmedLinkOpensWhenOpenAccountActivates(not_null<Main::Account *> fallback) {
 			windowReady)) {
 		return false;
 	}
-	domain.activate(fallback);
+	domain.activate(open);
 	open->setPendingConfirmedFragmentLink(ConfirmedRegressionLink());
+	domain.activate(fallback);
+	gConfirmedFragmentLinkOpens = 0;
 	domain.activate(open);
 	const auto consumed = open->takePendingConfirmedFragmentLink();
 	return ReportLinkedServerLifecycleCheck(
-		"activating the open account consumed its confirmed link",
-		!consumed.has_value());
+			   "activating the open account consumed its confirmed link",
+			   !consumed.has_value())
+		   && ReportLinkedServerLifecycleCheck(
+			   "confirmed link opened exactly once on activation",
+			   gConfirmedFragmentLinkOpens == 1);
 }
 
 // The sign-in resolved to an account that already exists here, so the link
