@@ -16,6 +16,7 @@ enum class StartResult : uchar;
 } // namespace Storage
 
 namespace MTP {
+class Config;
 enum class Environment : uchar;
 } // namespace MTP
 
