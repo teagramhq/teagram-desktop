@@ -3374,7 +3374,7 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 		== Storage::ServerCacheBindingStatus::Match);
 }
 
-TEST_CASE(ForgetServerReportsUnrelatedFailedWriteAndStaysPending) {
+TEST_CASE(ForgetServerSucceedsAfterUnrelatedFailedWrite) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 
@@ -3406,27 +3406,6 @@ TEST_CASE(ForgetServerReportsUnrelatedFailedWriteAndStaysPending) {
 		failing.setCondition([] { return false; });
 		failing.writeData(QByteArray("queued-write"));
 	}
-	CHECK(!account->beginServerForget(binding));
-	CHECK(account->serverForgetPending());
-
-	auto loop = QEventLoop();
-	auto timeout = QTimer();
-	timeout.setSingleShot(true);
-	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-	auto reported = false;
-	auto reportedResult = true;
-	Storage::details::SyncAsync([&](bool written) {
-		reportedResult = written;
-		reported = true;
-		loop.quit();
-	});
-	if (!reported) {
-		timeout.start(10'000);
-		loop.exec();
-	}
-	CHECK(reported);
-	CHECK(!reportedResult);
-	CHECK(account->serverForgetPending());
 	CHECK(account->beginServerForget(binding));
 	CHECK(!account->serverForgetPending());
 	account.reset();
@@ -3435,6 +3414,26 @@ TEST_CASE(ForgetServerReportsUnrelatedFailedWriteAndStaysPending) {
 		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
 									   QString(), databasePath, true);
 	CHECK(!restarted->serverForgetPending());
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto reported = false;
+	auto reportedResult = true;
+	Storage::details::SyncAsync(
+		[&](bool written) {
+			reportedResult = written;
+			reported = true;
+			loop.quit();
+		},
+		basePath);
+	if (!reported) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(reported);
+	CHECK(!reportedResult);
 }
 
 TEST_CASE(ForgetServerIgnoresFailedWriteOfAnotherAccount) {

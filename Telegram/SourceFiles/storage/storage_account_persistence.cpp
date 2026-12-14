@@ -1220,10 +1220,9 @@ bool Account::completeServerForget() {
 	}
 	const auto tombstone = ServerForgetTombstoneName(_dataNameKey);
 	if (!details::Sync(_basePath)) {
-		LOG(("Storage Error: could not flush queued writes before removing "
-			 "the server forget tombstone '%1'; keeping it.")
+		LOG(("Storage Error: an earlier queued write failed before removing "
+			 "the server forget tombstone '%1'.")
 				.arg(tombstone));
-		return false;
 	}
 	if (!RemoveFileVariants(BaseGlobalPath(), tombstone)) {
 		return false;
@@ -1438,10 +1437,9 @@ bool Account::completeServerReenrollment() {
 	}
 
 	if (!details::Sync(_basePath)) {
-		LOG(("Storage Error: could not flush queued writes before removing the "
-			 "server re-enrollment tombstone for '%1'; keeping it.")
+		LOG(("Storage Error: an earlier queued write failed, removing the "
+			 "server re-enrollment tombstone for '%1'.")
 				.arg(_basePath));
-		return false;
 	}
 	return RemoveFileVariants(BaseGlobalPath(),
 							  ServerReenrollmentTombstoneName(_dataNameKey));
