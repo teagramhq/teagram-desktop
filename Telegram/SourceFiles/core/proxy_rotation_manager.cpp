@@ -53,7 +53,7 @@ bool ProxyRotationManager::shouldObserve() const {
 							&& settings.proxyRotationEnabled()
 							&& (settings.list().size() > 1);
 	auto options = std::vector<const MTP::DcOptions *>();
-	for (const auto account : productionAccounts()) {
+	for (const auto &account : productionAccounts()) {
 		options.push_back(&account->mtp().dcOptions());
 	}
 	return Main::details::proxyRotationObservable(configured,
