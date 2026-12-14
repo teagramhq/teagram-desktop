@@ -1920,6 +1920,42 @@ TEST_CASE(ServerReenrollmentFailedFileStepKeepsMarkerAndSlotReserved) {
 		false, true, account->serverReenrollmentPending(), false));
 }
 
+TEST_CASE(ServerReenrollmentAsyncCleanupFailureRetainsTombstone) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto key = MakeEnrollmentStorageKey();
+	auto account
+		= MakeEnrollmentStorageAccount(directory.path() + u"/account/"_q, key);
+	CHECK(account->writeServerReenrollmentTombstone());
+	account->failServerReenrollmentCleanupForRegressionTest();
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto completed = false;
+	auto succeeded = true;
+	account->completeServerReenrollmentAsync([&](bool result) {
+		completed = true;
+		succeeded = result;
+		loop.quit();
+	});
+	timeout.start(5000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!succeeded);
+	CHECK(!account->serverReenrollmentCleanupInProgress());
+	CHECK(account->serverReenrollmentPending());
+	CHECK(account->readServerReenrollmentPending());
+}
+
 TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

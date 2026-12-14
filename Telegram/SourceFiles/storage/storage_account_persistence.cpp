@@ -461,13 +461,13 @@ void Account::setServerReenrollmentCleanupHooksForRegressionTest(
 	_serverReenrollmentCleanupBeforeForRegressionTest = std::move(before);
 	_serverReenrollmentCleanupAfterForRegressionTest = std::move(after);
 }
-
-void Account::failServerReenrollmentCleanupForRegressionTest() {
-	_failServerReenrollmentCleanupForRegressionTest = true;
-}
 #endif
 
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void Account::failServerReenrollmentCleanupForRegressionTest() {
+	_failServerReenrollmentCleanupForRegressionTest = true;
+}
+
 void Account::failServerReenrollmentTombstoneWriteForTest() {
 	_failServerReenrollmentTombstoneWriteForTest = true;
 }
@@ -965,6 +965,8 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 	beforeFinalSync
 		= base::take(_serverReenrollmentCleanupBeforeForRegressionTest);
 	afterWorker = base::take(_serverReenrollmentCleanupAfterForRegressionTest);
+#endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	failCleanup = _failServerReenrollmentCleanupForRegressionTest;
 	_failServerReenrollmentCleanupForRegressionTest = false;
 #endif

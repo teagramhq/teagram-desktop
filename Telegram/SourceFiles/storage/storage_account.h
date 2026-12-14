@@ -189,6 +189,7 @@ public:
 #endif
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void failServerReenrollmentTombstoneWriteForTest();
+	void failServerReenrollmentCleanupForRegressionTest();
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
@@ -197,7 +198,6 @@ public:
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
 	void setServerReenrollmentCleanupHooksForRegressionTest(Fn<void()> before,
 															Fn<void()> after);
-	void failServerReenrollmentCleanupForRegressionTest();
 #endif
 
 	void registerDraftSource(
@@ -481,11 +481,11 @@ private:
 #endif
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	bool _failServerReenrollmentTombstoneWriteForTest = false;
+	bool _failServerReenrollmentCleanupForRegressionTest = false;
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	Fn<void()> _serverReenrollmentCleanupBeforeForRegressionTest;
 	Fn<void()> _serverReenrollmentCleanupAfterForRegressionTest;
-	bool _failServerReenrollmentCleanupForRegressionTest = false;
 #endif
 	Fn<QByteArray()> _serializeSelf;
 	Fn<void()> _queueMapWrite;
