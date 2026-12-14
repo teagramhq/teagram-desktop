@@ -1479,8 +1479,8 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 	const auto sourcePath = directory.path() + u"source/"_q;
 	const auto linkedPath = directory.path() + u"linked/"_q;
 	const auto key = MakeEnrollmentStorageKey();
-	const auto sourcePin = MakeEndpointRefreshPin("10.4.1.7");
-	auto replacementPin = MakeEndpointRefreshPin("100.124.236.66");
+	const auto sourcePin = MakeEndpointRefreshPin("100.124.236.66");
+	auto replacementPin = MakeEndpointRefreshPin("100.112.103.90");
 	replacementPin.key = std::make_shared<details::RSAPublicKey>(
 		bytes::make_span(kDifferentEnrollmentServerKey,
 						 sizeof(kDifferentEnrollmentServerKey) - 1));
