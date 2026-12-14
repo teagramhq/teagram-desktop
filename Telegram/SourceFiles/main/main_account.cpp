@@ -1748,9 +1748,12 @@ void Account::forcedLogOut() {
 }
 
 void Account::loggedOut() {
-	// destroySession() and resetAuthorizationKeys() zero _sessionUserId, so
-	// the user the server forget binds to is captured before either runs.
-	const auto sessionUserId = _sessionUserId;
+	// A published session has already zeroed _sessionUserId, and
+	// destroySession() and resetAuthorizationKeys() zero it again, so the
+	// user the server forget binds to is read from the live session first.
+	const auto sessionUserId = sessionExists()
+		? session().userId()
+		: _sessionUserId;
 	cancelPendingSessionCreation();
 	_loggingOut = false;
 	cancelServerEndpointRefresh();
