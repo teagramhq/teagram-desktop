@@ -7,6 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/local_url_handlers.h"
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "tests/account_lifecycle_regression.h"
+#endif
+
 #include "core/deep_links/deep_links_router.h"
 #include "core/fragment_link_v1.h"
 #include "api/api_confirm_phone.h"
@@ -1866,6 +1870,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					LOG(("Fragment Link Error: cannot "
 						 "show cross-server confirmation "
 						 "without an active window."));
+					Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
 					return {};
 				}
 				auto box = Ui::MakeConfirmBox({
@@ -1986,6 +1991,9 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 
 bool OpenConfirmedFragmentLinkV1(const FragmentLinkV1::Link &link,
 								 Window::SessionController *controller) {
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Tests::RecordConfirmedFragmentLinkOpenForRegressionTest();
+#endif
 	return OpenFragmentLinkInController(link, controller, {});
 }
 
