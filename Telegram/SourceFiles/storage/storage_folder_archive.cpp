@@ -151,7 +151,7 @@ private:
 };
 
 [[nodiscard]] QString ArchiveDirectory() {
-	return QDir::tempPath() + u"/tdarchive"_q;
+	return cWorkingDir() + u"tdarchive"_q;
 }
 
 [[nodiscard]] QString ArchiveFileTemplate() {

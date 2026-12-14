@@ -64,3 +64,26 @@ TEST_CASE(FreshExpandedConsentAllowsProxyThemeAndLockCommands) {
 	CHECK(Core::details::ExternalControlAllowed(u"theme-reset", consent));
 	CHECK(Core::details::ExternalControlAllowed(u"lock", consent));
 }
+
+TEST_CASE(FreshProfileAsksWindowConsentBeforeExpanded) {
+	auto profile = ExternalControlPreferences();
+	auto consent = Core::details::ReadExternalControlConsent(profile);
+	CHECK(Core::details::NextConsentPrompt(consent)
+		  == Core::details::ConsentPrompt::Window);
+
+	profile
+		.values[std::string(Core::details::kWindowAutomationConsentPreference)]
+		= true;
+	consent = Core::details::ReadExternalControlConsent(profile);
+	CHECK(Core::details::NextConsentPrompt(consent)
+		  == Core::details::ConsentPrompt::Expanded);
+}
+
+TEST_CASE(ExpandedConsentAloneStillAsksWindowConsentFirst) {
+	auto profile = ExternalControlPreferences();
+	profile.values[std::string(
+		Core::details::kExpandedAutomationConsentPreference)] = true;
+	const auto consent = Core::details::ReadExternalControlConsent(profile);
+	CHECK(Core::details::NextConsentPrompt(consent)
+		  == Core::details::ConsentPrompt::Window);
+}

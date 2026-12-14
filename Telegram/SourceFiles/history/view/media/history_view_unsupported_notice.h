@@ -27,21 +27,11 @@ public:
 	[[nodiscard]] bool dragItemByHandler(
 		const ClickHandlerPtr &p) const override;
 
-	void clickHandlerPressedChanged(
-		const ClickHandlerPtr &handler,
-		bool pressed) override;
-
 	[[nodiscard]] bool needsBubble() const override;
 	[[nodiscard]] bool customInfoLayout() const override;
 
 private:
-	[[nodiscard]] QRect buttonRect() const;
-
 	Ui::UnsupportedNoticeCard _card;
-	std::unique_ptr<Ui::RippleAnimation> _ripple;
-	ClickHandlerPtr _link;
-
-	mutable QPoint _lastPoint;
 
 };
 

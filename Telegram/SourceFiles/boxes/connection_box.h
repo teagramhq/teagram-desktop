@@ -79,7 +79,7 @@ public:
 		bool web = false;
 		bool canOpenBrowser = false;
 		ItemState state = ItemState::Checking;
-
+		bool restorable = true;
 	};
 
 	void deleteItem(int id);
@@ -99,6 +99,7 @@ public:
 	rpl::producer<ProxyData::Settings> proxySettingsValue() const;
 
 	[[nodiscard]] bool contains(const ProxyData &proxy) const;
+	[[nodiscard]] bool webProxyAllowed() const;
 	void addNewItem(const ProxyData &proxy);
 
 	rpl::producer<ItemView> views() const;
@@ -108,7 +109,6 @@ public:
 	~ProxiesBoxController();
 
 private:
-  [[nodiscard]] bool webProxyAllowed() const;
   using Checker = MTP::details::ConnectionPointer;
   struct Item {
 	  int id = 0;

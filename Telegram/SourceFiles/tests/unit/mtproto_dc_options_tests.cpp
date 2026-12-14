@@ -2606,6 +2606,20 @@ TEST_CASE(TelegramdSessionsRefuseOnlyWebProxyOnPinnedServer) {
 	CHECK(!Main::details::webProxyRefused(MTP::ProxyData(), pinned));
 }
 
+TEST_CASE(TelegramdSessionsStopProxyRotationOnRefusedWebSelection) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	CHECK(!Main::details::proxyRotationAllowed(web, pinned));
+	CHECK(Main::details::proxyRotationAllowed(web, stock));
+	CHECK(Main::details::proxyRotationAllowed(socks, pinned));
+}
+
 TEST_CASE(TelegramdSessionsRefuseWebProxyUndoAfterSessionSwitch) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));

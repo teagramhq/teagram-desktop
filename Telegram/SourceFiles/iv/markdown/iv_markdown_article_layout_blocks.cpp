@@ -3540,10 +3540,8 @@ LaidOutBlock LayoutPlaceholderBlock(
 		if (block.placeholderRuntime
 			&& !block.placeholderRuntime->unsupportedCard) {
 			auto card = std::make_unique<Ui::UnsupportedNoticeCard>();
-			card->setTexts(
-				tr::lng_unsupported_block_title(tr::now),
-				tr::lng_unsupported_block_text(tr::now),
-				tr::lng_unsupported_message_update(tr::now));
+			card->setTexts(tr::lng_unsupported_block_title(tr::now),
+						   tr::lng_unsupported_block_text(tr::now), QString());
 			block.placeholderRuntime->unsupportedCard = std::move(card);
 		}
 	} else {

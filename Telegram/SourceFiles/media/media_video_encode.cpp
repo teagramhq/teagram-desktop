@@ -63,7 +63,7 @@ constexpr auto kMaxSilentAudioFill = crl::time(4 * 60 * 60 * 1000);
 constexpr auto kSilentAudioFillMargin = crl::time(1000);
 
 [[nodiscard]] QString TempDirectory() {
-	return QDir::tempPath() + u"/tdtranscode"_q;
+	return cWorkingDir() + u"tdtranscode"_q;
 }
 
 [[nodiscard]] QString TempFileTemplate(const QString &extension) {

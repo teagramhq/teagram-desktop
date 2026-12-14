@@ -53,4 +53,15 @@ ExternalControlAllowed(QStringView command, ExternalControlConsent consent) {
 				   || consent.expanded));
 }
 
+enum class ConsentPrompt {
+	Window,
+	Expanded,
+};
+
+// WHY: expanded access is only granted on top of window access.
+[[nodiscard]] inline ConsentPrompt
+NextConsentPrompt(ExternalControlConsent consent) {
+	return consent.window ? ConsentPrompt::Expanded : ConsentPrompt::Window;
+}
+
 } // namespace Core::details

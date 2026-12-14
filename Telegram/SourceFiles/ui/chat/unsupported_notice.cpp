@@ -53,12 +53,14 @@ void UnsupportedNoticeCard::setTexts(
 		text,
 		kDefaultTextOptions,
 		st::msgMinWidth);
+	_hasButton = !button.isEmpty();
 	_button = Text::String(st::semiboldTextStyle, button);
-	_buttonSize = QSize(
-		(_button.maxWidth()
-			+ st::unsupportedNoticeButtonPadding.left()
-			+ st::unsupportedNoticeButtonPadding.right()),
-		st::unsupportedNoticeButtonHeight);
+	_buttonSize = _hasButton
+					  ? QSize((_button.maxWidth()
+							   + st::unsupportedNoticeButtonPadding.left()
+							   + st::unsupportedNoticeButtonPadding.right()),
+							  st::unsupportedNoticeButtonHeight)
+					  : QSize();
 }
 
 int UnsupportedNoticeCard::resizeGetHeight(int availableWidth) {
@@ -73,13 +75,9 @@ int UnsupportedNoticeCard::resizeGetHeight(int availableWidth) {
 	};
 	const auto columnForHeight = [&](int height) {
 		return std::max(
-			(_width
-				- BadgeSkip(height)
-				- st::unsupportedNoticeBadgeSize
-				- st::unsupportedNoticeBadgeSkip
-				- padding.right()
-				- _buttonSize.width()
-				- padding.right()),
+			(_width - BadgeSkip(height) - st::unsupportedNoticeBadgeSize
+			 - st::unsupportedNoticeBadgeSkip - padding.right()
+			 - (_hasButton ? (_buttonSize.width() + padding.right()) : 0)),
 			0);
 	};
 	_textLines = 1;
@@ -142,6 +140,9 @@ void UnsupportedNoticeCard::paint(
 			_textLines);
 	}
 
+	if (!_hasButton) {
+		return;
+	}
 	const auto button = buttonRect().translated(cardRect.topLeft());
 	const auto buttonRadius = button.height() / 2.;
 	p.setPen(Qt::NoPen);

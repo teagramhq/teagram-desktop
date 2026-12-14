@@ -55,6 +55,11 @@ template <typename Undo>
 		   && !webProxySupported(options);
 }
 
+[[nodiscard]] inline bool proxyRotationAllowed(const MTP::ProxyData &selected,
+											   const MTP::DcOptions &options) {
+	return !webProxyRefused(selected, options);
+}
+
 template <typename Restore>
 [[nodiscard]] inline bool restoreProxyIfSupported(const MTP::ProxyData &proxy,
 												  const MTP::DcOptions *options,

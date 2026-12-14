@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_settings.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
+#include "main/session_feature_support.h"
 #include "mtproto/facade.h"
 
 #include <algorithm>
@@ -48,10 +49,16 @@ void ProxyRotationManager::handleConnectionStateChanged(
 
 bool ProxyRotationManager::shouldObserve() const {
 	const auto &settings = App().settings().proxy();
-	return settings.isEnabled()
-		&& settings.selected()
-		&& settings.proxyRotationEnabled()
-		&& (settings.list().size() > 1);
+	if (!settings.isEnabled() || !settings.selected()
+		|| !settings.proxyRotationEnabled() || (settings.list().size() <= 1)) {
+		return false;
+	}
+	const auto selected = settings.selected();
+	return ranges::all_of(productionAccounts(),
+						  [&](not_null<Main::Account *> account) {
+							  return Main::details::proxyRotationAllowed(
+								  selected, account->mtp().dcOptions());
+						  });
 }
 
 std::vector<not_null<Main::Account*>> ProxyRotationManager::productionAccounts() const {

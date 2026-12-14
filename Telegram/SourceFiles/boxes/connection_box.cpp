@@ -425,6 +425,7 @@ void AddProxyFromClipboard(
 		Success,
 		Failed,
 		Unsupported,
+		UnavailableOnServer,
 		IncorrectSecret,
 		Invalid,
 	};
@@ -449,6 +450,10 @@ void AddProxyFromClipboard(
 				: (status == ProxyData::Status::IncorrectSecret)
 				? Result::IncorrectSecret
 				: Result::Invalid;
+		}
+		if (!controller->webProxyAllowed()
+			&& proxy.type == ProxyData::Type::Web) {
+			return Result::UnavailableOnServer;
 		}
 		const auto contains = controller->contains(proxy);
 		const auto toast = (contains
@@ -481,10 +486,13 @@ void AddProxyFromClipboard(
 		} else {
 			show->showBox(Ui::MakeInformBox(
 				((success == Result::IncorrectSecret)
-					? tr::lng_proxy_incorrect_secret(tr::now, tr::rich)
-					: (success == Result::Unsupported)
-					? tr::lng_proxy_unsupported(tr::now, tr::rich)
-					: tr::lng_proxy_invalid(tr::now, tr::rich))));
+					 ? tr::lng_proxy_incorrect_secret(tr::now, tr::rich)
+				 : (success == Result::Unsupported)
+					 ? tr::lng_proxy_unsupported(tr::now, tr::rich)
+				 : (success == Result::UnavailableOnServer)
+					 ? tr::lng_proxy_type_unavailable_on_server(tr::now,
+																tr::rich)
+					 : tr::lng_proxy_invalid(tr::now, tr::rich))));
 		}
 	}
 }
@@ -1039,9 +1047,11 @@ void ProxyRow::showMenu() {
 		}, &st::menuIconQrCode);
 	}
 	if (_view.deleted) {
-		addAction(tr::lng_proxy_menu_restore(tr::now), [=] {
-			_restoreClicks.fire({});
-		}, &st::menuIconRestore);
+		if (_view.restorable) {
+			addAction(
+				tr::lng_proxy_menu_restore(tr::now),
+				[=] { _restoreClicks.fire({}); }, &st::menuIconRestore);
+		}
 	} else {
 		addAction(tr::lng_proxy_menu_delete(tr::now), [=] {
 			_deleteClicks.fire({});
@@ -1450,10 +1460,16 @@ void ProxiesBox::setupButtons(int id, not_null<ProxyRow*> button) {
 		_controller->deleteItem(id);
 	}, button->lifetime());
 
-	button->restoreClicks(
-	) | rpl::on_next([=] {
-		_controller->restoreItem(id);
-	}, button->lifetime());
+	button->restoreClicks()
+		| rpl::on_next(
+			[=] {
+				if (!_controller->restoreItem(id)) {
+					getDelegate()->show(Ui::MakeInformBox(
+						tr::lng_proxy_type_unavailable_on_server(tr::now,
+																 tr::rich)));
+				}
+			},
+			button->lifetime());
 
 	button->editClicks(
 	) | rpl::on_next([=] {
@@ -2633,12 +2649,14 @@ void ProxiesBoxController::updateView(const Item &item) {
 	}();
 	const auto supportsShare = ProxyDataIsShareable(item.data);
 	const auto supportsCalls = item.data.supportsCalls();
+	const auto restoreOptions = _account->sessionExists()
+									? &_account->session().mtp().dcOptions()
+									: nullptr;
 	_views.fire({
 		item.id,
 		type,
-		((item.data.type == Type::Web)
-			? item.data.webAddress()
-			: item.data.host),
+		((item.data.type == Type::Web) ? item.data.webAddress()
+									   : item.data.host),
 		item.data.port,
 		item.ping,
 		!deleted && selected,
@@ -2646,13 +2664,12 @@ void ProxiesBoxController::updateView(const Item &item) {
 		!deleted && supportsShare,
 		supportsCalls,
 		item.data.type == Type::Web,
-		!deleted
-			&& selected
-			&& _settings.isEnabled()
+		!deleted && selected && _settings.isEnabled()
 			&& item.data.type == Type::Web
 			&& (state == ItemState::WaitingForBrowser
 				|| state == ItemState::Unavailable),
 		state,
+		Main::details::proxyRemovalRestorable(item.data, restoreOptions),
 	});
 }
 

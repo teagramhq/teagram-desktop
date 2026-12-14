@@ -41,6 +41,7 @@ private:
 	Text::String _text;
 	Text::String _button;
 	QSize _buttonSize;
+	bool _hasButton = false;
 	int _width = 0;
 	int _height = 0;
 	int _columnWidth = 0;

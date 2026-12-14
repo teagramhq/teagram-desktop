@@ -94,8 +94,7 @@ void FillAutomationConfirmBox(
 
 void RequestEnableAutomation(std::string_view preference,
 							 const QString &firstText,
-							 const QString &secondText,
-							 std::string_view alsoPreference = {}) {
+							 const QString &secondText) {
 	const auto window = Core::App().activePrimaryWindow();
 	if (!window) {
 		return;
@@ -110,9 +109,6 @@ void RequestEnableAutomation(std::string_view preference,
 		current = box.get();
 		FillAutomationConfirmBox(box, secondText, [=] {
 			Core::App().settings().writePref<bool>(preference, true);
-			if (!alsoPreference.empty()) {
-				Core::App().settings().writePref<bool>(alsoPreference, true);
-			}
 			box->closeBox();
 		});
 	};
@@ -141,11 +137,10 @@ void RequestEnableExpandedAutomation() {
 		Core::details::kExpandedAutomationConsentPreference,
 		u"An external program is requesting expanded control over the local "
 		u"socket: change proxy settings, read and apply theme files, and lock "
-		u"Telegram Desktop.\n\nEnable these extra actions? While enabled, "
+		u"Teagram.\n\nEnable these extra actions? While enabled, "
 		u"anything running under your user account can use them."_q,
 		u"Just to be sure — confirm once more to enable expanded local "
-		u"automation."_q,
-		Core::details::kWindowAutomationConsentPreference);
+		u"automation."_q);
 }
 
 [[nodiscard]] QByteArray Pack(QJsonObject object) {
@@ -442,6 +437,19 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 	return Pack(object);
 }
 
+// Checks the session at click time, not when the toast was shown.
+void RestoreProxySelection(MTP::ProxyData proxy,
+						   MTP::ProxyData::Settings settings) {
+	const auto session = App().maybePrimarySession();
+	Main::details::undoProxyRemoval(
+		proxy, session ? &session->mtp().dcOptions() : nullptr,
+		[=] {
+			App().setCurrentProxy(proxy, settings);
+			Local::writeSettings();
+		},
+		[](const QString &text) { ShowUndoToast(text, Fn<void()>()); });
+}
+
 [[nodiscard]] QByteArray HandleProxySelect(MTP::ProxyData proxy) {
 	const auto session = App().maybePrimarySession();
 	if (!Main::details::proxySupported(
@@ -455,10 +463,7 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 	Local::writeSettings();
 	auto undo = Main::details::proxySelectionUndo(
 		wasSelected, session ? &session->mtp().dcOptions() : nullptr,
-		Fn<void()>([=] {
-			App().setCurrentProxy(wasSelected, wasSettings);
-			Local::writeSettings();
-		}));
+		Fn<void()>([=] { RestoreProxySelection(wasSelected, wasSettings); }));
 	ShowUndoToast(u"Proxy enabled: "_q + ProxyLabel(proxy), std::move(undo));
 	auto object = QJsonObject();
 	object.insert(u"ok"_q, true);
@@ -501,10 +506,7 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 	const auto session = App().maybePrimarySession();
 	auto undo = Main::details::proxySelectionUndo(
 		wasSelected, session ? &session->mtp().dcOptions() : nullptr,
-		Fn<void()>([=] {
-			App().setCurrentProxy(wasSelected, wasSettings);
-			Local::writeSettings();
-		}));
+		Fn<void()>([=] { RestoreProxySelection(wasSelected, wasSettings); }));
 	ShowUndoToast(u"Proxy disabled."_q, std::move(undo));
 	auto object = QJsonObject();
 	object.insert(u"ok"_q, true);
@@ -528,14 +530,21 @@ void ShowUndoToast(const QString &text, Fn<void()> undo) {
 		|| (!object.cloud.id && QFileInfo(object.pathAbsolute).isFile());
 }
 
-void RestoreTheme(const Window::Theme::Object &object) {
+[[nodiscard]] bool RestoreTheme(const Window::Theme::Object &object) {
 	using namespace Window::Theme;
 	if (IsEmbeddedTheme(object.pathAbsolute)) {
 		ApplyDefaultWithPath(object.pathAbsolute);
 	} else if (!Apply(object.pathAbsolute)) {
-		return;
+		return false;
 	}
 	KeepApplied();
+	return true;
+}
+
+void UndoThemeChange(const Window::Theme::Object &was) {
+	if (!RestoreTheme(was)) {
+		ShowUndoToast(u"Theme couldn't be restored."_q, Fn<void()>());
+	}
 }
 
 [[nodiscard]] QByteArray ThemeBlocked() {
@@ -601,9 +610,8 @@ void RestoreTheme(const Window::Theme::Object &object) {
 	KeepApplied();
 	const auto now = Background()->themeObject();
 	if (now.pathAbsolute != was.pathAbsolute && ThemeRestorable(was)) {
-		ShowUndoToast(u"Theme applied: "_q + ThemeName(now), [=] {
-			RestoreTheme(was);
-		});
+		ShowUndoToast(u"Theme applied: "_q + ThemeName(now),
+					  [=] { UndoThemeChange(was); });
 	}
 	auto object = QJsonObject();
 	object.insert(u"ok"_q, true);
@@ -623,9 +631,8 @@ void RestoreTheme(const Window::Theme::Object &object) {
 		ResetToSomeDefault();
 		KeepApplied();
 		if (ThemeRestorable(was)) {
-			ShowUndoToast(u"Theme reset to default."_q, [=] {
-				RestoreTheme(was);
-			});
+			ShowUndoToast(u"Theme reset to default."_q,
+						  [=] { UndoThemeChange(was); });
 		}
 	}
 	auto object = QJsonObject();
@@ -643,15 +650,15 @@ QByteArray HandleExternalControl(const QString &command) {
 	} else if (const auto consent = Core::details::ReadExternalControlConsent(
 				   Core::App().settings());
 			   !Core::details::ExternalControlAllowed(command, consent)) {
-		if (!Core::details::RequiresExpandedAutomationConsent(command)
-			&& !consent.window) {
+		if (Core::details::NextConsentPrompt(consent)
+			== Core::details::ConsentPrompt::Window) {
 			RequestEnableWindowAutomation();
 			return Error(u"window automation is disabled — confirm in the "
-						 u"Telegram window to enable"_q);
+						 u"Teagram window to enable"_q);
 		}
 		RequestEnableExpandedAutomation();
 		return Error(u"expanded local automation is disabled — confirm "
-					 u"in the Telegram window to enable"_q);
+					 u"in the Teagram window to enable"_q);
 	} else if (command == u"automation-off"_q) { // TEMP test helper.
 		Core::App().settings().writePref<bool>(
 			Core::details::kWindowAutomationConsentPreference, false);
