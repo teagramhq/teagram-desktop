@@ -370,8 +370,8 @@ void sync() {
 	}
 }
 
-void syncAsync(Fn<void(bool)> done) {
-	Storage::details::SyncAsync(std::move(done));
+void syncAsync(Fn<void(bool)> done, const QString &basePath) {
+	Storage::details::SyncAsync(std::move(done), basePath);
 }
 
 void finish() {

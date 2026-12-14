@@ -129,6 +129,7 @@ public:
 		return _oldMapVersion;
 	}
 	[[nodiscard]] const QString &dataName() const { return _dataName; }
+	[[nodiscard]] const QString &basePath() const { return _basePath; }
 
 	[[nodiscard]] QString tempDirectory() const;
 	[[nodiscard]] QString supportModePath() const;

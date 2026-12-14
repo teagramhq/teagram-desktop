@@ -1219,7 +1219,7 @@ bool Account::completeServerForget() {
 		return false;
 	}
 	const auto tombstone = ServerForgetTombstoneName(_dataNameKey);
-	if (!details::Sync()) {
+	if (!details::Sync(_basePath)) {
 		LOG(("Storage Error: could not flush queued writes before removing "
 			 "the server forget tombstone '%1'; keeping it.")
 				.arg(tombstone));
@@ -1437,7 +1437,7 @@ bool Account::completeServerReenrollment() {
 		return false;
 	}
 
-	if (!details::Sync()) {
+	if (!details::Sync(_basePath)) {
 		LOG(("Storage Error: could not flush queued writes before removing the "
 			 "server re-enrollment tombstone for '%1'; keeping it.")
 				.arg(_basePath));

@@ -3437,6 +3437,67 @@ TEST_CASE(ForgetServerReportsUnrelatedFailedWriteAndStaysPending) {
 	CHECK(!restarted->serverForgetPending());
 }
 
+TEST_CASE(ForgetServerIgnoresFailedWriteOfAnotherAccount) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto failingBasePath = directory.path() + u"failing/"_q;
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto databasePath = directory.path() + u"database/"_q;
+	CHECK(QDir().mkpath(failingBasePath));
+	CHECK(QDir().mkpath(basePath));
+	CHECK(QDir().mkpath(databasePath));
+
+	const auto key = MakeEnrollmentStorageKey();
+	const auto fingerprint
+		= MakeEnrollmentConfig()->dcOptions().customServer().key->fingerprint();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = fingerprint,
+		.userIdKnown = true,
+		.userId = 4242,
+	};
+	{
+		auto failing = Storage::details::FileWriteDescriptor(u"forget-probe"_q,
+															 failingBasePath);
+		failing.setCondition([] { return false; });
+		failing.writeData(QByteArray("queued-write"));
+	}
+	CHECK(!Storage::details::Sync());
+
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
+									   QString(), databasePath, true);
+	CHECK(account->beginServerForget(binding));
+	CHECK(!account->serverForgetPending());
+	account.reset();
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto reported = false;
+	auto reportedResult = true;
+	Storage::details::SyncAsync(
+		[&](bool written) {
+			reportedResult = written;
+			reported = true;
+			loop.quit();
+		},
+		failingBasePath);
+	if (!reported) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(reported);
+	CHECK(!reportedResult);
+}
+
 TEST_CASE(LogoutConfigWriteFailureKeepsAccountClosedAfterRestart) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

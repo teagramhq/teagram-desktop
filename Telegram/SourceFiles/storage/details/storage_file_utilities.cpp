@@ -108,8 +108,8 @@ public:
 
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
-	[[nodiscard]] bool writeSyncAll();
-	[[nodiscard]] bool writeSyncAllAndClearFailure();
+	[[nodiscard]] bool writeSyncAll(const QString &basePath);
+	[[nodiscard]] bool writeSyncAllAndClearFailure(const QString &basePath);
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
@@ -122,6 +122,9 @@ private:
 	void writeScheduled();
 	bool writeOneScheduledNow();
 	[[nodiscard]] bool writeNow(WriteEntry &&entry);
+	void recordWriteFailure(const QString &basePath);
+	[[nodiscard]] bool hasWriteFailure(const QString &basePath) const;
+	void clearWriteFailures(const QString &basePath);
 
 	template <typename File>
 	[[nodiscard]] bool open(File &file, const WriteEntry &entry, char postfix);
@@ -133,7 +136,7 @@ private:
 
 	crl::weak_on_thread<WriteManager> _weak;
 	std::deque<WriteEntry> _scheduled;
-	bool _writeFailedSinceSync = false;
+	QStringList _failedBasePaths;
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	bool _writeSchedulingPausedForTest = false;
 #endif
@@ -143,8 +146,8 @@ class AsyncWriteManager final {
 public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
-	[[nodiscard]] bool sync();
-	void syncAsync(Fn<void(bool)> done);
+	[[nodiscard]] bool sync(const QString &basePath);
+	void syncAsync(Fn<void(bool)> done, const QString &basePath);
 	void stop();
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
@@ -206,9 +209,10 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 		--barrier;
 		const auto batch = queued.batch;
 		const auto cancellation = queued.cancellation;
+		const auto basePath = queued.basePath;
 		const auto written = writeNow(std::move(queued));
 		if (!written && !(cancellation && cancellation->cancelled())) {
-			_writeFailedSinceSync = true;
+			recordWriteFailure(basePath);
 		}
 		if (batch) {
 			batch->complete(written);
@@ -224,9 +228,10 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 			i = _scheduled.erase(i);
 			const auto batch = queued.batch;
 			const auto cancellation = queued.cancellation;
+			const auto basePath = queued.basePath;
 			const auto written = writeNow(std::move(queued));
 			if (!written && !(cancellation && cancellation->cancelled())) {
-				_writeFailedSinceSync = true;
+				recordWriteFailure(basePath);
 			}
 			if (batch) {
 				batch->complete(written);
@@ -243,9 +248,10 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 		}
 	}
 	const auto cancellation = entry.cancellation;
+	const auto basePath = entry.basePath;
 	const auto written = writeNow(std::move(entry));
 	if (!written && !(cancellation && cancellation->cancelled())) {
-		_writeFailedSinceSync = true;
+		recordWriteFailure(basePath);
 	}
 	return written;
 }
@@ -347,16 +353,39 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 	return writeFallback();
 }
 
-bool WriteManager::writeSyncAll() {
+bool WriteManager::writeSyncAll(const QString &basePath) {
 	while (writeOneScheduledNow()) {
 	}
-	return !_writeFailedSinceSync;
+	return !hasWriteFailure(basePath);
 }
 
-bool WriteManager::writeSyncAllAndClearFailure() {
-	const auto result = writeSyncAll();
-	_writeFailedSinceSync = false;
+bool WriteManager::writeSyncAllAndClearFailure(const QString &basePath) {
+	const auto result = writeSyncAll(basePath);
+	clearWriteFailures(basePath);
 	return result;
+}
+
+void WriteManager::recordWriteFailure(const QString &basePath) {
+	if (!_failedBasePaths.contains(basePath)) {
+		_failedBasePaths.push_back(basePath);
+	}
+}
+
+bool WriteManager::hasWriteFailure(const QString &basePath) const {
+	if (basePath.isEmpty()) {
+		return !_failedBasePaths.isEmpty();
+	}
+	return _failedBasePaths.contains(basePath)
+		   || _failedBasePaths.contains(QString());
+}
+
+void WriteManager::clearWriteFailures(const QString &basePath) {
+	if (basePath.isEmpty()) {
+		_failedBasePaths.clear();
+		return;
+	}
+	_failedBasePaths.removeAll(basePath);
+	_failedBasePaths.removeAll(QString());
 }
 
 bool WriteManager::writeOneScheduledNow() {
@@ -369,9 +398,10 @@ bool WriteManager::writeOneScheduledNow() {
 
 	const auto batch = entry.batch;
 	const auto cancellation = entry.cancellation;
+	const auto basePath = entry.basePath;
 	const auto written = writeNow(std::move(entry));
 	if (!written && !(cancellation && cancellation->cancelled())) {
-		_writeFailedSinceSync = true;
+		recordWriteFailure(basePath);
 	}
 	if (batch) {
 		batch->complete(written);
@@ -461,23 +491,26 @@ bool AsyncWriteManager::writeSync(WriteEntry &&entry) {
 	return result;
 }
 
-bool AsyncWriteManager::sync() {
+bool AsyncWriteManager::sync(const QString &basePath) {
 	auto result = true;
 	if (_manager) {
-		_manager->with_sync(
-			[&](WriteManager &manager) { result = manager.writeSyncAll(); });
+		_manager->with_sync([&](WriteManager &manager) {
+			result = manager.writeSyncAll(basePath);
+		});
 	}
 	return result;
 }
 
-void AsyncWriteManager::syncAsync(Fn<void(bool)> done) {
+void AsyncWriteManager::syncAsync(Fn<void(bool)> done,
+								  const QString &basePath) {
 	if (_finished) {
 		crl::on_main([done = std::move(done)]() mutable { done(false); });
 	} else if (!_manager) {
 		crl::on_main([done = std::move(done)]() mutable { done(true); });
 	} else {
-		_manager->with([done = std::move(done)](WriteManager &manager) mutable {
-			const auto result = manager.writeSyncAllAndClearFailure();
+		_manager->with([basePath,
+						done = std::move(done)](WriteManager &manager) mutable {
+			const auto result = manager.writeSyncAllAndClearFailure(basePath);
 			crl::on_main(
 				[done = std::move(done), result]() mutable { done(result); });
 		});
@@ -486,7 +519,7 @@ void AsyncWriteManager::syncAsync(Fn<void(bool)> done) {
 
 void AsyncWriteManager::stop() {
 	if (_manager) {
-		if (!sync()) {
+		if (!sync(QString())) {
 			LOG(("Storage Error: could not flush pending storage writes "
 				 "at shutdown."));
 		}
@@ -1104,9 +1137,11 @@ bool ReadEncryptedFile(
 	return ReadEncryptedFile(result, ToFilePart(fkey), basePath, key);
 }
 
-bool Sync() { return Manager.sync(); }
+bool Sync(const QString &basePath) { return Manager.sync(basePath); }
 
-void SyncAsync(Fn<void(bool)> done) { Manager.syncAsync(std::move(done)); }
+void SyncAsync(Fn<void(bool)> done, const QString &basePath) {
+	Manager.syncAsync(std::move(done), basePath);
+}
 
 void Finish() {
 	Manager.stop();

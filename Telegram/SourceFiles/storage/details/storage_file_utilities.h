@@ -180,8 +180,8 @@ bool ReadEncryptedFile(
 	const QString &basePath,
 	const MTP::AuthKeyPtr &key);
 
-[[nodiscard]] bool Sync();
-void SyncAsync(Fn<void(bool)> done);
+[[nodiscard]] bool Sync(const QString &basePath = QString());
+void SyncAsync(Fn<void(bool)> done, const QString &basePath = QString());
 void Finish();
 
 } // namespace details

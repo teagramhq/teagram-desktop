@@ -277,9 +277,11 @@ void Step::createSession(
 	settings->setDialogsFiltersEnabled(hasFilters);
 
 	const auto account = _account;
+	const auto weakAccount = base::make_weak(account);
 	const auto showSessionError = crl::guard(this, [=] {
 		sessionCreationFailed();
-		if (!account->sessionExists()) {
+		const auto strong = weakAccount.get();
+		if (strong && !strong->sessionExists()) {
 			showError(rpl::single(Lang::Hard::ServerError()));
 		}
 	});
@@ -307,20 +309,22 @@ void Step::createSession(
 			}
 			const auto dataName = account->local().dataName();
 			const auto weak = base::make_weak(account);
-			Local::syncAsync([dataName, weak](bool written) {
-				if (!written) {
-					LOG(("Local Storage Error: could not flush post-auth "
-						 "state (session settings, chat filters, app config) "
-						 "for account '%1'; rescheduling the session settings "
-						 "save.")
-							.arg(dataName));
-					if (const auto strong = weak.get()) {
-						if (strong->sessionExists()) {
-							strong->session().saveSettingsDelayed();
+			const auto basePath = account->local().basePath();
+			Local::syncAsync(
+				[dataName, weak](bool written) {
+					if (!written) {
+						LOG(("Local Storage Error: could not flush post-auth "
+							 "state for account '%1'; rescheduling the "
+							 "session settings save.")
+								.arg(dataName));
+						if (const auto strong = weak.get()) {
+							if (strong->sessionExists()) {
+								strong->session().saveSettingsDelayed();
+							}
 						}
 					}
-				}
-			});
+				},
+				basePath);
 		});
 }
 
