@@ -108,6 +108,21 @@ std::mutex PendingServerCacheBindingRollbacksMutex;
 std::vector<ServerCacheBindingRollback> PendingServerCacheBindingRollbacks;
 std::vector<ServerCacheBindingRollback> FailedServerCacheBindingRollbacks;
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+std::atomic<int> MtpConfigWriteFailuresForTest = 0;
+
+[[nodiscard]] bool ShouldFailMtpConfigWriteForTest() {
+	auto failures = MtpConfigWriteFailuresForTest.load();
+	while (failures > 0) {
+		if (MtpConfigWriteFailuresForTest.compare_exchange_weak(failures,
+																failures - 1)) {
+			return true;
+		}
+	}
+	return false;
+}
+#endif
+
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 std::atomic<int> ServerCacheBindingRollbackFailuresForTest = 0;
 
 [[nodiscard]] bool ShouldFailServerCacheBindingRollbackForTest() {
@@ -460,6 +475,10 @@ ReadServerForgetTombstone(
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetServerCacheBindingRollbackFailuresForTest(int failures) {
 	ServerCacheBindingRollbackFailuresForTest.store(std::max(0, failures));
+}
+
+void SetMtpConfigWriteFailuresForTest(int failures) {
+	MtpConfigWriteFailuresForTest.store(std::max(0, failures));
 }
 #endif
 
@@ -1183,21 +1202,14 @@ bool Account::completeServerForget() {
 		return false;
 	}
 	const auto tombstone = ServerForgetTombstoneName(_dataNameKey);
-	// The writes above are synchronous and report their own results. Sync()
-	// also reports a failure left behind by an unrelated write, so it only
-	// flushes here and logs that case instead of failing this completion.
 	if (!details::Sync()) {
-		LOG(("Storage Error: sync before removing the server forget tombstone "
-			 "'%1' reported an earlier failed write.")
+		LOG(("Storage Error: could not flush queued writes before removing "
+			 "the server forget tombstone '%1'; keeping it.")
 				.arg(tombstone));
+		return false;
 	}
 	if (!RemoveFileVariants(BaseGlobalPath(), tombstone)) {
 		return false;
-	}
-	if (!details::Sync()) {
-		LOG(("Storage Error: sync after removing the server forget tombstone "
-			 "'%1' reported an earlier failed write.")
-				.arg(tombstone));
 	}
 	_serverForgetBlocked = false;
 	return true;
@@ -1408,20 +1420,14 @@ bool Account::completeServerReenrollment() {
 		return false;
 	}
 
-	if (!RemoveFileVariants(
-			BaseGlobalPath(),
-			ServerReenrollmentTombstoneName(_dataNameKey))) {
+	if (!details::Sync()) {
+		LOG(("Storage Error: could not flush queued writes before removing the "
+			 "server re-enrollment tombstone for '%1'; keeping it.")
+				.arg(_basePath));
 		return false;
 	}
-	// The writes above are synchronous and report their own results. Sync()
-	// also reports a failure left behind by an unrelated write, so it only
-	// flushes here and logs that case instead of failing this completion.
-	if (!details::Sync()) {
-		LOG(("Storage Error: sync after server re-enrollment cleanup for "
-			 "'%1' reported an earlier failed write.")
-				.arg(_basePath));
-	}
-	return true;
+	return RemoveFileVariants(BaseGlobalPath(),
+							  ServerReenrollmentTombstoneName(_dataNameKey));
 }
 
 #ifdef TDESKTOP_UNIT_TESTS
@@ -1743,6 +1749,12 @@ bool Account::writeMtpConfig(bool sync) {
 		// nothing here worth keeping anyway.
 		return false;
 	}
+
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	if (ShouldFailMtpConfigWriteForTest()) {
+		return false;
+	}
+#endif
 
 	// The pin marker lives in its own tdata key so that a config blob
 	// that fails to load still fails closed. It is flushed before the

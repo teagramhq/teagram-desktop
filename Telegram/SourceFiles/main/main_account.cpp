@@ -29,6 +29,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/ui_utility.h"
 #include "boxes/abstract_box.h"
 #include "ui/layers/generic_box.h"
+#include "ui/boxes/confirm_box.h"
+#include "lang/lang_hardcoded.h"
 #include "ui/widgets/labels.h"
 #include "styles/style_layers.h"
 #include "main/main_app_config.h"
@@ -1653,6 +1655,7 @@ bool Account::startMtp(
 							 "could not be restored; keeping the account "
 							 "blocked.")
 								.arg(strong->local().dataName()));
+						Ui::show(Ui::MakeInformBox(Lang::Hard::ServerError()));
 						return;
 					}
 					strong->_sessionUserSerialized = {};
@@ -1769,9 +1772,26 @@ void Account::loggedOut() {
 		resetAuthorizationKeys();
 		if (clearedAuthorization || unbound
 			|| local().mtpAuthorizationWriteFailed()) {
-			if (!local().writeMtpConfig()) {
+			if (!local().writeMtpConfig(true)) {
 				LOG(("MTP Error: could not persist the cleared authorization "
-					 "config during logout."));
+					 "config during logout; keeping the account blocked."));
+				const auto pin = _mtp->dcOptions().customServer();
+				const auto binding = Storage::ServerCacheBinding{
+					.fingerprintKnown = bool(pin.key),
+					.fingerprint = pin.key ? pin.key->fingerprint() : uint64(0),
+					.userIdKnown = bool(_sessionUserId),
+					.userId = _sessionUserId.bare,
+				};
+				_mtp->dcOptions().constructBlocked();
+				if (!local().writeMtpAuthorizationFailure()) {
+					LOG(("MTP Error: could not persist the authorization "
+						 "failure marker during logout."));
+				}
+				Ui::show(MakePinFailureBox(
+					PinFailure::AuthorizationWriteFailed, crl::guard(this, [=] {
+						return details::CommitServerForget(
+							_local.get(), binding, [] { Core::Restart(); });
+					})));
 			}
 		}
 	} else {

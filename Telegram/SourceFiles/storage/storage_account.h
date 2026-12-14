@@ -79,6 +79,7 @@ enum class MtpAuthorizationWriteFailure {
 
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetServerCacheBindingRollbackFailuresForTest(int failures);
+void SetMtpConfigWriteFailuresForTest(int failures);
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 void SetMtpAuthorizationClearFailuresForTest(int failures);

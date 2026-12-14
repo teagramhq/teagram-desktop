@@ -3374,7 +3374,7 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 		== Storage::ServerCacheBindingStatus::Match);
 }
 
-TEST_CASE(ForgetServerSucceedsAfterUnrelatedFailedWrite) {
+TEST_CASE(ForgetServerReportsUnrelatedFailedWriteAndStaysPending) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 
@@ -3406,12 +3406,9 @@ TEST_CASE(ForgetServerSucceedsAfterUnrelatedFailedWrite) {
 		failing.setCondition([] { return false; });
 		failing.writeData(QByteArray("queued-write"));
 	}
-	CHECK(account->beginServerForget(binding));
-	CHECK(!account->serverForgetPending());
+	CHECK(!account->beginServerForget(binding));
+	CHECK(account->serverForgetPending());
 
-	// Forget does not consume the unrelated failure: the session path's next
-	// SyncAsync still reports it, and that acknowledgement clears it here so
-	// it does not leak into later tests in this process.
 	auto loop = QEventLoop();
 	auto timeout = QTimer();
 	timeout.setSingleShot(true);
@@ -3429,12 +3426,42 @@ TEST_CASE(ForgetServerSucceedsAfterUnrelatedFailedWrite) {
 	}
 	CHECK(reported);
 	CHECK(!reportedResult);
+	CHECK(account->serverForgetPending());
+	CHECK(account->beginServerForget(binding));
+	CHECK(!account->serverForgetPending());
 	account.reset();
 
 	auto restarted
 		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
 									   QString(), databasePath, true);
 	CHECK(!restarted->serverForgetPending());
+}
+
+TEST_CASE(LogoutConfigWriteFailureKeepsAccountClosedAfterRestart) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	CHECK(QDir().mkpath(basePath));
+	const auto key = MakeEnrollmentStorageKey();
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+
+	Storage::SetMtpConfigWriteFailuresForTest(1);
+	const auto restoreConfigFailures
+		= gsl::finally([] { Storage::SetMtpConfigWriteFailuresForTest(0); });
+	CHECK(!account->writeMtpConfig(true));
+	CHECK(account->writeMtpAuthorizationFailure());
+	CHECK(account->mtpAuthorizationWriteFailed());
+	account.reset();
+
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
 
 TEST_CASE(ForgetServerTransitionReplaysAfterInterruption) {

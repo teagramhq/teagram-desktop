@@ -279,7 +279,9 @@ void Step::createSession(
 	const auto account = _account;
 	const auto showSessionError = crl::guard(this, [=] {
 		sessionCreationFailed();
-		showError(rpl::single(Lang::Hard::ServerError()));
+		if (!account->sessionExists()) {
+			showError(rpl::single(Lang::Hard::ServerError()));
+		}
 	});
 	account->createSessionAsync(
 		user, std::move(settings),
@@ -304,12 +306,19 @@ void Step::createSession(
 				PrepareSupportMode(&session);
 			}
 			const auto dataName = account->local().dataName();
-			Local::syncAsync([dataName](bool written) {
+			const auto weak = base::make_weak(account);
+			Local::syncAsync([dataName, weak](bool written) {
 				if (!written) {
 					LOG(("Local Storage Error: could not flush post-auth "
 						 "state (session settings, chat filters, app config) "
-						 "for account '%1'; that state may be lost.")
+						 "for account '%1'; rescheduling the session settings "
+						 "save.")
 							.arg(dataName));
+					if (const auto strong = weak.get()) {
+						if (strong->sessionExists()) {
+							strong->session().saveSettingsDelayed();
+						}
+					}
 				}
 			});
 		});
