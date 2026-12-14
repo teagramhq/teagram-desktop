@@ -198,7 +198,9 @@ public:
 		Fn<void(bool)> done);
 	bool writeMtpAuthorizationFailure();
 	void writeMtpAuthorizationFailureAsync(Fn<void(bool)> done);
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	[[nodiscard]] bool mtpAuthorizationFailureMarkerPresent() const;
+#endif
 	bool writeMtpData(bool sync = false);
 	bool writeMtpConfig(bool sync = false);
 	void writeMtpConfigAsync(Fn<void(bool)> done);

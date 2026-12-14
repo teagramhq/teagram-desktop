@@ -486,7 +486,10 @@ void AsyncWriteManager::syncAsync(Fn<void(bool)> done) {
 
 void AsyncWriteManager::stop() {
 	if (_manager) {
-		static_cast<void>(sync());
+		if (!sync()) {
+			LOG(("Storage Error: could not flush pending storage writes "
+				 "at shutdown."));
+		}
 		_manager.reset();
 	}
 	_finished = true;

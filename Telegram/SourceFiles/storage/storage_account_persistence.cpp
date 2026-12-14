@@ -725,6 +725,7 @@ void Account::writeMtpAuthorizationAsync(
 				  }));
 }
 
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 bool Account::mtpAuthorizationFailureMarkerPresent() const {
 	const auto base = _basePath + kMtpAuthorizationWriteFailedFile;
 	for (const auto suffix : {'s', '0', '1'}) {
@@ -734,6 +735,7 @@ bool Account::mtpAuthorizationFailureMarkerPresent() const {
 	}
 	return false;
 }
+#endif
 
 void Account::clearMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 	clearMtpAuthorizationFailureAsync(
