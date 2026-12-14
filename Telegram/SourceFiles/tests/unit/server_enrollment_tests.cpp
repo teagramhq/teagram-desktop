@@ -1464,6 +1464,77 @@ TEST_CASE(InheritedPinTrustAllowsReenrollmentWithoutSessionAuthorization) {
 	CHECK(!Main::details::CanReenrollServerPin(false, false, true));
 }
 
+// Confirming a copied pin's identity change replaces only the new account's
+// stored pin. Both accounts are read back from disk, so the source account's
+// pin, authorization and trust must survive the replacement on storage.
+TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto sourcePath = directory.path() + u"source/"_q;
+	const auto linkedPath = directory.path() + u"linked/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto sourcePin = MakeEndpointRefreshPin("10.4.1.7");
+	auto replacementPin = MakeEndpointRefreshPin("100.124.236.66");
+	replacementPin.key = std::make_shared<details::RSAPublicKey>(
+		bytes::make_span(kDifferentEnrollmentServerKey,
+						 sizeof(kDifferentEnrollmentServerKey) - 1));
+
+	auto sourceConfig
+		= std::make_shared<MTP::Config>(MTP::Environment::Production);
+	CHECK(sourceConfig->dcOptions().setCustomServer(sourcePin));
+	CHECK(sourceConfig->dcOptions().markAuthorized(2));
+	auto source = std::make_unique<Storage::Account>(
+		sourcePath, key, std::move(sourceConfig), false,
+		[] { return QByteArray("source-server-auth-key"); });
+	CHECK(source->writeMtpConfig(true));
+	CHECK(source->writeMtpData(true));
+
+	// The copied pin arrives unauthorized here, with inherited trust only.
+	auto linkedConfig
+		= std::make_shared<MTP::Config>(MTP::Environment::Production);
+	linkedConfig->dcOptions().constructUnenrolled();
+	CHECK(linkedConfig->dcOptions().setCustomServerFromExistingAccount(
+		sourcePin));
+	CHECK(linkedConfig->dcOptions().hasInheritedPinTrust());
+
+	// The confirmed identity change wipes the copied pin, then enrolls the
+	// presented key on the new account only.
+	linkedConfig->dcOptions().constructUnenrolled();
+	CHECK(linkedConfig->dcOptions().setCustomServer(replacementPin));
+	auto linked = std::make_unique<Storage::Account>(
+		linkedPath, key, std::move(linkedConfig), false,
+		[] { return QByteArray("linked-server-auth-key"); });
+	CHECK(linked->writeMtpConfig(true));
+
+	const auto storedSource = ReadEnrollmentConfig(sourcePath, key);
+	const auto storedLinked = ReadEnrollmentConfig(linkedPath, key);
+	CHECK(storedSource != nullptr);
+	CHECK(storedLinked != nullptr);
+	if (storedSource) {
+		CHECK(MTP::SameCustomServerPin(storedSource->dcOptions().customServer(),
+									   sourcePin));
+		CHECK(storedSource->dcOptions().isAuthorized(2));
+		CHECK(!storedSource->dcOptions().hasInheritedPinTrust());
+	}
+	if (storedLinked) {
+		CHECK(MTP::SameCustomServerPin(storedLinked->dcOptions().customServer(),
+									   replacementPin));
+		const auto storedKey = storedLinked->dcOptions().customServer().key;
+		CHECK(storedKey != nullptr);
+		if (storedKey) {
+			CHECK(storedKey->fingerprint()
+				  == replacementPin.key->fingerprint());
+		}
+		CHECK(!storedLinked->dcOptions().hasInheritedPinTrust());
+	}
+}
+
 TEST_CASE(LinkedServerPinSelectionRequiresMatchingHostAndValidKey) {
 	const auto selection = u"teagram.tailaa4918.ts.net"_q;
 	auto matching = MakeEndpointRefreshPin("100.124.236.66");
