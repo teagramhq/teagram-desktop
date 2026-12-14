@@ -3454,7 +3454,24 @@ TEST_CASE(LogoutConfigWriteFailureKeepsAccountClosedAfterRestart) {
 	Storage::SetMtpConfigWriteFailuresForTest(1);
 	const auto restoreConfigFailures
 		= gsl::finally([] { Storage::SetMtpConfigWriteFailuresForTest(0); });
-	CHECK(!account->writeMtpConfig(true));
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto reported = false;
+	auto reportedResult = true;
+	account->writeMtpConfigAsync([&](bool written) {
+		reportedResult = written;
+		reported = true;
+		loop.quit();
+	});
+	if (!reported) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(reported);
+	CHECK(!reportedResult);
 	CHECK(account->writeMtpAuthorizationFailure());
 	CHECK(account->mtpAuthorizationWriteFailed());
 	account.reset();

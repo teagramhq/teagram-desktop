@@ -1748,6 +1748,9 @@ void Account::forcedLogOut() {
 }
 
 void Account::loggedOut() {
+	// destroySession() and resetAuthorizationKeys() zero _sessionUserId, so
+	// the user the server forget binds to is captured before either runs.
+	const auto sessionUserId = _sessionUserId;
 	cancelPendingSessionCreation();
 	_loggingOut = false;
 	cancelServerEndpointRefresh();
@@ -1772,27 +1775,41 @@ void Account::loggedOut() {
 		resetAuthorizationKeys();
 		if (clearedAuthorization || unbound
 			|| local().mtpAuthorizationWriteFailed()) {
-			if (!local().writeMtpConfig(true)) {
+			// The cancel above already queued the failure marker restore, and
+			// this replacement config lands after it. The account stays closed
+			// on disk until it is written, and a failed write blocks it.
+			const auto pin = _mtp->dcOptions().customServer();
+			const auto binding = Storage::ServerCacheBinding{
+				.fingerprintKnown = bool(pin.key),
+				.fingerprint = pin.key ? pin.key->fingerprint() : uint64(0),
+				.userIdKnown = bool(sessionUserId),
+				.userId = sessionUserId.bare,
+			};
+			local().writeMtpConfigAsync(crl::guard(this, [=](bool written) {
+				if (written) {
+					return;
+				}
 				LOG(("MTP Error: could not persist the cleared authorization "
 					 "config during logout; keeping the account blocked."));
-				const auto pin = _mtp->dcOptions().customServer();
-				const auto binding = Storage::ServerCacheBinding{
-					.fingerprintKnown = bool(pin.key),
-					.fingerprint = pin.key ? pin.key->fingerprint() : uint64(0),
-					.userIdKnown = bool(_sessionUserId),
-					.userId = _sessionUserId.bare,
-				};
-				_mtp->dcOptions().constructBlocked();
-				if (!local().writeMtpAuthorizationFailure()) {
-					LOG(("MTP Error: could not persist the authorization "
-						 "failure marker during logout."));
-				}
-				Ui::show(MakePinFailureBox(
-					PinFailure::AuthorizationWriteFailed, crl::guard(this, [=] {
-						return details::CommitServerForget(
-							_local.get(), binding, [] { Core::Restart(); });
-					})));
-			}
+				local().writeMtpAuthorizationFailureAsync(
+					crl::guard(this, [=](bool marked) {
+						if (!marked) {
+							LOG(("MTP Error: could not persist the "
+								 "authorization failure marker during "
+								 "logout."));
+						}
+						if (_mtp) {
+							_mtp->dcOptions().constructBlocked();
+						}
+						Ui::show(MakePinFailureBox(
+							PinFailure::AuthorizationWriteFailed,
+							crl::guard(this, [=] {
+								return details::CommitServerForget(
+									_local.get(), binding,
+									[] { Core::Restart(); });
+							})));
+					}));
+			}));
 		}
 	} else {
 		discardStaleAuthorizationState();

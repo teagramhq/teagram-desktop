@@ -897,6 +897,21 @@ void Account::writeMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 				  });
 }
 
+void Account::writeMtpConfigAsync(Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(bool(done));
+
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = false;
+	{
+		details::WriteBatchScope scope(batch, nullptr);
+		accepted = writeMtpConfig(false);
+	}
+	batch->finish(accepted, [done = std::move(done)](bool written) mutable {
+		done(written);
+	});
+}
+
 bool Account::writeMtpData(bool sync) {
 	Expects(_localKey != nullptr);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
