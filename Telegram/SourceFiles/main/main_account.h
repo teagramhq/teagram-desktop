@@ -12,6 +12,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_server_enrollment.h"
 #include "mtproto/mtp_instance.h"
 #include "base/weak_ptr.h"
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "storage/storage_account.h"
+#endif
 
 #include <optional>
 
@@ -298,6 +301,9 @@ private:
 	std::optional<MTP::CustomServer> _mtpForKeysDestroyPin;
 	MTP::ServerEndpointRefreshTransaction _endpointRefresh;
 	bool _loggingOut = false;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	std::optional<Storage::ServerCacheBinding> _forgetBindingForRegressionTest;
+#endif
 	bool _restoredSession = false;
 	bool _serverCacheBindingMismatchPending = false;
 	bool _serverEndpointRefreshIdentityFailure = false;

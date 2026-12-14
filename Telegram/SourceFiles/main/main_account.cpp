@@ -1800,6 +1800,9 @@ void Account::loggedOut(UserId sessionUserId) {
 				.userIdKnown = bool(sessionUserId),
 				.userId = sessionUserId.bare,
 			};
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+			_forgetBindingForRegressionTest = binding;
+#endif
 			local().writeMtpConfigAsync(crl::guard(this, [=](bool written) {
 				if (written) {
 					return;

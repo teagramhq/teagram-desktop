@@ -276,6 +276,10 @@ class AccountLifecycleRegressionAccess {
 	static void resetAuthorizationKeys(Main::Account &account) {
 		account.resetAuthorizationKeys();
 	}
+	[[nodiscard]] static std::optional<Storage::ServerCacheBinding>
+	forgetBindingForRegressionTest(const Main::Account &account) {
+		return account._forgetBindingForRegressionTest;
+	}
 	[[nodiscard]] static bool restoredSession(const Main::Account &account) {
 		return account._restoredSession;
 	}
@@ -21290,6 +21294,90 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			   != Storage::ServerCacheBindingStatus::Match) {
 		return failAccountLifecycle(
 			"forced-logout fixture did not return to a clean enrolled state");
+	}
+
+	// A first login that is still pending has no published session, so the
+	// forced logout must bind its Forget to the pending user. A zero
+	// _sessionUserId here would leave the Forget binding user-unknown.
+	if (!ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle("could not pin the first-login logout "
+									"fixture");
+	}
+	ResetLifecycleWriteCountsForRegressionTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto firstLoginWritesPaused = true;
+	const auto resumeFirstLoginWrites = gsl::finally([&] {
+		if (firstLoginWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	auto firstLoginCompletion = false;
+	auto firstLoginResult = true;
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool created) {
+									firstLoginResult = created;
+									firstLoginCompletion = true;
+								});
+	if (firstLoginCompletion || account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != 0) {
+		return failAccountLifecycle("first-login logout fixture did not leave "
+									"an authorization write pending");
+	}
+	static_cast<void>(Storage::details::Sync());
+	if (!WaitForRegressionCondition([&] {
+			return GetLifecycleWriteCountsForRegressionTest()
+					   .authorizationSnapshot
+				   >= 1;
+		})) {
+		return failAccountLifecycle("first-login logout fixture did not queue "
+									"the authorization snapshot");
+	}
+	static_cast<void>(Storage::details::Sync());
+	Storage::SetMtpConfigWriteFailuresForTest(1);
+	const auto resetConfigFailures
+		= gsl::finally([] { Storage::SetMtpConfigWriteFailuresForTest(0); });
+	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
+	Storage::details::ResumeWriteSchedulingForTest();
+	firstLoginWritesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			return firstLoginCompletion && !firstLoginResult
+				   && !account->sessionExists();
+		})) {
+		return failAccountLifecycle("first-login forced logout kept the "
+									"pending session");
+	}
+	static_cast<void>(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	const auto forgetBinding = Tests::AccountLifecycleRegressionAccess::
+		forgetBindingForRegressionTest(*account);
+	if (!forgetBinding || !forgetBinding->fingerprintKnown
+		|| forgetBinding->fingerprint != originalFingerprint
+		|| !forgetBinding->userIdKnown || forgetBinding->userId != 4242
+		|| account->local().checkServerCacheBinding(originalFingerprint, 4242)
+			   != Storage::ServerCacheBindingStatus::Match) {
+		return failAccountLifecycle("first-login forced logout bound the "
+									"Forget to a user other than its pending "
+									"cache binding");
+	}
+	if (const auto primary = Core::App().activePrimaryWindow()) {
+		primary->hideLayer(anim::type::instant);
+	}
+	if (!Main::details::CommitServerForget(&account->local(), *forgetBinding,
+										   [] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not clear the first-login forced-logout fixture");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists() || !HasNoAuthorizationState(account)
+		|| !account->mtp().dcOptions().unenrolled()) {
+		return failAccountLifecycle(
+			"first-login forced logout restored pending authorization on "
+			"restart");
 	}
 
 	const auto replacementAccount = domain.add(MTP::Environment::Production);
