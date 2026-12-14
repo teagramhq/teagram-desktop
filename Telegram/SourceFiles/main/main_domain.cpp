@@ -309,9 +309,6 @@ Domain::addWithConfig(MTP::Environment environment, bool linkedServer,
 		mainDcId = account->mtp().mainDcId();
 		return cloneConfig(account->mtp().config());
 	};
-	// Ordinary new accounts never inherit another account's custom server.
-	// Linked-server accounts take a separate fresh-config path below and
-	// copy a pin only when its saved selection matches the confirmed link.
 	const auto usable = [&](not_null<Account*> account) {
 		const auto &config = account->mtp().config();
 		return (account->mtp().environment() == environment)
@@ -558,9 +555,6 @@ void Domain::removeRedundantAccounts() {
 		const auto reenrollmentPending
 			= i->account->local().serverReenrollmentPending();
 		// The active account may not have a window during startup or a
-		// headless regression, but dropping it invalidates _active. A pending
-		// re-enrollment marker also reserves this account's index until its
-		// wipe completes.
 		if (i->account.get() == _active.current()
 			|| Core::App().separateWindowFor(not_null(i->account.get()))
 			|| i->account->sessionExists() || reenrollmentPending

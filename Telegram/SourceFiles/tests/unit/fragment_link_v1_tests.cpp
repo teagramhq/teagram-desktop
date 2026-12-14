@@ -203,8 +203,6 @@ TEST_CASE(FragmentLinkV1ConfirmedOpenRunsAfterDispatchReturns) {
 	const auto url = u"https://web.teagram.io/"_q + *code;
 	const auto opened = std::make_shared<int>(0);
 	auto accepted = std::function<void(bool)>();
-	// The handlers are temporaries here; the gate must keep what it
-	// stored and run it after this call has returned.
 	CHECK(DispatchUrl(
 		gate, url,
 		UrlDispatchHandlers{

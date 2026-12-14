@@ -169,8 +169,6 @@ public:
 	bool writeServerReenrollmentTombstone();
 	bool completeServerReenrollment();
 	void completeServerReenrollmentAsync(Fn<void(bool)> done);
-	// Refresh from disk only while loading an account. The getter is a cached
-	// value so account-list maintenance never probes storage on the UI thread.
 	[[nodiscard]] bool readServerReenrollmentPending();
 	[[nodiscard]] bool serverReenrollmentPending() const;
 	[[nodiscard]] bool serverReenrollmentCleanupInProgress() const {

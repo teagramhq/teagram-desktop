@@ -836,8 +836,6 @@ bool Account::beginServerReenrollment(
 										   dcOptions.hasInheritedPinTrust())) {
 			return false;
 		}
-		// Persist this account's index before creating its durable wipe marker.
-		// A failed cleanup must still reserve the same slot after a restart.
 		if (!_domain->local().writeAccounts(true)) {
 			LOG(("MTP Error: could not persist the account list before "
 				 "server re-enrollment."));

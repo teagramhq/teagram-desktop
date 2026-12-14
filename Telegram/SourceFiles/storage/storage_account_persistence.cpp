@@ -250,8 +250,6 @@ ReadServerForgetTombstone(
 		logFailure(u"webview storage path validation"_q, webviewOther);
 		return false;
 	}
-	// Flush queued writes before removing their destinations. The account is
-	// paused while this runs, so no new server-scoped data can be admitted.
 	details::Sync();
 	const auto removePath = [&](const QString &step, const QString &path) {
 		if (RemovePath(path)) {

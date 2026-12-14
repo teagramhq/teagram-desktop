@@ -49,7 +49,6 @@ class WriteOperationGate final {
 
 using WriteOperation = WriteOperationGate::Operation;
 
-// Keeps the shared writer alive across an asynchronous file cleanup.
 [[nodiscard]] WriteOperation BeginWriteOperation();
 
 [[nodiscard]] QString ToFilePart(FileKey val);

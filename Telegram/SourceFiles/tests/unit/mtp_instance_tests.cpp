@@ -195,9 +195,6 @@ TEST_CASE(InheritedPinKeyMismatchReachesTheIdentityChangeConfirmation) {
 	const auto mismatch = Report(2, PinnedServerFailure::KeyMismatch);
 	const auto dcMismatch = Report(2, PinnedServerFailure::DcIdMismatch);
 
-	// A pin copied from another account is unauthorized here until this
-	// account confirms it. Its key mismatch must show the confirmation with
-	// both fingerprints, not the dead-end generic error.
 	CHECK(
 		MTP::ShouldShowPinnedServerIdentityChange(mismatch, true, false, true));
 	CHECK(!MTP::ShouldShowPinnedServerIdentityChange(mismatch, false, false,

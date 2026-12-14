@@ -1842,8 +1842,6 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	if (!controller && primary) {
 		controller = primary->sessionController();
 	}
-	// Start URLs and window-less clicks have no originating window; the pin
-	// then comes from the primary window's session the link opens in.
 	const auto originatingPin
 		= controller ? controller->session().mtp().config().customServer()
 					 : MTP::CustomServer();
@@ -1851,9 +1849,6 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 								 ? controller->session().mtp().environment()
 							 : primary ? primary->account().mtp().environment()
 									   : MTP::Environment::Production;
-	// The consent and open handlers can outlive this call: ConfirmationGate
-	// keeps them until the user answers. They capture only values and weak
-	// window handles, never references to the locals above.
 	const auto weakController = base::make_weak(controller);
 	const auto weakPrimary = base::make_weak(primary);
 	return FragmentLinkV1::DispatchUrl(

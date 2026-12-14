@@ -240,8 +240,6 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 					   raw->mtp().dcOptions().customServer())
 					   == MTP::CustomServerIdentity(
 						   _account->mtp().dcOptions().customServer())) {
-				// The confirmed link belongs to the account it opens in;
-				// this sign-in's account is about to be logged out.
 				if (const auto linked
 					= base::take(getData()->linkedFragmentLink)) {
 					raw->setPendingConfirmedFragmentLink(*linked);

@@ -101,8 +101,6 @@ using ConsentResult = std::function<void(bool)>;
 using ConfirmationCloser = std::function<void()>;
 
 struct UrlDispatchHandlers {
-	// sameOrigin: the link names the server the originating account
-	// already uses, so accepting it opens in that account.
 	std::function<ConfirmationCloser(const Link &, bool sameOrigin,
 									 ConsentResult)>
 		showOtherServerConfirmation;
@@ -112,8 +110,6 @@ struct UrlDispatchHandlers {
 
 [[nodiscard]] std::optional<Link> Decode(const QString &fragment);
 [[nodiscard]] UrlResult DecodeUrl(const QString &url);
-// Every incoming URL dispatch invalidates an older cross-server consent,
-// including URLs that are not v1 links.
 [[nodiscard]] UrlResult DecodeUrlForDispatch(ConfirmationGate &gate,
 											 const QString &url);
 [[nodiscard]] bool DispatchUrl(ConfirmationGate &gate, const QString &url,

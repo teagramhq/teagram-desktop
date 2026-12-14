@@ -331,8 +331,6 @@ bool Widget::backToRetainedInviteForRegressionTest() {
 		if (_stepHistory.size() < 2) {
 			return false;
 		}
-		// Finish transitions synchronously in this fixture so the regression
-		// exercises history navigation without depending on paint timing.
 		if (getStep()->animating()) {
 			getStep()->showFast();
 		}
@@ -890,8 +888,6 @@ void Widget::showServerIdentityChange(
 		return;
 	}
 	if (!report.presentedFingerprint) {
-		// An empty key list names no replacement key to confirm. Confirming
-		// a zero fingerprint would drop the pin and skip the next check.
 		getStep()->showError(tr::lng_intro_server_reenrollment_failed());
 		return;
 	}
@@ -1004,8 +1000,6 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 }
 
 void Widget::releaseStepApisBeforeMtpDestroy() {
-	// Hidden history steps can retain senders too. Release every sender after
-	// durable cleanup and immediately before the account replaces MTProto.
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	auto allReleased = (&_account->mtp() == _reenrollmentMtpForRegressionTest)
 					   && !_reenrollmentMtpReplacedForRegressionTest;

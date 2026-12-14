@@ -285,8 +285,6 @@ void HiddenUrlClickHandler::Open(QString url, QVariant context) {
 		url = external;
 	}
 	const auto originController = my.sessionWindow.get();
-	// Every URL dispatch must invalidate older consent, including ordinary
-	// links that are not v1 candidates.
 	if (Core::TryOpenFragmentLinkV1(url, context)) {
 		return;
 	}

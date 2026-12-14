@@ -73,8 +73,6 @@ TEST_CASE(ConfirmedFingerprintRequiresFreshConfirmationWhenItChanges) {
 }
 
 TEST_CASE(CopiedPinIsTheBaselineForARefusedServer) {
-	// A browser-only refusal leaves the copied pin on the account while no
-	// fingerprint has been confirmed in this step.
 	const auto accepted = AcceptedServerFingerprint(0, 42);
 	CHECK(accepted == 42);
 	CHECK(CheckServerFingerprint(accepted, 43)

@@ -1420,8 +1420,6 @@ StoreRefusedDownloadHistory(not_null<Main::Account *> account,
 	if (!Core::MacProtectedPath::IntegrationTestActive()) {
 		return true;
 	}
-	// This is metadata for a protected cache path. Persist the string without
-	// statting the path; the regression checks it is ignored when loaded.
 	const auto serialized = SerializeRefusedDownloadHistory(path, itemId);
 	struct Serialization final {
 		bool ran = false;
@@ -1435,9 +1433,6 @@ StoreRefusedDownloadHistory(not_null<Main::Account *> account,
 		serialization->ran = true;
 		serialization->bytes = serialized;
 		if (loopGuard) {
-			// writeLocations() persists synchronously after serialization.
-			// Quit through the event queue so the wait observes the completed
-			// write, not just the callback that prepares its bytes.
 			QMetaObject::invokeMethod(loopGuard.data(), &QEventLoop::quit,
 									  Qt::QueuedConnection);
 		}
@@ -4127,7 +4122,6 @@ class RegressionAccountCleanup final {
 	auto linked
 		= not_null<Main::Account *>(domain.accounts().back().account.get());
 	RegressionAccountCleanup cleanup(domain, linked, source);
-	// Keep the refused sign-in queued while re-enrollment replaces its sender.
 	linked->mtp().holdServerEnrollmentRefusalDeliveriesForRegressionTest();
 	linked->appConfig().start();
 	const auto appConfigSenderPrepared
@@ -6560,9 +6554,6 @@ template <typename Condition>
 	const auto missingTargetContext
 		= QVariant::fromValue(ClickHandlerContext{});
 	for (const auto &url : routes) {
-		// A missing click target must not select another account or request
-		// window activation. macOS can change focus as a side effect of OS
-		// activation, so record Controller::activate() requests separately.
 		const auto activeAccountBeforeMissingController
 			= &app.domain().active();
 		const auto stockActivationRequestsBefore
@@ -21131,7 +21122,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	};
 }
 
-// Exposes the protected post-auth finish path of a real intro step.
 class RegressionFinishProbeStep final : public Intro::details::Step {
   public:
 	RegressionFinishProbeStep(QWidget *parent,
@@ -21145,8 +21135,6 @@ class RegressionFinishProbeStep final : public Intro::details::Step {
 	void submit() override {}
 };
 
-// An account whose window is already built must take a link queued for it
-// on the activation that brings it forward, without a main window rebuild.
 [[nodiscard]] bool
 ConfirmedLinkOpensWhenOpenAccountActivates(not_null<Main::Account *> fallback) {
 	auto &domain = Core::App().domain();
@@ -21183,8 +21171,6 @@ ConfirmedLinkOpensWhenOpenAccountActivates(not_null<Main::Account *> fallback) {
 			   gConfirmedFragmentLinkOpens == 1);
 }
 
-// The sign-in resolved to an account that already exists here, so the link
-// must move to that account's pending slot and not die with the new intro.
 [[nodiscard]] bool ConfirmedLinkTransfersToExistingAccountAfterSignIn(
 	not_null<Main::Account *> fallback) {
 	auto &domain = Core::App().domain();

@@ -89,16 +89,11 @@ enum class ServerFingerprintCheck {
 	Refuse,
 };
 
-// The fingerprint this step has accepted: one confirmed in this step, else
-// the pin the account already holds (including a pin copied from another
-// account). Zero means there is no pin yet, which is an initial enrollment.
 [[nodiscard]] inline uint64 AcceptedServerFingerprint(uint64 confirmed,
 													  uint64 held) {
 	return confirmed ? confirmed : held;
 }
 
-// A presented key of zero names no key at all, so it can never be enrolled
-// or confirmed. Only an account with no pin may enroll without a prompt.
 [[nodiscard]] inline ServerFingerprintCheck
 CheckServerFingerprint(uint64 accepted, uint64 presented) {
 	if (!presented) {

@@ -236,8 +236,6 @@ public:
 	// without copying auth keys or session authorization.
 	[[nodiscard]] bool
 	setCustomServerFromExistingAccount(const CustomServer &server);
-	// This is persisted provenance/trust for an inherited pin, independent
-	// of whether this account has an authorized session on that DC.
 	[[nodiscard]] bool hasInheritedPinTrust() const;
 	[[nodiscard]] bool
 	refreshCustomServerEndpoint(const CustomServer &original,

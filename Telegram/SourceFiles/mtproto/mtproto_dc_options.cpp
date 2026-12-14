@@ -334,9 +334,6 @@ std::string CustomServerIdentity(const CustomServer &server) {
 
 namespace {
 
-// The session tag names a server by its selected host and its pinned key.
-// An authenticated endpoint refresh may change the IP and port, and sessions
-// keep their tag across that refresh, so neither belongs in this identity.
 [[nodiscard]] std::string
 CustomServerSessionIdentity(const CustomServer &server) {
 	if (server.empty() || !server.key || !server.key->valid()) {
@@ -1051,8 +1048,6 @@ QByteArray DcOptions::serialize() const {
 
 	// Pinned custom server. Literal endpoint identity (dcId, ip, port)
 	// and the key bytes are persisted here; v7 adds the hostname, v8 adds the
-	// optional WebSocket endpoint, v9 adds its transport mode, and v10 adds
-	// inherited pin trust.
 	// The fingerprint is recomputed on load.
 	// Without dcId the CDN-shadowing control cannot match and the pin is
 	// silently ineffective.

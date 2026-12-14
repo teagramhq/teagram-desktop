@@ -1098,13 +1098,9 @@ void ServerWidget::commitBinding(
 	_deadline->stop();
 	const auto state = serverStepState();
 	if (!CanCommitServerSelection(state)) {
-		// A concurrent authorization, binding or wipe won the race. The
-		// existing account remains immutable and this candidate is discarded.
 		discoveryFailed(false);
 		return;
 	}
-	// A pin copied from another account is the baseline too, so a key that
-	// differs from it needs the same confirmation as a replaced pin.
 	const auto &held = account().mtp().dcOptions().customServer();
 	const auto accepted = details::AcceptedServerFingerprint(
 		getData()->confirmedServerFingerprint,
@@ -1125,8 +1121,6 @@ void ServerWidget::commitBinding(
 			.confirmed =
 				[weak, presented, result](Fn<void()> &&close) {
 					if (weak) {
-						// Resume this checked commit; submit() would return
-						// early while the discovery is still marked connecting.
 						weak->getData()->confirmedServerFingerprint = presented;
 						weak->commitBinding(result);
 					}

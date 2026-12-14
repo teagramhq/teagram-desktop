@@ -866,7 +866,6 @@ TEST_CASE(SessionTagKeepsUserBitsFreeForSameServerUsers) {
 	CHECK(tag != 0);
 	CHECK((tag & userBits) == 0);
 	CHECK((tag & kSessionUniqueIdTestModeBit) == 0);
-	// User 1 on this server and user 2^40+1 on the default server must differ.
 	CHECK((uint64(1) | tag) != ((uint64(1) << 40) | uint64(1)));
 }
 
@@ -1517,7 +1516,6 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 	CHECK(source->writeMtpConfig(true));
 	CHECK(source->writeMtpData(true));
 
-	// The copied pin arrives unauthorized here, with inherited trust only.
 	auto linkedConfig
 		= std::make_shared<MTP::Config>(MTP::Environment::Production);
 	linkedConfig->dcOptions().constructUnenrolled();
@@ -1530,8 +1528,6 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 		linkedTempPath, linkedDatabasePath, quint64(2));
 	CHECK(linked->writeMtpConfig(true));
 
-	// Confirming the identity change passes the same destructive gate, then
-	// writes the durable tombstone before the in-place completion runs.
 	CHECK(Main::details::CanReenrollServerPin(true, false, true));
 	auto tombstoneCalls = 0;
 	CHECK(Main::details::CommitServerReenrollment(
@@ -1546,7 +1542,6 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 	CHECK(!linked->serverReenrollmentPending());
 	linked.reset();
 
-	// The new account restarts unenrolled and enrolls the presented key only.
 	auto replacementConfig
 		= std::make_shared<MTP::Config>(MTP::Environment::Production);
 	replacementConfig->dcOptions().constructUnenrolled();
@@ -1719,7 +1714,6 @@ TEST_CASE(StorageWriteOperationGateStopsWriterOnlyOnce) {
 TEST_CASE(StorageMapWriteCoalescingUsesFullDestination) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
-	// Keep the signed-in map queued while the cleanup account writes its map.
 	Storage::details::PauseWritesForTest(true);
 	const auto resumeWrites
 		= gsl::finally([] { Storage::details::PauseWritesForTest(false); });
@@ -1881,7 +1875,6 @@ TEST_CASE(ServerReenrollmentPendingStateIsCachedAfterLoad) {
 	for (const auto &name : markerFiles) {
 		CHECK(QFile::remove(directory.path() + u"/tdata/"_q + name));
 	}
-	// The hot-path getter remains a snapshot. Startup or cleanup refreshes it.
 	CHECK(restarted->serverReenrollmentPending());
 	CHECK(!restarted->readServerReenrollmentPending());
 	CHECK(!restarted->serverReenrollmentPending());
@@ -1971,8 +1964,6 @@ TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 	CHECK(pending->writeMtpData(true));
 	CHECK(pending->writeServerReenrollmentTombstone());
 	CHECK(pending->serverReenrollmentPending());
-	// Keep the durable marker after a failed cleanup, then ensure startup
-	// still restores this account's index while replaying the wipe.
 	pending->setServerReenrollmentInterruptionForTest(1);
 	CHECK(!pending->completeServerReenrollment());
 	CHECK(pending->serverReenrollmentPending());

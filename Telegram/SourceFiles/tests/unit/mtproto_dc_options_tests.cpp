@@ -621,8 +621,6 @@ TEST_CASE(ExistingServerPinTrustPersistsIndependentlyOfAuthorization) {
 	CHECK(!restored.isAuthorized(server.dcId));
 }
 
-// Confirming a copied pin's identity change re-enrolls only the new account.
-// The source account's pin and trust live in its own options and are untouched.
 TEST_CASE(ConfirmedCopiedPinReplacementLeavesTheSourcePinUnchanged) {
 	const auto server = MakeCustomServer();
 	auto source = DcOptions(Environment::Production);
