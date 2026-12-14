@@ -2620,6 +2620,24 @@ TEST_CASE(TelegramdSessionsStopProxyRotationOnRefusedWebSelection) {
 	CHECK(Main::details::proxyRotationAllowed(socks, pinned));
 }
 
+TEST_CASE(TelegramdSessionsNeverObserveRotationOnRefusedWebSelection) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	// One pinned production session refuses the WEB selection: no probe starts.
+	CHECK(!Main::details::proxyRotationObservable(true, web, {&pinned}));
+	CHECK(
+		!Main::details::proxyRotationObservable(true, web, {&stock, &pinned}));
+	CHECK(Main::details::proxyRotationObservable(true, web, {&stock}));
+	CHECK(Main::details::proxyRotationObservable(true, socks, {&pinned}));
+	CHECK(!Main::details::proxyRotationObservable(false, socks, {&stock}));
+}
+
 TEST_CASE(TelegramdSessionsRefuseWebProxyUndoAfterSessionSwitch) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));

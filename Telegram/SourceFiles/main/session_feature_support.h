@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace Main::details {
 
@@ -58,6 +59,21 @@ template <typename Undo>
 [[nodiscard]] inline bool proxyRotationAllowed(const MTP::ProxyData &selected,
 											   const MTP::DcOptions &options) {
 	return !webProxyRefused(selected, options);
+}
+
+// A refused WEB selection starts no rotation probe and no switch.
+[[nodiscard]] inline bool
+proxyRotationObservable(bool configured, const MTP::ProxyData &selected,
+						const std::vector<const MTP::DcOptions *> &accounts) {
+	if (!configured) {
+		return false;
+	}
+	for (const auto options : accounts) {
+		if (!proxyRotationAllowed(selected, *options)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 template <typename Restore>

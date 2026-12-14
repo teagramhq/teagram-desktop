@@ -49,16 +49,15 @@ void ProxyRotationManager::handleConnectionStateChanged(
 
 bool ProxyRotationManager::shouldObserve() const {
 	const auto &settings = App().settings().proxy();
-	if (!settings.isEnabled() || !settings.selected()
-		|| !settings.proxyRotationEnabled() || (settings.list().size() <= 1)) {
-		return false;
+	const auto configured = settings.isEnabled() && settings.selected()
+							&& settings.proxyRotationEnabled()
+							&& (settings.list().size() > 1);
+	auto options = std::vector<const MTP::DcOptions *>();
+	for (const auto account : productionAccounts()) {
+		options.push_back(&account->mtp().dcOptions());
 	}
-	const auto selected = settings.selected();
-	return ranges::all_of(productionAccounts(),
-						  [&](not_null<Main::Account *> account) {
-							  return Main::details::proxyRotationAllowed(
-								  selected, account->mtp().dcOptions());
-						  });
+	return Main::details::proxyRotationObservable(configured,
+												  settings.selected(), options);
 }
 
 std::vector<not_null<Main::Account*>> ProxyRotationManager::productionAccounts() const {
