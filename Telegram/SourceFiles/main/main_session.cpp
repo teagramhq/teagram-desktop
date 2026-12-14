@@ -424,7 +424,7 @@ uint64 Session::uniqueId() const {
 	// See also Account::willHaveSessionUniqueId.
 	return userId().bare
 		   | MTP::CustomServerSessionTag(mtp().dcOptions().customServer())
-		   | (isTestMode() ? 0x0100'0000'0000'0000ULL : 0ULL);
+		   | (isTestMode() ? MTP::kSessionUniqueIdTestModeBit : 0ULL);
 }
 
 UserId Session::userId() const {

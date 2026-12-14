@@ -838,11 +838,22 @@ TEST_CASE(SessionTagSeparatesServersSharingAKeyAndUserId) {
 	sameAddress.serverSelection = "alias.tailaa4918.ts.net";
 	CHECK(CustomServerSessionTag(CustomServer()) == 0);
 	CHECK(CustomServerSessionTag(original) != 0);
-	CHECK(CustomServerSessionTag(original) < (uint64(1) << 56));
+	CHECK(CustomServerSessionTag(original) < kSessionUniqueIdTestModeBit);
 	CHECK(CustomServerSessionTag(original) == CustomServerSessionTag(original));
 	CHECK(CustomServerSessionTag(original) != CustomServerSessionTag(other));
 	CHECK(CustomServerSessionTag(original)
 		  != CustomServerSessionTag(sameAddress));
+}
+
+TEST_CASE(SessionTagKeepsUserBitsFreeForSameServerUsers) {
+	const auto server = MakeEndpointRefreshPin("100.124.236.66");
+	const auto tag = CustomServerSessionTag(server);
+	const auto userBits = (uint64(1) << kSessionUniqueIdServerShift) - 1;
+	CHECK(tag != 0);
+	CHECK((tag & userBits) == 0);
+	CHECK((tag & kSessionUniqueIdTestModeBit) == 0);
+	// User 1 on this server and user 2^40+1 on the default server must differ.
+	CHECK((uint64(1) | tag) != ((uint64(1) << 40) | uint64(1)));
 }
 
 TEST_CASE(SessionTagIsUniqueAcrossManyServerIdentities) {
@@ -854,7 +865,7 @@ TEST_CASE(SessionTagIsUniqueAcrossManyServerIdentities) {
 			= "host" + std::to_string(i) + ".tailaa4918.ts.net";
 		const auto tag = CustomServerSessionTag(server);
 		CHECK(tag != 0);
-		CHECK(tag < (uint64(1) << 56));
+		CHECK(tag < kSessionUniqueIdTestModeBit);
 		CHECK(seen.insert(tag).second);
 		CHECK(CustomServerSessionTag(server) == tag);
 	}

@@ -103,6 +103,14 @@ BuildCustomServerFromDiscovery(const ServerSelectionCheck &selection,
 [[nodiscard]] bool SameCustomServerEndpoint(const CustomServer &left,
 											const CustomServer &right);
 [[nodiscard]] std::string CustomServerIdentity(const CustomServer &server);
+// Session unique ids are bare user ids with the server slot and test flag
+// ORed in: bits 0-47 hold the user (PeerId's bare mask), bits 48-62 hold the
+// CustomServerSessionTag slot, bit 63 marks the test DC. The fields never
+// overlap, so two users on one server, or a user on the default server, never
+// share a unique id.
+inline constexpr auto kSessionUniqueIdServerShift = uint64(48);
+inline constexpr auto kSessionUniqueIdServerSlots = uint64(0x7FFF);
+inline constexpr auto kSessionUniqueIdTestModeBit = uint64(1) << 63;
 [[nodiscard]] uint64 CustomServerSessionTag(const CustomServer &server);
 
 enum class DcType {

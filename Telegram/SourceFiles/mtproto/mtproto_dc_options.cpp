@@ -344,13 +344,13 @@ uint64 CustomServerSessionTag(const CustomServer &server) {
 	const auto lock = std::lock_guard(SessionTagMutex);
 	const auto found = SessionTagSlots.find(identity);
 	if (found != end(SessionTagSlots)) {
-		return found->second << 40;
+		return found->second << kSessionUniqueIdServerShift;
 	}
 	auto hash = uint64(14695981039346656037ULL);
 	for (const auto ch : identity) {
 		hash = (hash ^ uint8(ch)) * 1099511628211ULL;
 	}
-	constexpr auto kSlotCount = uint64(0xFFFF);
+	constexpr auto kSlotCount = kSessionUniqueIdServerSlots;
 	Expects(SessionTagUsedSlots.size() < kSlotCount);
 	auto slot = hash % kSlotCount + 1;
 	while (SessionTagUsedSlots.contains(slot)) {
@@ -358,7 +358,7 @@ uint64 CustomServerSessionTag(const CustomServer &server) {
 	}
 	SessionTagUsedSlots.insert(slot);
 	SessionTagSlots.emplace(identity, slot);
-	return slot << 40;
+	return slot << kSessionUniqueIdServerShift;
 }
 
 // Whether two pins name the same server: the same endpoint identity and
