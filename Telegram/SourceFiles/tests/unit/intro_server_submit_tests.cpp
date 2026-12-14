@@ -14,9 +14,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace {
 
+using Intro::details::AcceptedServerFingerprint;
 using Intro::details::CanCommitServerSelection;
 using Intro::details::CanResumeSavedServer;
-using Intro::details::ServerFingerprintNeedsConfirmation;
+using Intro::details::CheckServerFingerprint;
+using Intro::details::ServerFingerprintCheck;
 using Intro::details::ServerStepIsReadOnly;
 using Intro::details::ServerStepState;
 using Intro::details::ShowServerReenrollmentFailure;
@@ -63,10 +65,26 @@ TEST_CASE(BrowserOnlyRefusalAllowsReplacingPreAuthServer) {
 }
 
 TEST_CASE(ConfirmedFingerprintRequiresFreshConfirmationWhenItChanges) {
-	CHECK(!ServerFingerprintNeedsConfirmation(0, 42));
-	CHECK(!ServerFingerprintNeedsConfirmation(42, 42));
-	CHECK(ServerFingerprintNeedsConfirmation(42, 43));
-	CHECK(ServerFingerprintNeedsConfirmation(42, 0));
+	CHECK(CheckServerFingerprint(0, 42) == ServerFingerprintCheck::Enroll);
+	CHECK(CheckServerFingerprint(42, 42) == ServerFingerprintCheck::Match);
+	CHECK(CheckServerFingerprint(42, 43) == ServerFingerprintCheck::Confirm);
+	CHECK(CheckServerFingerprint(0, 0) == ServerFingerprintCheck::Refuse);
+	CHECK(CheckServerFingerprint(42, 0) == ServerFingerprintCheck::Refuse);
+}
+
+TEST_CASE(CopiedPinIsTheBaselineForARefusedServer) {
+	// A browser-only refusal leaves the copied pin on the account while no
+	// fingerprint has been confirmed in this step.
+	const auto accepted = AcceptedServerFingerprint(0, 42);
+	CHECK(accepted == 42);
+	CHECK(CheckServerFingerprint(accepted, 43)
+		  == ServerFingerprintCheck::Confirm);
+	CHECK(CheckServerFingerprint(accepted, 42)
+		  == ServerFingerprintCheck::Match);
+	CHECK(AcceptedServerFingerprint(43, 42) == 43);
+	CHECK(AcceptedServerFingerprint(0, 0) == 0);
+	CHECK(CheckServerFingerprint(AcceptedServerFingerprint(0, 0), 43)
+		  == ServerFingerprintCheck::Enroll);
 }
 
 TEST_CASE(ReenrollmentMarkerBlocksSavedResumeAndServerBinding) {

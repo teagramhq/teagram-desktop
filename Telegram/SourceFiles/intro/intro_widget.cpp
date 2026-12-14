@@ -889,6 +889,12 @@ void Widget::showServerIdentityChange(
 	if (_serverReenrollmentDialogShown) {
 		return;
 	}
+	if (!report.presentedFingerprint) {
+		// An empty key list names no replacement key to confirm. Confirming
+		// a zero fingerprint would drop the pin and skip the next check.
+		getStep()->showError(tr::lng_intro_server_reenrollment_failed());
+		return;
+	}
 	_serverReenrollmentDialogShown = true;
 
 	const auto weak = base::make_weak(this);

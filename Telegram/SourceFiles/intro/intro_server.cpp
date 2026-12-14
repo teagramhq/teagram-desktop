@@ -1103,20 +1103,32 @@ void ServerWidget::commitBinding(
 		discoveryFailed(false);
 		return;
 	}
-	const auto confirmed = getData()->confirmedServerFingerprint;
-	const auto presented = server->key ? server->key->fingerprint() : 0;
-	if (details::ServerFingerprintNeedsConfirmation(confirmed, presented)) {
+	// A pin copied from another account is the baseline too, so a key that
+	// differs from it needs the same confirmation as a replaced pin.
+	const auto &held = account().mtp().dcOptions().customServer();
+	const auto accepted = details::AcceptedServerFingerprint(
+		getData()->confirmedServerFingerprint,
+		held.key ? held.key->fingerprint() : uint64(0));
+	const auto presented = server->key ? server->key->fingerprint() : uint64(0);
+	const auto check = details::CheckServerFingerprint(accepted, presented);
+	if (check == details::ServerFingerprintCheck::Refuse) {
+		discoveryFailed(false);
+		return;
+	}
+	if (check == details::ServerFingerprintCheck::Confirm) {
 		const auto weak = base::make_weak(this);
 		Ui::show(Ui::MakeConfirmBox({
 			.text = tr::lng_intro_server_identity_changed(
 				tr::now, lt_pinned_fingerprint,
-				QString::number(qint64(confirmed)), lt_presented_fingerprint,
+				QString::number(qint64(accepted)), lt_presented_fingerprint,
 				QString::number(qint64(presented))),
 			.confirmed =
-				[weak, presented](Fn<void()> &&close) {
+				[weak, presented, result](Fn<void()> &&close) {
 					if (weak) {
+						// Resume this checked commit; submit() would return
+						// early while the discovery is still marked connecting.
 						weak->getData()->confirmedServerFingerprint = presented;
-						weak->submit();
+						weak->commitBinding(result);
 					}
 					close();
 				},
