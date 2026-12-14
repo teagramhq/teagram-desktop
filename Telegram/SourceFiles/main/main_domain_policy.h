@@ -44,6 +44,12 @@ template <typename Selection, typename Candidates, typename MatchesSelection>
 	return !reenrollmentPending && !cleanupInProgress;
 }
 
+inline constexpr auto kAccountsWriteAttempts = 3;
+
+[[nodiscard]] constexpr bool ShouldRetryAccountsWrite(int failedAttempts) {
+	return failedAttempts < kAccountsWriteAttempts;
+}
+
 [[nodiscard]] inline std::optional<int>
 SelectAccountForActivation(int preferred,
 						   const std::vector<AccountActivationSlot> &slots) {

@@ -169,3 +169,11 @@ TEST_CASE(PendingConfirmedLinkWaitsForAnUnlockedMainWindow) {
 	CHECK(!CanOpenPendingConfirmedLink(true, false, true));
 	CHECK(!CanOpenPendingConfirmedLink(false, false, false));
 }
+
+TEST_CASE(AccountsWriteRetriesStopAtTheAttemptLimit) {
+	using Main::details::kAccountsWriteAttempts;
+	using Main::details::ShouldRetryAccountsWrite;
+
+	CHECK(ShouldRetryAccountsWrite(kAccountsWriteAttempts - 1));
+	CHECK(!ShouldRetryAccountsWrite(kAccountsWriteAttempts));
+}
