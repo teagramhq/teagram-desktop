@@ -205,6 +205,7 @@ void MainWindow::openPendingLinkedFragmentLink() {
 	if (const auto controller = sessionController()) {
 		if (!Core::OpenConfirmedFragmentLinkV1(link, controller)) {
 			LOG(("Fragment Link Error: a confirmed link did not open."));
+			Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
 		}
 	} else {
 		LOG(("Fragment Link Error: dropping a confirmed link "

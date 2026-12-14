@@ -433,15 +433,13 @@ void Account::watchSessionChanges() {
 }
 
 uint64 Account::willHaveSessionUniqueId(MTP::Config *config) const {
-	// See also Session::uniqueId.
 	if (!_sessionUserId) {
 		return 0;
 	}
-	return _sessionUserId.bare
-		   | (config ? MTP::CustomServerSessionTag(config->customServer())
-					 : 0ULL)
-		   | (config && config->isTestMode() ? MTP::kSessionUniqueIdTestModeBit
-											 : 0ULL);
+	return MTP::ComposeSessionUniqueId(
+		_sessionUserId.bare,
+		config ? MTP::CustomServerSessionTag(config->customServer()) : 0ULL,
+		config && config->isTestMode());
 }
 
 bool Account::createSession(
@@ -1270,7 +1268,7 @@ void Account::setPendingLinkedServer(PendingLinkedServer linkedServer) {
 	_pendingLinkedServer = std::move(linkedServer);
 }
 
-PendingLinkedServer Account::takePendingLinkedServer() {
+std::optional<PendingLinkedServer> Account::takePendingLinkedServer() {
 	return base::take(_pendingLinkedServer);
 }
 

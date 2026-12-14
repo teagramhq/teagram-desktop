@@ -1633,19 +1633,21 @@ void DcOptions::applyCustomServerUnlocked(
 
 bool DcOptions::setCustomServer(
 		const CustomServer &server) {
-	return setCustomServer(server, false, false, false);
+	return setCustomServer(server, CustomServerAdoption{});
 }
 
 bool DcOptions::setCustomServerFromExistingAccount(const CustomServer &server) {
-	return setCustomServer(server, true, true, true);
+	return setCustomServer(server, CustomServerAdoption{
+									   .allowRestoredMetadata = true,
+									   .requireFreshUnenrolled = true,
+									   .inheritedPinTrust = true,
+								   });
 }
 
 bool DcOptions::setCustomServer(const CustomServer &server,
-								bool allowRestoredMetadata,
-								bool requireFreshUnenrolled,
-								bool inheritedPinTrust) {
+								CustomServerAdoption adoption) {
 	if (const auto problem
-		= CustomServerProblem(server, allowRestoredMetadata)) {
+		= CustomServerProblem(server, adoption.allowRestoredMetadata)) {
 		LOG(("MTP Error: setCustomServer called with %1."
 			).arg(QString::fromUtf8(problem)));
 		return false;
@@ -1662,7 +1664,7 @@ bool DcOptions::setCustomServer(const CustomServer &server,
 		// callers each observe an unpinned account and both proceed,
 		// the later write replacing the first pin.
 		WriteLocker lock(this);
-		if (requireFreshUnenrolled
+		if (adoption.requireFreshUnenrolled
 			&& (_blocked || !_unenrolled || hasCustomServerUnlocked()
 				|| !_authorizedDcIds.empty())) {
 			return false;
@@ -1692,8 +1694,8 @@ bool DcOptions::setCustomServer(const CustomServer &server,
 				).arg(server.port));
 			return false;
 		}
-		applyCustomServerUnlocked(server, allowRestoredMetadata);
-		_inheritedPinTrust = inheritedPinTrust;
+		applyCustomServerUnlocked(server, adoption.allowRestoredMetadata);
+		_inheritedPinTrust = adoption.inheritedPinTrust;
 	}
 	// Main::Account::startMtp() writes the config to tdata on this, and
 	// that write is what puts the pinned key in the serialized blob.

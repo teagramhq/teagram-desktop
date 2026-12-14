@@ -7,14 +7,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "mtproto/sender.h"
+#include "intro/intro_username_validation.h"
+#include "ui/rp_widget.h"
+#include "ui/effects/animations.h"
+#include "window/window_lock_widgets.h"
 #include "core/core_cloud_password.h"
 #include "core/fragment_link_v1.h"
-#include "intro/intro_username_validation.h"
 #include "media/player/media_player_float.h"
-#include "mtproto/sender.h"
-#include "ui/effects/animations.h"
-#include "ui/rp_widget.h"
-#include "window/window_lock_widgets.h"
 
 #include <memory>
 #include <optional>
@@ -166,13 +166,6 @@ public:
 	// Test-only entry point that uses the same history/animation wiring as
 	// the production intro flow before the signup steps are driven.
 	void startSignupControlsRegressionStep();
-	[[nodiscard]] bool startReenrollmentBackNavigationRegression(
-		std::shared_ptr<int> signInCallbacks);
-	[[nodiscard]] bool completeLinkedServerReenrollmentForRegressionTest();
-	[[nodiscard]] bool retainedStepApisClearedForRegressionTest() const;
-	[[nodiscard]] bool pendingSignInBeforeMtpDestroyForRegressionTest() const;
-	[[nodiscard]] bool backToRetainedInviteForRegressionTest();
-	[[nodiscard]] bool retainedInviteApiUsesCurrentMtpForRegressionTest();
 #endif
 
 	[[nodiscard]] rpl::producer<> showSettingsRequested() const;
@@ -277,15 +270,6 @@ private:
 	bool _nextShown = true;
 	bool _serverReenrollmentDialogShown = false;
 	Ui::Animations::Simple _nextShownAnimation;
-
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	bool _stepApisReleasedBeforeMtpDestroyForRegressionTest = false;
-	bool _pendingSignInBeforeMtpDestroyForRegressionTest = false;
-	mtpRequestId _reenrollmentSignInRequestForRegressionTest = 0;
-	MTP::Instance *_reenrollmentMtpForRegressionTest = nullptr;
-	bool _firstReenrollmentMtpValueForRegressionTest = true;
-	bool _reenrollmentMtpReplacedForRegressionTest = false;
-#endif
 };
 
 } // namespace Intro

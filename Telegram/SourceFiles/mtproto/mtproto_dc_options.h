@@ -112,6 +112,11 @@ inline constexpr auto kSessionUniqueIdServerShift = uint64(48);
 inline constexpr auto kSessionUniqueIdServerSlots = uint64(0x7FFF);
 inline constexpr auto kSessionUniqueIdTestModeBit = uint64(1) << 63;
 [[nodiscard]] uint64 CustomServerSessionTag(const CustomServer &server);
+[[nodiscard]] inline uint64
+ComposeSessionUniqueId(uint64 userBare, uint64 serverTag, bool testMode) {
+	return userBare | serverTag
+		   | (testMode ? kSessionUniqueIdTestModeBit : uint64(0));
+}
 
 enum class DcType {
 	Regular,
@@ -273,10 +278,13 @@ private:
 	void applyCustomServerUnlocked(
 		const CustomServer &server,
 		bool allowRestoredPreviouslyAllowedLiteral = false);
+	struct CustomServerAdoption {
+		bool allowRestoredMetadata = false;
+		bool requireFreshUnenrolled = false;
+		bool inheritedPinTrust = false;
+	};
 	[[nodiscard]] bool setCustomServer(const CustomServer &server,
-									   bool allowRestoredMetadata,
-									   bool requireFreshUnenrolled,
-									   bool inheritedPinTrust);
+									   CustomServerAdoption adoption);
 	[[nodiscard]] bool hasCustomServerUnlocked() const;
 	[[nodiscard]] bool isAuthorizedUnlocked(DcId dcId) const;
 	[[nodiscard]] bool isCustomServerPinnedUnlocked(DcId dcId) const;

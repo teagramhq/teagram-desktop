@@ -91,7 +91,6 @@ void RecordCallActivationForRegressionTest();
 void RecordCallLeavePromptForRegressionTest();
 void RecordCallLinkChannelOpenedForRegressionTest(const PeerData *peer);
 void RecordFeatureUnavailableToastForRegressionTest();
-void RecordConfirmedFragmentLinkOpenForRegressionTest();
 
 struct SettingsDeepLinkRouteCountsForRegressionTest {
 	int myProfileRoute = 0;

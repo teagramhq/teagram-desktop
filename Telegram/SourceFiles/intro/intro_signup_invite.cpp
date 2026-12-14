@@ -116,11 +116,18 @@ void InviteWidget::submit() {
 		input, getData()->linkedServerSelection, pin,
 		getData()->signupInviteDestination, getData()->signupInviteOrigin);
 	if (!inputForServer) {
+		const auto destination = getData()->signupInviteDestination;
+		LOG(("Intro Error: signup invite for '%1' rejected on server pin '%2'.")
+				.arg(destination, QString::fromStdString(pin.serverSelection)));
 		getData()->signupInviteSecret.clear();
 		getData()->signupInviteDestination.clear();
 		getData()->signupInviteOrigin.clear();
 		_invite->setText(QString());
-		showInviteError(tr::lng_server_feature_unavailable(tr::now), false);
+		showInviteError(destination.isEmpty()
+							? tr::lng_server_feature_unavailable(tr::now)
+							: tr::lng_signup_invite_other_server(
+								  tr::now, lt_server, destination),
+						false);
 		return;
 	}
 	if (inputForServer->trimmed().isEmpty()) {

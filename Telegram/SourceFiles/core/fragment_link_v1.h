@@ -63,38 +63,42 @@ class ConfirmationGate final {
 	template <typename Show, typename Confirmed>
 	void request(const Link &link, Show &&show, Confirmed &&confirmed) {
 		cancel();
-		const auto generation = ++_generation;
+		const auto generation = ++_state->generation;
 		const auto awaiting = std::make_shared<bool>(true);
-		auto close = show(link, [this, generation, link, awaiting,
+		auto close = show(link, [state = _state, generation, link, awaiting,
 								 confirmed = std::forward<Confirmed>(
 									 confirmed)](bool accepted) mutable {
 			*awaiting = false;
-			if (generation != _generation) {
+			if (generation != state->generation) {
 				return;
 			}
-			_closePending = {};
+			state->closePending = {};
 			if (accepted) {
 				confirmed(link);
 			}
 		});
-		if (generation == _generation && *awaiting) {
-			_closePending = std::move(close);
+		if (generation == _state->generation && *awaiting) {
+			_state->closePending = std::move(close);
 		} else if (close) {
 			close();
 		}
 	}
 
 	void cancel() {
-		++_generation;
-		auto close = std::exchange(_closePending, {});
+		++_state->generation;
+		auto close = std::exchange(_state->closePending, {});
 		if (close) {
 			close();
 		}
 	}
 
   private:
-	std::uint64_t _generation = 0;
-	std::function<void()> _closePending;
+	struct State {
+		std::uint64_t generation = 0;
+		std::function<void()> closePending;
+	};
+
+	std::shared_ptr<State> _state = std::make_shared<State>();
 };
 
 using ConsentResult = std::function<void(bool)>;

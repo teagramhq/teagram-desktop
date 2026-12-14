@@ -15,10 +15,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_signup_invite.h"
 #include "intro/intro_signup_terms.h"
 #include "intro/intro_password_check.h"
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-#include "intro/intro_username.h"
-#include "mtproto/facade.h"
-#endif
 #include "lang/lang_keys.h"
 #include "lang/lang_instance.h"
 #include "lang/lang_cloud_manager.h"
@@ -120,14 +116,18 @@ Widget::Widget(
 	const auto pendingInvite = _account->takePendingSignupInvite();
 	getData()->signupInviteSecret = pendingInvite.secret;
 	getData()->signupInviteOrigin = pendingInvite.discoveryOrigin;
-	const auto linkedServer = _account->takePendingLinkedServer();
-	getData()->serverSelection = linkedServer.selection;
-	getData()->linkedServerSelection = linkedServer.selection;
-	getData()->linkedFragmentLink = std::move(linkedServer.link);
-	if (!linkedServer.inviteSecret.isEmpty()) {
-		getData()->signupInviteSecret = linkedServer.inviteSecret;
-		getData()->signupInviteDestination = linkedServer.selection;
-		getData()->signupInviteOrigin.clear();
+	if (const auto linkedServer = _account->takePendingLinkedServer()) {
+		getData()->serverSelection = linkedServer->selection;
+		getData()->linkedServerSelection = linkedServer->selection;
+		if (const auto link
+			= std::get_if<Core::FragmentLinkV1::Link>(&linkedServer->opening)) {
+			getData()->linkedFragmentLink = *link;
+		} else {
+			getData()->signupInviteSecret
+				= std::get<QString>(linkedServer->opening);
+			getData()->signupInviteDestination = linkedServer->selection;
+			getData()->signupInviteOrigin.clear();
+		}
 	}
 
 	_account->mtpValue(
@@ -268,81 +268,6 @@ void Widget::startSignupControlsRegressionStep() {
 		details::Animate::Forward);
 }
 
-bool Widget::startReenrollmentBackNavigationRegression(
-	std::shared_ptr<int> signInCallbacks) {
-	if (getData()->linkedServerSelection.isEmpty()) {
-		const auto pin = _account->mtp().dcOptions().customServer();
-		if (pin.key == nullptr) {
-			return false;
-		}
-		getData()->linkedServerSelection
-			= QString::fromStdString(pin.serverSelection);
-	}
-	_reenrollmentMtpForRegressionTest = &_account->mtp();
-	_account->mtpValue()
-		| rpl::on_next(
-			[=](not_null<MTP::Instance *>) {
-				if (_firstReenrollmentMtpValueForRegressionTest) {
-					_firstReenrollmentMtpValueForRegressionTest = false;
-				} else {
-					_reenrollmentMtpReplacedForRegressionTest = true;
-				}
-			},
-			lifetime());
-	moveToStep(new details::InviteWidget(this, _account, getData()),
-			   details::StackAction::Forward, details::Animate::Forward);
-	static_cast<void>(getStep()->api());
-	moveToStep(new details::SignUpNameWidget(this, _account, getData()),
-			   details::StackAction::Forward, details::Animate::Forward);
-	static_cast<void>(getStep()->api());
-	moveToStep(new details::UsernameWidget(this, _account, getData()),
-			   details::StackAction::Forward, details::Animate::Forward);
-	auto request = getStep()->api().request(MTPauth_SignIn(
-		MTP_flags(0), MTP_string(u"reenrollment-test-user"_q),
-		MTP_bytes(QByteArray("reenrollment-test-hash")), MTP_string(QString()),
-		MTP_emailVerificationCode(MTP_string(QString()))));
-	const auto requestId
-		= request
-			  .done([signInCallbacks](const MTPauth_Authorization &) {
-				  ++*signInCallbacks;
-			  })
-			  .fail(
-				  [signInCallbacks](const MTP::Error &) { ++*signInCallbacks; })
-			  .handleAllErrors()
-			  .send();
-	_reenrollmentSignInRequestForRegressionTest = requestId;
-	return getStep()->api().pending(requestId);
-}
-
-bool Widget::completeLinkedServerReenrollmentForRegressionTest() {
-	return completeLinkedServerReenrollmentInPlace();
-}
-
-bool Widget::retainedStepApisClearedForRegressionTest() const {
-	return _stepApisReleasedBeforeMtpDestroyForRegressionTest;
-}
-
-bool Widget::pendingSignInBeforeMtpDestroyForRegressionTest() const {
-	return _pendingSignInBeforeMtpDestroyForRegressionTest;
-}
-
-bool Widget::backToRetainedInviteForRegressionTest() {
-	while (!dynamic_cast<details::InviteWidget *>(getStep())) {
-		if (_stepHistory.size() < 2) {
-			return false;
-		}
-		if (getStep()->animating()) {
-			getStep()->showFast();
-		}
-		backRequested();
-	}
-	return true;
-}
-
-bool Widget::retainedInviteApiUsesCurrentMtpForRegressionTest() {
-	const auto invite = dynamic_cast<details::InviteWidget *>(getStep());
-	return invite && (&invite->api().instance() == &_account->mtp());
-}
 #endif
 
 not_null<Media::Player::FloatDelegate*> Widget::floatPlayerDelegate() {
@@ -888,6 +813,8 @@ void Widget::showServerIdentityChange(
 		return;
 	}
 	if (!report.presentedFingerprint) {
+		LOG(("Intro Error: server identity change reported no presented "
+			 "fingerprint."));
 		getStep()->showError(tr::lng_intro_server_reenrollment_failed());
 		return;
 	}
@@ -1000,25 +927,10 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 }
 
 void Widget::releaseStepApisBeforeMtpDestroy() {
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	auto allReleased = (&_account->mtp() == _reenrollmentMtpForRegressionTest)
-					   && !_reenrollmentMtpReplacedForRegressionTest;
-	if (_reenrollmentSignInRequestForRegressionTest) {
-		_pendingSignInBeforeMtpDestroyForRegressionTest
-			= getStep()->api().pending(
-				_reenrollmentSignInRequestForRegressionTest);
-	}
-#endif
 	getStep()->finished();
 	for (const auto step : _stepHistory) {
 		step->apiClear();
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-		allReleased = allReleased && !step->hasApiSenderForRegressionTest();
-#endif
 	}
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	_stepApisReleasedBeforeMtpDestroyForRegressionTest = allReleased;
-#endif
 }
 
 void Widget::showServerCacheBindingMismatch() {

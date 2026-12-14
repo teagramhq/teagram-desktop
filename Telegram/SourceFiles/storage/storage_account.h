@@ -170,6 +170,7 @@ public:
 	bool completeServerReenrollment();
 	void completeServerReenrollmentAsync(Fn<void(bool)> done);
 	[[nodiscard]] bool readServerReenrollmentPending();
+	void setServerReenrollmentPendingCache(bool pending);
 	[[nodiscard]] bool serverReenrollmentPending() const;
 	[[nodiscard]] bool serverReenrollmentCleanupInProgress() const {
 		return _serverReenrollmentCleanupInProgress;
@@ -449,6 +450,9 @@ private:
 	bool _customServerPinUnknown = false;
 	bool _mtpAuthorizationWriteFailed = false;
 	bool _serverForgetBlocked = false;
+	// Cache of the tombstone files on disk. Written only through
+	// setServerReenrollmentPendingCache, at the points that create, read or
+	// remove the tombstones.
 	bool _serverReenrollmentPending = false;
 	bool _serverReenrollmentCleanupInProgress = false;
 

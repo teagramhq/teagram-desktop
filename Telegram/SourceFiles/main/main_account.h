@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtp_instance.h"
 
 #include <optional>
+#include <variant>
 #include <utility>
 
 class QTimer;
@@ -58,8 +59,23 @@ struct PendingSignupInvite {
 
 struct PendingLinkedServer {
 	QString selection;
-	std::optional<Core::FragmentLinkV1::Link> link;
-	QString inviteSecret;
+	std::variant<Core::FragmentLinkV1::Link, QString> opening;
+
+	[[nodiscard]] static PendingLinkedServer
+	ForLink(QString selection, Core::FragmentLinkV1::Link link) {
+		return {
+			.selection = std::move(selection),
+			.opening = std::move(link),
+		};
+	}
+
+	[[nodiscard]] static PendingLinkedServer ForInviteSecret(QString selection,
+															 QString secret) {
+		return {
+			.selection = std::move(selection),
+			.opening = std::move(secret),
+		};
+	}
 };
 
 class Account final : public base::has_weak_ptr {
@@ -161,12 +177,12 @@ public:
 	void setPendingSignupInvite(PendingSignupInvite invite);
 	[[nodiscard]] PendingSignupInvite takePendingSignupInvite();
 	void setPendingLinkedServer(PendingLinkedServer linkedServer);
-	[[nodiscard]] PendingLinkedServer takePendingLinkedServer();
+	[[nodiscard]] std::optional<PendingLinkedServer> takePendingLinkedServer();
 	void setPendingConfirmedFragmentLink(Core::FragmentLinkV1::Link link);
 	[[nodiscard]] std::optional<Core::FragmentLinkV1::Link>
 	takePendingConfirmedFragmentLink();
 	[[nodiscard]] bool hasPendingLinkedServer() const {
-		return !_pendingLinkedServer.selection.isEmpty();
+		return _pendingLinkedServer.has_value();
 	}
 
 #ifdef TDESKTOP_UNIT_TESTS
@@ -261,7 +277,7 @@ private:
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
 	PendingSignupInvite _pendingSignupInvite;
-	PendingLinkedServer _pendingLinkedServer;
+	std::optional<PendingLinkedServer> _pendingLinkedServer;
 	std::optional<Core::FragmentLinkV1::Link> _pendingConfirmedFragmentLink;
 
 	UserId _sessionUserId = 0;

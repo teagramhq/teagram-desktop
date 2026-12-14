@@ -143,7 +143,7 @@ TEST_CASE(FragmentLinkV1RejectsHostedLinksForOpening) {
 									   .username = u"alice"_q}));
 }
 
-TEST_CASE(FragmentLinkV1ProductionDispatchWaitsForConsentBeforeNetworkWork) {
+TEST_CASE(FragmentLinkV1DispatchWaitsForConsentBeforeOpeningOtherServer) {
 	auto gate = ConfirmationGate();
 	const auto link = Link{.type = Type::Profile,
 						   .host = u"xn--bcher-kva.example"_q,
@@ -290,7 +290,7 @@ TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
 		UrlDispatchHandlers{
 			.showOtherServerConfirmation =
 				[&](const Link &, bool sameOrigin, std::function<void(bool)>) {
-					CHECK(!sameOrigin);
+					CHECK(sameOrigin);
 					++confirmations;
 					return std::function<void()>([] {});
 				},

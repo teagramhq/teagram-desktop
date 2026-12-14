@@ -44,16 +44,18 @@ struct ServerStepState {
 	bool serverReenrollmentPending = false;
 };
 
+[[nodiscard]] inline bool ServerStepLocked(const ServerStepState &state) {
+	return state.blocked || state.hasSession || state.serverReenrollmentPending;
+}
+
 [[nodiscard]] inline bool CanResumeSavedServer(const ServerStepState &state) {
-	return !state.blocked && !state.hasSession
-		   && !state.serverReenrollmentPending
-		   && !state.browserOnlyServerRefused;
+	return !ServerStepLocked(state) && !state.browserOnlyServerRefused;
 }
 
 inline void SubmitSavedServer(const ServerStepState &state,
 							  Fn<void()> showBrowserOnlyError,
 							  Fn<void()> continueToUsername) {
-	if (state.blocked || state.hasSession || state.serverReenrollmentPending) {
+	if (ServerStepLocked(state)) {
 		return;
 	}
 	if (state.browserOnlyServerRefused) {
@@ -77,8 +79,7 @@ void ShowServerReenrollmentFailure(Show &&show, Restart &&restart) {
 
 [[nodiscard]] inline bool
 CanCommitServerSelection(const ServerStepState &state) {
-	return !state.blocked && !state.serverReenrollmentPending
-		   && !state.hasSession
+	return !ServerStepLocked(state)
 		   && (!state.hasCustomServer || state.browserOnlyServerRefused);
 }
 

@@ -702,7 +702,7 @@ bool Account::writeServerReenrollmentTombstone() {
 	}
 #endif
 	if (written) {
-		_serverReenrollmentPending = true;
+		setServerReenrollmentPendingCache(true);
 	} else {
 		static_cast<void>(readServerReenrollmentPending());
 	}
@@ -721,8 +721,12 @@ bool Account::readServerReenrollmentPending() {
 			break;
 		}
 	}
-	_serverReenrollmentPending = pending;
+	setServerReenrollmentPendingCache(pending);
 	return pending;
+}
+
+void Account::setServerReenrollmentPendingCache(bool pending) {
+	_serverReenrollmentPending = pending;
 }
 
 bool Account::serverReenrollmentPending() const {
@@ -895,7 +899,7 @@ bool Account::completeServerReenrollment() {
 		return false;
 	}
 	details::Sync();
-	_serverReenrollmentPending = false;
+	setServerReenrollmentPendingCache(false);
 	return true;
 }
 
@@ -982,7 +986,7 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 		crl::on_main(weak, [this, completed, done = std::move(done)]() mutable {
 			_serverReenrollmentCleanupInProgress = false;
 			if (completed) {
-				_serverReenrollmentPending = false;
+				setServerReenrollmentPendingCache(false);
 				clearServerReenrollmentMemoryState();
 				_mapChanged = false;
 			}

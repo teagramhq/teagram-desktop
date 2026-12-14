@@ -26,6 +26,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/notifications_manager.h"
 #include "window/window_controller.h"
 #include "data/data_peer_values.h" // Data::AmPremiumValue.
+#include "lang/lang_keys.h"
+#include "ui/toast/toast.h"
 
 namespace Main {
 
@@ -292,12 +294,6 @@ void Domain::scheduleUpdateUnreadBadge() {
 }
 
 not_null<Main::Account*> Domain::add(MTP::Environment environment) {
-	return addWithConfig(environment, false, nullptr);
-}
-
-not_null<Main::Account *>
-Domain::addWithConfig(MTP::Environment environment, bool linkedServer,
-					  const MTP::CustomServer *pinnedServer) {
 	Expects(started());
 	Expects(_accounts.size() < kPremiumMaxAccounts);
 
@@ -309,38 +305,34 @@ Domain::addWithConfig(MTP::Environment environment, bool linkedServer,
 		mainDcId = account->mtp().mainDcId();
 		return cloneConfig(account->mtp().config());
 	};
+	// A new account never inherits another one's pinned custom server:
+	// the endpoint and key are per-account state the user has to enter
+	// and verify, and copying them would silently point an account the
+	// user meant for Telegram at a private server.
 	const auto usable = [&](not_null<Account*> account) {
 		const auto &config = account->mtp().config();
 		return (account->mtp().environment() == environment)
 			&& !config.hasCustomServer()
 			&& !config.blocked();
 	};
-	auto config = std::unique_ptr<MTP::Config>();
-	if (linkedServer) {
-		config = std::make_unique<MTP::Config>(environment);
-		config->dcOptions().constructUnenrolled();
-		if (pinnedServer) {
-			if (!config->dcOptions().setCustomServerFromExistingAccount(
-					*pinnedServer)) {
-				Unexpected("Failed to copy an existing linked-server pin.");
-			}
-			mainDcId = pinnedServer->dcId;
+	auto config = [&] {
+		if (usable(_active.current())) {
+			return accountConfig(_active.current());
 		}
-	} else {
-		config = [&] {
-			if (usable(_active.current())) {
-				return accountConfig(_active.current());
+		for (const auto &[index, account] : _accounts) {
+			if (usable(account.get())) {
+				return accountConfig(account.get());
 			}
-			for (const auto &[index, account] : _accounts) {
-				if (usable(account.get())) {
-					return accountConfig(account.get());
-				}
-			}
-			return (environment == MTP::Environment::Production)
-					   ? cloneConfig(Core::App().fallbackProductionConfig())
-					   : std::make_unique<MTP::Config>(environment);
-		}();
-	}
+		}
+		return (environment == MTP::Environment::Production)
+			? cloneConfig(Core::App().fallbackProductionConfig())
+			: std::make_unique<MTP::Config>(environment);
+	}();
+	return addWithConfig(std::move(config), mainDcId);
+}
+
+not_null<Main::Account *>
+Domain::addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId) {
 	auto index = 0;
 	while (ranges::contains(_accounts, index, &AccountWithIndex::index)) {
 		++index;
@@ -368,10 +360,12 @@ bool Domain::addLinkedServerActivated(MTP::Environment environment,
 									  PendingLinkedServer linkedServer) {
 	Expects(started());
 	if (linkedServer.selection.isEmpty()) {
+		Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
 		return false;
 	}
 	removeRedundantAccounts();
 	if (accounts().size() >= maxAccounts()) {
+		Ui::Toast::Show(tr::lng_accounts_limit_title(tr::now));
 		return false;
 	}
 	auto candidates = std::vector<MTP::CustomServer>();
@@ -384,8 +378,20 @@ bool Domain::addLinkedServerActivated(MTP::Environment environment,
 		[](const QString &selection, const MTP::CustomServer &candidate) {
 			return MTP::CustomServerMatchesSelection(selection, candidate);
 		});
-	const auto account = addWithConfig(environment, true,
-									   pinnedServer ? &*pinnedServer : nullptr);
+	auto config = std::make_unique<MTP::Config>(environment);
+	config->dcOptions().constructUnenrolled();
+	auto mainDcId = MTP::Instance::Fields::kNotSetMainDc;
+	if (pinnedServer) {
+		if (!config->dcOptions().setCustomServerFromExistingAccount(
+				*pinnedServer)) {
+			LOG(("Fragment Link Error: could not copy an existing "
+				 "linked-server pin."));
+			Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+			return false;
+		}
+		mainDcId = pinnedServer->dcId;
+	}
+	const auto account = addWithConfig(std::move(config), mainDcId);
 	account->setPendingLinkedServer(std::move(linkedServer));
 	Core::App().ensureSeparateWindowFor(account);
 	return true;
@@ -646,7 +652,9 @@ void Domain::scheduleWriteAccounts() {
 	_writeAccountsScheduled = true;
 	crl::on_main(&Core::App(), [=] {
 		_writeAccountsScheduled = false;
-		static_cast<void>(_local->writeAccounts());
+		if (!_local->writeAccounts()) {
+			LOG(("App Error: could not write accounts list."));
+		}
 	});
 }
 

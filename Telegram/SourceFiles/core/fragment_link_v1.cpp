@@ -685,11 +685,11 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 	} else if (result.status == UrlStatus::Invalid) {
 		return true;
 	}
-	const auto sameOriginServer
-		= result.link.type != Type::SignUpInvite && originatingPin
-		  && !result.link.host.isEmpty()
-		  && MTP::CustomServerMatchesSelection(result.link.host,
-											   *originatingPin);
+	const auto sameHost = originatingPin && !result.link.host.isEmpty()
+						  && MTP::CustomServerMatchesSelection(result.link.host,
+															   *originatingPin);
+	const auto sameOriginRoute
+		= sameHost && result.link.type != Type::SignUpInvite;
 	const auto showFor = [&](bool sameOrigin) {
 		return [show = handlers.showOtherServerConfirmation,
 				sameOrigin](const Link &link, ConsentResult consent) {
@@ -697,13 +697,18 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 		};
 	};
 	if (!RequiresCrossServerConsent(result.link)) {
+		Expects(handlers.openDefaultServer != nullptr);
 		handlers.openDefaultServer(result.link);
-	} else if (sameOriginServer) {
-		gate.request(result.link, showFor(true),
+	} else if (sameOriginRoute) {
+		Expects(handlers.showOtherServerConfirmation != nullptr);
+		Expects(handlers.openDefaultServer != nullptr);
+		gate.request(result.link, showFor(sameHost),
 					 [open = std::move(handlers.openDefaultServer)](
 						 const Link &confirmed) { open(confirmed); });
 	} else {
-		gate.request(result.link, showFor(false),
+		Expects(handlers.showOtherServerConfirmation != nullptr);
+		Expects(handlers.openOtherServer != nullptr);
+		gate.request(result.link, showFor(sameHost),
 					 [open = std::move(handlers.openOtherServer)](
 						 const Link &confirmed) { open(confirmed); });
 	}

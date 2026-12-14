@@ -56,8 +56,8 @@ Domain::~Domain() = default;
 StartResult Domain::start(const QByteArray &passcode) {
 	const auto modern = startModern(passcode);
 	if (modern == StartModernResult::Success) {
-		if (_oldVersion < AppVersion) {
-			static_cast<void>(writeAccounts());
+		if (_oldVersion < AppVersion && !writeAccounts(true)) {
+			LOG(("App Error: could not write accounts list after upgrade."));
 		}
 		return StartResult::Success;
 	} else if (modern == StartModernResult::IncorrectPasscode) {
@@ -100,7 +100,9 @@ void Domain::startWithSingleAccount(
 	_owner->accountAddedInStorage(Main::Domain::AccountWithIndex{
 		.account = std::move(account)
 	});
-	static_cast<void>(writeAccounts());
+	if (!writeAccounts(true)) {
+		LOG(("App Error: could not write accounts list for a new account."));
+	}
 }
 
 void Domain::generateLocalKey() {
@@ -231,11 +233,13 @@ bool Domain::writeAccounts(bool sync) {
 
 	const auto path = BaseGlobalPath();
 	if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)) {
+		LOG(("App Error: could not stat accounts path: %1").arg(path));
 		return false;
 	}
 	if (!QDir().exists(path)) {
 		if (!CheckDomainPath(Operation::Mkdir, path, Q_FUNC_INFO)
 			|| !QDir().mkpath(path)) {
+			LOG(("App Error: could not create accounts path: %1").arg(path));
 			return false;
 		}
 	}
@@ -277,7 +281,10 @@ void Domain::setPasscode(const QByteArray &passcode) {
 	Expects(_localKey != nullptr);
 
 	encryptLocalKey(passcode);
-	static_cast<void>(writeAccounts());
+	if (!writeAccounts(true)) {
+		LOG((
+			"App Error: could not write accounts list after passcode change."));
+	}
 
 	_passcodeKeyChanged.fire({});
 }

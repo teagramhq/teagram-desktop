@@ -7,10 +7,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/local_url_handlers.h"
 
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-#include "tests/account_lifecycle_regression.h"
-#endif
-
 #include "core/deep_links/deep_links_router.h"
 #include "core/fragment_link_v1.h"
 #include "api/api_confirm_phone.h"
@@ -1907,23 +1903,16 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 						Ui::Toast::Show(message);
 						return;
 					}
-					auto pending = Main::PendingLinkedServer{
-						.selection = selection.normalizedSelection,
-						.link
+					const auto pending
 						= (link.type == FragmentLinkV1::Type::SignUpInvite)
-							  ? std::nullopt
-							  : std::optional<FragmentLinkV1::Link>(link),
-						.inviteSecret
-						= (link.type == FragmentLinkV1::Type::SignUpInvite)
-							  ? QString::fromLatin1(link.secret.toHex())
-							  : QString(),
-					};
-					if (!Core::App().domain().addLinkedServerActivated(
-							environment, std::move(pending))) {
-						const auto message
-							= tr::lng_accounts_limit_title(tr::now);
-						Ui::Toast::Show(message);
-					}
+							  ? Main::PendingLinkedServer::ForInviteSecret(
+									selection.normalizedSelection,
+									QString::fromLatin1(link.secret.toHex()))
+							  : Main::PendingLinkedServer::ForLink(
+									selection.normalizedSelection, link);
+					static_cast<void>(
+						Core::App().domain().addLinkedServerActivated(
+							environment, pending));
 				},
 			.openDefaultServer =
 				[weakController, weakPrimary,
@@ -1978,7 +1967,12 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 						}
 						return;
 					}
-					OpenFragmentLinkInController(link, strongController, click);
+					if (!OpenFragmentLinkInController(link, strongController,
+													  click)) {
+						LOG(("Fragment Link Error: a confirmed default-server "
+							 "link did not open."));
+						Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+					}
 				},
 		},
 		controller ? &originatingPin : nullptr);
@@ -1986,9 +1980,6 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 
 bool OpenConfirmedFragmentLinkV1(const FragmentLinkV1::Link &link,
 								 Window::SessionController *controller) {
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	Tests::RecordConfirmedFragmentLinkOpenForRegressionTest();
-#endif
 	return OpenFragmentLinkInController(link, controller, {});
 }
 

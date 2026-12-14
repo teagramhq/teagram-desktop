@@ -3196,3 +3196,22 @@ TEST_CASE(RefusedOverwriteLeavesFallbackBlockInForce) {
 	CHECK(!options.setCustomServer(keyless));
 	CHECK(options.refusesProductionFallback());
 }
+
+TEST_CASE(LinkedServerCopyStartsWithoutAuthorizedDcs) {
+	const auto server = MakeCustomServer();
+	auto source = DcOptions(Environment::Production);
+	CHECK(source.setCustomServer(server));
+	CHECK(source.markAuthorized(server.dcId));
+	CHECK(source.isAuthorized(server.dcId));
+
+	auto linked = DcOptions(Environment::Production);
+	linked.constructUnenrolled();
+	CHECK(linked.setCustomServerFromExistingAccount(server));
+	CHECK(linked.hasCustomServer());
+	CHECK(MTP::SameCustomServerPin(linked.customServer(), server));
+	for (auto dcId = DcId(1); dcId <= 5; ++dcId) {
+		CHECK(!linked.isAuthorized(dcId));
+	}
+	CHECK(!linked.isAuthorized(server.dcId));
+	CHECK(source.isAuthorized(server.dcId));
+}
