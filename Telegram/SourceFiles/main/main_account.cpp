@@ -1570,7 +1570,7 @@ bool Account::startMtp(
 						pending->authorizationFailureHandled = true;
 						LOG(("MTP Error: global failure forced logout: %1")
 								.arg(errorType));
-						loggedOut();
+						loggedOut(loggedOutUserId());
 					}
 				});
 			} else if (const auto session = maybeSession()) {
@@ -1728,12 +1728,14 @@ void Account::logOut() {
 		return;
 	}
 	_loggingOut = true;
+	// The pending creation is cancelled below, so its user is read first.
+	const auto userId = loggedOutUserId();
 	cancelPendingSessionCreation();
 	if (_mtp) {
-		_mtp->logout([=] { loggedOut(); });
+		_mtp->logout([=] { loggedOut(userId); });
 	} else {
 		// We log out because we've forgotten passcode.
-		loggedOut();
+		loggedOut(userId);
 	}
 }
 
@@ -1743,16 +1745,27 @@ bool Account::loggingOut() const {
 
 void Account::forcedLogOut() {
 	if (sessionExists() || _pendingSessionCreation) {
-		loggedOut();
+		loggedOut(loggedOutUserId());
 	}
 }
 
-void Account::loggedOut() {
+UserId Account::loggedOutUserId() {
 	// A published session has already zeroed _sessionUserId, and
 	// destroySession() and resetAuthorizationKeys() zero it again, so the
-	// user the server forget binds to is read from the live session first.
-	const auto sessionUserId
-		= sessionExists() ? session().userId() : _sessionUserId;
+	// user the server forget binds to is read from the live session first,
+	// then from a pending first login that has no session yet.
+	if (sessionExists()) {
+		return session().userId();
+	}
+	if (_pendingSessionCreation
+		&& _pendingSessionCreation->state()
+			   != details::PendingSessionCreation::State::Completed) {
+		return _pendingSessionCreation->userId;
+	}
+	return _sessionUserId;
+}
+
+void Account::loggedOut(UserId sessionUserId) {
 	cancelPendingSessionCreation();
 	_loggingOut = false;
 	cancelServerEndpointRefresh();

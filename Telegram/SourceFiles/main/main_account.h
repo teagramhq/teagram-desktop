@@ -243,7 +243,8 @@ private:
 	void scheduleServerEndpointRefreshRetry();
 	void cancelServerEndpointRefresh();
 
-	void loggedOut();
+	[[nodiscard]] UserId loggedOutUserId();
+	void loggedOut(UserId sessionUserId);
 	void destroySession(DestroyReason reason);
 	void finishPendingSessionCreation(
 		const std::shared_ptr<details::PendingSessionCreation> &pending,
