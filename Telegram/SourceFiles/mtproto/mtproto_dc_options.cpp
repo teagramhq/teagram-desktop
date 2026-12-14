@@ -332,6 +332,27 @@ std::string CustomServerIdentity(const CustomServer &server) {
 		   + std::to_string(server.key->fingerprint());
 }
 
+namespace {
+
+// The session tag names a server by its selected host and its pinned key.
+// An authenticated endpoint refresh may change the IP and port, and sessions
+// keep their tag across that refresh, so neither belongs in this identity.
+[[nodiscard]] std::string
+CustomServerSessionIdentity(const CustomServer &server) {
+	if (server.empty() || !server.key || !server.key->valid()) {
+		return std::string();
+	}
+	auto name = server.hostname.empty() ? server.ip : server.hostname;
+	const auto checked
+		= CheckServerSelection(QString::fromStdString(server.serverSelection));
+	if (checked.valid()) {
+		name = checked.host.toStdString();
+	}
+	return name + '|' + std::to_string(server.key->fingerprint());
+}
+
+} // namespace
+
 uint64 CustomServerSessionTag(const CustomServer &server) {
 	if (server.empty() || !server.key || !server.key->valid()) {
 		return 0;
@@ -340,7 +361,7 @@ uint64 CustomServerSessionTag(const CustomServer &server) {
 	static std::map<std::string, uint64> SessionTagSlots;
 	static std::set<uint64> SessionTagUsedSlots;
 
-	const auto identity = CustomServerIdentity(server);
+	const auto identity = CustomServerSessionIdentity(server);
 	const auto lock = std::lock_guard(SessionTagMutex);
 	const auto found = SessionTagSlots.find(identity);
 	if (found != end(SessionTagSlots)) {

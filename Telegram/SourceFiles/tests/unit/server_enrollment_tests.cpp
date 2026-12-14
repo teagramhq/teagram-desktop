@@ -845,6 +845,20 @@ TEST_CASE(SessionTagSeparatesServersSharingAKeyAndUserId) {
 		  != CustomServerSessionTag(sameAddress));
 }
 
+TEST_CASE(SessionTagSurvivesAnEndpointRefreshOfTheSameHost) {
+	const auto original = MakeEndpointRefreshPin("100.124.236.66");
+	auto refreshed = MakeEndpointRefreshPin("100.112.103.90");
+	refreshed.port = 2444;
+	CHECK(CustomServerSessionTag(original) != 0);
+	CHECK(CustomServerSessionTag(original)
+		  == CustomServerSessionTag(refreshed));
+
+	auto otherHost = refreshed;
+	otherHost.serverSelection = "other.tailaa4918.ts.net";
+	CHECK(CustomServerSessionTag(original)
+		  != CustomServerSessionTag(otherHost));
+}
+
 TEST_CASE(SessionTagKeepsUserBitsFreeForSameServerUsers) {
 	const auto server = MakeEndpointRefreshPin("100.124.236.66");
 	const auto tag = CustomServerSessionTag(server);
