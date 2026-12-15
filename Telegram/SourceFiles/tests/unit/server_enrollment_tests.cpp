@@ -58,6 +58,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Storage {
 
 struct AccountTestPeer {
+	static void SetLocalKey(Account &account, MTP::AuthKeyPtr key) {
+		account._localKey = std::move(key);
+	}
+
 	static void ReadPrefs(Account &account, FileKey key) {
 		account._prefsKey = key;
 		account.readPrefs();
@@ -1933,8 +1937,9 @@ TEST_CASE(ServerReenrollmentAsyncCleanupFailureRetainsTombstone) {
 	const auto key = MakeEnrollmentStorageKey();
 	auto domain = Main::Domain(dataName);
 	auto accountOwner = Main::Account(&domain, dataName, 0);
-	static_cast<void>(accountOwner.prepareToStart(key));
 	auto &account = accountOwner.local();
+	// Startup dispatches unrelated asynchronous legacy-file cleanup.
+	Storage::AccountTestPeer::SetLocalKey(account, key);
 	CHECK(account.writeServerReenrollmentTombstone());
 	account.failServerReenrollmentCleanupForRegressionTest();
 
