@@ -690,10 +690,14 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 															   *originatingPin);
 	const auto sameOriginRoute
 		= sameHost && result.link.type != Type::SignUpInvite;
-	const auto showFor = [&](bool sameOrigin) {
+	const auto prompt = !sameHost ? ConfirmationPrompt::OtherServer
+								  : (result.link.type == Type::SignUpInvite
+										 ? ConfirmationPrompt::SameServerInvite
+										 : ConfirmationPrompt::SameServer);
+	const auto showFor = [&](ConfirmationPrompt prompt) {
 		return [show = handlers.showOtherServerConfirmation,
-				sameOrigin](const Link &link, ConsentResult consent) {
-			return show(link, sameOrigin, std::move(consent));
+				prompt](const Link &link, ConsentResult consent) {
+			return show(link, prompt, std::move(consent));
 		};
 	};
 	if (!RequiresCrossServerConsent(result.link)) {
@@ -702,13 +706,13 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 	} else if (sameOriginRoute) {
 		Expects(handlers.showOtherServerConfirmation != nullptr);
 		Expects(handlers.openDefaultServer != nullptr);
-		gate.request(result.link, showFor(sameHost),
+		gate.request(result.link, showFor(prompt),
 					 [open = std::move(handlers.openDefaultServer)](
 						 const Link &confirmed) { open(confirmed); });
 	} else {
 		Expects(handlers.showOtherServerConfirmation != nullptr);
 		Expects(handlers.openOtherServer != nullptr);
-		gate.request(result.link, showFor(sameHost),
+		gate.request(result.link, showFor(prompt),
 					 [open = std::move(handlers.openOtherServer)](
 						 const Link &confirmed) { open(confirmed); });
 	}

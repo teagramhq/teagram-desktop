@@ -53,6 +53,12 @@ enum class UrlStatus {
 	Valid,
 };
 
+enum class ConfirmationPrompt : uchar {
+	OtherServer,
+	SameServer,
+	SameServerInvite,
+};
+
 struct UrlResult {
 	UrlStatus status = UrlStatus::NotV1;
 	Link link;
@@ -105,7 +111,7 @@ using ConsentResult = std::function<void(bool)>;
 using ConfirmationCloser = std::function<void()>;
 
 struct UrlDispatchHandlers {
-	std::function<ConfirmationCloser(const Link &, bool sameOrigin,
+	std::function<ConfirmationCloser(const Link &, ConfirmationPrompt,
 									 ConsentResult)>
 		showOtherServerConfirmation;
 	std::function<void(const Link &)> openOtherServer;

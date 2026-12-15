@@ -409,6 +409,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_fragment_link_other_server_text" = "This link will connect to a different server:\n\n{server}\n\nContinue only if you recognize this server. It will be added as a separate account, keeping your existing accounts signed in.";
 "lng_fragment_link_same_server_title" = "Open this link?";
 "lng_fragment_link_same_server_text" = "This link opens on the server you are already signed in to:\n\n{server}\n\nContinue only if you recognize this link. It will open in your current account.";
+"lng_fragment_link_same_server_invite_title" = "Create a separate account?";
+"lng_fragment_link_same_server_invite_text" = "This invite is for the server you are already signed in to:\n\n{server}\n\nAccepting it will create a separate account and keep your current account signed in. Continue only if you recognize this invite.";
 "lng_intro_server_address_label"     = "Server address";
 "lng_intro_server_address_ph"        = "server.example.com:443";
 "lng_intro_server_continue"          = "Continue";

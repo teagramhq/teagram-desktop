@@ -1851,9 +1851,10 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 		url,
 		FragmentLinkV1::UrlDispatchHandlers{
 			.showOtherServerConfirmation
-			= [weakController, weakPrimary](const FragmentLinkV1::Link &link,
-											bool sameOrigin,
-											std::function<void(bool)> confirmed)
+			= [weakController,
+			   weakPrimary](const FragmentLinkV1::Link &link,
+							FragmentLinkV1::ConfirmationPrompt prompt,
+							std::function<void(bool)> confirmed)
 				-> std::function<void()> {
 				const auto strongController = weakController.get();
 				const auto strongPrimary = weakPrimary.get();
@@ -1865,11 +1866,17 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					return {};
 				}
 				auto box = Ui::MakeConfirmBox({
-					.text = sameOrigin
-								? tr::lng_fragment_link_same_server_text(
-									  tr::now, lt_server, link.host)
-								: tr::lng_fragment_link_other_server_text(
-									  tr::now, lt_server, link.host),
+					.text
+					= (prompt == FragmentLinkV1::ConfirmationPrompt::SameServer)
+						  ? tr::lng_fragment_link_same_server_text(
+								tr::now, lt_server, link.host)
+					  : (prompt
+						 == FragmentLinkV1::ConfirmationPrompt::
+							 SameServerInvite)
+						  ? tr::lng_fragment_link_same_server_invite_text(
+								tr::now, lt_server, link.host)
+						  : tr::lng_fragment_link_other_server_text(
+								tr::now, lt_server, link.host),
 					.confirmed =
 						[=](Fn<void()> close) {
 							close();
@@ -1877,9 +1884,14 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 						},
 					.confirmText = tr::lng_intro_server_continue(),
 					.cancelText = tr::lng_cancel(),
-					.title = sameOrigin
-								 ? tr::lng_fragment_link_same_server_title()
-								 : tr::lng_fragment_link_other_server_title(),
+					.title
+					= (prompt
+					   == FragmentLinkV1::ConfirmationPrompt::SameServerInvite)
+						  ? tr::lng_fragment_link_same_server_invite_title()
+					  : (prompt
+						 == FragmentLinkV1::ConfirmationPrompt::SameServer)
+						  ? tr::lng_fragment_link_same_server_title()
+						  : tr::lng_fragment_link_other_server_title(),
 				});
 				const auto weakBox
 					= strongController ? strongController->show(std::move(box))
