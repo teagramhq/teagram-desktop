@@ -594,8 +594,14 @@ void Instance::Private::applyDomainIps(
 		}
 		return true;
 	};
-	for (auto &proxy : _proxySettings.list()) {
-		applyToProxy(proxy);
+	const auto proxies = _proxySettings.list();
+	for (const auto &proxy : proxies) {
+		auto updated = proxy;
+		if (!applyToProxy(updated) || updated == proxy) {
+			continue;
+		}
+		[[maybe_unused]] const auto replaced
+			= _proxySettings.replaceInList(proxy, std::move(updated));
 	}
 	auto selected = _proxySettings.selected();
 	if (applyToProxy(selected) && _proxySettings.isEnabled()) {
@@ -631,8 +637,14 @@ void Instance::Private::setGoodProxyDomain(
 		}
 		return true;
 	};
-	for (auto &proxy : _proxySettings.list()) {
-		applyToProxy(proxy);
+	const auto proxies = _proxySettings.list();
+	for (const auto &proxy : proxies) {
+		auto updated = proxy;
+		if (!applyToProxy(updated) || updated == proxy) {
+			continue;
+		}
+		[[maybe_unused]] const auto replaced
+			= _proxySettings.replaceInList(proxy, std::move(updated));
 	}
 
 	auto selected = _proxySettings.selected();

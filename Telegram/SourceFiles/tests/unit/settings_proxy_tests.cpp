@@ -26,9 +26,16 @@ TEST_CASE(ProxyListChangesNotifyOpenSettingsViews) {
 	proxy.type = MTP::ProxyData::Type::Socks5;
 	settings.addToList(proxy);
 	CHECK_EQ(changes, 1);
-	CHECK_EQ(visible.size(), 1);
+	CHECK_EQ(int(visible.size()), 1);
 
-	CHECK(settings.removeFromList(proxy));
+	auto updated = proxy;
+	updated.host = u"proxy.example"_q;
+	CHECK(settings.replaceInList(proxy, updated));
 	CHECK_EQ(changes, 2);
+	CHECK_EQ(int(visible.size()), 1);
+	CHECK_EQ(visible.front().host, updated.host);
+
+	CHECK(settings.removeFromList(updated));
+	CHECK_EQ(changes, 3);
 	CHECK(visible.empty());
 }
