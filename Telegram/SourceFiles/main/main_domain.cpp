@@ -482,6 +482,7 @@ void Domain::removeRedundantAccounts() {
 		if (i->account.get() == _active.current()
 			|| Core::App().separateWindowFor(not_null(i->account.get()))
 			|| i->account->sessionExists()
+			|| i->account->willHaveSessionUniqueId(nullptr) != 0
 			|| i->account->sessionCreationPending()
 			|| i->account->storedSessionRestorePending()) {
 			++i;

@@ -22552,7 +22552,49 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"logout transition or hid its "
 									"recovery path");
 	}
+	domain.activate(not_null<Main::Account *>(failedNonActiveAccount));
+	domain.activate(not_null<Main::Account *>(restoredActiveAccount));
+	QCoreApplication::processEvents();
+	const auto afterSwitchFailedAccount = failedAccountWeak.get();
+	if (!afterSwitchFailedAccount || !stillInDomain(afterSwitchFailedAccount)
+		|| &domain.active() != restoredActiveAccount
+		|| afterSwitchFailedAccount->sessionExists()
+		|| afterSwitchFailedAccount->willHaveSessionUniqueId(nullptr)
+			   != failedUserId) {
+		return failAccountLifecycle("switching away from a failed non-active "
+									"restore removed its stored "
+									"session identity");
+	}
 	nonActiveSessionChangesLifetime.destroy();
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after switching away from a failed "
+			"non-active restore");
+	}
+	restoredSecondary = nullptr;
+	restoredTertiary = nullptr;
+	for (const auto &[index, restored] : domain.accounts()) {
+		if (index == secondaryIndex) {
+			restoredSecondary = restored.get();
+		} else if (index == tertiaryIndex) {
+			restoredTertiary = restored.get();
+		}
+	}
+	const auto reloadedFailedAccount = (failedAccountIndex == secondaryIndex)
+										   ? restoredSecondary
+										   : restoredTertiary;
+	const auto reloadedActiveAccount = (activeAccountIndex == secondaryIndex)
+										   ? restoredSecondary
+										   : restoredTertiary;
+	if (domain.accounts().size() != 2 || !reloadedFailedAccount
+		|| !reloadedActiveAccount || &domain.active() != reloadedActiveAccount
+		|| reloadedFailedAccount->willHaveSessionUniqueId(nullptr)
+			   != failedUserId
+		|| !reloadedFailedAccount->local().mtpAuthorizationWriteFailed()) {
+		return failAccountLifecycle(
+			"switching away from a failed non-active restore removed its "
+			"identity from the saved account list");
+	}
 	restoredSecondary->forcedLogOut();
 	restoredTertiary->forcedLogOut();
 	static_cast<void>(Storage::details::Sync());
@@ -22577,6 +22619,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not clear the restored secondary cache bindings");
 	}
+	// Forget restarts in production; clear the in-memory identities here.
+	restoredSecondary->setSessionUserId(UserId());
+	restoredTertiary->setSessionUserId(UserId());
 	domain.activate(not_null<Main::Account *>(restoredSecondary));
 	domain.removeRedundantAccounts();
 	QCoreApplication::processEvents();

@@ -76,8 +76,8 @@ public:
 					  QString signupInviteSecret = {},
 					  QString signupInviteOrigin = {});
 
-	// Drops session-less accounts that have no window open for them,
-	// except for the active account.
+	// Drops accounts without a session, stored identity, pending session work,
+	// or open window, except for the active account.
 	void removeRedundantAccounts();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	bool removePendingAccountForRegressionTest(not_null<Account *> account);
