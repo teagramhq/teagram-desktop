@@ -243,7 +243,7 @@ TEST_CASE(AccountsWriteRetriesObserveARealDiskFailure) {
 		const auto destination
 			= QDir(directory.path())
 				  .filePath(u"tdata/key_accounts-write-failure"_q);
-		for (const auto suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
 			const auto blocked = destination + suffix;
 			QFile::remove(blocked);
 			CHECK(QDir().mkpath(blocked));
