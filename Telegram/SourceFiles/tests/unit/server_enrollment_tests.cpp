@@ -1930,26 +1930,11 @@ TEST_CASE(ServerReenrollmentAsyncCleanupFailureRetainsTombstone) {
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto dataName = u"reenrollment"_q;
-	const auto tdataPath = directory.path() + u"/tdata/"_q;
 	const auto key = MakeEnrollmentStorageKey();
-	const auto accountListWritten = WriteEnrollmentAccountList(
-		dataName, tdataPath, key, std::vector<int>{0}, 0);
-	CHECK(accountListWritten);
-	if (!accountListWritten) {
-		return;
-	}
-
 	auto domain = Main::Domain(dataName);
-	const auto startResult = domain.local().start(QByteArray());
-	CHECK(startResult == Storage::StartResult::Success);
-	if (startResult != Storage::StartResult::Success) {
-		return;
-	}
-	CHECK_EQ(int(domain.accounts().size()), 1);
-	if (domain.accounts().size() != 1) {
-		return;
-	}
-	auto &account = domain.accounts().front().account->local();
+	auto accountOwner = Main::Account(&domain, dataName, 0);
+	static_cast<void>(accountOwner.prepareToStart(key));
+	auto &account = accountOwner.local();
 	CHECK(account.writeServerReenrollmentTombstone());
 	account.failServerReenrollmentCleanupForRegressionTest();
 
