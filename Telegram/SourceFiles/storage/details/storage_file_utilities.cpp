@@ -33,7 +33,7 @@ using Core::MacProtectedPath::Operation;
 thread_local std::shared_ptr<WriteBatch> ActiveWriteBatch;
 thread_local std::shared_ptr<WriteCancellation> ActiveWriteCancellation;
 
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 std::mutex WriteBeforeCommitHookMutex;
 std::shared_ptr<Fn<void()>> WriteBeforeCommitHook;
 
@@ -290,7 +290,7 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 	if (open(save, 's') && write(save)) {
 		if (CheckPath(Operation::Rename, safe)) {
 			const auto commit = [&] {
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 				RunWriteBeforeCommitHookForTest();
 #endif
 				if (entry.cancellation && entry.cancellation->cancelled()) {
@@ -325,7 +325,7 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 		base::Platform::FlushFileData(plain);
 		plain.close();
 
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 		RunWriteBeforeCommitHookForTest();
 #endif
 		if (entry.cancellation && entry.cancellation->cancelled()) {
@@ -654,7 +654,7 @@ void PauseWriteSchedulingForTest() { Manager.pauseWriteSchedulingForTest(); }
 void ResumeWriteSchedulingForTest() { Manager.resumeWriteSchedulingForTest(); }
 #endif
 
-#ifdef TDESKTOP_UNIT_TESTS
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetWriteBeforeCommitForTest(Fn<void()> callback) {
 	const auto lock = std::lock_guard(WriteBeforeCommitHookMutex);
 	WriteBeforeCommitHook

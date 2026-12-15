@@ -922,8 +922,8 @@ void Account::reset() {
 	writeMap();
 	writeMtpData();
 
-	crl::async([base = _basePath, temp = _tempPath, names = std::move(names),
-				wvbots, wvother] {
+	const auto cleanup = [base = _basePath, temp = _tempPath,
+						  names = std::move(names), wvbots, wvother] {
 		for (const auto &name : names) {
 			if (name.startsWith(kMtpAuthorizationWriteFailedFilePrefix)) {
 				continue;
@@ -960,9 +960,13 @@ void Account::reset() {
 							 "Storage::Account::remove")) {
 			QDir(temp).removeRecursively();
 		}
+	};
+	Local::syncAsync([cleanup](bool written) {
+		if (!written) {
+			LOG(("Local Storage Error: could not flush account reset writes."));
+		}
+		crl::async(cleanup);
 	});
-
-	Local::sync();
 }
 
 void Account::writeLocations() {

@@ -1192,7 +1192,20 @@ bool Account::completeServerForget() {
 	};
 #endif
 
-	if (interrupted(2) || !ensureServerCacheBinding(*binding)) {
+	auto bindingToEnsure = *binding;
+	if (const auto current = readServerCacheBinding()) {
+		const auto knownIdentityMatches
+			= (!binding->fingerprintKnown
+			   || (current->fingerprintKnown
+				   && current->fingerprint == binding->fingerprint))
+			  && (!binding->userIdKnown
+				  || (current->userIdKnown
+					  && current->userId == binding->userId));
+		if (knownIdentityMatches) {
+			bindingToEnsure = *current;
+		}
+	}
+	if (interrupted(2) || !ensureServerCacheBinding(bindingToEnsure)) {
 		return false;
 	}
 	if (interrupted(3)
@@ -1877,6 +1890,36 @@ bool Account::clearTelegramStickerBotToken() {
 	_telegramStickerBotTokenClearPending = true;
 	writePrefsDelayed();
 	return false;
+}
+
+void Account::clearTelegramStickerBotTokenAsync(Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(bool(done));
+	if (!readPrefGeneric(kTelegramStickerBotTokenPref)
+		&& !_telegramStickerBotTokenClearPending) {
+		done(true);
+		return;
+	}
+	clearPref(kTelegramStickerBotTokenPref);
+	_telegramStickerBotTokenClearPending = true;
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = true;
+	{
+		details::WriteBatchScope scope(batch, nullptr);
+		accepted = writePrefs(false);
+		accepted = writeMap(false) && accepted;
+	}
+	const auto weak = base::make_weak(this);
+	batch->finish(
+		accepted, [weak, done = std::move(done)](bool written) mutable {
+			if (const auto strong = weak.get()) {
+				strong->_telegramStickerBotTokenClearPending = !written;
+				if (!written) {
+					strong->writePrefsDelayed();
+				}
+			}
+			done(written);
+		});
 }
 
 void Account::writePrefsDelayed() {

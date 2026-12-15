@@ -231,6 +231,8 @@ private:
 	void discardStaleAuthorizationState();
 	[[nodiscard]] bool isCurrent(
 		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
+	[[nodiscard]] bool handlePendingAuthorizationFailure(
+		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	void rollbackPendingServerCacheBinding(
 		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	[[nodiscard]] bool authorizationStateMatchesCurrentPin(

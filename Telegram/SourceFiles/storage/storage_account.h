@@ -184,6 +184,7 @@ public:
 	[[nodiscard]] bool
 	writeTelegramStickerBotToken(const Core::TelegramBotToken &token);
 	[[nodiscard]] bool clearTelegramStickerBotToken();
+	void clearTelegramStickerBotTokenAsync(Fn<void(bool)> done);
 	bool writeMtpAuthorization();
 	void writeMtpAuthorizationAsync(
 		std::shared_ptr<details::WriteCancellation> cancellation,

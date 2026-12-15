@@ -906,6 +906,25 @@ bool Account::isCurrent(
 								   pending->mtp->dcOptions().customServer());
 }
 
+bool Account::handlePendingAuthorizationFailure(
+	const std::shared_ptr<PendingSessionCreation> &pending) {
+	if (!pending || !pending->authorizationFailureObserved()) {
+		return false;
+	}
+	const auto rejectedPublished = pending->sessionPublished && _session;
+	if ((!rejectedPublished && _pendingSessionCreation != pending)
+		|| !isCurrent(pending)) {
+		return false;
+	}
+	if (!pending->authorizationFailureHandled) {
+		pending->authorizationFailureHandled = true;
+		if (!_loggingOut) {
+			loggedOut(loggedOutUserId());
+		}
+	}
+	return true;
+}
+
 void Account::rollbackPendingServerCacheBinding(
 	const std::shared_ptr<PendingSessionCreation> &pending) {
 	if (!pending || !pending->provisionalCacheBinding
@@ -961,7 +980,11 @@ void Account::cancelPendingSessionCreation() {
 void Account::finishPendingSessionCreation(
 	const std::shared_ptr<PendingSessionCreation> &pending, bool committed,
 	bool cacheBindingFailed) {
-	if (!pending || pending->state() == PendingSessionCreation::State::Completed
+	if (!pending
+		|| pending->state() == PendingSessionCreation::State::Completed) {
+		return;
+	}
+	if (handlePendingAuthorizationFailure(pending)
 		|| pending->state() == PendingSessionCreation::State::RestoringIntent) {
 		return;
 	}
@@ -1554,24 +1577,14 @@ bool Account::startMtp(
 			if (const auto pending = _pendingSessionCreation;
 				pending && pending->recordAuthorizationFailure()) {
 				crl::on_main(this, [=] {
-					const auto rejectedPublished
-						= pending->sessionPublished && _session;
-					if (!rejectedPublished
-						&& (_pendingSessionCreation != pending
-							|| !pending->active())) {
+					if (!handlePendingAuthorizationFailure(pending)) {
 						LOG(("MTP Error: global failure %1 ignored for a "
-							 "replaced or inactive session creation.")
+							 "replaced or stale session creation.")
 								.arg(errorType));
 						return;
 					}
-					if (!pending->authorizationFailureHandled
-						&& pending->authorizationFailureObserved()
-						&& isCurrent(pending)) {
-						pending->authorizationFailureHandled = true;
-						LOG(("MTP Error: global failure forced logout: %1")
-								.arg(errorType));
-						loggedOut(loggedOutUserId());
-					}
+					LOG(("MTP Error: global failure forced logout: %1")
+							.arg(errorType));
 				});
 			} else if (const auto session = maybeSession()) {
 				crl::on_main(session, [=] {
@@ -1770,9 +1783,13 @@ void Account::loggedOut(UserId sessionUserId) {
 	_loggingOut = false;
 	cancelServerEndpointRefresh();
 	_restoredSession = false;
-	if (!local().clearTelegramStickerBotToken()) {
-		LOG(("Failed to remove saved Telegram sticker bot token at logout."));
-	}
+	local().clearTelegramStickerBotTokenAsync(
+		crl::guard(this, [=](bool cleared) {
+			if (!cleared) {
+				LOG(("Failed to remove saved Telegram sticker bot token at "
+					 "logout."));
+			}
+		}));
 	Media::Player::mixer()->stopAndClear();
 	destroySession(DestroyReason::LoggedOut);
 	if (_mtp) {
@@ -2318,6 +2335,7 @@ void Account::resetAuthorizationKeys() {
 	{
 		const auto old = base::take(_mtp);
 		auto config = std::make_unique<MTP::Config>(old->config());
+		config->dcOptions().clearAuthorized();
 		const auto customServer = config->customServer();
 		if (!_sessionUserId
 			&& !config->blocked()
@@ -2329,6 +2347,7 @@ void Account::resetAuthorizationKeys() {
 				|| !config->dcOptions().isAuthorized(customServer.dcId));
 		startMtp(std::move(config), startPaused);
 	}
+	local().writeMtpConfig();
 	local().writeMtpData();
 }
 

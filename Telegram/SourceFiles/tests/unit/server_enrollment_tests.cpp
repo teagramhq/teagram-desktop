@@ -3731,6 +3731,76 @@ TEST_CASE(ForgetServerTransitionReplaysAfterInterruption) {
 	}
 }
 
+TEST_CASE(ForgetServerPreservesCacheBindingWhenConfigIsMissing) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto databasePath = directory.path() + u"database/"_q;
+	CHECK(QDir().mkpath(basePath));
+	CHECK(QDir().mkpath(databasePath));
+	const auto key = MakeEnrollmentStorageKey();
+	auto fingerprint = uint64(0);
+	{
+		auto config = MakeEnrollmentConfig();
+		CHECK(config->dcOptions().markAuthorized(2));
+		fingerprint = config->dcOptions().customServer().key->fingerprint();
+		auto account = std::make_unique<Storage::Account>(
+			basePath, key, std::move(config), false,
+			[] { return QByteArray("old-server-auth-key"); }, nullptr, nullptr,
+			QString(), databasePath);
+		CHECK(account->writeMtpConfig(true));
+		CHECK(account->writeMtpData(true));
+		CHECK(account->ensureServerCacheBinding(Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = fingerprint,
+			.userIdKnown = true,
+			.userId = 4242,
+		}));
+	}
+	for (const auto postfix : {'s', '0', '1'}) {
+		QFile::remove(basePath + u"config"_q + QChar(postfix));
+	}
+
+	auto restarted = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray(); }, {}, nullptr, QString(),
+		databasePath);
+	const auto prefsKey = ReadEnrollmentPrefsKey(basePath, key);
+	CHECK(prefsKey.has_value());
+	if (prefsKey) {
+		Storage::AccountTestPeer::ReadPrefs(*restarted, *prefsKey);
+	}
+	Storage::AccountTestPeer::ReadStoredCustomServerPin(*restarted);
+	CHECK(restarted->hasStoredCustomServer());
+	CHECK(ReadEnrollmentConfig(basePath, key) == nullptr);
+	CHECK(restarted->checkServerCacheBinding(fingerprint, 4242)
+		  == Storage::ServerCacheBindingStatus::Match);
+
+	CHECK(restarted->beginServerForget(Storage::ServerCacheBinding{
+		.fingerprintKnown = false,
+		.fingerprint = 0,
+		.userIdKnown = true,
+		.userId = 4242,
+	}));
+	CHECK(!restarted->serverForgetPending());
+	CHECK(!restarted->hasStoredCustomServer());
+	CHECK(restarted->checkServerCacheBinding(fingerprint, 4242)
+		  == Storage::ServerCacheBindingStatus::Match);
+	restarted.reset();
+
+	auto nextRestart = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray(); }, {}, nullptr, QString(),
+		databasePath);
+	CHECK(!nextRestart->serverForgetPending());
+	CHECK(nextRestart->checkServerCacheBinding(fingerprint, 4242)
+		  == Storage::ServerCacheBindingStatus::Match);
+}
+
 TEST_CASE(EnrollmentDoesNotResumeWhenProductionMapStorageFails) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

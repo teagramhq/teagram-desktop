@@ -238,6 +238,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -246,6 +247,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <thread>
@@ -272,6 +274,16 @@ class AccountLifecycleRegressionAccess {
 	}
 	static void recordPendingAuthorizationFailure(Main::Account &account) {
 		account.recordPendingAuthorizationFailureForRegressionTest();
+	}
+	static void queuePendingSessionCreationFinish(Main::Account &account,
+												  bool committed) {
+		const auto weak = base::make_weak(&account);
+		crl::on_main(weak, [=] {
+			if (const auto strong = weak.get()) {
+				strong->finishPendingSessionCreation(
+					strong->_pendingSessionCreation, committed);
+			}
+		});
 	}
 	static void resetAuthorizationKeys(Main::Account &account) {
 		account.resetAuthorizationKeys();
@@ -20794,11 +20806,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	const auto account = domain.add(MTP::Environment::Production);
 	const auto accountRef = base::make_weak(account.get());
+	auto bindingFiles = QStringList();
 	const auto fixtureCleanup = gsl::finally([&] {
 		if (const auto current = accountRef.get()) {
 			current->forcedLogOut();
 		}
 		static_cast<void>(Storage::details::Sync());
+		for (const auto &path : bindingFiles) {
+			QFile::remove(path);
+		}
 		QCoreApplication::processEvents();
 		domain.removeRedundantAccounts();
 		QCoreApplication::processEvents();
@@ -20815,6 +20831,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			})) {
 		return false;
 	}
+	bindingFiles = account->local().serverCacheBindingFilesForRegressionTest();
 	auto introData = Intro::details::Data{
 		.controller = not_null<Window::Controller *>(primary),
 	};
@@ -21303,6 +21320,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("could not pin the first-login logout "
 									"fixture");
 	}
+	const auto firstLoginBindingFiles
+		= account->local().serverCacheBindingFilesForRegressionTest();
 	ResetLifecycleWriteCountsForRegressionTest();
 	Storage::details::PauseWriteSchedulingForTest();
 	auto firstLoginWritesPaused = true;
@@ -21355,12 +21374,18 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		forgetBindingForRegressionTest(*account);
 	if (!forgetBinding || !forgetBinding->fingerprintKnown
 		|| forgetBinding->fingerprint != originalFingerprint
-		|| !forgetBinding->userIdKnown || forgetBinding->userId != 4242
-		|| account->local().checkServerCacheBinding(originalFingerprint, 4242)
-			   != Storage::ServerCacheBindingStatus::Match) {
+		|| !forgetBinding->userIdKnown || forgetBinding->userId != 4242) {
 		return failAccountLifecycle("first-login forced logout bound the "
 									"Forget to a user other than its pending "
 									"cache binding");
+	}
+	if (!WaitForRegressionCondition([&] {
+			return ranges::all_of(
+				firstLoginBindingFiles,
+				[](const QString &path) { return !QFileInfo::exists(path); });
+		})) {
+		return failAccountLifecycle("asynchronous logout reset did not finish "
+									"removing the old cache binding");
 	}
 	if (const auto primary = Core::App().activePrimaryWindow()) {
 		primary->hideLayer(anim::type::instant);
@@ -21374,7 +21399,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	if (account->sessionExists() || !HasNoAuthorizationState(account)
-		|| !account->mtp().dcOptions().unenrolled()) {
+		|| !account->mtp().dcOptions().unenrolled()
+		|| account->local().checkServerCacheBinding(originalFingerprint, 4242)
+			   != Storage::ServerCacheBindingStatus::Match) {
 		return failAccountLifecycle(
 			"first-login forced logout restored pending authorization on "
 			"restart");
@@ -21408,7 +21435,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		.controller = not_null<Window::Controller *>(primary),
 	};
 	auto usernameStepRequested = false;
-	auto replacementCompletion = false;
+	auto replacementCompletions = 0;
 	auto replacementResult = true;
 	{
 		auto bindingStep = Intro::details::ServerWidget(
@@ -21427,10 +21454,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		replacementAccount->createSessionAsync(
 			RegressionUser(UserId(4242), true, QString()),
 			std::make_unique<Main::SessionSettings>(), [&](bool created) {
+				++replacementCompletions;
 				replacementResult = created;
-				replacementCompletion = true;
 			});
-		if (replacementCompletion || replacementAccount->sessionExists()
+		if (replacementCompletions != 0 || replacementAccount->sessionExists()
 			|| !replacementAccount->local().mtpAuthorizationWriteFailed()
 			|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
 				   != 0) {
@@ -21441,9 +21468,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		bindingStep.commitBindingForRegressionTest(replacementSelection,
 												   replacementDiscovery);
 	}
-	if (!usernameStepRequested || !replacementCompletion || replacementResult
-		|| replacementAccount->sessionExists()
-		|| !replacementAccount->mtp().getKeysForWrite().empty()
+	if (!usernameStepRequested || replacementAccount->sessionExists()
 		|| !replacementAccount->local().hasStoredCustomServer()
 		|| !replacementAccount->mtp().dcOptions().customServer().key
 		|| replacementAccount->mtp()
@@ -21451,14 +21476,18 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				   .customServer()
 				   .key->fingerprint()
 			   != replacementKey->fingerprint()) {
-		return failAccountLifecycle(
-			"server-pin replacement did not cancel pending creation");
+		return failAccountLifecycle("server-pin replacement changed the new "
+									"pin or published a session");
 	}
-	QCoreApplication::processEvents();
-	QCoreApplication::processEvents();
-	if (replacementAccount->sessionExists()
-		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
-			   != 0) {
+	if (!WaitForRegressionCondition([&] { return replacementCompletions >= 1; })
+		|| replacementCompletions != 1 || replacementResult
+		|| replacementAccount->sessionExists()
+		|| !replacementAccount->mtp().getKeysForWrite().empty()) {
+		return failAccountLifecycle("server-pin replacement did not complete "
+									"cancellation once with false");
+	}
+	if (GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot != 0
+		|| replacementAccount->sessionExists()) {
 		return failAccountLifecycle(
 			"server-pin replacement allowed late authorization publication");
 	}
@@ -23093,6 +23122,86 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	publicationFailureAccount.reset();
 
+	auto rejectedDuringRollbackAccount = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-rejection-during-rollback"_q, 0);
+	rejectedDuringRollbackAccount->prepareToStartAdded(
+		restoredBlocked->local().peekLegacyLocalKey());
+	rejectedDuringRollbackAccount->start(
+		std::make_unique<MTP::Config>(MTP::Environment::Production));
+	rejectedDuringRollbackAccount->mtp().stopForServerEnrollment();
+	const auto rejectedDuringRollbackUser = UserId(4261);
+	if (!ConfigurePinnedServer(
+			not_null<Main::Account *>(rejectedDuringRollbackAccount.get()),
+			originalKey)
+		|| !rejectedDuringRollbackAccount->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = rejectedDuringRollbackUser.bare,
+			})) {
+		return failAccountLifecycle(
+			"could not prepare rejection-during-rollback coverage");
+	}
+	rejectedDuringRollbackAccount->mtp().dcPersistentKeyChanged(
+		2, RegressionAuthKey(0x5D));
+	if (!rejectedDuringRollbackAccount->mtp().dcOptions().markAuthorized(2)
+		|| !rejectedDuringRollbackAccount->local().writeMtpConfig(true)
+		|| !rejectedDuringRollbackAccount->local().writeMtpData(true)) {
+		return failAccountLifecycle(
+			"could not seed the previously authorized main DC");
+	}
+	Storage::details::PauseWriteSchedulingForTest();
+	auto rejectionRollbackWritesPaused = true;
+	const auto resumeRejectionRollbackWrites = gsl::finally([&] {
+		if (rejectionRollbackWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	struct RejectionRollbackCompletion final {
+		int calls = 0;
+		bool result = true;
+	};
+	const auto rejectionRollbackCompletion
+		= std::make_shared<RejectionRollbackCompletion>();
+	rejectedDuringRollbackAccount->createSessionAsync(
+		RegressionUser(rejectedDuringRollbackUser, true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[rejectionRollbackCompletion](bool created) {
+			++rejectionRollbackCompletion->calls;
+			rejectionRollbackCompletion->result = created;
+		});
+	if (!rejectedDuringRollbackAccount->sessionCreationPending()
+		|| rejectionRollbackCompletion->calls != 0) {
+		return failAccountLifecycle(
+			"rejection-during-rollback attempt did not start pending");
+	}
+	Tests::AccountLifecycleRegressionAccess::queuePendingSessionCreationFinish(
+		*rejectedDuringRollbackAccount, true);
+	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(
+		*rejectedDuringRollbackAccount);
+	QCoreApplication::processEvents();
+	if (!rejectedDuringRollbackAccount->sessionCreationPending()) {
+		return failAccountLifecycle(
+			"rejected snapshot did not leave marker restoration pending");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	rejectionRollbackWritesPaused = false;
+	static_cast<void>(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	const auto rejectedDuringRollbackConfig
+		= rejectedDuringRollbackAccount->local()
+			  .readMtpConfigForRegressionTest();
+	if (rejectionRollbackCompletion->calls != 1
+		|| rejectionRollbackCompletion->result
+		|| rejectedDuringRollbackAccount->sessionExists()
+		|| !rejectedDuringRollbackConfig
+		|| rejectedDuringRollbackConfig->dcOptions().isAuthorized(2)) {
+		return failAccountLifecycle("main-DC rejection during marker "
+									"restoration retained authorization");
+	}
+	rejectedDuringRollbackAccount.reset();
+
 	auto staleFailureAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-stale-failure-token"_q, 0);
 	staleFailureAccount->prepareToStartAdded(
@@ -23188,6 +23297,112 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	staleFailureAccount.reset();
 
+	{
+		auto writerHeldLogoutAccount = std::make_unique<Main::Account>(
+			&domain, u"lifecycle-writer-held-logout"_q, 0);
+		writerHeldLogoutAccount->prepareToStartAdded(
+			restoredBlocked->local().peekLegacyLocalKey());
+		writerHeldLogoutAccount->start(
+			std::make_unique<MTP::Config>(MTP::Environment::Production));
+		writerHeldLogoutAccount->mtp().stopForServerEnrollment();
+		const auto writerHeldLogoutUser = UserId(4262);
+		const auto stickerBotToken = Core::TelegramBotToken::Create(
+			u"12345:AbCdEf0123456789012345678901234567890"_q);
+		if (!stickerBotToken
+			|| !ConfigurePinnedServer(
+				not_null<Main::Account *>(writerHeldLogoutAccount.get()),
+				originalKey)
+			|| !writerHeldLogoutAccount->local().ensureServerCacheBinding(
+				Storage::ServerCacheBinding{
+					.fingerprintKnown = true,
+					.fingerprint = originalFingerprint,
+					.userIdKnown = true,
+					.userId = writerHeldLogoutUser.bare,
+				})
+			|| !writerHeldLogoutAccount->local().writeTelegramStickerBotToken(
+				*stickerBotToken)) {
+			return failAccountLifecycle(
+				"could not prepare forced logout with a sticker token");
+		}
+		static_cast<void>(Storage::details::Sync());
+		std::mutex writerMutex;
+		std::condition_variable writerCondition;
+		auto writerReachedCommit = false;
+		auto allowWriterCommit = false;
+		auto logoutHandlerReturned = false;
+		Storage::details::SetWriteBeforeCommitForTest([&] {
+			auto lock = std::unique_lock(writerMutex);
+			if (writerReachedCommit) {
+				return;
+			}
+			writerReachedCommit = true;
+			writerCondition.notify_all();
+			writerCondition.wait(lock, [&] { return allowWriterCommit; });
+		});
+		const auto clearWriterHook = gsl::finally(
+			[] { Storage::details::SetWriteBeforeCommitForTest({}); });
+		const auto releaseWriter = [&] {
+			const auto lock = std::lock_guard(writerMutex);
+			allowWriterCommit = true;
+			writerCondition.notify_all();
+		};
+		const auto releaseWriterOnExit = gsl::finally(releaseWriter);
+		struct WriterHeldLogoutCompletion final {
+			int calls = 0;
+			bool result = true;
+		};
+		const auto writerHeldLogoutCompletion
+			= std::make_shared<WriterHeldLogoutCompletion>();
+		writerHeldLogoutAccount->createSessionAsync(
+			RegressionUser(writerHeldLogoutUser, true, QString()),
+			std::make_unique<Main::SessionSettings>(),
+			[writerHeldLogoutCompletion](bool created) {
+				++writerHeldLogoutCompletion->calls;
+				writerHeldLogoutCompletion->result = created;
+			});
+		{
+			auto lock = std::unique_lock(writerMutex);
+			if (!writerCondition.wait_for(lock, std::chrono::seconds(10), [&] {
+					return writerReachedCommit;
+				})) {
+				return failAccountLifecycle(
+					"forced logout writer did not reach its held commit");
+			}
+		}
+		std::thread releaseHeldWriter([&] {
+			auto lock = std::unique_lock(writerMutex);
+			writerCondition.wait_for(lock, std::chrono::seconds(2),
+									 [&] { return logoutHandlerReturned; });
+			allowWriterCommit = true;
+			writerCondition.notify_all();
+		});
+		const auto logoutStart = std::chrono::steady_clock::now();
+		Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(
+			*writerHeldLogoutAccount);
+		QCoreApplication::processEvents();
+		const auto logoutElapsed
+			= std::chrono::steady_clock::now() - logoutStart;
+		{
+			const auto lock = std::lock_guard(writerMutex);
+			logoutHandlerReturned = true;
+			writerCondition.notify_all();
+		}
+		releaseHeldWriter.join();
+		Storage::details::SetWriteBeforeCommitForTest({});
+		static_cast<void>(Storage::details::Sync());
+		QCoreApplication::processEvents();
+		if (logoutElapsed >= std::chrono::milliseconds(500)
+			|| !WaitForRegressionCondition(
+				[&] { return writerHeldLogoutCompletion->calls == 1; })
+			|| writerHeldLogoutCompletion->result
+			|| writerHeldLogoutAccount->sessionExists()
+			|| writerHeldLogoutAccount->local().telegramStickerBotToken()) {
+			return failAccountLifecycle("forced logout waited for the held "
+										"writer or retained its token");
+		}
+		writerHeldLogoutAccount.reset();
+	}
+
 	const auto runClearedCancel
 		= [&](int stage, bool failRestore) -> const char * {
 		const auto name
@@ -23220,7 +23435,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		}
 		cancelAccount->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x61));
 		static_cast<void>(Storage::details::Sync());
-		cancelAccount->setSessionUserId(clearedCancelUser);
 		Storage::details::PauseWriteSchedulingForTest();
 		auto writesPaused = true;
 		const auto resumeWrites = gsl::finally([&] {
@@ -23273,9 +23487,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return "cancel after the intent clear completed before its "
 				   "marker restore drained";
 		}
-		if (!cancelAccount->local().writeMtpConfig()) {
-			return "cleared cancel could not queue its replacement config";
-		}
 		const auto order = Tests::GetLifecycleWriteOrderForRegressionTest();
 		const auto writes = std::vector<Tests::LifecycleWriteForRegressionTest>(
 			std::next(order.begin(), windowStart), order.end());
@@ -23318,6 +23529,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		for (auto drain = 0; drain < 3; ++drain) {
 			static_cast<void>(Storage::details::Sync());
 			QCoreApplication::processEvents();
+		}
+		const auto replacementConfig
+			= cancelAccount->local().readMtpConfigForRegressionTest();
+		if (!replacementConfig
+			|| replacementConfig->dcOptions().isAuthorized(2)) {
+			return "reset did not persist a replacement config without DC "
+				   "authorization";
 		}
 		if (clearedCancel->calls != 1 || clearedCancel->result
 			|| cancelAccount->sessionExists()) {
