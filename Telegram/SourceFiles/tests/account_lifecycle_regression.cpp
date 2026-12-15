@@ -22122,12 +22122,29 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"startup published too early or cleared passcode protection "
 			"while restoring the stored session");
 	}
+	const auto restoringWindow = Core::App().activePrimaryWindow();
+	if (!restoringWindow || restoringWindow->id().account != account
+		|| !account->storedSessionRestorePending()
+		|| restoringWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"startup showed the intro while restoring a stored session");
+	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	restoreWritesPaused = false;
 	if (!WaitForRegressionCondition([&] { return account->sessionExists(); })) {
 		return failAccountLifecycle(
 			"startup did not publish the restored session after its "
 			"authorization write committed");
+	}
+	if (!WaitForRegressionCondition([&] {
+			return restoringWindow->maybeSession() == &account->session()
+				   && restoringWindow->sessionController()
+				   && restoringWindow->widget()->sessionContent()
+				   && !restoringWindow->widget()->hasIntro();
+		})) {
+		return failAccountLifecycle(
+			"published stored session did not replace the startup placeholder "
+			"with main");
 	}
 	if (!WaitForRegressionCondition(
 			[&] { return !account->local().mtpAuthorizationWriteFailed(); })) {

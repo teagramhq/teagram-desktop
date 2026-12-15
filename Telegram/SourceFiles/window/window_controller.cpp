@@ -287,7 +287,11 @@ void Controller::showAccount(
 #endif
 		} else {
 			sideBarChanged();
-			setupIntro(accountBeforeIntro, std::move(oldContentCache));
+			if (account().storedSessionRestorePending()) {
+				_widget.clearWidgets();
+			} else {
+				setupIntro(accountBeforeIntro, std::move(oldContentCache));
+			}
 			_widget.updateGlobalMenu();
 		}
 
