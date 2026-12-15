@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/flat_map.h"
+#include "storage/details/storage_file_utilities.h"
 
 #include <QtCore/QDataStream>
 #include <QtCore/QMutex>
@@ -42,6 +43,7 @@ class Domain;
 
 class AccountsWriteSnapshot final {
   public:
+	[[nodiscard]] details::WriteOperation beginWriteOperation() const;
 	[[nodiscard]] bool writeAccounts(bool sync) const;
 
   private:

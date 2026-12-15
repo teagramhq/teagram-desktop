@@ -653,6 +653,11 @@ void Domain::scheduleWriteAccounts() {
 	}
 	_writeAccountsScheduled = true;
 	crl::on_main(this, [=] {
+		if (!started()) {
+			_writeAccountsScheduled = false;
+			_writeAccountsAgain = false;
+			return;
+		}
 		Main::details::WriteAccountsWithRetriesAsync(
 			[](auto task) { crl::async(std::move(task)); },
 			[=](auto task) { crl::on_main(this, std::move(task)); },
@@ -664,6 +669,10 @@ void Domain::scheduleWriteAccounts() {
 			},
 			[=](bool succeeded) {
 				_writeAccountsScheduled = false;
+				if (!started()) {
+					_writeAccountsAgain = false;
+					return;
+				}
 				if (!succeeded) {
 					Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
 				}

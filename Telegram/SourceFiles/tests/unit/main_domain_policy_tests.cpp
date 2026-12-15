@@ -184,6 +184,7 @@ TEST_CASE(AccountsWriteRetriesUntilSuccessWithoutShowingFailure) {
 
 	struct StorageStub {
 		int writeAttempts = 0;
+		bool beginWriteOperation() { return true; }
 		bool writeAccounts(bool sync) {
 			CHECK(sync);
 			return ++writeAttempts == 3;
@@ -207,6 +208,7 @@ TEST_CASE(AccountsWriteShowsFailureAfterExhaustingRetries) {
 
 	struct StorageStub {
 		int writeAttempts = 0;
+		bool beginWriteOperation() { return true; }
 		bool writeAccounts(bool sync) {
 			CHECK(sync);
 			++writeAttempts;
@@ -231,6 +233,11 @@ TEST_CASE(AccountsWriteRetryFailureCompletesOnMainScheduler) {
 
 	struct StorageStub {
 		int *writeAttempts = nullptr;
+		int *leaseAttempts = nullptr;
+		bool beginWriteOperation() {
+			++*leaseAttempts;
+			return true;
+		}
 		bool writeAccounts(bool sync) {
 			CHECK(sync);
 			++*writeAttempts;
@@ -238,6 +245,7 @@ TEST_CASE(AccountsWriteRetryFailureCompletesOnMainScheduler) {
 		}
 	};
 	auto writeAttempts = 0;
+	auto leaseAttempts = 0;
 	auto failedAttempts = std::vector<int>();
 	auto worker = std::function<void()>();
 	auto main = std::function<void()>();
@@ -246,7 +254,8 @@ TEST_CASE(AccountsWriteRetryFailureCompletesOnMainScheduler) {
 
 	WriteAccountsWithRetriesAsync(
 		[&](auto task) { worker = std::move(task); },
-		[&](auto task) { main = std::move(task); }, StorageStub{&writeAttempts},
+		[&](auto task) { main = std::move(task); },
+		StorageStub{&writeAttempts, &leaseAttempts},
 		[&](int attempt) { failedAttempts.push_back(attempt); },
 		[&](bool result) {
 			completed = true;
@@ -259,11 +268,57 @@ TEST_CASE(AccountsWriteRetryFailureCompletesOnMainScheduler) {
 	worker();
 
 	CHECK_EQ(writeAttempts, 3);
+	CHECK_EQ(leaseAttempts, 3);
 	CHECK(failedAttempts == (std::vector<int>{1, 2, 3}));
 	CHECK(!completed);
 	CHECK(static_cast<bool>(main));
 	main();
 
+	CHECK(completed);
+	CHECK(!succeeded);
+}
+
+TEST_CASE(AccountsWriteWorkerDoesNotWriteAfterStorageShutdown) {
+	using Main::details::WriteAccountsWithRetriesAsync;
+
+	auto gate = Storage::details::WriteOperationGate();
+	gate.stop([] {});
+	auto writeAttempts = 0;
+	auto leaseAttempts = 0;
+	struct StorageStub {
+		Storage::details::WriteOperationGate *gate = nullptr;
+		int *writeAttempts = nullptr;
+		int *leaseAttempts = nullptr;
+		Storage::details::WriteOperation beginWriteOperation() {
+			++*leaseAttempts;
+			return gate->begin();
+		}
+		bool writeAccounts(bool sync) {
+			CHECK(sync);
+			++*writeAttempts;
+			return false;
+		}
+	};
+	auto storage = StorageStub{&gate, &writeAttempts, &leaseAttempts};
+	auto worker = std::function<void()>();
+	auto main = std::function<void()>();
+	auto completed = false;
+	auto succeeded = true;
+
+	WriteAccountsWithRetriesAsync([&](auto task) { worker = std::move(task); },
+								  [&](auto task) { main = std::move(task); },
+								  std::move(storage), [](int) {},
+								  [&](bool result) {
+									  completed = true;
+									  succeeded = result;
+								  });
+
+	CHECK(static_cast<bool>(worker));
+	worker();
+	CHECK_EQ(leaseAttempts, 1);
+	CHECK_EQ(writeAttempts, 0);
+	CHECK(static_cast<bool>(main));
+	main();
 	CHECK(completed);
 	CHECK(!succeeded);
 }
@@ -333,6 +388,7 @@ TEST_CASE(AccountsWriteRetriesObserveARealDiskFailure) {
 		struct StorageWriter {
 			Storage::Domain &domain;
 			int writeAttempts = 0;
+			bool beginWriteOperation() { return true; }
 			bool writeAccounts(bool sync) {
 				CHECK(sync);
 				++writeAttempts;

@@ -251,6 +251,10 @@ AccountsWriteSnapshot Domain::prepareAccountsWrite() const {
 	return result;
 }
 
+details::WriteOperation AccountsWriteSnapshot::beginWriteOperation() const {
+	return details::BeginWriteOperation();
+}
+
 bool Domain::writeAccounts(bool sync) {
 	return prepareAccountsWrite().writeAccounts(sync);
 }

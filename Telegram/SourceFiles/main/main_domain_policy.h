@@ -58,14 +58,24 @@ WriteAccountsWithRetries(AccountStorage &storage,
 						 OnAttemptFailed &&onAttemptFailed,
 						 ShowFailureToast &&showFailureToast) {
 	auto failedAttempts = 0;
-	while (!storage.writeAccounts(true)) {
+	while (true) {
+		auto succeeded = false;
+		{
+			const auto operation = storage.beginWriteOperation();
+			if (!operation) {
+				return false;
+			}
+			succeeded = storage.writeAccounts(true);
+		}
+		if (succeeded) {
+			return true;
+		}
 		onAttemptFailed(++failedAttempts);
 		if (!ShouldRetryAccountsWrite(failedAttempts)) {
 			showFailureToast();
 			return false;
 		}
 	}
-	return true;
 }
 
 template <typename RunAsync, typename RunOnMain, typename AccountStorage,
