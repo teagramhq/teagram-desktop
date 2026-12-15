@@ -679,6 +679,10 @@ UrlResult DecodeUrlForDispatch(ConfirmationGate &gate, const QString &url) {
 bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 				 UrlDispatchHandlers handlers,
 				 const MTP::CustomServer *originatingPin) {
+	Expects(handlers.showOtherServerConfirmation != nullptr);
+	Expects(handlers.openOtherServer != nullptr);
+	Expects(handlers.openDefaultServer != nullptr);
+
 	const auto result = DecodeUrlForDispatch(gate, url);
 	if (result.status == UrlStatus::NotV1) {
 		return false;
@@ -701,17 +705,12 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 		};
 	};
 	if (!RequiresCrossServerConsent(result.link)) {
-		Expects(handlers.openDefaultServer != nullptr);
 		handlers.openDefaultServer(result.link);
 	} else if (sameOriginRoute) {
-		Expects(handlers.showOtherServerConfirmation != nullptr);
-		Expects(handlers.openDefaultServer != nullptr);
 		gate.request(result.link, showFor(prompt),
 					 [open = std::move(handlers.openDefaultServer)](
 						 const Link &confirmed) { open(confirmed); });
 	} else {
-		Expects(handlers.showOtherServerConfirmation != nullptr);
-		Expects(handlers.openOtherServer != nullptr);
 		gate.request(result.link, showFor(prompt),
 					 [open = std::move(handlers.openOtherServer)](
 						 const Link &confirmed) { open(confirmed); });

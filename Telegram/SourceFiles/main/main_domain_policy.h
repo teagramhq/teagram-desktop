@@ -50,14 +50,14 @@ inline constexpr auto kAccountsWriteAttempts = 3;
 	return failedAttempts < kAccountsWriteAttempts;
 }
 
-template <typename WriteAccounts, typename OnAttemptFailed,
+template <typename AccountStorage, typename OnAttemptFailed,
 		  typename ShowFailureToast>
 [[nodiscard]] bool
-WriteAccountsWithRetries(WriteAccounts &&writeAccounts,
+WriteAccountsWithRetries(AccountStorage &storage,
 						 OnAttemptFailed &&onAttemptFailed,
 						 ShowFailureToast &&showFailureToast) {
 	auto failedAttempts = 0;
-	while (!writeAccounts()) {
+	while (!storage.writeAccounts(true)) {
 		onAttemptFailed(++failedAttempts);
 		if (!ShouldRetryAccountsWrite(failedAttempts)) {
 			showFailureToast();

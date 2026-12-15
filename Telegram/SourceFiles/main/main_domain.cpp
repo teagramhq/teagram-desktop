@@ -654,7 +654,7 @@ void Domain::scheduleWriteAccounts() {
 	crl::on_main(&Core::App(), [=] {
 		_writeAccountsScheduled = false;
 		if (!Main::details::WriteAccountsWithRetries(
-				[=] { return _local->writeAccounts(); },
+				*_local,
 				[=](int attempt) {
 					LOG(("App Error: could not write accounts list (attempt "
 						 "%1).")

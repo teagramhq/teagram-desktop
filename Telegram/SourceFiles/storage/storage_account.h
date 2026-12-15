@@ -450,9 +450,6 @@ private:
 	bool _customServerPinUnknown = false;
 	bool _mtpAuthorizationWriteFailed = false;
 	bool _serverForgetBlocked = false;
-	// Cache of the tombstone files on disk. Written only through
-	// setServerReenrollmentPendingCache, at the points that create, read or
-	// remove the tombstones.
 	bool _serverReenrollmentPending = false;
 	bool _serverReenrollmentCleanupInProgress = false;
 

@@ -7,7 +7,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "main/main_domain.h"
 #include "main/main_domain_policy.h"
+#include "storage/details/storage_file_utilities.h"
+#include "storage/storage_domain.h"
+
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QTemporaryDir>
 
 #include <vector>
 
@@ -173,16 +180,22 @@ TEST_CASE(PendingConfirmedLinkWaitsForAnUnlockedMainWindow) {
 TEST_CASE(AccountsWriteRetriesUntilSuccessWithoutShowingFailure) {
 	using Main::details::WriteAccountsWithRetries;
 
-	auto writeAttempts = 0;
+	struct StorageStub {
+		int writeAttempts = 0;
+		bool writeAccounts(bool sync) {
+			CHECK(sync);
+			return ++writeAttempts == 3;
+		}
+	};
+	auto storage = StorageStub();
 	auto failedAttempts = std::vector<int>();
 	auto failureToastCount = 0;
 	const auto succeeded = WriteAccountsWithRetries(
-		[&] { return ++writeAttempts == 3; },
-		[&](int attempt) { failedAttempts.push_back(attempt); },
+		storage, [&](int attempt) { failedAttempts.push_back(attempt); },
 		[&] { ++failureToastCount; });
 
 	CHECK(succeeded);
-	CHECK_EQ(writeAttempts, 3);
+	CHECK_EQ(storage.writeAttempts, 3);
 	CHECK(failedAttempts == (std::vector<int>{1, 2}));
 	CHECK_EQ(failureToastCount, 0);
 }
@@ -190,19 +203,74 @@ TEST_CASE(AccountsWriteRetriesUntilSuccessWithoutShowingFailure) {
 TEST_CASE(AccountsWriteShowsFailureAfterExhaustingRetries) {
 	using Main::details::WriteAccountsWithRetries;
 
-	auto writeAttempts = 0;
+	struct StorageStub {
+		int writeAttempts = 0;
+		bool writeAccounts(bool sync) {
+			CHECK(sync);
+			++writeAttempts;
+			return false;
+		}
+	};
+	auto storage = StorageStub();
 	auto failedAttempts = std::vector<int>();
 	auto failureToastCount = 0;
 	const auto succeeded = WriteAccountsWithRetries(
-		[&] {
-			++writeAttempts;
-			return false;
-		},
-		[&](int attempt) { failedAttempts.push_back(attempt); },
+		storage, [&](int attempt) { failedAttempts.push_back(attempt); },
 		[&] { ++failureToastCount; });
 
 	CHECK(!succeeded);
-	CHECK_EQ(writeAttempts, 3);
+	CHECK_EQ(storage.writeAttempts, 3);
 	CHECK(failedAttempts == (std::vector<int>{1, 2, 3}));
 	CHECK_EQ(failureToastCount, 1);
+}
+
+TEST_CASE(AccountsWriteRetriesObserveARealDiskFailure) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	{
+		auto domain = Main::Domain(u"accounts-write-failure"_q);
+		domain.local().startFromScratch();
+		CHECK(!domain.accounts().empty());
+
+		const auto destination
+			= QDir(directory.path())
+				  .filePath(u"tdata/key_accounts-write-failure"_q);
+		for (const auto suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+			const auto blocked = destination + suffix;
+			QFile::remove(blocked);
+			CHECK(QDir().mkpath(blocked));
+		}
+		CHECK(!domain.local().writeAccounts(true));
+
+		struct StorageWriter {
+			Storage::Domain &domain;
+			int writeAttempts = 0;
+			bool writeAccounts(bool sync) {
+				CHECK(sync);
+				++writeAttempts;
+				return domain.writeAccounts(sync);
+			}
+		};
+		auto storage = StorageWriter{domain.local()};
+		auto failedAttempts = std::vector<int>();
+		auto failureToastCount = 0;
+		const auto succeeded = Main::details::WriteAccountsWithRetries(
+			storage, [&](int attempt) { failedAttempts.push_back(attempt); },
+			[&] { ++failureToastCount; });
+
+		CHECK(!succeeded);
+		CHECK_EQ(storage.writeAttempts, 3);
+		CHECK(failedAttempts == (std::vector<int>{1, 2, 3}));
+		CHECK_EQ(failureToastCount, 1);
+		Storage::details::Sync();
+	}
+	CHECK(QDir::setCurrent(originalPath));
 }
