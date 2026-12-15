@@ -1929,11 +1929,29 @@ TEST_CASE(ServerReenrollmentAsyncCleanupFailureRetainsTombstone) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
+	const auto dataName = u"reenrollment"_q;
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
 	const auto key = MakeEnrollmentStorageKey();
-	auto account
-		= MakeEnrollmentStorageAccount(directory.path() + u"/account/"_q, key);
-	CHECK(account->writeServerReenrollmentTombstone());
-	account->failServerReenrollmentCleanupForRegressionTest();
+	const auto accountListWritten = WriteEnrollmentAccountList(
+		dataName, tdataPath, key, std::vector<int>{0}, 0);
+	CHECK(accountListWritten);
+	if (!accountListWritten) {
+		return;
+	}
+
+	auto domain = Main::Domain(dataName);
+	const auto startResult = domain.local().start(QByteArray());
+	CHECK(startResult == Storage::StartResult::Success);
+	if (startResult != Storage::StartResult::Success) {
+		return;
+	}
+	CHECK_EQ(int(domain.accounts().size()), 1);
+	if (domain.accounts().size() != 1) {
+		return;
+	}
+	auto &account = domain.accounts().front().account->local();
+	CHECK(account.writeServerReenrollmentTombstone());
+	account.failServerReenrollmentCleanupForRegressionTest();
 
 	auto loop = QEventLoop();
 	auto timeout = QTimer();
@@ -1941,7 +1959,7 @@ TEST_CASE(ServerReenrollmentAsyncCleanupFailureRetainsTombstone) {
 	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
 	auto completed = false;
 	auto succeeded = true;
-	account->completeServerReenrollmentAsync([&](bool result) {
+	account.completeServerReenrollmentAsync([&](bool result) {
 		completed = true;
 		succeeded = result;
 		loop.quit();
@@ -1951,9 +1969,9 @@ TEST_CASE(ServerReenrollmentAsyncCleanupFailureRetainsTombstone) {
 
 	CHECK(completed);
 	CHECK(!succeeded);
-	CHECK(!account->serverReenrollmentCleanupInProgress());
-	CHECK(account->serverReenrollmentPending());
-	CHECK(account->readServerReenrollmentPending());
+	CHECK(!account.serverReenrollmentCleanupInProgress());
+	CHECK(account.serverReenrollmentPending());
+	CHECK(account.readServerReenrollmentPending());
 }
 
 TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
