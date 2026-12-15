@@ -287,7 +287,7 @@ void Controller::showAccount(
 #endif
 		} else {
 			sideBarChanged();
-			if (account().storedSessionRestorePending()) {
+			if (account->storedSessionRestorePending()) {
 				_widget.clearWidgets();
 			} else {
 				setupIntro(accountBeforeIntro, std::move(oldContentCache));
