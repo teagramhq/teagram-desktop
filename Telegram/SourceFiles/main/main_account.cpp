@@ -2335,7 +2335,7 @@ void Account::resetAuthorizationKeys() {
 	{
 		const auto old = base::take(_mtp);
 		auto config = std::make_unique<MTP::Config>(old->config());
-		config->dcOptions().clearAuthorized();
+		static_cast<void>(config->dcOptions().clearAuthorized());
 		const auto customServer = config->customServer();
 		if (!_sessionUserId
 			&& !config->blocked()
