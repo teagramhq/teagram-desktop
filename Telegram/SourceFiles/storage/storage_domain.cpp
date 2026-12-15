@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/random.h"
 
 #include <QtCore/QDir>
+#include <QtCore/QMutexLocker>
 
 namespace Storage {
 namespace {
@@ -46,10 +47,10 @@ using Core::MacProtectedPath::Operation;
 
 } // namespace
 
-Domain::Domain(not_null<Main::Domain*> owner, const QString &dataName)
-: _owner(owner)
-, _dataName(dataName) {
-}
+Domain::Domain(not_null<Main::Domain *> owner, const QString &dataName)
+	: _owner(owner), _dataName(dataName),
+	  _accountsWriteCoordinator(
+		  std::make_shared<AccountsWriteSnapshot::Coordinator>()) {}
 
 Domain::~Domain() = default;
 
@@ -228,10 +229,40 @@ Domain::StartModernResult Domain::startModern(
 	return StartModernResult::Success;
 }
 
-bool Domain::writeAccounts(bool sync) {
-	Expects(!_owner->accounts().empty());
+AccountsWriteSnapshot Domain::prepareAccountsWrite() const {
+	const auto &list = _owner->accounts();
+	Expects(!list.empty());
 
-	const auto path = BaseGlobalPath();
+	auto result = AccountsWriteSnapshot();
+	result._path = BaseGlobalPath();
+	result._name = ComputeKeyName(_dataName);
+	result._passcodeKeySalt = _passcodeKeySalt;
+	result._passcodeKeyEncrypted = _passcodeKeyEncrypted;
+	result._localKey = _localKey;
+	result._activeIndex = _owner->activeForStorage();
+	result._coordinator = _accountsWriteCoordinator;
+	result._version = _accountsWriteCoordinator->latestVersion.fetch_add(
+						  1, std::memory_order_relaxed)
+					  + 1;
+	result._accountIndices.reserve(list.size());
+	for (const auto &[index, account] : list) {
+		result._accountIndices.push_back(index);
+	}
+	return result;
+}
+
+bool Domain::writeAccounts(bool sync) {
+	return prepareAccountsWrite().writeAccounts(sync);
+}
+
+bool AccountsWriteSnapshot::writeAccounts(bool sync) const {
+	Expects(_coordinator != nullptr);
+	QMutexLocker lock(&_coordinator->mutex);
+	if (_coordinator->latestVersion.load(std::memory_order_relaxed)
+		!= _version) {
+		return true;
+	}
+	const auto &path = _path;
 	if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)) {
 		LOG(("App Error: could not stat accounts path: %1").arg(path));
 		return false;
@@ -244,20 +275,18 @@ bool Domain::writeAccounts(bool sync) {
 		}
 	}
 
-	FileWriteDescriptor key(ComputeKeyName(_dataName), path, sync);
+	FileWriteDescriptor key(_name, path, sync);
 	key.writeData(_passcodeKeySalt);
 	key.writeData(_passcodeKeyEncrypted);
 
-	const auto &list = _owner->accounts();
-
-	auto keySize = sizeof(qint32) + sizeof(qint32) * list.size();
+	auto keySize = sizeof(qint32) + sizeof(qint32) * _accountIndices.size();
 
 	EncryptedDescriptor keyData(keySize);
-	keyData.stream << qint32(list.size());
-	for (const auto &[index, account] : list) {
+	keyData.stream << qint32(_accountIndices.size());
+	for (const auto index : _accountIndices) {
 		keyData.stream << qint32(index);
 	}
-	keyData.stream << qint32(_owner->activeForStorage());
+	keyData.stream << qint32(_activeIndex);
 	key.writeEncrypted(keyData, _localKey);
 	return key.finish();
 }

@@ -10,7 +10,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/flat_map.h"
 
 #include <QtCore/QDataStream>
+#include <QtCore/QMutex>
 
+#include <atomic>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -33,6 +36,30 @@ enum class StartResult : uchar {
 	Success,
 	IncorrectPasscode,
 	IncorrectPasscodeLegacy,
+};
+
+class Domain;
+
+class AccountsWriteSnapshot final {
+  public:
+	[[nodiscard]] bool writeAccounts(bool sync) const;
+
+  private:
+	friend class Domain;
+	struct Coordinator final {
+		QMutex mutex;
+		std::atomic<quint64> latestVersion = 0;
+	};
+
+	QString _path;
+	QString _name;
+	QByteArray _passcodeKeySalt;
+	QByteArray _passcodeKeyEncrypted;
+	MTP::AuthKeyPtr _localKey;
+	std::vector<int> _accountIndices;
+	int _activeIndex = 0;
+	std::shared_ptr<Coordinator> _coordinator;
+	quint64 _version = 0;
 };
 
 namespace details {
@@ -133,6 +160,7 @@ public:
 	void startAdded(
 		not_null<Main::Account*> account,
 		std::unique_ptr<MTP::Config> config);
+	[[nodiscard]] AccountsWriteSnapshot prepareAccountsWrite() const;
 	[[nodiscard]] bool writeAccounts(bool sync = false);
 	void startFromScratch();
 
@@ -162,6 +190,8 @@ private:
 
 	const not_null<Main::Domain*> _owner;
 	const QString _dataName;
+	const std::shared_ptr<AccountsWriteSnapshot::Coordinator>
+		_accountsWriteCoordinator;
 
 	MTP::AuthKeyPtr _localKey;
 	MTP::AuthKeyPtr _passcodeKey;

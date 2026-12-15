@@ -111,6 +111,7 @@ private:
   int _accountToActivate = -1;
   int _lastActiveIndex = -1;
   bool _writeAccountsScheduled = false;
+  bool _writeAccountsAgain = false;
 
   rpl::event_stream<Session *> _activeSessions;
 

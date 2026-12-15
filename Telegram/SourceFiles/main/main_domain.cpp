@@ -648,23 +648,30 @@ void Domain::activate(not_null<Main::Account*> account) {
 
 void Domain::scheduleWriteAccounts() {
 	if (_writeAccountsScheduled) {
+		_writeAccountsAgain = true;
 		return;
 	}
 	_writeAccountsScheduled = true;
-	crl::on_main(&Core::App(), [=] {
-		_writeAccountsScheduled = false;
-		if (!Main::details::WriteAccountsWithRetries(
-				*_local,
-				[=](int attempt) {
-					LOG(("App Error: could not write accounts list (attempt "
-						 "%1).")
-							.arg(attempt));
-				},
-				[=] {
+	crl::on_main(this, [=] {
+		Main::details::WriteAccountsWithRetriesAsync(
+			[](auto task) { crl::async(std::move(task)); },
+			[=](auto task) { crl::on_main(this, std::move(task)); },
+			_local->prepareAccountsWrite(),
+			[=](int attempt) {
+				LOG(("App Error: could not write accounts list (attempt "
+					 "%1).")
+						.arg(attempt));
+			},
+			[=](bool succeeded) {
+				_writeAccountsScheduled = false;
+				if (!succeeded) {
 					Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
-				})) {
-			return;
-		}
+				}
+				if (_writeAccountsAgain) {
+					_writeAccountsAgain = false;
+					scheduleWriteAccounts();
+				}
+			});
 	});
 }
 

@@ -16,6 +16,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QFile>
 #include <QtCore/QTemporaryDir>
 
+#include <functional>
+#include <utility>
 #include <vector>
 
 TEST_CASE(SignupInviteSlotSelectionSkipsSessionedAccounts) {
@@ -222,6 +224,84 @@ TEST_CASE(AccountsWriteShowsFailureAfterExhaustingRetries) {
 	CHECK_EQ(storage.writeAttempts, 3);
 	CHECK(failedAttempts == (std::vector<int>{1, 2, 3}));
 	CHECK_EQ(failureToastCount, 1);
+}
+
+TEST_CASE(AccountsWriteRetryFailureCompletesOnMainScheduler) {
+	using Main::details::WriteAccountsWithRetriesAsync;
+
+	struct StorageStub {
+		int *writeAttempts = nullptr;
+		bool writeAccounts(bool sync) {
+			CHECK(sync);
+			++*writeAttempts;
+			return false;
+		}
+	};
+	auto writeAttempts = 0;
+	auto failedAttempts = std::vector<int>();
+	auto worker = std::function<void()>();
+	auto main = std::function<void()>();
+	auto completed = false;
+	auto succeeded = false;
+
+	WriteAccountsWithRetriesAsync(
+		[&](auto task) { worker = std::move(task); },
+		[&](auto task) { main = std::move(task); }, StorageStub{&writeAttempts},
+		[&](int attempt) { failedAttempts.push_back(attempt); },
+		[&](bool result) {
+			completed = true;
+			succeeded = result;
+		});
+
+	CHECK_EQ(writeAttempts, 0);
+	CHECK(!completed);
+	CHECK(static_cast<bool>(worker));
+	worker();
+
+	CHECK_EQ(writeAttempts, 3);
+	CHECK(failedAttempts == (std::vector<int>{1, 2, 3}));
+	CHECK(!completed);
+	CHECK(static_cast<bool>(main));
+	main();
+
+	CHECK(completed);
+	CHECK(!succeeded);
+}
+
+TEST_CASE(SupersededAccountWriteSnapshotDoesNotOverwriteNewerState) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	{
+		auto domain = Main::Domain(u"accounts-write-snapshot"_q);
+		domain.local().startFromScratch();
+		auto oldSnapshot = domain.local().prepareAccountsWrite();
+		domain.activateFromStorage(99);
+		auto newSnapshot = domain.local().prepareAccountsWrite();
+		CHECK(newSnapshot.writeAccounts(true));
+
+		const auto destination
+			= QDir(directory.path())
+				  .filePath(u"tdata/key_accounts-write-snapshot_s"_q);
+		auto read = [&] {
+			auto file = QFile(destination);
+			CHECK(file.open(QIODevice::ReadOnly));
+			return file.readAll();
+		};
+		const auto before = read();
+		CHECK(!before.isEmpty());
+
+		CHECK(oldSnapshot.writeAccounts(true));
+		CHECK_EQ(read(), before);
+	}
+	CHECK(QDir::setCurrent(originalPath));
 }
 
 TEST_CASE(AccountsWriteRetriesObserveARealDiskFailure) {

@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace Main::details {
@@ -65,6 +66,26 @@ WriteAccountsWithRetries(AccountStorage &storage,
 		}
 	}
 	return true;
+}
+
+template <typename RunAsync, typename RunOnMain, typename AccountStorage,
+		  typename OnAttemptFailed, typename OnComplete>
+void WriteAccountsWithRetriesAsync(RunAsync &&runAsync, RunOnMain &&runOnMain,
+								   AccountStorage storage,
+								   OnAttemptFailed &&onAttemptFailed,
+								   OnComplete &&onComplete) {
+	std::forward<RunAsync>(runAsync)(
+		[storage = std::move(storage),
+		 runOnMain = std::forward<RunOnMain>(runOnMain),
+		 onAttemptFailed = std::forward<OnAttemptFailed>(onAttemptFailed),
+		 onComplete = std::forward<OnComplete>(onComplete)]() mutable {
+			const auto succeeded
+				= WriteAccountsWithRetries(storage, onAttemptFailed, [] {});
+			runOnMain(
+				[succeeded, onComplete = std::move(onComplete)]() mutable {
+					onComplete(succeeded);
+				});
+		});
 }
 
 [[nodiscard]] inline std::optional<int>
