@@ -128,12 +128,11 @@ private:
 	void saveDelayed();
 	void refreshChecker(Item &item);
 
-	void replaceItemWith(
-		std::vector<Item>::iterator which,
-		std::vector<Item>::iterator with);
-	void replaceItemValue(
-		std::vector<Item>::iterator which,
-		const ProxyData &proxy);
+	bool replaceItemWith(std::vector<Item>::iterator which,
+						 std::vector<Item>::iterator with);
+	bool replaceItemValue(std::vector<Item>::iterator which,
+						  const ProxyData &proxy);
+	void synchronizeList();
 
 	const not_null<Main::Account*> _account;
 	Core::SettingsProxy &_settings;

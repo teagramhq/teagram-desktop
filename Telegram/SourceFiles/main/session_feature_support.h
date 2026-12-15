@@ -56,6 +56,39 @@ template <typename Undo>
 		   && !webProxySupported(options);
 }
 
+[[nodiscard]] inline bool
+proxyConnectionCheckAllowed(const MTP::ProxyData &candidate,
+							const MTP::ProxyData &active,
+							const MTP::DcOptions &options) {
+	return (candidate.type != MTP::ProxyData::Type::Web)
+		   && !webProxyRefused(active, options);
+}
+
+template <typename Start>
+[[nodiscard]] inline bool startProxyConnectionCheckIfAllowed(
+	const MTP::ProxyData &candidate, const MTP::ProxyData &active,
+	const MTP::DcOptions &options, Start &&start) {
+	if (!proxyConnectionCheckAllowed(candidate, active, options)) {
+		return false;
+	}
+	std::forward<Start>(start)();
+	return true;
+}
+
+[[nodiscard]] inline bool webProxyTransportHasEligibleSession(
+	const std::vector<const MTP::DcOptions *> &sessions) {
+	for (const auto options : sessions) {
+		if (options && webProxySupported(*options)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+[[nodiscard]] inline bool proxyRowCanEdit(bool deleted, bool restorable) {
+	return !deleted || restorable;
+}
+
 [[nodiscard]] inline bool proxyRotationAllowed(const MTP::ProxyData &selected,
 											   const MTP::DcOptions &options) {
 	return !webProxyRefused(selected, options);

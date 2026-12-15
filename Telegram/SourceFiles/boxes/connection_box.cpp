@@ -1030,9 +1030,11 @@ void ProxyRow::showMenu() {
 			const style::icon *icon) {
 		return _menu->addAction(text, std::move(callback), icon);
 	};
-	addAction(tr::lng_proxy_menu_edit(tr::now), [=] {
-		_editClicks.fire({});
-	}, &st::menuIconEdit);
+	if (Main::details::proxyRowCanEdit(_view.deleted, _view.restorable)) {
+		addAction(
+			tr::lng_proxy_menu_edit(tr::now), [=] { _editClicks.fire({}); },
+			&st::menuIconEdit);
+	}
 	if (_view.canOpenBrowser) {
 		addAction(tr::lng_proxy_web_open(tr::now), [=] {
 			_openBrowserClicks.fire({});
@@ -1863,6 +1865,8 @@ ProxiesBoxController::ProxiesBoxController(not_null<Main::Account*> account)
 			updateView(*i);
 		}
 	}, _lifetime);
+	_settings.listChanges()
+		| rpl::on_next([=] { synchronizeList(); }, _lifetime);
 
 	MTP::WebProxy::Transport::StateChanges(
 	) | rpl::on_next([=](const MTP::WebProxy::Transport::StateChange &change) {
@@ -2192,47 +2196,79 @@ void ProxiesBoxController::refreshChecker(Item &item) {
 		updateView(item);
 		return;
 	}
+	const auto active
+		= _settings.isEnabled() ? _settings.selected() : ProxyData();
 	item.state = ItemState::Checking;
 	const auto id = item.id;
-	MTP::StartProxyCheck(
-		&_account->mtp(),
-		item.data,
-		Core::App().settings().proxy().tryIPv6(),
-		item.checker,
-		item.checkerv6,
-		[=](Connection *raw, int pingTime) {
-			const auto item = ranges::find(
-				_list,
-				id,
-				[](const Item &item) { return item.id; });
-			if (item == end(_list)) {
-				return;
-			}
-			MTP::DropProxyChecker(item->checker, item->checkerv6, raw);
-			MTP::ResetProxyCheckers(item->checker, item->checkerv6);
-			if (item->state == ItemState::Checking) {
-				item->state = ItemState::Available;
-				item->ping = pingTime;
-				updateView(*item);
-			}
-		},
-		[=](Connection *raw) {
-			const auto item = ranges::find(
-				_list,
-				id,
-				[](const Item &item) { return item.id; });
-			if (item == end(_list)) {
-				return;
-			}
-			MTP::DropProxyChecker(item->checker, item->checkerv6, raw);
-			if (!MTP::HasProxyCheckers(item->checker, item->checkerv6)
-				&& item->state == ItemState::Checking) {
-				item->state = ItemState::Unavailable;
-				updateView(*item);
-			}
+	const auto started = Main::details::startProxyConnectionCheckIfAllowed(
+		item.data, active, _account->mtp().dcOptions(), [&] {
+			MTP::StartProxyCheck(
+				&_account->mtp(), item.data,
+				Core::App().settings().proxy().tryIPv6(), item.checker,
+				item.checkerv6,
+				[=](Connection *raw, int pingTime) {
+					const auto item = ranges::find(
+						_list, id, [](const Item &item) { return item.id; });
+					if (item == end(_list)) {
+						return;
+					}
+					MTP::DropProxyChecker(item->checker, item->checkerv6, raw);
+					MTP::ResetProxyCheckers(item->checker, item->checkerv6);
+					if (item->state == ItemState::Checking) {
+						item->state = ItemState::Available;
+						item->ping = pingTime;
+						updateView(*item);
+					}
+				},
+				[=](Connection *raw) {
+					const auto item = ranges::find(
+						_list, id, [](const Item &item) { return item.id; });
+					if (item == end(_list)) {
+						return;
+					}
+					MTP::DropProxyChecker(item->checker, item->checkerv6, raw);
+					if (!MTP::HasProxyCheckers(item->checker, item->checkerv6)
+						&& item->state == ItemState::Checking) {
+						item->state = ItemState::Unavailable;
+						updateView(*item);
+					}
+				});
 		});
+	if (!started) {
+		MTP::ResetProxyCheckers(item.checker, item.checkerv6);
+		item.state = ItemState::NotTested;
+		item.ping = 0;
+		updateView(item);
+		return;
+	}
 	if (!MTP::HasProxyCheckers(item.checker, item.checkerv6)) {
 		item.state = ItemState::Unavailable;
+	}
+}
+
+void ProxiesBoxController::synchronizeList() {
+	for (auto &item : _list) {
+		const auto deleted = (_settings.indexInList(item.data) < 0);
+		if (item.deleted == deleted) {
+			continue;
+		}
+		item.deleted = deleted;
+		if (deleted) {
+			MTP::ResetProxyCheckers(item.checker, item.checkerv6);
+			item.state = ItemState::NotTested;
+			item.ping = 0;
+			updateView(item);
+		} else {
+			refreshChecker(item);
+		}
+	}
+	for (const auto &proxy : _settings.list()) {
+		if (findByProxy(proxy) != end(_list)) {
+			continue;
+		}
+		_list.push_back({++_idCounter, proxy});
+		refreshChecker(_list.back());
+		updateView(_list.back());
 	}
 }
 
@@ -2417,19 +2453,24 @@ object_ptr<Ui::BoxContent> ProxiesBoxController::editItemBox(int id) {
 			auto j = ranges::find(_list, result,
 								  [](const Item &item) { return item.data; });
 			if (j != end(_list) && j != i) {
-				replaceItemWith(i, j);
+				if (!replaceItemWith(i, j)) {
+					_show->showToast(
+						tr::lng_proxy_type_unavailable_on_server(tr::now));
+				}
 			} else {
-				replaceItemValue(i, result);
+				if (!replaceItemValue(i, result)) {
+					_show->showToast(
+						tr::lng_proxy_type_unavailable_on_server(tr::now));
+				}
 			}
 		},
 		[=](const ProxyData &proxy) { share(proxy); });
 }
 
-void ProxiesBoxController::replaceItemWith(
-		std::vector<Item>::iterator which,
-		std::vector<Item>::iterator with) {
+bool ProxiesBoxController::replaceItemWith(std::vector<Item>::iterator which,
+										   std::vector<Item>::iterator with) {
 	if (with->data.type == Type::Web && !webProxyAllowed()) {
-		return;
+		return false;
 	}
 	// Read before the erase below: _list is a vector, so erasing `which`
 	// shifts everything after it and leaves `with` naming the wrong item.
@@ -2441,43 +2482,49 @@ void ProxiesBoxController::replaceItemWith(
 		// go back in before it can be removed - the same restore-first
 		// order replaceItemValue() uses right below.
 		if (!restoreItem(which->id)) {
-			return;
+			return false;
 		}
 	}
 	const auto removed = _settings.removeFromList(which->data);
-	Assert(removed);
+	if (!removed) {
+		return false;
+	}
 
 	_views.fire({ which->id });
 	_list.erase(which);
 
 	if (withDeleted) {
 		if (!restoreItem(withId)) {
-			return;
+			return false;
 		}
 	}
 	applyItem(withId);
 	saveDelayed();
+	return true;
 }
 
-void ProxiesBoxController::replaceItemValue(
-		std::vector<Item>::iterator which,
-		const ProxyData &proxy) {
+bool ProxiesBoxController::replaceItemValue(std::vector<Item>::iterator which,
+											const ProxyData &proxy) {
 	if (proxy.type == Type::Web && !webProxyAllowed()) {
-		return;
+		return false;
 	}
 	if (which->deleted) {
 		if (!restoreItem(which->id)) {
-			return;
+			return false;
 		}
 	}
 
-	const auto replaced = _settings.replaceInList(which->data, proxy);
-	Assert(replaced);
+	const auto original = which->data;
 	which->data = proxy;
+	if (!_settings.replaceInList(original, proxy)) {
+		which->data = original;
+		return false;
+	}
 	refreshChecker(*which);
 
 	applyItem(which->id);
 	saveDelayed();
+	return true;
 }
 
 object_ptr<Ui::BoxContent> ProxiesBoxController::addNewItemBox() {
@@ -2513,9 +2560,8 @@ void ProxiesBoxController::addNewItem(const ProxyData &proxy) {
 	if (proxy.type == Type::Web && !webProxyAllowed()) {
 		return;
 	}
-	_settings.addToList(proxy);
-
 	_list.push_back({ ++_idCounter, proxy });
+	_settings.addToList(proxy);
 	refreshChecker(_list.back());
 	applyItem(_list.back().id);
 }

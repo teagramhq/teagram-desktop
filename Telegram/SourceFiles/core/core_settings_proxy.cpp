@@ -248,6 +248,7 @@ bool SettingsProxy::setFromSerialized(const QByteArray &serialized) {
 		}
 	}
 	setProxyRotationPreferredIndices(std::move(preferredIndices));
+	listChangesNotify();
 
 	return true;
 }
@@ -352,17 +353,21 @@ const std::vector<MTP::ProxyData> &SettingsProxy::list() const {
 	return _list;
 }
 
-std::vector<MTP::ProxyData> &SettingsProxy::list() {
-	return _list;
+rpl::producer<> SettingsProxy::listChanges() const {
+	return _listChanges.events();
 }
+
+void SettingsProxy::listChangesNotify() { _listChanges.fire({}); }
 
 void SettingsProxy::setList(std::vector<MTP::ProxyData> value) {
 	_list = std::move(value);
 	_proxyRotationPreferredIndices.clear();
+	listChangesNotify();
 }
 
 void SettingsProxy::addToList(MTP::ProxyData value) {
 	_list.push_back(std::move(value));
+	listChangesNotify();
 }
 
 void SettingsProxy::insertToList(int index, MTP::ProxyData value) {
@@ -373,6 +378,7 @@ void SettingsProxy::insertToList(int index, MTP::ProxyData value) {
 		}
 	}
 	_list.insert(begin(_list) + index, std::move(value));
+	listChangesNotify();
 }
 
 bool SettingsProxy::removeFromList(const MTP::ProxyData &value) {
@@ -393,6 +399,7 @@ bool SettingsProxy::removeFromList(const MTP::ProxyData &value) {
 			end(_proxyRotationPreferredIndices),
 			index),
 		end(_proxyRotationPreferredIndices));
+	listChangesNotify();
 	return true;
 }
 
@@ -404,6 +411,7 @@ bool SettingsProxy::replaceInList(
 		return false;
 	}
 	*i = std::move(value);
+	listChangesNotify();
 	return true;
 }
 

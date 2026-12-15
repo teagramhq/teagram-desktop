@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/storage_folder_archive.h"
 
+#include "core/profile_temp_directory.h"
 #include "platform/platform_file_utilities.h"
 #include "ui/chat/attach/attach_prepare.h"
 
@@ -156,7 +157,9 @@ private:
 
 [[nodiscard]] QString ArchiveFileTemplate() {
 	const auto directory = ArchiveDirectory();
-	QDir().mkpath(directory);
+	if (!Core::details::ensureProfileTempDirectory(directory)) {
+		return QString();
+	}
 	return directory + u"/XXXXXX.zip"_q;
 }
 
@@ -304,7 +307,11 @@ void FillEntryDate(const QDateTime &modified, zip_fileinfo *result) {
 		const std::vector<ArchiveEntry> &entries,
 		WriteState &state,
 		int64 limit) {
-	auto temp = QTemporaryFile(ArchiveFileTemplate());
+	const auto fileTemplate = ArchiveFileTemplate();
+	if (fileTemplate.isEmpty()) {
+		return {Status::Failed};
+	}
+	auto temp = QTemporaryFile(fileTemplate);
 	if (!temp.open()) {
 		return { Status::Failed };
 	}
@@ -506,13 +513,8 @@ void ClearStaleArchiveFiles() {
 	crl::async([] {
 		const auto stale = QDateTime::currentDateTime().addSecs(
 			-kStaleArchiveTimeout);
-		const auto entries = QDir(ArchiveDirectory()).entryInfoList(
-			QDir::Files | QDir::NoDotAndDotDot);
-		for (const auto &entry : entries) {
-			if (entry.lastModified() < stale) {
-				QFile::remove(entry.absoluteFilePath());
-			}
-		}
+		(void)Core::details::removeStaleProfileTempFiles(ArchiveDirectory(),
+														 stale);
 	});
 }
 

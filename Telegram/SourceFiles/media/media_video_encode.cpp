@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/media_video_encode.h"
 
+#include "core/profile_temp_directory.h"
 #include "ffmpeg/ffmpeg_bytes_io_wrap.h"
 #include "ffmpeg/ffmpeg_frame_generator.h"
 #include "ffmpeg/ffmpeg_utility.h"
@@ -68,7 +69,9 @@ constexpr auto kSilentAudioFillMargin = crl::time(1000);
 
 [[nodiscard]] QString TempFileTemplate(const QString &extension) {
 	const auto directory = TempDirectory();
-	QDir().mkpath(directory);
+	if (!Core::details::ensureProfileTempDirectory(directory)) {
+		return QString();
+	}
 	QFile::setPermissions(
 		directory,
 		QFileDevice::ReadUser
@@ -313,7 +316,11 @@ struct ColorDescription {
 		return {};
 	}
 
-	auto temp = QTemporaryFile(TempFileTemplate());
+	const auto fileTemplate = TempFileTemplate();
+	if (fileTemplate.isEmpty()) {
+		return {};
+	}
+	auto temp = QTemporaryFile(fileTemplate);
 	if (!temp.open()) {
 		return {};
 	}
@@ -394,7 +401,11 @@ struct ColorDescription {
 	if (mp4.isEmpty()) {
 		return {};
 	}
-	auto temp = QTemporaryFile(TempFileTemplate());
+	const auto fileTemplate = TempFileTemplate();
+	if (fileTemplate.isEmpty()) {
+		return {};
+	}
+	auto temp = QTemporaryFile(fileTemplate);
 	if (!temp.open() || temp.write(mp4) != mp4.size()) {
 		return {};
 	}
@@ -1559,7 +1570,11 @@ struct TranscodeAttempt {
 		}
 	}
 
-	auto temp = QTemporaryFile(TempFileTemplate(webm ? u"webm"_q : u"mp4"_q));
+	const auto fileTemplate = TempFileTemplate(webm ? u"webm"_q : u"mp4"_q);
+	if (fileTemplate.isEmpty()) {
+		return {};
+	}
+	auto temp = QTemporaryFile(fileTemplate);
 	if (!temp.open()) {
 		return {};
 	}
@@ -2168,13 +2183,8 @@ void ClearStaleTempFiles() {
 	crl::async([] {
 		const auto stale = QDateTime::currentDateTime().addSecs(
 			-kStaleTempTimeout);
-		const auto entries = QDir(TempDirectory()).entryInfoList(
-			QDir::Files | QDir::NoDotAndDotDot);
-		for (const auto &entry : entries) {
-			if (entry.lastModified() < stale) {
-				QFile::remove(entry.absoluteFilePath());
-			}
-		}
+		(void)Core::details::removeStaleProfileTempFiles(TempDirectory(),
+														 stale);
 	});
 }
 

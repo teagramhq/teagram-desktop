@@ -2606,6 +2606,42 @@ TEST_CASE(TelegramdSessionsRefuseOnlyWebProxyOnPinnedServer) {
 	CHECK(!Main::details::webProxyRefused(MTP::ProxyData(), pinned));
 }
 
+TEST_CASE(TelegramdSessionsDoNotProbeProxyAlternativesForRefusedWebSelection) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+
+	auto attempts = 0;
+	CHECK(!Main::details::startProxyConnectionCheckIfAllowed(
+		socks, web, pinned, [&] { ++attempts; }));
+	CHECK_EQ(attempts, 0);
+	CHECK(Main::details::startProxyConnectionCheckIfAllowed(
+		socks, web, stock, [&] { ++attempts; }));
+	CHECK_EQ(attempts, 1);
+}
+
+TEST_CASE(WebProxyTransportStaysActiveWhileAnyAccountCanUseIt) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+
+	CHECK(
+		Main::details::webProxyTransportHasEligibleSession({&stock, &pinned}));
+	CHECK(!Main::details::webProxyTransportHasEligibleSession({&pinned}));
+}
+
+TEST_CASE(DeletedProxyCanOnlyBeEditedWhenItCanBeRestored) {
+	CHECK(Main::details::proxyRowCanEdit(false, false));
+	CHECK(Main::details::proxyRowCanEdit(true, true));
+	CHECK(!Main::details::proxyRowCanEdit(true, false));
+}
+
 TEST_CASE(TelegramdSessionsStopProxyRotationOnRefusedWebSelection) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));

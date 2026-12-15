@@ -60,7 +60,7 @@ public:
 	[[nodiscard]] bool promoteProxyRotationPreferredIndex(int index);
 
 	[[nodiscard]] const std::vector<MTP::ProxyData> &list() const;
-	[[nodiscard]] std::vector<MTP::ProxyData> &list();
+	[[nodiscard]] rpl::producer<> listChanges() const;
 	void setList(std::vector<MTP::ProxyData> value);
 	void addToList(MTP::ProxyData value);
 	void insertToList(int index, MTP::ProxyData value);
@@ -74,18 +74,20 @@ public:
 	bool setFromSerialized(const QByteArray &serialized);
 
 private:
-	bool _tryIPv6 = false;
-	bool _useProxyForCalls = false;
-	bool _proxyRotationEnabled = false;
-	bool _checkIpWarningShown = false;
-	int _proxyRotationTimeout = kDefaultProxyRotationTimeout;
-	MTP::ProxyData::Settings _settings = MTP::ProxyData::Settings::System;
-	MTP::ProxyData _selected;
-	std::vector<MTP::ProxyData> _list;
-	std::vector<int> _proxyRotationPreferredIndices;
+  void listChangesNotify();
 
-	rpl::event_stream<> _connectionTypeChanges;
+  bool _tryIPv6 = false;
+  bool _useProxyForCalls = false;
+  bool _proxyRotationEnabled = false;
+  bool _checkIpWarningShown = false;
+  int _proxyRotationTimeout = kDefaultProxyRotationTimeout;
+  MTP::ProxyData::Settings _settings = MTP::ProxyData::Settings::System;
+  MTP::ProxyData _selected;
+  std::vector<MTP::ProxyData> _list;
+  std::vector<int> _proxyRotationPreferredIndices;
 
+  rpl::event_stream<> _connectionTypeChanges;
+  rpl::event_stream<> _listChanges;
 };
 
 } // namespace Core

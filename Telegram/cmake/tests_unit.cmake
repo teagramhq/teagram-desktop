@@ -167,6 +167,9 @@ PRIVATE
     tests/unit/mtproto_dc_options_tests.cpp
     tests/unit/mtproto_dump_to_text_tests.cpp
     tests/unit/mtp_instance_tests.cpp
+    core/core_settings_proxy.cpp
+    tests/unit/settings_proxy_tests.cpp
+    tests/unit/profile_temp_directory_tests.cpp
     mtproto/mtp_instance.h
     tests/unit/passport_credentials_secret_tests.cpp
     tests/unit/persistent_key_rejection_tests.cpp

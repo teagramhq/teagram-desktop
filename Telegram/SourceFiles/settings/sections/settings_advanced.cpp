@@ -117,8 +117,15 @@ void BuildDataStorageSection(SectionBuilder &builder) {
 	});
 
 	const auto connectionType = [=] {
+		const auto &proxy = Core::App().settings().proxy();
+		const auto active
+			= proxy.isEnabled() ? proxy.selected() : MTP::ProxyData();
+		if (Main::details::webProxyRefused(active,
+										   account->mtp().dcOptions())) {
+			return tr::lng_proxy_type_unavailable_on_server(tr::now);
+		}
 		const auto transport = account->mtp().dctransport();
-		if (!Core::App().settings().proxy().isEnabled()) {
+		if (!proxy.isEnabled()) {
 			return transport.isEmpty()
 				? tr::lng_connection_auto_connecting(tr::now)
 				: tr::lng_connection_auto(tr::now, lt_transport, transport);
@@ -1852,8 +1859,15 @@ void SetupConnectionType(
 		not_null<::Main::Account*> account,
 		not_null<Ui::VerticalLayout*> container) {
 	const auto connectionType = [=] {
+		const auto &proxy = Core::App().settings().proxy();
+		const auto active
+			= proxy.isEnabled() ? proxy.selected() : MTP::ProxyData();
+		if (Main::details::webProxyRefused(active,
+										   account->mtp().dcOptions())) {
+			return tr::lng_proxy_type_unavailable_on_server(tr::now);
+		}
 		const auto transport = account->mtp().dctransport();
-		if (!Core::App().settings().proxy().isEnabled()) {
+		if (!proxy.isEnabled()) {
 			return transport.isEmpty()
 				? tr::lng_connection_auto_connecting(tr::now)
 				: tr::lng_connection_auto(tr::now, lt_transport, transport);

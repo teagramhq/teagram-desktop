@@ -2170,9 +2170,14 @@ void Application::refreshGlobalProxy() {
 	const auto proxy = proxySettings.isEnabled()
 		? proxySettings.selected()
 		: MTP::ProxyData();
-	const auto session = maybePrimarySession();
-	if (proxy.type == MTP::ProxyData::Type::Web && proxy.valid() && session
-		&& Main::details::webProxySupported(session->mtp().dcOptions())) {
+	auto sessions = std::vector<const MTP::DcOptions *>();
+	for (const auto &[index, account] : _domain->accounts()) {
+		if (const auto session = account->maybeSession()) {
+			sessions.push_back(&session->mtp().dcOptions());
+		}
+	}
+	if (proxy.type == MTP::ProxyData::Type::Web && proxy.valid()
+		&& Main::details::webProxyTransportHasEligibleSession(sessions)) {
 		MTP::WebProxy::Transport::Activate(proxy);
 	} else {
 		MTP::WebProxy::Transport::Deactivate();
