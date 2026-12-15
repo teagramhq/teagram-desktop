@@ -24,7 +24,7 @@ TEST_CASE(ProfileTempCleanupDoesNotFollowRedirectedDirectories) {
 	}
 
 	const auto stale = QDateTime::currentDateTime().addSecs(1);
-	for (const auto name : {u"tdarchive"_q, u"tdtranscode"_q}) {
+	for (const auto &name : {u"tdarchive"_q, u"tdtranscode"_q}) {
 		const auto redirected = profile.filePath(name);
 		const auto oldFile = outside.filePath(name + u"-old.zip"_q);
 		auto file = QFile(oldFile);
