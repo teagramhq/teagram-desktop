@@ -22454,6 +22454,105 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"secondary stored sessions restored the wrong users");
 	}
+	const auto failedAccountIndex = domain.accounts().front().index;
+	const auto activeAccountIndex = domain.accounts().back().index;
+	auto failedBeforeRestart = domain.accounts().front().account.get();
+	auto activeBeforeRestart = domain.accounts().back().account.get();
+	domain.activate(not_null<Main::Account *>(activeBeforeRestart));
+	if (&domain.active() != activeBeforeRestart) {
+		return failAccountLifecycle("could not keep the other stored account "
+									"active for the failure test");
+	}
+	auto nonActiveRestoreWritesPaused = false;
+	const auto resumeNonActiveRestoreWrites = gsl::finally([&] {
+		if (nonActiveRestoreWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &nonActiveRestoreWritesPaused)) {
+		return failAccountLifecycle("could not restart for a non-active "
+									"stored-session restore failure");
+	}
+	QCoreApplication::processEvents();
+	restoredSecondary = nullptr;
+	restoredTertiary = nullptr;
+	for (const auto &[index, restored] : domain.accounts()) {
+		if (index == secondaryIndex) {
+			restoredSecondary = restored.get();
+		} else if (index == tertiaryIndex) {
+			restoredTertiary = restored.get();
+		}
+	}
+	failedBeforeRestart = (failedAccountIndex == secondaryIndex)
+							  ? restoredSecondary
+							  : restoredTertiary;
+	activeBeforeRestart = (activeAccountIndex == secondaryIndex)
+							  ? restoredSecondary
+							  : restoredTertiary;
+	if (domain.accounts().size() != 2 || !restoredSecondary || !restoredTertiary
+		|| &domain.active() != activeBeforeRestart
+		|| !restoredSecondary->storedSessionRestorePending()
+		|| !restoredTertiary->storedSessionRestorePending()) {
+		return failAccountLifecycle(
+			"non-active restore failure fixture did not start with both stored "
+			"accounts pending");
+	}
+	const auto failedAccountWeak = base::make_weak(failedBeforeRestart);
+	const auto activeAccountWeak = base::make_weak(activeBeforeRestart);
+	auto nonActiveNullSessionChanges = 0;
+	auto nonActiveSessionChangesLifetime = rpl::lifetime();
+	failedBeforeRestart->sessionChanges()
+		| rpl::on_next(
+			[&](Main::Session *session) {
+				if (!session) {
+					++nonActiveNullSessionChanges;
+				}
+			},
+			nonActiveSessionChangesLifetime);
+	Storage::SetMtpAuthorizationClearFailuresForTest(100);
+	const auto resetNonActiveRestoreClearFailures = gsl::finally(
+		[] { Storage::SetMtpAuthorizationClearFailuresForTest(0); });
+	Storage::details::ResumeWriteSchedulingForTest();
+	nonActiveRestoreWritesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			const auto failed = failedAccountWeak.get();
+			const auto active = activeAccountWeak.get();
+			return !active
+				   || (!active->storedSessionRestorePending()
+					   && !active->sessionCreationPending()
+					   && (!failed
+						   || (!failed->storedSessionRestorePending()
+							   && !failed->sessionCreationPending())));
+		})) {
+		return failAccountLifecycle(
+			"non-active stored-session restore failures did not finish");
+	}
+	Storage::SetMtpAuthorizationClearFailuresForTest(0);
+	QCoreApplication::processEvents();
+	const auto failedNonActiveAccount = failedAccountWeak.get();
+	const auto restoredActiveAccount = activeAccountWeak.get();
+	const auto failedUserId
+		= (failedAccountIndex == secondaryIndex) ? 4242 : 6250;
+	const auto activeUserId
+		= (activeAccountIndex == secondaryIndex) ? 4242 : 6250;
+	if (!failedNonActiveAccount || !restoredActiveAccount
+		|| !stillInDomain(failedNonActiveAccount)
+		|| !stillInDomain(restoredActiveAccount)
+		|| &domain.active() != restoredActiveAccount
+		|| failedNonActiveAccount->sessionExists()
+		|| restoredActiveAccount->sessionExists()
+		|| failedNonActiveAccount->willHaveSessionUniqueId(nullptr)
+			   != failedUserId
+		|| restoredActiveAccount->willHaveSessionUniqueId(nullptr)
+			   != activeUserId
+		|| !failedNonActiveAccount->local().mtpAuthorizationWriteFailed()
+		|| !restoredActiveAccount->local().mtpAuthorizationWriteFailed()
+		|| nonActiveNullSessionChanges != 0) {
+		return failAccountLifecycle("a failed non-active restore emitted a "
+									"logout transition or hid its "
+									"recovery path");
+	}
+	nonActiveSessionChangesLifetime.destroy();
 	restoredSecondary->forcedLogOut();
 	restoredTertiary->forcedLogOut();
 	static_cast<void>(Storage::details::Sync());

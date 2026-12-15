@@ -1270,6 +1270,10 @@ rpl::producer<Session*> Account::sessionChanges() const {
 	return _sessionValue.changes();
 }
 
+rpl::producer<> Account::sessionRestoreFailed() const {
+	return _sessionRestoreFailed.events();
+}
+
 rpl::producer<not_null<MTP::Instance*>> Account::mtpValue() const {
 	return _mtpValue.value() | rpl::map([](MTP::Instance *instance) {
 		return not_null{ instance };
@@ -1669,7 +1673,7 @@ bool Account::startMtp(
 							 "blocked.")
 								.arg(strong->local().dataName()));
 						strong->_storedSessionRestorePending = false;
-						strong->_sessionValue.force_assign(nullptr);
+						strong->_sessionRestoreFailed.fire({});
 						Ui::show(Ui::MakeInformBox(Lang::Hard::ServerError()));
 						return;
 					}
@@ -1705,7 +1709,7 @@ bool Account::startMtp(
 				 "could not be restored; keeping the account blocked.")
 					.arg(local().dataName()));
 			_storedSessionRestorePending = false;
-			_sessionValue.force_assign(nullptr);
+			_sessionRestoreFailed.fire({});
 			return false;
 		}
 	}

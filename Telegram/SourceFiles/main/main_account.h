@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_server_enrollment.h"
 #include "mtproto/mtp_instance.h"
 #include "base/weak_ptr.h"
+#include "rpl/event_stream.h"
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 #include "storage/storage_account.h"
 #endif
@@ -123,6 +124,7 @@ public:
 	[[nodiscard]] Session *maybeSession() const;
 	[[nodiscard]] rpl::producer<Session*> sessionValue() const;
 	[[nodiscard]] rpl::producer<Session*> sessionChanges() const;
+	[[nodiscard]] rpl::producer<> sessionRestoreFailed() const;
 
 	[[nodiscard]] MTP::Instance &mtp() const {
 		return *_mtp;
@@ -288,6 +290,7 @@ private:
 	Owned<Session> _session;
 	std::shared_ptr<details::PendingSessionCreation> _pendingSessionCreation;
 	rpl::variable<Session*> _sessionValue;
+	rpl::event_stream<> _sessionRestoreFailed;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
 	PendingSignupInvite _pendingSignupInvite;

@@ -297,6 +297,20 @@ void Controller::showAccount(
 
 	}, _accountLifetime);
 
+	account->sessionRestoreFailed()
+		| rpl::on_next(
+			[=] {
+				if (account->sessionExists()) {
+					return;
+				}
+				sideBarChanged();
+				const auto oldContentCache = _widget.grabForSlideAnimation();
+				_widget.updateWindowIcon();
+				setupIntro(accountBeforeIntro, std::move(oldContentCache));
+				_widget.updateGlobalMenu();
+			},
+			_accountLifetime);
+
 	account->mtp().pinnedServerFailure(
 	) | rpl::on_next([=](
 			std::optional<MTP::PinnedServerFailureReport> report) {
