@@ -385,7 +385,6 @@ void WriteManager::clearWriteFailures(const QString &basePath) {
 		return;
 	}
 	_failedBasePaths.removeAll(basePath);
-	_failedBasePaths.removeAll(QString());
 }
 
 bool WriteManager::writeOneScheduledNow() {
@@ -620,9 +619,10 @@ WriteBatchScope::~WriteBatchScope() {
 	ActiveWriteCancellation = std::move(_previousCancellation);
 }
 
-void QueueFileRemovals(QStringList paths) {
+void QueueFileRemovals(const QString &basePath, QStringList paths) {
 	Expects(ActiveWriteBatch != nullptr);
 	auto entry = WriteEntry{
+		.basePath = basePath,
 		.removePaths = std::move(paths),
 		.batch = ActiveWriteBatch,
 		.cancellation = ActiveWriteCancellation,

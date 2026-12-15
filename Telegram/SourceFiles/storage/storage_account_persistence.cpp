@@ -833,7 +833,8 @@ void Account::clearMtpAuthorizationFailureAsync(
 					  auto removal = std::make_shared<details::WriteBatch>();
 					  {
 						  details::WriteBatchScope scope(removal, cancellation);
-						  details::QueueFileRemovals(std::move(paths));
+						  details::QueueFileRemovals(_basePath,
+													 std::move(paths));
 					  }
 					  removal->finish(true, std::move(removed));
 				  }));

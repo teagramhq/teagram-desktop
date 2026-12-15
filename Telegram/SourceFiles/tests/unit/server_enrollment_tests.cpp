@@ -3554,6 +3554,69 @@ TEST_CASE(ForgetServerIgnoresFailedWriteOfAnotherAccount) {
 	CHECK(!reportedResult);
 }
 
+TEST_CASE(AuthorizationFailureMarkerRemovalIsAccountScoped) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto accountABasePath = directory.path() + u"account-a/"_q;
+	const auto accountBBasePath = directory.path() + u"account-b/"_q;
+	CHECK(QDir().mkpath(accountABasePath));
+	CHECK(QDir().mkpath(accountBBasePath));
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	const auto syncAsync = [&](const QString &basePath) {
+		auto completed = false;
+		auto result = false;
+		Storage::details::SyncAsync(
+			[&](bool written) {
+				result = written;
+				completed = true;
+				loop.quit();
+			},
+			basePath);
+		if (!completed) {
+			timeout.start(10'000);
+			loop.exec();
+		}
+		CHECK(completed);
+		return completed && result;
+	};
+	static_cast<void>(syncAsync(QString()));
+
+	auto accountB = MakeEnrollmentStorageAccount(accountBBasePath,
+												 MakeEnrollmentStorageKey());
+	CHECK(accountB->writeMtpAuthorizationFailure());
+	const auto markerPath
+		= accountBBasePath + u"mtp_authorization_write_faileds"_q;
+	CHECK(QFile::remove(markerPath));
+	CHECK(QDir().mkpath(markerPath));
+
+	auto clearCompleted = false;
+	auto clearResult = true;
+	accountB->clearMtpAuthorizationFailureAsync([&](bool cleared) {
+		clearResult = cleared;
+		clearCompleted = true;
+		loop.quit();
+	});
+	if (!clearCompleted) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(clearCompleted);
+	CHECK(!clearResult);
+
+	CHECK(syncAsync(accountABasePath));
+	CHECK(!syncAsync(accountBBasePath));
+}
+
 TEST_CASE(LogoutConfigWriteFailureKeepsAccountClosedAfterRestart) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

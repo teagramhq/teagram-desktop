@@ -73,7 +73,7 @@ class WriteBatchScope final {
 	std::shared_ptr<WriteCancellation> _previousCancellation;
 };
 
-void QueueFileRemovals(QStringList paths);
+void QueueFileRemovals(const QString &basePath, QStringList paths);
 void QueueFileOperation(const QString &name, const QString &basePath,
 						Fn<bool()> operation);
 [[nodiscard]] bool HasActiveWriteBatch();
