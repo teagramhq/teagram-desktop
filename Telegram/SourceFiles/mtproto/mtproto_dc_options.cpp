@@ -1048,6 +1048,8 @@ QByteArray DcOptions::serialize() const {
 
 	// Pinned custom server. Literal endpoint identity (dcId, ip, port)
 	// and the key bytes are persisted here; v7 adds the hostname, v8 adds the
+	// optional WebSocket endpoint, and v9 adds its transport mode.
+	// v10 adds the inherited pin trust trailer.
 	// The fingerprint is recomputed on load.
 	// Without dcId the CDN-shadowing control cannot match and the pin is
 	// silently ineffective.

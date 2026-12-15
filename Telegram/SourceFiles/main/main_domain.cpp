@@ -561,6 +561,7 @@ void Domain::removeRedundantAccounts() {
 		const auto reenrollmentPending
 			= i->account->local().serverReenrollmentPending();
 		// The active account may not have a window during startup or a
+		// headless regression, but dropping it invalidates _active.
 		if (i->account.get() == _active.current()
 			|| Core::App().separateWindowFor(not_null(i->account.get()))
 			|| i->account->sessionExists() || reenrollmentPending
