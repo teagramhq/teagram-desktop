@@ -20975,6 +20975,45 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		nativeLifecycleResults->ReportSummary();
 		return 1;
 	};
+	const auto resetFlushKeepsOtherFailures = [&] {
+		auto resetAccount = std::make_unique<Main::Account>(
+			&domain, u"lifecycle-reset-failure-scope"_q, 0);
+		const auto otherBasePath = account->local().basePath();
+
+		auto previousSyncCompleted = false;
+		Storage::details::SyncAsync(
+			[&](bool) { previousSyncCompleted = true; });
+		if (!WaitForRegressionCondition([&] { return previousSyncCompleted; },
+										10'000)) {
+			return false;
+		}
+		{
+			auto failing = Storage::details::FileWriteDescriptor(
+				u"reset-probe"_q, otherBasePath);
+			failing.setCondition([] { return false; });
+			failing.writeData(QByteArray("queued-write"));
+		}
+		if (Storage::details::Sync()) {
+			return false;
+		}
+		resetAccount->local().reset();
+
+		auto otherSyncCompleted = false;
+		auto otherSyncResult = true;
+		Storage::details::SyncAsync(
+			[&](bool written) {
+				otherSyncResult = written;
+				otherSyncCompleted = true;
+			},
+			otherBasePath);
+		return WaitForRegressionCondition([&] { return otherSyncCompleted; },
+										  10'000)
+			   && !otherSyncResult;
+	}();
+	if (!resetFlushKeepsOtherFailures) {
+		return failAccountLifecycle(
+			"account reset consumed another account's pending write failure");
+	}
 	if (!IncompleteStoredSessionStartsPaused(domain)) {
 		return failAccountLifecycle(
 			"Account::start restored an incomplete stored session or did not "

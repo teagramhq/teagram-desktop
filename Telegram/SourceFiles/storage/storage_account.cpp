@@ -961,12 +961,15 @@ void Account::reset() {
 			QDir(temp).removeRecursively();
 		}
 	};
-	Local::syncAsync([cleanup](bool written) {
-		if (!written) {
-			LOG(("Local Storage Error: could not flush account reset writes."));
-		}
-		crl::async(cleanup);
-	});
+	Local::syncAsync(
+		[cleanup](bool written) {
+			if (!written) {
+				LOG(("Local Storage Error: could not flush account reset "
+					 "writes."));
+			}
+			crl::async(cleanup);
+		},
+		_basePath);
 }
 
 void Account::writeLocations() {
