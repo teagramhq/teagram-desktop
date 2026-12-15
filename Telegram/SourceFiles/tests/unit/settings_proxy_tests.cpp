@@ -39,3 +39,37 @@ TEST_CASE(ProxyListChangesNotifyOpenSettingsViews) {
 	CHECK_EQ(changes, 3);
 	CHECK(visible.empty());
 }
+
+TEST_CASE(ProxyRefreshPersistsExpirationForSameAddresses) {
+	auto settings = Core::SettingsProxy();
+	auto proxy = MTP::ProxyData();
+	proxy.type = MTP::ProxyData::Type::Socks5;
+	proxy.host = u"proxy.example"_q;
+	proxy.resolvedIPs = {u"192.0.2.1"_q, u"192.0.2.2"_q};
+	proxy.resolvedExpireAt = 100;
+	settings.addToList(proxy);
+
+	auto updated = proxy;
+	updated.resolvedExpireAt = 200;
+	CHECK(settings.replaceInListIfChanged(proxy, updated));
+
+	CHECK(settings.list().front().resolvedIPs == proxy.resolvedIPs);
+	CHECK_EQ(settings.list().front().resolvedExpireAt,
+			 updated.resolvedExpireAt);
+}
+
+TEST_CASE(ProxyGoodIpReorderingPersistsToProxyList) {
+	auto settings = Core::SettingsProxy();
+	auto proxy = MTP::ProxyData();
+	proxy.type = MTP::ProxyData::Type::Socks5;
+	proxy.host = u"proxy.example"_q;
+	proxy.resolvedIPs = {u"192.0.2.1"_q, u"192.0.2.2"_q};
+	proxy.resolvedExpireAt = 100;
+	settings.addToList(proxy);
+
+	auto updated = proxy;
+	updated.resolvedIPs = {u"192.0.2.2"_q, u"192.0.2.1"_q};
+	CHECK(settings.replaceInListIfChanged(proxy, updated));
+
+	CHECK(settings.list().front().resolvedIPs == updated.resolvedIPs);
+}

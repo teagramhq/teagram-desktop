@@ -415,6 +415,15 @@ bool SettingsProxy::replaceInList(
 	return true;
 }
 
+bool SettingsProxy::replaceInListIfChanged(const MTP::ProxyData &was,
+										   MTP::ProxyData value) {
+	if (value == was && value.resolvedIPs == was.resolvedIPs
+		&& value.resolvedExpireAt == was.resolvedExpireAt) {
+		return false;
+	}
+	return replaceInList(was, std::move(value));
+}
+
 int SettingsProxy::indexInList(const MTP::ProxyData &value) const {
 	const auto i = ranges::find(_list, value);
 	return (i == end(_list)) ? -1 : int(i - begin(_list));

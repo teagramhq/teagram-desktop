@@ -68,6 +68,8 @@ public:
 	[[nodiscard]] bool replaceInList(
 		const MTP::ProxyData &was,
 		MTP::ProxyData value);
+	[[nodiscard]] bool replaceInListIfChanged(const MTP::ProxyData &was,
+											  MTP::ProxyData value);
 	[[nodiscard]] int indexInList(const MTP::ProxyData &value) const;
 
 	[[nodiscard]] QByteArray serialize() const;
