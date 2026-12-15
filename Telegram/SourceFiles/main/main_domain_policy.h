@@ -50,6 +50,23 @@ inline constexpr auto kAccountsWriteAttempts = 3;
 	return failedAttempts < kAccountsWriteAttempts;
 }
 
+template <typename WriteAccounts, typename OnAttemptFailed,
+		  typename ShowFailureToast>
+[[nodiscard]] bool
+WriteAccountsWithRetries(WriteAccounts &&writeAccounts,
+						 OnAttemptFailed &&onAttemptFailed,
+						 ShowFailureToast &&showFailureToast) {
+	auto failedAttempts = 0;
+	while (!writeAccounts()) {
+		onAttemptFailed(++failedAttempts);
+		if (!ShouldRetryAccountsWrite(failedAttempts)) {
+			showFailureToast();
+			return false;
+		}
+	}
+	return true;
+}
+
 [[nodiscard]] inline std::optional<int>
 SelectAccountForActivation(int preferred,
 						   const std::vector<AccountActivationSlot> &slots) {

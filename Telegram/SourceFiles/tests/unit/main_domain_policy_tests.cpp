@@ -170,10 +170,39 @@ TEST_CASE(PendingConfirmedLinkWaitsForAnUnlockedMainWindow) {
 	CHECK(!CanOpenPendingConfirmedLink(false, false, false));
 }
 
-TEST_CASE(AccountsWriteRetriesStopAtTheAttemptLimit) {
-	using Main::details::kAccountsWriteAttempts;
-	using Main::details::ShouldRetryAccountsWrite;
+TEST_CASE(AccountsWriteRetriesUntilSuccessWithoutShowingFailure) {
+	using Main::details::WriteAccountsWithRetries;
 
-	CHECK(ShouldRetryAccountsWrite(kAccountsWriteAttempts - 1));
-	CHECK(!ShouldRetryAccountsWrite(kAccountsWriteAttempts));
+	auto writeAttempts = 0;
+	auto failedAttempts = std::vector<int>();
+	auto failureToastCount = 0;
+	const auto succeeded = WriteAccountsWithRetries(
+		[&] { return ++writeAttempts == 3; },
+		[&](int attempt) { failedAttempts.push_back(attempt); },
+		[&] { ++failureToastCount; });
+
+	CHECK(succeeded);
+	CHECK_EQ(writeAttempts, 3);
+	CHECK(failedAttempts == (std::vector<int>{1, 2}));
+	CHECK_EQ(failureToastCount, 0);
+}
+
+TEST_CASE(AccountsWriteShowsFailureAfterExhaustingRetries) {
+	using Main::details::WriteAccountsWithRetries;
+
+	auto writeAttempts = 0;
+	auto failedAttempts = std::vector<int>();
+	auto failureToastCount = 0;
+	const auto succeeded = WriteAccountsWithRetries(
+		[&] {
+			++writeAttempts;
+			return false;
+		},
+		[&](int attempt) { failedAttempts.push_back(attempt); },
+		[&] { ++failureToastCount; });
+
+	CHECK(!succeeded);
+	CHECK_EQ(writeAttempts, 3);
+	CHECK(failedAttempts == (std::vector<int>{1, 2, 3}));
+	CHECK_EQ(failureToastCount, 1);
 }

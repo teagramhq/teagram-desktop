@@ -652,14 +652,17 @@ void Domain::scheduleWriteAccounts() {
 	_writeAccountsScheduled = true;
 	crl::on_main(&Core::App(), [=] {
 		_writeAccountsScheduled = false;
-		auto failedAttempts = 0;
-		while (!_local->writeAccounts()) {
-			LOG(("App Error: could not write accounts list (attempt %1).")
-					.arg(++failedAttempts));
-			if (!Main::details::ShouldRetryAccountsWrite(failedAttempts)) {
-				Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
-				return;
-			}
+		if (!Main::details::WriteAccountsWithRetries(
+				[=] { return _local->writeAccounts(); },
+				[=](int attempt) {
+					LOG(("App Error: could not write accounts list (attempt "
+						 "%1).")
+							.arg(attempt));
+				},
+				[=] {
+					Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
+				})) {
+			return;
 		}
 	});
 }
