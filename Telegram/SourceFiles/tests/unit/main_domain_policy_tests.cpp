@@ -289,7 +289,7 @@ TEST_CASE(SupersededAccountWriteSnapshotDoesNotOverwriteNewerState) {
 
 		const auto destination
 			= QDir(directory.path())
-				  .filePath(u"tdata/key_accounts-write-snapshot_s"_q);
+				  .filePath(u"tdata/key_accounts-write-snapshots"_q);
 		auto read = [&] {
 			auto file = QFile(destination);
 			CHECK(file.open(QIODevice::ReadOnly));
