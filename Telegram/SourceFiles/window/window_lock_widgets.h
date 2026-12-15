@@ -13,6 +13,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/bytes.h"
 #include "base/timer.h"
 
+class QString;
+
 namespace base {
 enum class SystemUnlockResult;
 } // namespace base
@@ -60,8 +62,11 @@ public:
 	PasscodeLockWidget(QWidget *parent, not_null<Controller*> window);
 
 	void setInnerFocus() override;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void submitForRegressionTest(const QString &passcode);
+#endif
 
-protected:
+  protected:
 	void resizeEvent(QResizeEvent *e) override;
 
 private:

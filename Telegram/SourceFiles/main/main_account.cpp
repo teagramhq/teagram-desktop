@@ -1668,6 +1668,8 @@ bool Account::startMtp(
 							 "could not be restored; keeping the account "
 							 "blocked.")
 								.arg(strong->local().dataName()));
+						strong->_storedSessionRestorePending = false;
+						strong->_sessionValue.force_assign(nullptr);
 						Ui::show(Ui::MakeInformBox(Lang::Hard::ServerError()));
 						return;
 					}
@@ -1702,6 +1704,8 @@ bool Account::startMtp(
 			LOG(("MTP Error: stored authorization for account '%1' "
 				 "could not be restored; keeping the account blocked.")
 					.arg(local().dataName()));
+			_storedSessionRestorePending = false;
+			_sessionValue.force_assign(nullptr);
 			return false;
 		}
 	}

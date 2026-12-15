@@ -22129,6 +22129,17 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"startup showed the intro while restoring a stored session");
 	}
+	Core::App().lockByPasscode();
+	if (!Core::App().passcodeLocked()
+		|| !restoringWindow->widget()->submitPasscodeForRegressionTest(
+			QString::fromUtf8(restorePasscode))
+		|| Core::App().passcodeLocked() || account->sessionExists()
+		|| !account->storedSessionRestorePending()
+		|| restoringWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"unlock with a pending restore did not preserve the startup "
+			"placeholder");
+	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	restoreWritesPaused = false;
 	if (!WaitForRegressionCondition([&] { return account->sessionExists(); })) {
@@ -22166,24 +22177,95 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	domain.local().setPasscode(QByteArray());
 	Core::App().settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
-	account->forcedLogOut();
-	static_cast<void>(Storage::details::Sync());
-	if (account->sessionExists() || !HasNoAuthorizationState(account)) {
-		return failAccountLifecycle(
-			"could not clear the successful async session fixture");
-	}
-	if (!Main::details::CommitServerForget(
-			&account->local(),
-			Storage::ServerCacheBinding{
-				.fingerprintKnown = true,
-				.fingerprint = originalFingerprint,
-				.userIdKnown = true,
-				.userId = 4242,
-			},
-			[] {})
+	const auto originalBinding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = originalFingerprint,
+		.userIdKnown = true,
+		.userId = 4242,
+	};
+	const auto mismatchedBinding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = RegressionOtherServerKey()->fingerprint(),
+		.userIdKnown = true,
+		.userId = 4242,
+	};
+	auto originalBindingRemoved = false;
+	account->local().rollbackServerCacheBindingAsync(
+		originalBinding,
+		[&](bool removed) { originalBindingRemoved = removed; });
+	if (!WaitForRegressionCondition([&] { return originalBindingRemoved; })
+		|| !account->local().ensureServerCacheBinding(mismatchedBinding)
 		|| !RestartDomain(domain)) {
 		return failAccountLifecycle(
-			"could not clear the successful async authorization fixture");
+			"could not seed an immediate stored-session restore rejection");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	const auto mismatchWindow = Core::App().activePrimaryWindow();
+	if (account->sessionExists() || account->storedSessionRestorePending()
+		|| !account->serverCacheBindingMismatchPending() || !mismatchWindow
+		|| mismatchWindow->id().account != account
+		|| !mismatchWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"immediate stored-session rejection left the startup window blank "
+			"or hid the server re-enrollment prompt");
+	}
+	auto mismatchBindingRemoved = false;
+	account->local().rollbackServerCacheBindingAsync(
+		mismatchedBinding,
+		[&](bool removed) { mismatchBindingRemoved = removed; });
+	if (!WaitForRegressionCondition([&] { return mismatchBindingRemoved; })
+		|| !account->local().ensureServerCacheBinding(originalBinding)
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restore the binding after immediate restore rejection");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!WaitForRegressionCondition([&] { return account->sessionExists(); })) {
+		return failAccountLifecycle(
+			"stored session did not recover after restoring its cache binding");
+	}
+	auto failedRestoreWritesPaused = false;
+	const auto resumeFailedRestoreWrites = gsl::finally([&] {
+		if (failedRestoreWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &failedRestoreWritesPaused)) {
+		return failAccountLifecycle("could not restart for an asynchronous "
+									"stored-session restore failure");
+	}
+	Storage::SetMtpAuthorizationClearFailuresForTest(100);
+	const auto resetRestoreClearFailures = gsl::finally(
+		[] { Storage::SetMtpAuthorizationClearFailuresForTest(0); });
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	const auto failedRestoreWindow = Core::App().activePrimaryWindow();
+	if (!failedRestoreWindow || failedRestoreWindow->id().account != account
+		|| !account->storedSessionRestorePending()
+		|| failedRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"asynchronous stored-session restore did not start behind its "
+			"startup placeholder");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	failedRestoreWritesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			return !account->storedSessionRestorePending()
+				   && !account->sessionCreationPending();
+		})
+		|| account->sessionExists()
+		|| !failedRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"asynchronous restore failure did not finish and reveal the intro");
+	}
+	Storage::SetMtpAuthorizationClearFailuresForTest(0);
+	if (!Main::details::CommitServerForget(&account->local(), originalBinding,
+										   [] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not clear the failed stored-session restore fixture");
 	}
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
