@@ -3436,6 +3436,63 @@ TEST_CASE(ForgetServerSucceedsAfterUnrelatedFailedWrite) {
 	CHECK(!reportedResult);
 }
 
+TEST_CASE(ServerReenrollmentKeepsEarlierFailureForLaterAccountSync) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto databasePath = directory.path() + u"database/"_q;
+	CHECK(QDir().mkpath(basePath));
+	CHECK(QDir().mkpath(databasePath));
+
+	const auto key = MakeEnrollmentStorageKey();
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
+									   QString(), databasePath, true);
+	CHECK(account->writeServerReenrollmentTombstone());
+	CHECK(account->serverReenrollmentPending());
+	{
+		auto failing = Storage::details::FileWriteDescriptor(
+			u"reenrollment-probe"_q, basePath);
+		failing.setCondition([] { return false; });
+		failing.writeData(QByteArray("queued-write"));
+	}
+
+	const auto enrollment = account->startServerReenrollmentForTest(key);
+	CHECK(enrollment != nullptr);
+	if (enrollment) {
+		CHECK(enrollment->dcOptions().unenrolled());
+		CHECK(!enrollment->hasCustomServer());
+	}
+	CHECK(!account->serverReenrollmentPending());
+	account.reset();
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto reported = false;
+	auto reportedResult = true;
+	Storage::details::SyncAsync(
+		[&](bool written) {
+			reportedResult = written;
+			reported = true;
+			loop.quit();
+		},
+		basePath);
+	if (!reported) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(reported);
+	CHECK(!reportedResult);
+}
+
 TEST_CASE(ForgetServerIgnoresFailedWriteOfAnotherAccount) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
