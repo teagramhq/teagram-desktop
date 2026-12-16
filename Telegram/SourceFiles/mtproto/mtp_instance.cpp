@@ -2604,6 +2604,7 @@ void Instance::sendRequest(
 		mtpRequestId afterRequestId) {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	Tests::RecordSettingsDeepLinkRequestForRegressionTest(this, request);
+	Tests::RecordStartupUrlResolveRequestForRegressionTest(this, request);
 	if (Tests::CaptureChannelSaveRequestForRegressionTest(this, requestId,
 														  request, callbacks)) {
 		return;

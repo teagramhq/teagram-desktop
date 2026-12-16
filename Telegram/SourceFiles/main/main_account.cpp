@@ -773,6 +773,7 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		}
 		_serverCacheBindingMismatchPending = true;
 		_mtp->stopForServerEnrollment();
+		_mtpValue = _mtp.get();
 		_serverCacheBindingMismatch.fire({});
 		return false;
 	}
@@ -1703,6 +1704,7 @@ bool Account::startMtp(
 					}
 					published->_sessionRestored.fire({});
 					published->_appConfig->start();
+					Core::App().checkStartUrls();
 				})) {
 			// The instance was held behind the enrollment gate until the
 			// authorization snapshot committed. Do not publish it, resume
@@ -1803,6 +1805,7 @@ void Account::loggedOut(UserId sessionUserId) {
 			}
 		}));
 	Media::Player::mixer()->stopAndClear();
+	const auto storedSessionRestoreWasPending = _storedSessionRestorePending;
 	destroySession(DestroyReason::LoggedOut);
 	if (_mtp) {
 		// Logging out returns the account to enrollment. Stop all queued
@@ -1816,6 +1819,7 @@ void Account::loggedOut(UserId sessionUserId) {
 		if (unbound) {
 			_mtp->dcOptions().constructUnenrolled();
 		}
+		_storedSessionRestorePending = storedSessionRestoreWasPending;
 		resetAuthorizationKeys();
 		if (clearedAuthorization || unbound
 			|| local().mtpAuthorizationWriteFailed()) {

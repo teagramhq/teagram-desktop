@@ -110,6 +110,11 @@ struct SettingsDeepLinkRequestCaptureForRegressionTest {
 	SettingsDeepLinkRequestCountsForRegressionTest counts;
 };
 
+struct StartupUrlResolveRequestCaptureForRegressionTest {
+	int requests = 0;
+	bool allRequestsAdmitted = true;
+};
+
 enum class SettingsDeepLinkRouteForRegressionTest {
 	MyProfile,
 	StarsTopUp,
@@ -130,6 +135,12 @@ GetSettingsDeepLinkRouteCountsForRegressionTest(
 SetSettingsDeepLinkRequestCaptureForRegressionTest(
 	SettingsDeepLinkRequestCaptureForRegressionTest *capture);
 void RecordSettingsDeepLinkRequestForRegressionTest(
+	not_null<MTP::Instance *> instance,
+	const MTP::details::SerializedRequest &request);
+[[nodiscard]] StartupUrlResolveRequestCaptureForRegressionTest *
+SetStartupUrlResolveRequestCaptureForRegressionTest(
+	StartupUrlResolveRequestCaptureForRegressionTest *capture);
+void RecordStartupUrlResolveRequestForRegressionTest(
 	not_null<MTP::Instance *> instance,
 	const MTP::details::SerializedRequest &request);
 

@@ -49,9 +49,12 @@ public:
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void startPendingForRegressionTest();
-	void createSessionForRegressionTest(const MTPUser &user);
+	void setUsernameForRegressionTest(const QString &username);
+	void finishAuthenticationForRegressionTest(const MTPUser &user);
 	[[nodiscard]] bool pendingForRegressionTest();
 	[[nodiscard]] bool usernameFieldReadOnlyForRegressionTest();
+	[[nodiscard]] QString stepAccessibleDescriptionForRegressionTest() const;
+	[[nodiscard]] QString fieldAccessibleDescriptionForRegressionTest() const;
 #endif
 
   protected:

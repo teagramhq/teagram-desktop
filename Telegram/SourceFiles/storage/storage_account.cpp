@@ -919,8 +919,6 @@ void Account::reset() {
 	wvclear(_webviewStorageIdOther, wvother);
 
 	_mapChanged = true;
-	writeMap();
-	writeMtpData();
 
 	const auto cleanup = [base = _basePath, temp = _tempPath,
 						  names = std::move(names), wvbots, wvother] {
@@ -960,16 +958,23 @@ void Account::reset() {
 							 "Storage::Account::remove")) {
 			QDir(temp).removeRecursively();
 		}
+		return true;
 	};
-	Local::syncAsync(
-		[cleanup](bool written) {
-			if (!written) {
-				LOG(("Local Storage Error: could not flush account reset "
-					 "writes."));
-			}
-			crl::async(cleanup);
-		},
-		_basePath);
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = true;
+	{
+		details::WriteBatchScope scope(batch, nullptr);
+		accepted = writeMap() && accepted;
+		accepted = writeMtpData() && accepted;
+		details::QueueFileOperation(u"account-reset-cleanup"_q, _basePath,
+									cleanup);
+	}
+	batch->finish(accepted, [](bool written) {
+		if (!written) {
+			LOG(("Local Storage Error: could not flush account reset "
+				 "writes."));
+		}
+	});
 }
 
 void Account::writeLocations() {

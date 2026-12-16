@@ -148,6 +148,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_premium.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_privacy_policy.h"
+#include "settings.h"
 #include "spellcheck/platform/platform_language.h"
 #include "storage/details/storage_file_utilities.h"
 #include "storage/storage_account.h"
@@ -396,6 +397,8 @@ auto gSettingsDeepLinkRouteEvents
 	= std::vector<SettingsDeepLinkRouteEventForRegressionTest>();
 SettingsDeepLinkRequestCaptureForRegressionTest
 	*gSettingsDeepLinkRequestCaptureForRegressionTest = nullptr;
+StartupUrlResolveRequestCaptureForRegressionTest
+	*gStartupUrlResolveRequestCaptureForRegressionTest = nullptr;
 
 struct CapturedChannelSaveRequest {
 	mtpRequestId id = 0;
@@ -409,6 +412,7 @@ struct ChannelSaveRequestCapture {
 	bool peerPhotoUploadOnly = false;
 	bool desktopScaleContactsOnly = false;
 	bool desktopScaleDataQueriesOnly = false;
+	bool usernameSessionOnly = false;
 };
 
 ChannelSaveRequestCapture *gChannelSaveRequestCapture = nullptr;
@@ -792,6 +796,31 @@ void RecordSettingsDeepLinkRequestForRegressionTest(
 	}
 }
 
+StartupUrlResolveRequestCaptureForRegressionTest *
+SetStartupUrlResolveRequestCaptureForRegressionTest(
+	StartupUrlResolveRequestCaptureForRegressionTest *capture) {
+	return std::exchange(gStartupUrlResolveRequestCaptureForRegressionTest,
+						 capture);
+}
+
+void RecordStartupUrlResolveRequestForRegressionTest(
+	not_null<MTP::Instance *> instance,
+	const MTP::details::SerializedRequest &request) {
+	const auto capture = gStartupUrlResolveRequestCaptureForRegressionTest;
+	if (!capture) {
+		return;
+	}
+	auto body = mtpBuffer();
+	request.write(body);
+	if (!body.isEmpty()
+		&& static_cast<uint32>(body.front()) == mtpc_contacts_resolveUsername) {
+		++capture->requests;
+		capture->allRequestsAdmitted
+			= capture->allRequestsAdmitted
+			  && instance->isServerEnrollmentNetworkAllowed();
+	}
+}
+
 void RecordLifecycleWriteForRegressionTest(
 		LifecycleWriteForRegressionTest operation) {
 	gLifecycleWriteOrder.push_back(operation);
@@ -943,6 +972,18 @@ bool CaptureChannelSaveRequestForRegressionTest(
 		return false;
 	}
 	const auto constructor = static_cast<uint32>(body.front());
+	if (capture->usernameSessionOnly) {
+		if (constructor != mtpc_auth_sendCode
+			&& constructor != mtpc_messages_getDialogFilters) {
+			return false;
+		}
+		capture->requests.push_back({
+			.id = requestId,
+			.body = std::move(body),
+			.callbacks = std::move(callbacks),
+		});
+		return true;
+	}
 	if (capture->peerPhotoUploadOnly
 		&& (constructor != mtpc_upload_saveFilePart)
 		&& (constructor != mtpc_messages_editChatPhoto)) {
@@ -983,6 +1024,27 @@ bool CaptureChannelSaveRequestForRegressionTest(
 	default:
 		return false;
 	}
+}
+
+[[nodiscard]] bool
+FailUsernameSessionRequestForRegressionTest(ChannelSaveRequestCapture &capture,
+											size_t index) {
+	if (capture.requests.size() <= index) {
+		return false;
+	}
+	auto &request = capture.requests[index];
+	if (request.body.isEmpty()
+		|| static_cast<uint32>(request.body.front())
+			   != mtpc_messages_getDialogFilters
+		|| !request.callbacks.fail) {
+		return false;
+	}
+	auto response = MTP::Response();
+	response.requestId = request.id;
+	const auto error
+		= MTP::Error(MTP_rpc_error(MTP_int(500), MTP_string("TEST_FAILURE")));
+	const auto fail = std::move(request.callbacks.fail);
+	return fail(error, response);
 }
 
 [[nodiscard]] bool ReplyToReconnectDifferenceForRegressionTest(
@@ -20729,20 +20791,32 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		domain.removeRedundantAccounts();
 		QCoreApplication::processEvents();
 	});
-	const auto user = RegressionUser(UserId(4242), true, QString());
-	const auto blockingCompletion = std::make_shared<bool>(false);
-	account->createSessionAsync(user, std::make_unique<Main::SessionSettings>(),
-								[=](bool) { *blockingCompletion = true; });
-	if (!account->sessionCreationPending()) {
+	const auto userId = UserId(54545);
+	const auto user = RegressionUser(userId, true, QString());
+	account->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(account, RegressionServerKey())
+		|| !account->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = RegressionServerKey()->fingerprint(),
+				.userIdKnown = true,
+				.userId = userId.bare,
+			})) {
 		return false;
 	}
+	ChannelSaveRequestCapture capture{
+		.instance = &account->mtp(),
+		.usernameSessionOnly = true,
+	};
+	const auto restoreRequestCapture = gsl::finally(
+		[previous = std::exchange(gChannelSaveRequestCapture, &capture)] {
+			gChannelSaveRequestCapture = previous;
+		});
 	auto introData = Intro::details::Data{
 		.controller = not_null<Window::Controller *>(primary),
 	};
 	auto step = Intro::details::UsernameWidget(
 		nullptr, account, not_null<Intro::details::Data *>(&introData));
-	auto *const mtpBeforeLogout = &account->mtp();
-	static_cast<void>(step.api());
 	const auto buttonText = [&] {
 		auto text = QString();
 		auto lifetime = rpl::lifetime();
@@ -20753,66 +20827,122 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	};
 	const auto nextText = tr::lng_intro_next(tr::now);
 	const auto waitText = tr::lng_intro_please_wait(tr::now);
-	step.startPendingForRegressionTest();
-	if (!step.pendingForRegressionTest()
-		|| !step.usernameFieldReadOnlyForRegressionTest()
-		|| buttonText() != waitText) {
+	const auto serverError = Lang::Hard::ServerError();
+	const auto username = u"lifecycle_retry_user"_q;
+	const auto authenticate = [&] {
+		const auto first = capture.requests.size();
+		step.setUsernameForRegressionTest(username);
+		step.submit();
+		if (!step.pendingForRegressionTest()
+			|| !step.usernameFieldReadOnlyForRegressionTest()
+			|| buttonText() != waitText || capture.requests.size() != first + 1
+			|| capture.requests[first].body.isEmpty()
+			|| static_cast<uint32>(capture.requests[first].body.front())
+				   != mtpc_auth_sendCode) {
+			return false;
+		}
+		step.finishAuthenticationForRegressionTest(user);
+		return capture.requests.size() == first + 2
+			   && static_cast<uint32>(capture.requests.back().body.front())
+					  == mtpc_messages_getDialogFilters;
+	};
+	const auto failureVariable
+		= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_WRITE");
+	qputenv(failureVariable.constData(), "1");
+	if (!authenticate()
+		|| !FailUsernameSessionRequestForRegressionTest(
+			capture, capture.requests.size() - 1)
+		|| !WaitForRegressionCondition([&] {
+			   return !step.pendingForRegressionTest()
+					  && !step.usernameFieldReadOnlyForRegressionTest()
+					  && buttonText() == nextText
+					  && step.errorTextForRegressionTest() == serverError
+					  && step.stepAccessibleDescriptionForRegressionTest()
+							 == serverError
+					  && step.fieldAccessibleDescriptionForRegressionTest()
+							 == serverError
+					  && !account->sessionExists()
+					  && !account->sessionCreationPending()
+					  && account->local().mtpAuthorizationWriteFailed();
+		   })) {
+		qunsetenv(failureVariable.constData());
 		return false;
 	}
-	step.createSessionForRegressionTest(user);
-	if (step.pendingForRegressionTest()
-		|| step.usernameFieldReadOnlyForRegressionTest()
-		|| buttonText() != nextText) {
+	qunsetenv(failureVariable.constData());
+	if (!authenticate()
+		|| !FailUsernameSessionRequestForRegressionTest(
+			capture, capture.requests.size() - 1)
+		|| !WaitForRegressionCondition([&] {
+			   return account->sessionExists()
+					  && !account->sessionCreationPending()
+					  && !account->local().mtpAuthorizationWriteFailed();
+		   })) {
 		return false;
 	}
+	return buttonText() == nextText
+		   && !step.usernameFieldReadOnlyForRegressionTest()
+		   && !step.pendingForRegressionTest();
+}
+
+[[nodiscard]] bool UsernameStepSenderRebindsAfterForcedLogout() {
+	auto &domain = Core::App().domain();
+	const auto primary = Core::App().activePrimaryWindow();
+	if (!primary) {
+		return false;
+	}
+	const auto account = domain.add(MTP::Environment::Production);
+	const auto accountRef = base::make_weak(account.get());
+	auto writesPaused = false;
+	const auto fixtureCleanup = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+		if (const auto current = accountRef.get()) {
+			current->forcedLogOut();
+		}
+		static_cast<void>(Storage::details::Sync());
+		QCoreApplication::processEvents();
+		domain.removeRedundantAccounts();
+		QCoreApplication::processEvents();
+	});
+	const auto user = RegressionUser(UserId(54546), true, QString());
+	const auto completion = std::make_shared<bool>(false);
+	Storage::details::PauseWriteSchedulingForTest();
+	writesPaused = true;
+	account->createSessionAsync(user, std::make_unique<Main::SessionSettings>(),
+								[completion](bool) { *completion = true; });
+	if (!account->sessionCreationPending()) {
+		return false;
+	}
+	auto introData = Intro::details::Data{
+		.controller = not_null<Window::Controller *>(primary),
+	};
+	auto step = Intro::details::UsernameWidget(
+		nullptr, account, not_null<Intro::details::Data *>(&introData));
+	auto *const mtpBeforeLogout = &account->mtp();
+	static_cast<void>(step.api());
 	account->forcedLogOut();
-	if (!WaitForRegressionCondition([&] { return *blockingCompletion; })
+	if (&account->mtp() == mtpBeforeLogout
+		|| !account->sessionCreationPending()) {
+		return false;
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	if (!WaitForRegressionCondition([&] { return *completion; })
 		|| account->sessionCreationPending()
-		|| &account->mtp() == mtpBeforeLogout
 		|| &step.api().instance() != &account->mtp()) {
 		return false;
 	}
-	auto retryApiFailures = 0;
-	const auto retryApiRequest
+	auto pausedFailures = 0;
+	const auto requestId
 		= step.api()
 			  .request(MTPupdates_GetState())
 			  .fail([&](const MTP::Error &error) {
-				  retryApiFailures += MTP::IsServerEnrollmentPausedError(error);
+				  pausedFailures += MTP::IsServerEnrollmentPausedError(error);
 			  })
 			  .send();
 	QCoreApplication::processEvents();
-	if (!retryApiFailures || step.api().pending(retryApiRequest)) {
-		return false;
-	}
-	step.startPendingForRegressionTest();
-	if (!step.pendingForRegressionTest()
-		|| !step.usernameFieldReadOnlyForRegressionTest()
-		|| buttonText() != waitText) {
-		return false;
-	}
-	step.createSessionForRegressionTest(user);
-	static_cast<void>(Storage::details::Sync());
-	const auto retrySucceeded
-		= WaitForRegressionCondition([&] {
-			  const auto current = accountRef.get();
-			  return !current || current->sessionExists()
-					 || !current->sessionCreationPending();
-		  })
-		  && accountRef.get() && accountRef.get()->sessionExists();
-	const auto current = accountRef.get();
-	if (current) {
-		current->forcedLogOut();
-	}
-	const auto loggedOut = current && !current->sessionExists();
-	static_cast<void>(Storage::details::Sync());
-	QCoreApplication::processEvents();
-	domain.removeRedundantAccounts();
-	QCoreApplication::processEvents();
-	const auto removed = ranges::none_of(
-		domain.accounts(), [&](const Main::Domain::AccountWithIndex &entry) {
-			return entry.account.get() == account.get();
-		});
-	return retrySucceeded && loggedOut && removed;
+	return pausedFailures == 1 && !step.api().pending(requestId);
 }
 
 [[nodiscard]] bool UsernameStepShowsServerErrorOnCacheBindingMismatch() {
@@ -20941,6 +21071,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"could not prepare protected cache fixtures");
 	}
 	nativeLifecycleResults->Report("account-lifecycle-prerequisites", true);
+	nativeLifecycleResults->StartCase("username-forced-logout-sender");
+	const auto usernameForcedLogoutSenderPassed
+		= UsernameStepSenderRebindsAfterForcedLogout()
+		  && !shouldInjectFailure("username-forced-logout-sender");
+	nativeLifecycleResults->Report("username-forced-logout-sender",
+								   usernameForcedLogoutSenderPassed);
 	nativeLifecycleResults->StartCase("username-retry-unlock");
 	const auto usernameRetryUnlockPassed
 		= UsernameStepRetryUnlocksAfterSessionFailure()
@@ -20995,6 +21131,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	const auto resetFlushKeepsOtherFailures = [&] {
 		auto resetAccount = std::make_unique<Main::Account>(
 			&domain, u"lifecycle-reset-failure-scope"_q, 0);
+		resetAccount->prepareToStartAdded(
+			account->local().peekLegacyLocalKey());
 		const auto otherBasePath = account->local().basePath();
 
 		auto previousSyncCompleted = false;
@@ -21004,6 +21142,23 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 										10'000)) {
 			return false;
 		}
+		const auto oldBinding = Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = 11,
+			.userIdKnown = true,
+			.userId = 12,
+		};
+		const auto newBinding = Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = 13,
+			.userIdKnown = true,
+			.userId = 14,
+		};
+		if (!resetAccount->local().ensureServerCacheBinding(oldBinding)) {
+			return false;
+		}
+		const auto bindingFiles
+			= resetAccount->local().serverCacheBindingFilesForRegressionTest();
 		{
 			auto failing = Storage::details::FileWriteDescriptor(
 				u"reset-probe"_q, otherBasePath);
@@ -21014,6 +21169,18 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return false;
 		}
 		resetAccount->local().reset();
+		resetAccount = nullptr;
+		auto laterLogin = std::make_unique<Main::Account>(
+			&domain, u"lifecycle-reset-failure-scope"_q, 0);
+		laterLogin->prepareToStartAdded(account->local().peekLegacyLocalKey());
+		laterLogin->local().ensureServerCacheBindingAsync(
+			newBinding, std::make_shared<Storage::details::WriteCancellation>(),
+			[](bool) {});
+		const auto resetSyncResult = Storage::details::Sync();
+		const auto newBindingExists
+			= ranges::any_of(bindingFiles, [](const QString &path) {
+				  return QFileInfo::exists(path);
+			  });
 
 		auto otherSyncCompleted = false;
 		auto otherSyncResult = true;
@@ -21023,8 +21190,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				otherSyncCompleted = true;
 			},
 			otherBasePath);
-		return WaitForRegressionCondition([&] { return otherSyncCompleted; },
-										  10'000)
+		return !resetSyncResult && newBindingExists
+			   && WaitForRegressionCondition([&] { return otherSyncCompleted; },
+											 10'000)
 			   && !otherSyncResult;
 	}();
 	if (!resetFlushKeepsOtherFailures) {
@@ -21411,7 +21579,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"the authorization snapshot");
 	}
 	static_cast<void>(Storage::details::Sync());
-	Storage::SetMtpConfigWriteFailuresForTest(1);
+	const auto logoutFailureWindow = Core::App().activePrimaryWindow();
+	if (!logoutFailureWindow) {
+		return failAccountLifecycle(
+			"first-login logout fixture has no window for the Forget prompt");
+	}
+	Storage::SetMtpConfigWriteFailuresForTest(2);
 	const auto resetConfigFailures
 		= gsl::finally([] { Storage::SetMtpConfigWriteFailuresForTest(0); });
 	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
@@ -21419,10 +21592,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	firstLoginWritesPaused = false;
 	if (!WaitForRegressionCondition([&] {
 			return firstLoginCompletion && !firstLoginResult
-				   && !account->sessionExists();
+				   && !account->sessionExists()
+				   && account->mtp().config().blocked()
+				   && logoutFailureWindow->isLayerShown();
 		})) {
-		return failAccountLifecycle("first-login forced logout kept the "
-									"pending session");
+		return failAccountLifecycle("first-login logout config failure did not "
+									"block the account and offer Forget");
 	}
 	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
@@ -22012,6 +22187,21 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("map-write failure during marker clear "
 									"restored authorization after restart");
 	}
+	auto mapWriteFailureConsumed = false;
+	auto mapWriteFailureResult = true;
+	Storage::details::SyncAsync(
+		[&](bool written) {
+			mapWriteFailureResult = written;
+			mapWriteFailureConsumed = true;
+		},
+		account->local().basePath());
+	if (!WaitForRegressionCondition([&] { return mapWriteFailureConsumed; },
+									10'000)
+		|| mapWriteFailureResult) {
+		return failAccountLifecycle(
+			"account-scoped sync did not consume the expected marker-clear "
+			"map failure");
+	}
 	if (!Main::details::CommitServerForget(
 			&account->local(),
 			Storage::ServerCacheBinding{
@@ -22229,13 +22419,24 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	const auto mismatchWindow = Core::App().activePrimaryWindow();
+	if (!mismatchWindow) {
+		return failAccountLifecycle(
+			"immediate stored-session rejection left the startup window blank");
+	}
+	auto mismatchIntroData = Intro::details::Data{
+		.controller = not_null<Window::Controller *>(mismatchWindow),
+	};
+	auto mismatchIntroStep = Intro::details::UsernameWidget(
+		nullptr, account, not_null<Intro::details::Data *>(&mismatchIntroData));
+	const auto mismatchIntroSenderBound
+		= &mismatchIntroStep.api().instance() == &account->mtp();
 	if (account->sessionExists() || account->storedSessionRestorePending()
-		|| !account->serverCacheBindingMismatchPending() || !mismatchWindow
+		|| !account->serverCacheBindingMismatchPending()
 		|| mismatchWindow->id().account != account
-		|| !mismatchWindow->widget()->hasIntro()) {
+		|| !mismatchWindow->widget()->hasIntro() || !mismatchIntroSenderBound) {
 		return failAccountLifecycle(
 			"immediate stored-session rejection left the startup window blank "
-			"or hid the server re-enrollment prompt");
+			"or failed to bind the intro sender to its paused MTP instance");
 	}
 	auto mismatchBindingRemoved = false;
 	account->local().rollbackServerCacheBindingAsync(
@@ -22252,6 +22453,31 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!WaitForRegressionCondition([&] { return account->sessionExists(); })) {
 		return failAccountLifecycle(
 			"stored session did not recover after restoring its cache binding");
+	}
+	const auto previousStartUrls = cRefStartUrls();
+	const auto restoreStartUrls
+		= gsl::finally([&] { cRefStartUrls() = previousStartUrls; });
+	cRefStartUrls() << QUrl(u"tg://resolve?domain=lifecycle_startup_lookup"_q);
+	auto startupResolveCapture
+		= Tests::StartupUrlResolveRequestCaptureForRegressionTest();
+	const auto restoreStartupResolveCapture = gsl::finally(
+		[previous = Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+			 &startupResolveCapture)] {
+			static_cast<void>(
+				Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+					previous));
+		});
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart with a startup username lookup pending");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!account->sessionExists() || startupResolveCapture.requests != 1
+		|| !startupResolveCapture.allRequestsAdmitted) {
+		return failAccountLifecycle(
+			"startup username lookup did not run once after the restored MTP "
+			"instance resumed");
 	}
 	auto failedRestoreWritesPaused = false;
 	const auto resumeFailedRestoreWrites = gsl::finally([&] {
@@ -22751,6 +22977,77 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle(
 			"could not restore the pin after reset-during-restore");
+	}
+	account->setSessionUserId(UserId(4242));
+	auto forcedRestoreSetupCompleted = false;
+	auto forcedRestoreSetupCommitted = false;
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool committed) {
+									forcedRestoreSetupCommitted = committed;
+									forcedRestoreSetupCompleted = true;
+								});
+	static_cast<void>(Storage::details::Sync());
+	if (!WaitForRegressionCondition([&] { return forcedRestoreSetupCompleted; })
+		|| !forcedRestoreSetupCommitted || !account->sessionExists()) {
+		return failAccountLifecycle(
+			"could not prepare stored authorization for forced logout during "
+			"restore");
+	}
+	auto forcedRestoreWritesPaused = false;
+	const auto resumeForcedRestoreWrites = gsl::finally([&] {
+		if (forcedRestoreWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &forcedRestoreWritesPaused)) {
+		return failAccountLifecycle(
+			"could not restart with a paused restore for forced logout");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	const auto forcedRestoreWindow = Core::App().activePrimaryWindow();
+	if (!forcedRestoreWindow || forcedRestoreWindow->id().account != account
+		|| !account->storedSessionRestorePending()
+		|| forcedRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle("forced-logout fixture did not enter the "
+									"stored-session placeholder");
+	}
+	auto restoreFailureSignals = 0;
+	auto restoreFailureLifetime = rpl::lifetime();
+	account->sessionRestoreFailed()
+		| rpl::on_next([&] { ++restoreFailureSignals; },
+					   restoreFailureLifetime);
+	auto *const mtpBeforeForcedLogout = &account->mtp();
+	account->forcedLogOut();
+	if (&account->mtp() == mtpBeforeForcedLogout || restoreFailureSignals != 1
+		|| account->sessionExists() || account->storedSessionRestorePending()
+		|| !forcedRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"forced logout during a paused restore did not replace the MTP "
+			"instance and reveal the intro once");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	forcedRestoreWritesPaused = false;
+	if (!WaitForRegressionCondition(
+			[&] { return !account->sessionCreationPending(); })
+		|| restoreFailureSignals != 1
+		|| !forcedRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle("the canceled stored-restore callback "
+									"changed the forced-logout UI");
+	}
+	static_cast<void>(Storage::details::Sync());
+	if (!Main::details::CommitServerForget(&account->local(), originalBinding,
+										   [] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not clean up forced logout during stored restore");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle(
+			"could not restore the pin after forced logout during restore");
 	}
 	if (!WriteCachePayload(account, cacheKey, cachePayload)
 		|| !PersistedCachePayloadMatches(account, cacheKey, cachePayload)) {
