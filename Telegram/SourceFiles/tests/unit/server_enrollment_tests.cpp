@@ -1933,7 +1933,7 @@ TEST_CASE(LinkedServerAccountLimitRejectsAtMaximum) {
 }
 
 TEST_CASE(LinkedServerConfigInheritsOnlyTheMatchingPin) {
-	const auto pin = MakeEndpointRefreshPin("10.4.1.7");
+	const auto pin = MakeEndpointRefreshPin("100.124.236.66");
 	const auto candidates = std::vector<MTP::CustomServer>{pin};
 	const auto selected = Main::details::SelectLinkedServerPin(
 		QString::fromStdString(pin.serverSelection), candidates,
