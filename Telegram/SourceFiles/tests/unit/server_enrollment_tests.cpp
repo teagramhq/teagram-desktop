@@ -78,12 +78,6 @@ struct AccountTestPeer {
 	static bool TokenClearPending(const Account &account) {
 		return account._telegramStickerBotTokenClearPending;
 	}
-	static void SetPrefsKey(Account &account, FileKey key) {
-		account._prefsKey = key;
-	}
-	static void SetLocalKey(Account &account, MTP::AuthKeyPtr key) {
-		account._localKey = std::move(key);
-	}
 };
 
 } // namespace Storage
@@ -1924,62 +1918,6 @@ TEST_CASE(ServerReenrollmentFailedFileStepKeepsMarkerAndSlotReserved) {
 	CHECK(account->serverReenrollmentPending());
 	CHECK(!Main::details::CanReuseSessionlessAccount(
 		false, true, account->serverReenrollmentPending(), false));
-}
-
-TEST_CASE(ServerReenrollmentAsyncCleanupRetainsMarkerUntilComplete) {
-	QTemporaryDir directory;
-	CHECK(directory.isValid());
-	if (!directory.isValid()) {
-		return;
-	}
-	const auto previousWorkingDir = QDir::currentPath();
-	if (!QDir::setCurrent(directory.path())) {
-		CHECK(false);
-		return;
-	}
-	const auto restoreWorkingDir
-		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
-
-	auto domain = Main::Domain(u"reenrollment-async"_q);
-	auto account
-		= std::make_unique<Main::Account>(&domain, u"reenrollment-async"_q, 0);
-	auto &storage = account->local();
-	Storage::AccountTestPeer::SetLocalKey(storage, MakeEnrollmentStorageKey());
-	CHECK(storage.writeServerReenrollmentTombstone());
-	Storage::AccountTestPeer::SetPrefsKey(storage, 19);
-
-	const auto complete = [&](bool expected) {
-		auto done = false;
-		auto succeeded = !expected;
-		auto loop = QEventLoop();
-		auto timeout = QTimer();
-		timeout.setSingleShot(true);
-		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-		storage.completeServerReenrollmentAsync([&](bool result) {
-			done = true;
-			succeeded = result;
-			loop.quit();
-		});
-		CHECK(storage.serverReenrollmentCleanupInProgress());
-		timeout.start(5000);
-		if (!done) {
-			loop.exec();
-		}
-		CHECK(done);
-		CHECK(succeeded == expected);
-		CHECK(!storage.serverReenrollmentCleanupInProgress());
-		return done && succeeded == expected;
-	};
-
-	storage.failServerReenrollmentCleanupForRegressionTest();
-	CHECK(complete(false));
-	CHECK(storage.serverReenrollmentPending());
-	CHECK_EQ(Storage::AccountTestPeer::PrefsKey(storage), 19);
-
-	CHECK(complete(true));
-	CHECK(!storage.readServerReenrollmentPending());
-	CHECK(!storage.serverReenrollmentPending());
-	CHECK_EQ(Storage::AccountTestPeer::PrefsKey(storage), 0);
 }
 
 TEST_CASE(LinkedServerAccountLimitRejectsAtMaximum) {

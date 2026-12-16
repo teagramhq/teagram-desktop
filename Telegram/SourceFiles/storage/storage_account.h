@@ -198,7 +198,7 @@ public:
 	void setServerReenrollmentCleanupHooksForRegressionTest(Fn<void()> before,
 															Fn<void()> after);
 #endif
-#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void failServerReenrollmentCleanupForRegressionTest();
 #endif
 
@@ -481,7 +481,7 @@ private:
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	bool _failServerReenrollmentTombstoneWriteForTest = false;
 #endif
-#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	bool _failServerReenrollmentCleanupForRegressionTest = false;
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION

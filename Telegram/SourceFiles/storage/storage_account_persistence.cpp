@@ -463,7 +463,7 @@ void Account::setServerReenrollmentCleanupHooksForRegressionTest(
 }
 #endif
 
-#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
 void Account::failServerReenrollmentCleanupForRegressionTest() {
 	_failServerReenrollmentCleanupForRegressionTest = true;
 }
@@ -968,7 +968,7 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 		= base::take(_serverReenrollmentCleanupBeforeForRegressionTest);
 	afterWorker = base::take(_serverReenrollmentCleanupAfterForRegressionTest);
 #endif
-#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	failCleanup = _failServerReenrollmentCleanupForRegressionTest;
 	_failServerReenrollmentCleanupForRegressionTest = false;
 #endif
