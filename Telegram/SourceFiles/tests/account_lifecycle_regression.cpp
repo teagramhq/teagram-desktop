@@ -84,6 +84,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/dialogs_main_list.h"
 #include "dialogs/ui/dialogs_suggestions.h"
 #include "export/export_controller.h"
+#include "export/export_settings.h"
 #include "export/export_manager.h"
 #include "export/view/export_view_panel_controller.h"
 #include "history/admin_log/history_admin_log_inner.h"
