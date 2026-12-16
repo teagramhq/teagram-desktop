@@ -25,12 +25,14 @@ class WriteCancellation final {
 	void cancel() noexcept {
 		_cancelled.store(true, std::memory_order_release);
 	}
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	template <typename Observe>
 	[[nodiscard]] auto cancelAndObserve(Observe &&observe) {
 		const auto lock = std::unique_lock(_mutex);
 		_cancelled.store(true, std::memory_order_release);
 		return observe();
 	}
+#endif
 	template <typename Remove>
 	[[nodiscard]] bool removeUnlessCancelled(Remove &&remove) {
 		const auto lock = std::unique_lock(_mutex);
