@@ -21411,7 +21411,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				= ranges::find_if(bindingFiles, [](const QString &path) {
 					  return QFileInfo::exists(path);
 				  });
-			if (bindingPath == end(bindingFiles)) {
+			if (bindingPath == bindingFiles.end()) {
 				return false;
 			}
 			const auto failCleanupVariable
