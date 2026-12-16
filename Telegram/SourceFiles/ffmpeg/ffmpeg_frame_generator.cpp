@@ -138,6 +138,9 @@ FrameGenerator::Impl::Impl(const QByteArray &bytes)
 		return;
 	}
 
+	if (!_format) {
+		return;
+	}
 	auto error = 0;
 	if ((error = avformat_find_stream_info(_format.get(), nullptr))) {
 		return;
