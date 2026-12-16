@@ -1754,7 +1754,6 @@ void Account::logOut() {
 		return;
 	}
 	_loggingOut = true;
-	// The pending creation is cancelled below, so its user is read first.
 	const auto userId = loggedOutUserId();
 	cancelPendingSessionCreation();
 	if (_mtp) {
@@ -1820,9 +1819,6 @@ void Account::loggedOut(UserId sessionUserId) {
 		resetAuthorizationKeys();
 		if (clearedAuthorization || unbound
 			|| local().mtpAuthorizationWriteFailed()) {
-			// The cancel above already queued the failure marker restore, and
-			// this replacement config lands after it. The account stays closed
-			// on disk until it is written, and a failed write blocks it.
 			const auto pin = _mtp->dcOptions().customServer();
 			const auto binding = Storage::ServerCacheBinding{
 				.fingerprintKnown = bool(pin.key),
