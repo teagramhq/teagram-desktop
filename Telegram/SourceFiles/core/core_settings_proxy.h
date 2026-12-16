@@ -76,21 +76,20 @@ public:
 	bool setFromSerialized(const QByteArray &serialized);
 
 private:
-	void listChangesNotify();
+  void listChangesNotify();
 
-	bool _tryIPv6 = false;
-	bool _useProxyForCalls = false;
-	bool _proxyRotationEnabled = false;
-	bool _checkIpWarningShown = false;
-	int _proxyRotationTimeout = kDefaultProxyRotationTimeout;
-	MTP::ProxyData::Settings _settings = MTP::ProxyData::Settings::System;
-	MTP::ProxyData _selected;
-	std::vector<MTP::ProxyData> _list;
-	std::vector<int> _proxyRotationPreferredIndices;
+  bool _tryIPv6 = false;
+  bool _useProxyForCalls = false;
+  bool _proxyRotationEnabled = false;
+  bool _checkIpWarningShown = false;
+  int _proxyRotationTimeout = kDefaultProxyRotationTimeout;
+  MTP::ProxyData::Settings _settings = MTP::ProxyData::Settings::System;
+  MTP::ProxyData _selected;
+  std::vector<MTP::ProxyData> _list;
+  std::vector<int> _proxyRotationPreferredIndices;
 
-	rpl::event_stream<> _connectionTypeChanges;
-	rpl::event_stream<> _listChanges;
-
+  rpl::event_stream<> _connectionTypeChanges;
+  rpl::event_stream<> _listChanges;
 };
 
 } // namespace Core
