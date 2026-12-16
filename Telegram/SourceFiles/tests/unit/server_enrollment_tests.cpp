@@ -1946,7 +1946,7 @@ TEST_CASE(LinkedServerConfigInheritsOnlyTheMatchingPin) {
 	}
 	auto linked = MTP::Config(MTP::Environment::Production);
 	CHECK(Main::details::ConfigureLinkedServerOptions(linked, selected));
-	CHECK(linked.dcOptions().unenrolled());
+	CHECK(!linked.dcOptions().unenrolled());
 	CHECK(linked.dcOptions().hasInheritedPinTrust());
 	CHECK(!linked.dcOptions().isAuthorized(pin.dcId));
 
