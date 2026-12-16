@@ -49,6 +49,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/themes/window_theme.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QFileInfo>
 #include <QtCore/QMetaObject>
 
 #include <memory>
@@ -922,43 +923,72 @@ void Account::reset() {
 
 	const auto cleanup = [base = _basePath, temp = _tempPath,
 						  names = std::move(names), wvbots, wvother] {
+		auto success = true;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		const auto failFileRemovalPath
+			= qEnvironmentVariable("TDESKTOP_FAIL_ACCOUNT_RESET_CLEANUP_PATH");
+#endif
 		for (const auto &name : names) {
 			if (name.startsWith(kMtpAuthorizationWriteFailedFilePrefix)) {
 				continue;
 			}
-			if (!name.endsWith(u"map0"_q)
-				&& !name.endsWith(u"map1"_q)
-				&& !name.endsWith(u"maps"_q)
-				&& !name.endsWith(u"configs"_q)) {
+			if (!name.endsWith(u"map0"_q) && !name.endsWith(u"map1"_q)
+				&& !name.endsWith(u"maps"_q) && !name.endsWith(u"configs"_q)) {
 				const auto path = base + name;
-				if (CheckAccountPath(Operation::Unlink, path,
-									 "Storage::Account::remove")) {
-					QFile::remove(path);
+				if (!CheckAccountPath(Operation::Stat, path,
+									  "Storage::Account::remove")) {
+					success = false;
+					continue;
+				}
+				const auto info = QFileInfo(path);
+				if (!info.exists() && !info.isSymLink()) {
+					continue;
+				}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+				if (path == failFileRemovalPath) {
+					success = false;
+					continue;
+				}
+#endif
+				if (!CheckAccountPath(Operation::Unlink, path,
+									  "Storage::Account::remove")) {
+					success = false;
+				} else if (!QFile::remove(path)) {
+					const auto remaining = QFileInfo(path);
+					if (remaining.exists() || remaining.isSymLink()) {
+						success = false;
+					}
 				}
 			}
 		}
+		const auto removeDirectory = [&](const QString &path) {
+			if (path.isEmpty()) {
+				return true;
+			}
+			if (!CheckAccountPath(Operation::Stat, path,
+								  "Storage::Account::remove")) {
+				return false;
+			}
+			const auto info = QFileInfo(path);
+			if (!info.exists() && !info.isSymLink()) {
+				return true;
+			}
+			if (!CheckAccountPath(Operation::RecursiveDelete, path,
+								  "Storage::Account::remove")) {
+				return false;
+			}
+			if (QDir(path).removeRecursively()) {
+				return true;
+			}
+			const auto remaining = QFileInfo(path);
+			return !remaining.exists() && !remaining.isSymLink();
+		};
 		const auto legacyTemp = LegacyTempDirectory();
-		if (CheckAccountPath(Operation::RecursiveDelete, legacyTemp,
-							 "Storage::Account::remove")) {
-			QDir(legacyTemp).removeRecursively();
-		}
-		if (!wvbots.isEmpty()) {
-			if (CheckAccountPath(Operation::RecursiveDelete, wvbots,
-								 "Storage::Account::remove")) {
-				QDir(wvbots).removeRecursively();
-			}
-		}
-		if (!wvother.isEmpty()) {
-			if (CheckAccountPath(Operation::RecursiveDelete, wvother,
-								 "Storage::Account::remove")) {
-				QDir(wvother).removeRecursively();
-			}
-		}
-		if (CheckAccountPath(Operation::RecursiveDelete, temp,
-							 "Storage::Account::remove")) {
-			QDir(temp).removeRecursively();
-		}
-		return true;
+		success = removeDirectory(legacyTemp) && success;
+		success = removeDirectory(wvbots) && success;
+		success = removeDirectory(wvother) && success;
+		success = removeDirectory(temp) && success;
+		return success;
 	};
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;

@@ -947,6 +947,10 @@ bool Account::mtpAuthorizationDataExistsForRegressionTest() const {
 		|| QFileInfo::exists(base + '1');
 }
 
+bool Account::removeMtpAuthorizationDataForRegressionTest() {
+	return RemoveFileVariants(BaseGlobalPath(), ToFilePart(_dataNameKey));
+}
+
 std::optional<uint64>
 Account::storedMtpAuthorizationUserIdForRegressionTest() const {
 	FileReadDescriptor mtp;

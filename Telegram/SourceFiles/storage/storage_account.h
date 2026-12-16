@@ -225,6 +225,7 @@ public:
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] std::unique_ptr<MTP::Config> readMtpConfigForRegressionTest();
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
+	[[nodiscard]] bool removeMtpAuthorizationDataForRegressionTest();
 	[[nodiscard]] std::optional<uint64>
 	storedMtpAuthorizationUserIdForRegressionTest() const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
