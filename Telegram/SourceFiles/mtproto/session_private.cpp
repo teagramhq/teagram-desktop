@@ -1157,15 +1157,15 @@ void SessionPrivate::connectToServer(bool afterConfig) {
 
 	// WHY: a WEB proxy this session can't use must not fall back to a direct
 	// route, so the selection stays visible as not connected.
-	if (Main::details::webProxyRefused(_sessionData->options().proxy,
-									   _instance->dcOptions())) {
+	const auto options = _sessionData->options();
+	if (Main::details::webProxyRefused(options.proxy, _instance->dcOptions())) {
 		DEBUG_LOG(("MTP Info: WEB proxy refused on a pinned server, "
 				   "connecting nowhere"));
 		setState(DisconnectedState);
 		return;
 	}
 
-	_options = std::make_unique<SessionOptions>(_sessionData->options());
+	_options = std::make_unique<SessionOptions>(options);
 
 	const auto bareDc = BareDcId(_shiftedDcId);
 	const auto pin = _instance->dcOptions().customServer();

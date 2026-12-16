@@ -166,6 +166,7 @@ PRIVATE
     tests/unit/mac_protected_path_policy_tests.cpp
     tests/unit/mtproto_custom_server_input_tests.cpp
     tests/unit/mtproto_dc_options_tests.cpp
+    tests/unit/mtproto_web_proxy_socket_tests.cpp
     tests/unit/mtproto_dump_to_text_tests.cpp
     tests/unit/mtp_instance_tests.cpp
     core/core_settings_proxy.cpp

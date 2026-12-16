@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include <QtCore/QStringList>
 #include <QtNetwork/QNetworkProxy>
 
 namespace MTP {
@@ -53,6 +54,11 @@ struct ProxyData {
 	[[nodiscard]] Status status() const;
 	[[nodiscard]] bool supportsCalls() const;
 	[[nodiscard]] bool tryCustomResolve() const;
+	[[nodiscard]] bool updateResolvedDomain(const QString &host,
+											const QStringList &ips,
+											crl::time expireAt);
+	[[nodiscard]] bool promoteResolvedIp(const QString &host,
+										 const QString &ip);
 	[[nodiscard]] bytes::vector secretFromMtprotoPassword() const;
 	[[nodiscard]] explicit operator bool() const;
 	[[nodiscard]] bool operator==(const ProxyData &other) const;

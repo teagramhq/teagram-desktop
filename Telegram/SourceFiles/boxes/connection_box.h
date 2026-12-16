@@ -145,6 +145,7 @@ private:
 
 	ProxyData _lastSelectedProxy;
 	bool _lastSelectedProxyUsed = false;
+	ProxyData _lastActiveProxy;
 
 	rpl::lifetime _lifetime;
 

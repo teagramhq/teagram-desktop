@@ -3700,6 +3700,7 @@ class RegressionAccountCleanup final {
 	[[nodiscard]] bool cleanup() {
 		if (_cleaned) {
 			return (_released || _retainSession) && _cacheCleanupPassed
+				   && _forcedLogoutResetCountPassed
 				   && (!_retainSession
 					   || (retainedSession() && fallbackActive()));
 		}
@@ -3711,6 +3712,23 @@ class RegressionAccountCleanup final {
 		}
 		const auto guarded = not_null<Main::Account *>(account);
 		const auto hadSession = account->sessionExists();
+		const auto forceLogout = [&] {
+			auto instance = &guarded->mtp();
+			auto replacements = 0;
+			auto lifetime = rpl::lifetime();
+			guarded->mtpValue()
+				| rpl::on_next(
+					[&](not_null<MTP::Instance *> value) {
+						if (instance != value.get()) {
+							instance = value.get();
+							++replacements;
+						}
+					},
+					lifetime);
+			guarded->forcedLogOut();
+			QCoreApplication::processEvents();
+			_forcedLogoutResetCountPassed &= (replacements == 1);
+		};
 		auto cache
 			= hadSession ? account->session().data().cacheIfAllowed() : nullptr;
 		auto mediaCache
@@ -3737,7 +3755,7 @@ class RegressionAccountCleanup final {
 		if (!_retainSession) {
 			if (const auto current = _account.get();
 				current && current->sessionExists()) {
-				current->forcedLogOut();
+				forceLogout();
 			}
 		}
 #endif
@@ -3745,7 +3763,7 @@ class RegressionAccountCleanup final {
 		if (!_retainSession) {
 			if (const auto current = _account.get();
 				current && current->sessionExists()) {
-				current->forcedLogOut();
+				forceLogout();
 			}
 		}
 #endif
@@ -3768,7 +3786,7 @@ class RegressionAccountCleanup final {
 		}
 		_released = _account.empty();
 		_cleaned = _released || _retainSession;
-		return _cleaned && _cacheCleanupPassed
+		return _cleaned && _cacheCleanupPassed && _forcedLogoutResetCountPassed
 			   && (!_retainSession || (retainedSession() && fallbackActive()));
 	}
 
@@ -3780,6 +3798,7 @@ class RegressionAccountCleanup final {
 	bool _cleaned = false;
 	bool _released = false;
 	bool _cacheCleanupPassed = true;
+	bool _forcedLogoutResetCountPassed = true;
 };
 
 [[nodiscard]] bool WriteCachePayload(not_null<Main::Account *> account,

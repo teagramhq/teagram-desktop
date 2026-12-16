@@ -357,7 +357,15 @@ rpl::producer<> SettingsProxy::listChanges() const {
 	return _listChanges.events();
 }
 
+rpl::producer<ProxyDataCacheChange> SettingsProxy::listDataChanges() const {
+	return _listDataChanges.events();
+}
+
 void SettingsProxy::listChangesNotify() { _listChanges.fire({}); }
+
+void SettingsProxy::listDataChangesNotify(ProxyDataCacheChange change) {
+	_listDataChanges.fire(std::move(change));
+}
 
 void SettingsProxy::setList(std::vector<MTP::ProxyData> value) {
 	_list = std::move(value);
@@ -427,6 +435,48 @@ bool SettingsProxy::replaceInListIfChanged(const MTP::ProxyData &was,
 int SettingsProxy::indexInList(const MTP::ProxyData &value) const {
 	const auto i = ranges::find(_list, value);
 	return (i == end(_list)) ? -1 : int(i - begin(_list));
+}
+
+bool SettingsProxy::updateResolvedDomain(const QString &host,
+										 const QStringList &ips,
+										 crl::time expireAt) {
+	auto changed = false;
+	for (auto &proxy : _list) {
+		const auto wasIps = proxy.resolvedIPs;
+		const auto wasExpireAt = proxy.resolvedExpireAt;
+		if (!proxy.updateResolvedDomain(host, ips, expireAt)) {
+			continue;
+		}
+		changed |= (proxy.resolvedIPs != wasIps)
+				   || (proxy.resolvedExpireAt != wasExpireAt);
+	}
+	const auto selectedMatched
+		= _selected.updateResolvedDomain(host, ips, expireAt);
+	if (changed) {
+		listDataChangesNotify({
+			.type = ProxyDataCacheChange::Type::ResolvedDomain,
+			.host = host,
+			.ips = ips,
+			.expireAt = expireAt,
+		});
+	}
+	return selectedMatched;
+}
+
+bool SettingsProxy::promoteResolvedIp(const QString &host, const QString &ip) {
+	auto changed = false;
+	for (auto &proxy : _list) {
+		changed |= proxy.promoteResolvedIp(host, ip);
+	}
+	const auto selectedChanged = _selected.promoteResolvedIp(host, ip);
+	if (changed) {
+		listDataChangesNotify({
+			.type = ProxyDataCacheChange::Type::PromotedIp,
+			.host = host,
+			.ip = ip,
+		});
+	}
+	return selectedChanged;
 }
 
 rpl::producer<> SettingsProxy::connectionTypeValue() const {

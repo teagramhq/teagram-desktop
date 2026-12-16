@@ -73,3 +73,33 @@ TEST_CASE(ProxyGoodIpReorderingPersistsToProxyList) {
 
 	CHECK(settings.list().front().resolvedIPs == updated.resolvedIPs);
 }
+
+TEST_CASE(ProxyDnsRefreshUpdatesCacheWithoutListChanges) {
+	auto settings = Core::SettingsProxy();
+	for (auto i = 0; i != 4; ++i) {
+		auto proxy = MTP::ProxyData();
+		proxy.type = MTP::ProxyData::Type::Socks5;
+		proxy.host = u"proxy.example"_q;
+		proxy.port = 1000 + i;
+		proxy.resolvedIPs = {u"192.0.2.1"_q};
+		proxy.resolvedExpireAt = 100;
+		settings.addToList(std::move(proxy));
+	}
+	settings.setSelected(settings.list().front());
+	settings.setSettings(MTP::ProxyData::Settings::Enabled);
+	auto listChanges = 0;
+	auto dataChanges = 0;
+	auto lifetime = rpl::lifetime();
+	settings.listChanges() | rpl::on_next([&] { ++listChanges; }, lifetime);
+	settings.listDataChanges()
+		| rpl::on_next([&](const auto &) { ++dataChanges; }, lifetime);
+
+	CHECK(settings.updateResolvedDomain(u"proxy.example"_q, {u"192.0.2.1"_q},
+										200));
+	CHECK_EQ(listChanges, 0);
+	CHECK_EQ(dataChanges, 1);
+	CHECK(ranges::all_of(settings.list(), [](const MTP::ProxyData &proxy) {
+		return proxy.resolvedIPs == std::vector<QString>{u"192.0.2.1"_q}
+			   && proxy.resolvedExpireAt == 200;
+	}));
+}

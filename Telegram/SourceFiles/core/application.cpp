@@ -2176,8 +2176,8 @@ void Application::refreshGlobalProxy() {
 			sessions.push_back(&session->mtp().dcOptions());
 		}
 	}
-	if (proxy.type == MTP::ProxyData::Type::Web && proxy.valid()
-		&& Main::details::webProxyTransportHasEligibleSession(sessions)) {
+	if (Main::details::webProxyTransportShouldBeActive(
+			proxy, proxySettings.isEnabled(), sessions)) {
 		MTP::WebProxy::Transport::Activate(proxy);
 	} else {
 		MTP::WebProxy::Transport::Deactivate();

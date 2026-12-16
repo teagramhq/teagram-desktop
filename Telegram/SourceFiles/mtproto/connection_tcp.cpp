@@ -26,6 +26,18 @@ constexpr auto kConnectionStartPrefixSize = 64;
 
 } // namespace
 
+std::unique_ptr<AbstractSocket>
+CreateTcpConnectionSocket(not_null<QThread *> thread, const ProxyData &proxy,
+						  const bytes::vector &secret, bool protocolForFiles,
+						  const QString &webSocketEndpoint,
+						  const QString &webSocketAddress) {
+	return (proxy.type == ProxyData::Type::Web)
+			   ? std::make_unique<WebProxySocket>(thread, proxy)
+			   : AbstractSocket::Create(thread, secret, ToNetworkProxy(proxy),
+										protocolForFiles, webSocketEndpoint,
+										webSocketAddress);
+}
+
 class TcpConnection::Protocol {
 public:
 	static std::unique_ptr<Protocol> Create(bytes::const_span secret);
@@ -529,10 +541,9 @@ void TcpConnection::connectToServer(
 		_port = port;
 		_protocol = Protocol::Create(secret);
 	}
-	_socket = AbstractSocket::Create(thread(), secret, ToNetworkProxy(_proxy),
-									 protocolForFiles, _webSocketEndpoint,
-									 _webSocketEndpoint.isEmpty() ? QString()
-																  : _address);
+	_socket = CreateTcpConnectionSocket(
+		thread(), _proxy, secret, protocolForFiles, _webSocketEndpoint,
+		_webSocketEndpoint.isEmpty() ? QString() : _address);
 	_protocolDcId = protocolDcId;
 
 	const auto postfix = _socket->debugPostfix();

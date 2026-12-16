@@ -568,44 +568,8 @@ void Instance::Private::applyDomainIps(
 		|| dcOptions().refusesProductionFallback()) {
 		return;
 	}
-	const auto applyToProxy = [&](ProxyData &proxy) {
-		if (!proxy.tryCustomResolve() || proxy.host != host) {
-			return false;
-		}
-		proxy.resolvedExpireAt = expireAt;
-		auto copy = ips;
-		auto &current = proxy.resolvedIPs;
-		const auto i = ranges::remove_if(current, [&](const QString &ip) {
-			const auto index = copy.indexOf(ip);
-			if (index < 0) {
-				return true;
-			}
-			copy.removeAt(index);
-			return false;
-		});
-		if (i == end(current) && copy.isEmpty()) {
-			// Even if the proxy was changed already, we still want
-			// to refreshOptions in all sessions across all instances.
-			return true;
-		}
-		current.erase(i, end(current));
-		for (const auto &ip : std::as_const(copy)) {
-			proxy.resolvedIPs.push_back(ip);
-		}
-		return true;
-	};
-	const auto proxies = _proxySettings.list();
-	for (const auto &proxy : proxies) {
-		auto updated = proxy;
-		if (!applyToProxy(updated)) {
-			continue;
-		}
-		[[maybe_unused]] const auto replaced
-			= _proxySettings.replaceInListIfChanged(proxy, std::move(updated));
-	}
-	auto selected = _proxySettings.selected();
-	if (applyToProxy(selected) && _proxySettings.isEnabled()) {
-		_proxySettings.setSelected(selected);
+	if (_proxySettings.updateResolvedDomain(host, ips, expireAt)
+		&& _proxySettings.isEnabled()) {
 		for (const auto &[shiftedDcId, session] : _sessions) {
 			session->refreshOptions();
 		}
@@ -622,34 +586,8 @@ void Instance::Private::setGoodProxyDomain(
 		|| dcOptions().refusesProductionFallback()) {
 		return;
 	}
-	const auto applyToProxy = [&](ProxyData &proxy) {
-		if (!proxy.tryCustomResolve() || proxy.host != host) {
-			return false;
-		}
-		auto &current = proxy.resolvedIPs;
-		auto i = ranges::find(current, ip);
-		if (i == end(current) || i == begin(current)) {
-			return false;
-		}
-		while (i != begin(current)) {
-			const auto j = i--;
-			std::swap(*i, *j);
-		}
-		return true;
-	};
-	const auto proxies = _proxySettings.list();
-	for (const auto &proxy : proxies) {
-		auto updated = proxy;
-		if (!applyToProxy(updated)) {
-			continue;
-		}
-		[[maybe_unused]] const auto replaced
-			= _proxySettings.replaceInListIfChanged(proxy, std::move(updated));
-	}
-
-	auto selected = _proxySettings.selected();
-	if (applyToProxy(selected) && _proxySettings.isEnabled()) {
-		_proxySettings.setSelected(selected);
+	if (_proxySettings.promoteResolvedIp(host, ip)
+		&& _proxySettings.isEnabled()) {
 		Core::App().refreshGlobalProxy();
 	}
 }

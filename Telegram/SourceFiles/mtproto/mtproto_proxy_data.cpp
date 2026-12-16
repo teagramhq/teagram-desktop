@@ -16,6 +16,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QUrlQuery>
 #include <QtNetwork/QHostAddress>
 
+#include <algorithm>
+
 namespace MTP {
 namespace {
 
@@ -512,6 +514,49 @@ bool ProxyData::tryCustomResolve() const {
 	return (type == Type::Socks5 || type == Type::Mtproto)
 		&& !qthelp::is_ipv6(host)
 		&& !RegExp.match(host).hasMatch();
+}
+
+bool ProxyData::updateResolvedDomain(const QString &host,
+									 const QStringList &ips,
+									 crl::time expireAt) {
+	if (!tryCustomResolve() || this->host != host) {
+		return false;
+	}
+	resolvedExpireAt = expireAt;
+	auto copy = ips;
+	auto &current = resolvedIPs;
+	const auto i
+		= std::remove_if(begin(current), end(current), [&](const QString &ip) {
+			  const auto index = copy.indexOf(ip);
+			  if (index < 0) {
+				  return true;
+			  }
+			  copy.removeAt(index);
+			  return false;
+		  });
+	if (i == end(current) && copy.isEmpty()) {
+		return true;
+	}
+	current.erase(i, end(current));
+	for (const auto &ip : copy) {
+		resolvedIPs.push_back(ip);
+	}
+	return true;
+}
+
+bool ProxyData::promoteResolvedIp(const QString &host, const QString &ip) {
+	if (!tryCustomResolve() || this->host != host) {
+		return false;
+	}
+	auto i = std::find(begin(resolvedIPs), end(resolvedIPs), ip);
+	if (i == end(resolvedIPs) || i == begin(resolvedIPs)) {
+		return false;
+	}
+	while (i != begin(resolvedIPs)) {
+		const auto j = i--;
+		std::swap(*i, *j);
+	}
+	return true;
 }
 
 bytes::vector ProxyData::secretFromMtprotoPassword() const {

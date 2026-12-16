@@ -64,6 +64,24 @@ proxyConnectionCheckAllowed(const MTP::ProxyData &candidate,
 		   && !webProxyRefused(active, options);
 }
 
+enum class ProxyCheckRefresh {
+	None,
+	PreviousAndCurrent,
+	All,
+};
+
+[[nodiscard]] inline ProxyCheckRefresh
+proxyChecksToRefresh(const MTP::ProxyData &previous,
+					 const MTP::ProxyData &active,
+					 const MTP::DcOptions &options) {
+	if (previous == active) {
+		return ProxyCheckRefresh::None;
+	}
+	return webProxyRefused(active, options)
+			   ? ProxyCheckRefresh::All
+			   : ProxyCheckRefresh::PreviousAndCurrent;
+}
+
 template <typename Start>
 [[nodiscard]] inline bool startProxyConnectionCheckIfAllowed(
 	const MTP::ProxyData &candidate, const MTP::ProxyData &active,
@@ -83,6 +101,13 @@ template <typename Start>
 		}
 	}
 	return false;
+}
+
+[[nodiscard]] inline bool webProxyTransportShouldBeActive(
+	const MTP::ProxyData &selected, bool enabled,
+	const std::vector<const MTP::DcOptions *> &sessions) {
+	return enabled && selected.type == MTP::ProxyData::Type::Web
+		   && selected.valid() && webProxyTransportHasEligibleSession(sessions);
 }
 
 [[nodiscard]] inline bool proxyRowCanEdit(bool deleted, bool restorable) {

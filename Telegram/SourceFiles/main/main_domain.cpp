@@ -413,18 +413,21 @@ void Domain::watchSession(not_null<Account*> account) {
 		}, session->lifetime());
 	}, account->lifetime());
 
-	account->sessionChanges(
-	) | rpl::filter([=](Session *session) {
-		return !session;
-	}) | rpl::on_next([=] {
-		scheduleUpdateUnreadBadge();
-		closeAccountWindows(account);
-		if (!Core::Quitting()) {
-			crl::on_main(&Core::App(), [=] {
-				removeRedundantAccounts();
-			});
-		}
-	}, account->lifetime());
+	account->sessionChanges()
+		| rpl::on_next(
+			[=](Session *session) {
+				Core::App().refreshGlobalProxy();
+				if (session) {
+					return;
+				}
+				scheduleUpdateUnreadBadge();
+				closeAccountWindows(account);
+				if (!Core::Quitting()) {
+					crl::on_main(&Core::App(),
+								 [=] { removeRedundantAccounts(); });
+				}
+			},
+			account->lifetime());
 }
 
 void Domain::closeAccountWindows(not_null<Main::Account*> account) {

@@ -2625,15 +2625,60 @@ TEST_CASE(TelegramdSessionsDoNotProbeProxyAlternativesForRefusedWebSelection) {
 	CHECK_EQ(attempts, 1);
 }
 
-TEST_CASE(WebProxyTransportStaysActiveWhileAnyAccountCanUseIt) {
+TEST_CASE(TelegramdSessionsDoNotCheckStatusThroughAlternativeProxy) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+
+	auto attempts = 0;
+	CHECK(!Main::details::startProxyConnectionCheckIfAllowed(
+		socks, web, pinned, [&] { ++attempts; }));
+	CHECK_EQ(attempts, 0);
+}
+
+TEST_CASE(ProxySelectionChangesRefreshAndCancelTheRightChecks) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	web.setWebAddress(u"proxy.example"_q);
+	web.port = 443;
+	web.password = u"00112233445566778899aabbccddeeff"_q;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	socks.host = u"socks.example"_q;
+	socks.port = 1080;
+
+	CHECK(Main::details::proxyChecksToRefresh(web, socks, pinned)
+		  == Main::details::ProxyCheckRefresh::PreviousAndCurrent);
+	CHECK(Main::details::proxyChecksToRefresh(socks, web, pinned)
+		  == Main::details::ProxyCheckRefresh::All);
+	CHECK(Main::details::proxyChecksToRefresh(socks, socks, pinned)
+		  == Main::details::ProxyCheckRefresh::None);
+}
+
+TEST_CASE(WebProxyTransportStopsWhenLastEligibleSessionCloses) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));
 	auto stock = DcOptions(Environment::Production);
 	stock.constructFromBuiltIn();
 
-	CHECK(
-		Main::details::webProxyTransportHasEligibleSession({&stock, &pinned}));
-	CHECK(!Main::details::webProxyTransportHasEligibleSession({&pinned}));
+	auto selected = MTP::ProxyData();
+	selected.type = MTP::ProxyData::Type::Web;
+	selected.setWebAddress(u"proxy.example"_q);
+	selected.port = 443;
+	selected.password = u"00112233445566778899aabbccddeeff"_q;
+	const auto saved = selected;
+	auto sessions = std::vector<const DcOptions *>{&stock, &pinned};
+	CHECK(Main::details::webProxyTransportShouldBeActive(selected, true,
+														 sessions));
+	sessions.erase(begin(sessions));
+	CHECK(!Main::details::webProxyTransportShouldBeActive(selected, true,
+														  sessions));
+	CHECK(selected == saved);
 }
 
 TEST_CASE(DeletedProxyCanOnlyBeEditedWhenItCanBeRestored) {

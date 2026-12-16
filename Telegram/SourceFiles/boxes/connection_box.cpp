@@ -1856,17 +1856,56 @@ ProxiesBoxController::ProxiesBoxController(not_null<Main::Account*> account)
 	) | ranges::views::transform([&](const ProxyData &proxy) {
 		return Item{ ++_idCounter, proxy };
 	}) | ranges::to_vector;
+	_lastActiveProxy
+		= _settings.isEnabled() ? _settings.selected() : ProxyData();
 
 	_settings.connectionTypeChanges(
 	) | rpl::on_next([=] {
 		_proxySettingsChanges.fire_copy(_settings.settings());
-		const auto i = findByProxy(_settings.selected());
-		if (i != end(_list)) {
+		const auto active
+			= _settings.isEnabled() ? _settings.selected() : ProxyData();
+		const auto refresh = Main::details::proxyChecksToRefresh(
+			_lastActiveProxy, active, _account->mtp().dcOptions());
+		if (refresh != Main::details::ProxyCheckRefresh::None) {
+			const auto previous = base::take(_lastActiveProxy);
+			_lastActiveProxy = active;
+			if (refresh == Main::details::ProxyCheckRefresh::All) {
+				for (auto &item : _list) {
+					if (!item.deleted) {
+						refreshChecker(item);
+					}
+				}
+			} else {
+				for (const auto &proxy : {previous, active}) {
+					const auto i = findByProxy(proxy);
+					if (i != end(_list) && !i->deleted) {
+						refreshChecker(*i);
+					}
+				}
+			}
+		} else if (const auto i = findByProxy(active); i != end(_list)) {
 			updateView(*i);
 		}
 	}, _lifetime);
 	_settings.listChanges()
 		| rpl::on_next([=] { synchronizeList(); }, _lifetime);
+	_settings.listDataChanges()
+		| rpl::on_next(
+			[=](const Core::ProxyDataCacheChange &change) {
+				for (auto &item : _list) {
+					if (change.type
+						== Core::ProxyDataCacheChange::Type::ResolvedDomain) {
+						[[maybe_unused]] const auto updated
+							= item.data.updateResolvedDomain(
+								change.host, change.ips, change.expireAt);
+					} else {
+						[[maybe_unused]] const auto updated
+							= item.data.promoteResolvedIp(change.host,
+														  change.ip);
+					}
+				}
+			},
+			_lifetime);
 
 	MTP::WebProxy::Transport::StateChanges(
 	) | rpl::on_next([=](const MTP::WebProxy::Transport::StateChange &change) {
@@ -2072,44 +2111,58 @@ void ProxiesBoxController::ShowApplyConfirmation(
 					? &controller->session().account()
 					: &Core::App().activeAccount();
 				state->finished = false;
-				state->statusValue = TextWithEntities{
-					tr::lng_proxy_box_table_checking(tr::now),
-				};
-				statusLabel->setTextColorOverride(st::proxyRowStatusFg->c);
-				relayout();
-				MTP::StartProxyCheck(
-					&account->mtp(),
-					proxy,
-					Core::App().settings().proxy().tryIPv6(),
-					state->v4,
-					state->v6,
-					[=](Connection *raw, int ping) {
-						if (!weak || state->finished) {
-							return;
-						}
-						MTP::DropProxyChecker(state->v4, state->v6, raw);
-						state->finished = true;
-						MTP::ResetProxyCheckers(state->v4, state->v6);
-						state->statusValue = TextWithEntities{
-							tr::lng_proxy_box_table_available(
-								tr::now,
-								lt_ping,
-								QString::number(ping)),
-						};
-						statusLabel->setTextColorOverride(
-							st::proxyRowStatusFgAvailable->c);
-						relayout();
-					},
-					[=](Connection *raw) {
-						if (!weak || state->finished) {
-							return;
-						}
-						MTP::DropProxyChecker(state->v4, state->v6, raw);
-						if (!MTP::HasProxyCheckers(state->v4, state->v6)) {
-							state->finished = true;
-							setUnavailable();
-						}
-					});
+				const auto &settings = Core::App().settings().proxy();
+				const auto active
+					= settings.isEnabled() ? settings.selected() : ProxyData();
+				const auto started
+					= Main::details::startProxyConnectionCheckIfAllowed(
+						proxy, active, account->mtp().dcOptions(), [&] {
+							state->statusValue = TextWithEntities{
+								tr::lng_proxy_box_table_checking(tr::now),
+							};
+							statusLabel->setTextColorOverride(
+								st::proxyRowStatusFg->c);
+							relayout();
+							MTP::StartProxyCheck(
+								&account->mtp(), proxy, settings.tryIPv6(),
+								state->v4, state->v6,
+								[=](Connection *raw, int ping) {
+									if (!weak || state->finished) {
+										return;
+									}
+									MTP::DropProxyChecker(state->v4, state->v6,
+														  raw);
+									state->finished = true;
+									MTP::ResetProxyCheckers(state->v4,
+															state->v6);
+									state->statusValue = TextWithEntities{
+										tr::lng_proxy_box_table_available(
+											tr::now, lt_ping,
+											QString::number(ping)),
+									};
+									statusLabel->setTextColorOverride(
+										st::proxyRowStatusFgAvailable->c);
+									relayout();
+								},
+								[=](Connection *raw) {
+									if (!weak || state->finished) {
+										return;
+									}
+									MTP::DropProxyChecker(state->v4, state->v6,
+														  raw);
+									if (!MTP::HasProxyCheckers(state->v4,
+															   state->v6)) {
+										state->finished = true;
+										setUnavailable();
+									}
+								});
+						});
+				if (!started) {
+					MTP::ResetProxyCheckers(state->v4, state->v6);
+					state->finished = true;
+					setUnavailable();
+					return;
+				}
 				if (!MTP::HasProxyCheckers(state->v4, state->v6)) {
 					state->finished = true;
 					setUnavailable();

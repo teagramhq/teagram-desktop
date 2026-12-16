@@ -1030,7 +1030,6 @@ bool Account::loggingOut() const {
 void Account::forcedLogOut() {
 	if (sessionExists()) {
 		loggedOut();
-		resetAuthorizationKeys();
 	}
 }
 

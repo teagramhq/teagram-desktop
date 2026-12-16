@@ -13,6 +13,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Core {
 
+struct ProxyDataCacheChange {
+	enum class Type {
+		ResolvedDomain,
+		PromotedIp,
+	};
+	Type type = Type::ResolvedDomain;
+	QString host;
+	QStringList ips;
+	crl::time expireAt = 0;
+	QString ip;
+};
+
 class SettingsProxy final {
 public:
 	static constexpr auto kProxyRotationTimeouts = std::array{
@@ -61,6 +73,7 @@ public:
 
 	[[nodiscard]] const std::vector<MTP::ProxyData> &list() const;
 	[[nodiscard]] rpl::producer<> listChanges() const;
+	[[nodiscard]] rpl::producer<ProxyDataCacheChange> listDataChanges() const;
 	void setList(std::vector<MTP::ProxyData> value);
 	void addToList(MTP::ProxyData value);
 	void insertToList(int index, MTP::ProxyData value);
@@ -71,12 +84,18 @@ public:
 	[[nodiscard]] bool replaceInListIfChanged(const MTP::ProxyData &was,
 											  MTP::ProxyData value);
 	[[nodiscard]] int indexInList(const MTP::ProxyData &value) const;
+	[[nodiscard]] bool updateResolvedDomain(const QString &host,
+											const QStringList &ips,
+											crl::time expireAt);
+	[[nodiscard]] bool promoteResolvedIp(const QString &host,
+										 const QString &ip);
 
 	[[nodiscard]] QByteArray serialize() const;
 	bool setFromSerialized(const QByteArray &serialized);
 
 private:
   void listChangesNotify();
+  void listDataChangesNotify(ProxyDataCacheChange change);
 
   bool _tryIPv6 = false;
   bool _useProxyForCalls = false;
@@ -90,6 +109,7 @@ private:
 
   rpl::event_stream<> _connectionTypeChanges;
   rpl::event_stream<> _listChanges;
+  rpl::event_stream<ProxyDataCacheChange> _listDataChanges;
 };
 
 } // namespace Core
