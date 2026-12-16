@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QList>
 #include <QtCore/QString>
 
+#include <optional>
 #include <utility>
 
 class QNetworkAccessManager;
@@ -90,20 +91,22 @@ enum class ServerFingerprintCheck {
 	Refuse,
 };
 
-[[nodiscard]] inline uint64 AcceptedServerFingerprint(uint64 confirmed,
-													  uint64 held) {
+[[nodiscard]] inline std::optional<uint64>
+AcceptedServerFingerprint(std::optional<uint64> confirmed,
+						  std::optional<uint64> held) {
 	return confirmed ? confirmed : held;
 }
 
 [[nodiscard]] inline ServerFingerprintCheck
-CheckServerFingerprint(uint64 accepted, uint64 presented) {
+CheckServerFingerprint(std::optional<uint64> accepted,
+					   std::optional<uint64> presented) {
 	if (!presented) {
 		return ServerFingerprintCheck::Refuse;
 	} else if (!accepted) {
 		return ServerFingerprintCheck::Enroll;
 	}
-	return (presented == accepted) ? ServerFingerprintCheck::Match
-								   : ServerFingerprintCheck::Confirm;
+	return (*presented == *accepted) ? ServerFingerprintCheck::Match
+									 : ServerFingerprintCheck::Confirm;
 }
 
 class ServerWidget final : public Step {

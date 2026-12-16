@@ -102,7 +102,7 @@ ServerWidget::ServerWidget(
 		discoveryTimeout();
 	});
 
-	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
+	const auto linkedServer = getData()->hasLinkedServer();
 	setTitleText(linkedServer ? tr::lng_intro_server_linked_title()
 				 : _readOnly  ? tr::lng_intro_server_saved_title()
 							  : tr::lng_intro_server_title());
@@ -134,9 +134,7 @@ ServerWidget::ServerWidget(
 	layoutContent();
 }
 
-bool ServerWidget::hasBack() const {
-	return getData()->linkedServerSelection.isEmpty();
-}
+bool ServerWidget::hasBack() const { return !getData()->hasLinkedServer(); }
 
 bool ServerWidget::readOnly() const {
 	return ServerStepIsReadOnly(serverStepState());
@@ -240,7 +238,7 @@ void ServerWidget::setupSelection() {
 		_address->setText(selection);
 		_suppressChanges = false;
 	}
-	if (!getData()->linkedServerSelection.isEmpty()) {
+	if (getData()->hasLinkedServer()) {
 		_address->rawTextEdit()->setReadOnly(true);
 		_address->setAccessibleDescription(
 			tr::lng_intro_server_linked_desc(tr::now));
@@ -253,7 +251,7 @@ void ServerWidget::setupBound() {
 	const auto reenrollmentPending
 		= account().local().serverReenrollmentPending()
 		  || account().local().serverReenrollmentCleanupInProgress();
-	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
+	const auto linkedServer = getData()->hasLinkedServer();
 	const auto custom = account().mtp().dcOptions().customServer();
 	const auto endpoint = custom.serverSelection.empty()
 		? (custom.empty() ? QString() : CustomServerEndpoint(custom))
@@ -344,7 +342,7 @@ void ServerWidget::setupBound() {
 
 void ServerWidget::switchToBound() {
 	_readOnly = true;
-	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
+	const auto linkedServer = getData()->hasLinkedServer();
 	setTitleText(linkedServer ? tr::lng_intro_server_linked_title()
 							  : tr::lng_intro_server_saved_title());
 	setDescriptionText(linkedServer ? tr::lng_intro_server_linked_desc()
@@ -379,7 +377,7 @@ void ServerWidget::switchToBound() {
 
 void ServerWidget::switchToSelection() {
 	_readOnly = false;
-	const auto linkedServer = !getData()->linkedServerSelection.isEmpty();
+	const auto linkedServer = getData()->hasLinkedServer();
 	setTitleText(linkedServer ? tr::lng_intro_server_linked_title()
 							  : tr::lng_intro_server_title());
 	setDescriptionText(linkedServer ? tr::lng_intro_server_linked_desc()
@@ -509,7 +507,7 @@ QWidget *ServerWidget::firstTabWidget() const {
 }
 
 QWidget *ServerWidget::lastTabWidget() const {
-	return _readOnly ? (!getData()->linkedServerSelection.isEmpty()
+	return _readOnly ? (getData()->hasLinkedServer()
 							? static_cast<QWidget *>(_savedContinue)
 							: static_cast<QWidget *>(_addAccount))
 					 : static_cast<QWidget *>(_continue);
@@ -532,7 +530,7 @@ rpl::producer<QString> ServerWidget::nextButtonText() const {
 
 void ServerWidget::selectionChanged() {
 	if (_suppressChanges || !_address || _connecting
-		|| !getData()->linkedServerSelection.isEmpty()) {
+		|| getData()->hasLinkedServer()) {
 		return;
 	}
 	getData()->serverSelection = _address->getLastText();
@@ -575,9 +573,9 @@ void ServerWidget::submitSelection() {
 	if (_readOnly || _connecting || !_address) {
 		return;
 	}
-	const auto selection = getData()->linkedServerSelection.isEmpty()
-							   ? _address->getLastText()
-							   : getData()->linkedServerSelection;
+	const auto selection = getData()->linkedServer()
+							   ? getData()->linkedServer()->selection
+							   : _address->getLastText();
 	if (!SubmitServerSelection(
 			selection,
 			[=](MTP::ServerSelectionStatus status) {
@@ -592,7 +590,7 @@ void ServerWidget::submitSelection() {
 						= tr::lng_intro_server_connect_failed(tr::now);
 					_address->showError();
 					_address->rawTextEdit()->setReadOnly(
-						!getData()->linkedServerSelection.isEmpty()
+						getData()->hasLinkedServer()
 						|| !acquisition.fieldEditable);
 					_continue->setDisabled(!acquisition.retryable);
 					if (acquisition.retryable) {
@@ -1022,9 +1020,8 @@ void ServerWidget::resetAfterDiscoveryFailure(
 		reply->abort();
 		reply->deleteLater();
 	}
-	_address->rawTextEdit()->setReadOnly(
-		!getData()->linkedServerSelection.isEmpty()
-		|| !presentation.selectionEditable);
+	_address->rawTextEdit()->setReadOnly(getData()->hasLinkedServer()
+										 || !presentation.selectionEditable);
 	_continue->setDisabled(!presentation.continueEnabled);
 	_continue->setText(tr::lng_intro_server_try_again());
 	_address->setAccessibleDescription(presentation.message);
@@ -1054,8 +1051,7 @@ void ServerWidget::cancelDiscovery() {
 		reply->abort();
 		reply->deleteLater();
 	}
-	_address->rawTextEdit()->setReadOnly(
-		!getData()->linkedServerSelection.isEmpty());
+	_address->rawTextEdit()->setReadOnly(getData()->hasLinkedServer());
 	_continue->setDisabled(false);
 	_continue->setText(tr::lng_intro_server_continue());
 	_address->hideError();
@@ -1102,10 +1098,14 @@ void ServerWidget::commitBinding(
 		return;
 	}
 	const auto &held = account().mtp().dcOptions().customServer();
+	const auto heldFingerprint
+		= held.key ? std::optional<uint64>(held.key->fingerprint())
+				   : std::nullopt;
 	const auto accepted = details::AcceptedServerFingerprint(
-		getData()->confirmedServerFingerprint,
-		held.key ? held.key->fingerprint() : uint64(0));
-	const auto presented = server->key ? server->key->fingerprint() : uint64(0);
+		getData()->confirmedServerFingerprint, heldFingerprint);
+	const auto presented
+		= server->key ? std::optional<uint64>(server->key->fingerprint())
+					  : std::nullopt;
 	const auto check = details::CheckServerFingerprint(accepted, presented);
 	if (check == details::ServerFingerprintCheck::Refuse) {
 		discoveryFailed(false);
@@ -1116,10 +1116,10 @@ void ServerWidget::commitBinding(
 		Ui::show(Ui::MakeConfirmBox({
 			.text = tr::lng_intro_server_identity_changed(
 				tr::now, lt_pinned_fingerprint,
-				QString::number(qint64(accepted)), lt_presented_fingerprint,
-				QString::number(qint64(presented))),
+				QString::number(qint64(*accepted)), lt_presented_fingerprint,
+				QString::number(qint64(*presented))),
 			.confirmed =
-				[weak, presented, result](Fn<void()> &&close) {
+				[weak, presented = *presented, result](Fn<void()> &&close) {
 					if (weak) {
 						weak->getData()->confirmedServerFingerprint = presented;
 						weak->commitBinding(result);
@@ -1185,8 +1185,7 @@ void ServerWidget::commitBinding(
 		_address->show();
 		_status->show();
 		_continue->show();
-		_address->rawTextEdit()->setReadOnly(
-			!getData()->linkedServerSelection.isEmpty());
+		_address->rawTextEdit()->setReadOnly(getData()->hasLinkedServer());
 		_continue->setDisabled(false);
 		_continue->setText(tr::lng_intro_server_try_again());
 		showStatus(tr::lng_intro_server_save_failed(tr::now), true);

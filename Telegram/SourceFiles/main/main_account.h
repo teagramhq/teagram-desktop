@@ -57,25 +57,33 @@ struct PendingSignupInvite {
 	QString discoveryOrigin;
 };
 
-struct PendingLinkedServer {
-	QString selection;
-	std::variant<Core::FragmentLinkV1::Link, QString> opening;
+class PendingLinkedServer final {
+  public:
+	using Opening = std::variant<Core::FragmentLinkV1::Link, QString>;
 
 	[[nodiscard]] static PendingLinkedServer
 	ForLink(QString selection, Core::FragmentLinkV1::Link link) {
-		return {
-			.selection = std::move(selection),
-			.opening = std::move(link),
-		};
+		Expects(!selection.isEmpty());
+		return PendingLinkedServer(std::move(selection),
+								   Opening(std::move(link)));
 	}
 
 	[[nodiscard]] static PendingLinkedServer ForInviteSecret(QString selection,
 															 QString secret) {
-		return {
-			.selection = std::move(selection),
-			.opening = std::move(secret),
-		};
+		Expects(!selection.isEmpty());
+		return PendingLinkedServer(std::move(selection),
+								   Opening(std::move(secret)));
 	}
+
+	[[nodiscard]] const QString &selection() const { return _selection; }
+	[[nodiscard]] const Opening &opening() const { return _opening; }
+
+  private:
+	PendingLinkedServer(QString selection, Opening opening)
+		: _selection(std::move(selection)), _opening(std::move(opening)) {}
+
+	QString _selection;
+	Opening _opening;
 };
 
 class Account final : public base::has_weak_ptr {

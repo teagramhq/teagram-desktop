@@ -359,12 +359,8 @@ Domain::addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId) {
 bool Domain::addLinkedServerActivated(MTP::Environment environment,
 									  PendingLinkedServer linkedServer) {
 	Expects(started());
-	if (linkedServer.selection.isEmpty()) {
-		Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
-		return false;
-	}
 	removeRedundantAccounts();
-	if (accounts().size() >= maxAccounts()) {
+	if (!details::CanAddLinkedServerAccount(accounts().size(), maxAccounts())) {
 		Ui::Toast::Show(tr::lng_accounts_limit_title(tr::now));
 		return false;
 	}
@@ -374,21 +370,18 @@ bool Domain::addLinkedServerActivated(MTP::Environment environment,
 		candidates.push_back(account->mtp().config().customServer());
 	}
 	const auto pinnedServer = details::SelectLinkedServerPin(
-		linkedServer.selection, candidates,
+		linkedServer.selection(), candidates,
 		[](const QString &selection, const MTP::CustomServer &candidate) {
 			return MTP::CustomServerMatchesSelection(selection, candidate);
 		});
 	auto config = std::make_unique<MTP::Config>(environment);
-	config->dcOptions().constructUnenrolled();
 	auto mainDcId = MTP::Instance::Fields::kNotSetMainDc;
-	if (pinnedServer) {
-		if (!config->dcOptions().setCustomServerFromExistingAccount(
-				*pinnedServer)) {
-			LOG(("Fragment Link Error: could not copy an existing "
-				 "linked-server pin."));
-			Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
-			return false;
-		}
+	if (!details::ConfigureLinkedServerOptions(*config, pinnedServer)) {
+		LOG(("Fragment Link Error: could not copy an existing "
+			 "linked-server pin."));
+		Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+		return false;
+	} else if (pinnedServer) {
 		mainDcId = pinnedServer->dcId;
 	}
 	const auto account = addWithConfig(std::move(config), mainDcId);

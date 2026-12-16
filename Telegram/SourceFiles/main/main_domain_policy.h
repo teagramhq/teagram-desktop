@@ -40,6 +40,22 @@ template <typename Selection, typename Candidates, typename MatchesSelection>
 	return std::nullopt;
 }
 
+template <typename Config, typename PinnedServer>
+[[nodiscard]] bool
+ConfigureLinkedServerOptions(Config &config,
+							 const std::optional<PinnedServer> &pinnedServer) {
+	config.dcOptions().constructUnenrolled();
+	return !pinnedServer
+		   || config.dcOptions().setCustomServerFromExistingAccount(
+			   *pinnedServer);
+}
+
+[[nodiscard]] constexpr bool CanAddLinkedServerAccount(std::size_t accountCount,
+													   int maximumAccounts) {
+	return (maximumAccounts > 0)
+		   && (accountCount < static_cast<std::size_t>(maximumAccounts));
+}
+
 [[nodiscard]] constexpr bool CanActivateAccount(bool reenrollmentPending,
 												bool cleanupInProgress) {
 	return !reenrollmentPending && !cleanupInProgress;

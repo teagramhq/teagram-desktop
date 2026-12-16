@@ -1849,13 +1849,11 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	const auto weakPrimary = base::make_weak(primary);
 	return FragmentLinkV1::DispatchUrl(
 		url,
-		FragmentLinkV1::UrlDispatchHandlers{
-			.showOtherServerConfirmation
-			= [weakController,
-			   weakPrimary](const FragmentLinkV1::Link &link,
-							FragmentLinkV1::ConfirmationPrompt prompt,
-							std::function<void(bool)> confirmed)
-				-> std::function<void()> {
+		FragmentLinkV1::UrlDispatchHandlers(
+			[weakController, weakPrimary](
+				const FragmentLinkV1::Link &link,
+				FragmentLinkV1::ConfirmationPrompt prompt,
+				std::function<void(bool)> confirmed) -> std::function<void()> {
 				const auto strongController = weakController.get();
 				const auto strongPrimary = weakPrimary.get();
 				if (!strongController && !strongPrimary) {
@@ -1902,91 +1900,85 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					}
 				};
 			},
-			.openOtherServer =
-				[environment](const FragmentLinkV1::Link &link) {
-					const auto selection = MTP::CheckServerSelection(link.host);
-					if (!selection.valid()) {
-						const auto message
-							= (selection.status
-							   == MTP::ServerSelectionStatus::PublicIpLiteral)
-								  ? tr::lng_intro_server_use_domain(tr::now)
-								  : tr::lng_intro_server_address_invalid(
-										tr::now);
-						Ui::Toast::Show(message);
-						return;
-					}
-					const auto pending
-						= (link.type == FragmentLinkV1::Type::SignUpInvite)
-							  ? Main::PendingLinkedServer::ForInviteSecret(
-									selection.normalizedSelection,
-									QString::fromLatin1(link.secret.toHex()))
-							  : Main::PendingLinkedServer::ForLink(
-									selection.normalizedSelection, link);
-					static_cast<void>(
-						Core::App().domain().addLinkedServerActivated(
-							environment, pending));
-				},
-			.openDefaultServer =
-				[weakController, weakPrimary,
-				 click](const FragmentLinkV1::Link &link) {
-					const auto strongController = weakController.get();
-					const auto strongPrimary = weakPrimary.get();
-					if (link.type == FragmentLinkV1::Type::SignUpInvite) {
-						const auto secret
-							= QString::fromLatin1(link.secret.toHex());
-						const auto origin
-							= MTP::DefaultTeagramServerDiscoveryOrigin();
-						const auto account
-							= strongController
-								  ? &strongController->session().account()
-								  : Core::App()
-										.domain()
-										.maybeLastOrSomeAuthedAccount();
-						if (account) {
-							if (!Core::App().domain().addActivated(
-									account->mtp().environment(), false, secret,
-									origin)) {
-								const auto message
-									= tr::lng_accounts_limit_title(tr::now);
-								if (strongController) {
-									strongController->showToast(message);
-								} else {
-									Ui::Toast::Show(message);
-								}
-							}
-						} else if (strongPrimary) {
-							const auto &config
-								= strongPrimary->account().mtp().config();
-							const auto pin = config.customServer();
-							if (!Main::details::
-									CanReceiveDefaultServerSignupInvite(
-										config.hasCustomServer(),
-										MTP::IsDefaultTeagramServer(pin),
-										config.blocked())) {
-								Ui::Toast::Show(
-									tr::lng_server_feature_unavailable(
-										tr::now));
-								return;
-							}
-							if (!strongPrimary->widget()->setSignupInviteSecret(
-									secret, origin)) {
-								strongPrimary->account().setPendingSignupInvite(
-									{
-										.secret = secret,
-										.discoveryOrigin = origin,
-									});
+			[environment](const FragmentLinkV1::Link &link) {
+				const auto selection = MTP::CheckServerSelection(link.host);
+				if (!selection.valid()) {
+					const auto message
+						= (selection.status
+						   == MTP::ServerSelectionStatus::PublicIpLiteral)
+							  ? tr::lng_intro_server_use_domain(tr::now)
+							  : tr::lng_intro_server_address_invalid(tr::now);
+					Ui::Toast::Show(message);
+					return;
+				}
+				const auto pending
+					= (link.type == FragmentLinkV1::Type::SignUpInvite)
+						  ? Main::PendingLinkedServer::ForInviteSecret(
+								selection.normalizedSelection,
+								QString::fromLatin1(link.secret.toHex()))
+						  : Main::PendingLinkedServer::ForLink(
+								selection.normalizedSelection, link);
+				static_cast<void>(Core::App().domain().addLinkedServerActivated(
+					environment, pending));
+			},
+			[weakController, weakPrimary,
+			 click](const FragmentLinkV1::Link &link) {
+				const auto strongController = weakController.get();
+				const auto strongPrimary = weakPrimary.get();
+				if (link.type == FragmentLinkV1::Type::SignUpInvite) {
+					const auto secret
+						= QString::fromLatin1(link.secret.toHex());
+					const auto origin
+						= MTP::DefaultTeagramServerDiscoveryOrigin();
+					const auto account
+						= strongController
+							  ? &strongController->session().account()
+							  : Core::App()
+									.domain()
+									.maybeLastOrSomeAuthedAccount();
+					if (account) {
+						if (!Core::App().domain().addActivated(
+								account->mtp().environment(), false, secret,
+								origin)) {
+							const auto message
+								= tr::lng_accounts_limit_title(tr::now);
+							if (strongController) {
+								strongController->showToast(message);
+							} else {
+								Ui::Toast::Show(message);
 							}
 						}
-						return;
-					}
-					if (!OpenFragmentLinkInController(link, strongController,
-													  click)) {
-						LOG(("Fragment Link Error: a confirmed default-server "
-							 "link did not open."));
+					} else if (strongPrimary) {
+						const auto &config
+							= strongPrimary->account().mtp().config();
+						const auto pin = config.customServer();
+						if (!Main::details::CanReceiveDefaultServerSignupInvite(
+								config.hasCustomServer(),
+								MTP::IsDefaultTeagramServer(pin),
+								config.blocked())) {
+							Ui::Toast::Show(
+								tr::lng_server_feature_unavailable(tr::now));
+							return;
+						}
+						if (!strongPrimary->widget()->setSignupInviteSecret(
+								secret, origin)) {
+							strongPrimary->account().setPendingSignupInvite({
+								.secret = secret,
+								.discoveryOrigin = origin,
+							});
+						}
+					} else {
 						Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
 					}
-				},
-		},
+					return;
+				}
+				if (!OpenFragmentLinkInController(link, strongController,
+												  click)) {
+					LOG(("Fragment Link Error: a confirmed default-server "
+						 "link did not open."));
+					Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+				}
+			}),
 		controller ? &originatingPin : nullptr);
 }
 

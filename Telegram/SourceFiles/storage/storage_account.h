@@ -197,6 +197,8 @@ public:
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
 	void setServerReenrollmentCleanupHooksForRegressionTest(Fn<void()> before,
 															Fn<void()> after);
+#endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void failServerReenrollmentCleanupForRegressionTest();
 #endif
 
@@ -479,8 +481,10 @@ private:
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	bool _failServerReenrollmentTombstoneWriteForTest = false;
 #endif
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	bool _failServerReenrollmentCleanupForRegressionTest = false;
+#endif
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	Fn<void()> _serverReenrollmentCleanupBeforeForRegressionTest;
 	Fn<void()> _serverReenrollmentCleanupAfterForRegressionTest;
 #endif

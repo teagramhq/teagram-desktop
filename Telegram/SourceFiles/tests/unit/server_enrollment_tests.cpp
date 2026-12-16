@@ -78,6 +78,15 @@ struct AccountTestPeer {
 	static bool TokenClearPending(const Account &account) {
 		return account._telegramStickerBotTokenClearPending;
 	}
+	static void SetPrefsKey(Account &account, FileKey key) {
+		account._prefsKey = key;
+	}
+	static void SetLocalKey(Account &account, MTP::AuthKeyPtr key) {
+		account._localKey = std::move(key);
+	}
+	static void SetOwner(Account &account, not_null<Main::Account *> owner) {
+		account._owner = owner.get();
+	}
 };
 
 } // namespace Storage
@@ -1918,6 +1927,99 @@ TEST_CASE(ServerReenrollmentFailedFileStepKeepsMarkerAndSlotReserved) {
 	CHECK(account->serverReenrollmentPending());
 	CHECK(!Main::details::CanReuseSessionlessAccount(
 		false, true, account->serverReenrollmentPending(), false));
+}
+
+TEST_CASE(ServerReenrollmentAsyncCleanupRetainsMarkerUntilComplete) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	auto domain = Main::Domain(u"reenrollment-async"_q);
+	auto account
+		= std::make_unique<Main::Account>(&domain, u"reenrollment-async"_q, 0);
+	auto &storage = account->local();
+	Storage::AccountTestPeer::SetOwner(
+		storage, not_null<Main::Account *>(account.get()));
+	Storage::AccountTestPeer::SetLocalKey(storage, MakeEnrollmentStorageKey());
+	CHECK(storage.writeServerReenrollmentTombstone());
+	Storage::AccountTestPeer::SetPrefsKey(storage, 19);
+
+	const auto complete = [&](bool expected) {
+		auto done = false;
+		auto succeeded = !expected;
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		storage.completeServerReenrollmentAsync([&](bool result) {
+			done = true;
+			succeeded = result;
+			loop.quit();
+		});
+		CHECK(storage.serverReenrollmentCleanupInProgress());
+		timeout.start(5000);
+		if (!done) {
+			loop.exec();
+		}
+		CHECK(done);
+		CHECK(succeeded == expected);
+		CHECK(!storage.serverReenrollmentCleanupInProgress());
+		return done && succeeded == expected;
+	};
+
+	storage.failServerReenrollmentCleanupForRegressionTest();
+	CHECK(complete(false));
+	CHECK(storage.serverReenrollmentPending());
+	CHECK_EQ(Storage::AccountTestPeer::PrefsKey(storage), 19);
+
+	CHECK(complete(true));
+	CHECK(!storage.readServerReenrollmentPending());
+	CHECK(!storage.serverReenrollmentPending());
+	CHECK_EQ(Storage::AccountTestPeer::PrefsKey(storage), 0);
+}
+
+TEST_CASE(LinkedServerAccountLimitRejectsAtMaximum) {
+	auto accounts = std::vector<int>(Main::Domain::kMaxAccounts);
+	const auto before = accounts.size();
+	const auto allowed = Main::details::CanAddLinkedServerAccount(
+		accounts.size(), Main::Domain::kMaxAccounts);
+	if (allowed) {
+		accounts.push_back(1);
+	}
+	CHECK(!allowed);
+	CHECK_EQ(accounts.size(), before);
+}
+
+TEST_CASE(LinkedServerConfigInheritsOnlyTheMatchingPin) {
+	const auto pin = MakeEndpointRefreshPin("10.4.1.7");
+	const auto candidates = std::vector<MTP::CustomServer>{pin};
+	const auto selected = Main::details::SelectLinkedServerPin(
+		QString::fromStdString(pin.serverSelection), candidates,
+		[](const QString &selection, const MTP::CustomServer &candidate) {
+			return MTP::CustomServerMatchesSelection(selection, candidate);
+		});
+	CHECK(selected.has_value());
+	if (!selected) {
+		return;
+	}
+	auto linked = MTP::Config(MTP::Environment::Production);
+	CHECK(Main::details::ConfigureLinkedServerOptions(linked, selected));
+	CHECK(linked.dcOptions().unenrolled());
+	CHECK(linked.dcOptions().hasInheritedPinTrust());
+	CHECK(!linked.dcOptions().isAuthorized(pin.dcId));
+
+	auto invalid = MTP::Config(MTP::Environment::Production);
+	CHECK(!Main::details::ConfigureLinkedServerOptions(
+		invalid, std::optional<MTP::CustomServer>(MTP::CustomServer())));
 }
 
 TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {

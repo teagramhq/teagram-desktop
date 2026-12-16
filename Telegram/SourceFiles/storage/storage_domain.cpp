@@ -16,6 +16,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "core/mac_protected_path_runtime.h"
 #include "base/random.h"
+#include "lang/lang_keys.h"
+#include "ui/toast/toast.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QMutexLocker>
@@ -57,8 +59,8 @@ Domain::~Domain() = default;
 StartResult Domain::start(const QByteArray &passcode) {
 	const auto modern = startModern(passcode);
 	if (modern == StartModernResult::Success) {
-		if (_oldVersion < AppVersion && !writeAccounts(true)) {
-			LOG(("App Error: could not write accounts list after upgrade."));
+		if (_oldVersion < AppVersion) {
+			_owner->scheduleWriteAccounts();
 		}
 		return StartResult::Success;
 	} else if (modern == StartModernResult::IncorrectPasscode) {
@@ -101,9 +103,7 @@ void Domain::startWithSingleAccount(
 	_owner->accountAddedInStorage(Main::Domain::AccountWithIndex{
 		.account = std::move(account)
 	});
-	if (!writeAccounts(true)) {
-		LOG(("App Error: could not write accounts list for a new account."));
-	}
+	_owner->scheduleWriteAccounts();
 }
 
 void Domain::generateLocalKey() {
@@ -317,6 +317,7 @@ void Domain::setPasscode(const QByteArray &passcode) {
 	if (!writeAccounts(true)) {
 		LOG((
 			"App Error: could not write accounts list after passcode change."));
+		Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
 	}
 
 	_passcodeKeyChanged.fire({});

@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_domain_policy.h"
 #include "storage/details/storage_file_utilities.h"
@@ -17,8 +18,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QTemporaryDir>
 
 #include <functional>
+#include <type_traits>
 #include <utility>
 #include <vector>
+
+static_assert(!std::is_default_constructible_v<Main::PendingLinkedServer>);
+static_assert(!std::is_aggregate_v<Main::PendingLinkedServer>);
+static_assert(!std::is_default_constructible_v<Storage::AccountsWriteSnapshot>);
 
 TEST_CASE(SignupInviteSlotSelectionSkipsSessionedAccounts) {
 	using Main::details::SelectSignupInviteSlot;

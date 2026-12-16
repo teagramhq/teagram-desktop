@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QString>
 #include <QtCore/QUrl>
 
+#include "base/assertion.h"
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -110,12 +112,37 @@ class ConfirmationGate final {
 using ConsentResult = std::function<void(bool)>;
 using ConfirmationCloser = std::function<void()>;
 
-struct UrlDispatchHandlers {
-	std::function<ConfirmationCloser(const Link &, ConfirmationPrompt,
-									 ConsentResult)>
-		showOtherServerConfirmation;
-	std::function<void(const Link &)> openOtherServer;
-	std::function<void(const Link &)> openDefaultServer;
+class UrlDispatchHandlers final {
+  public:
+	using ShowConfirmation = std::function<ConfirmationCloser(
+		const Link &, ConfirmationPrompt, ConsentResult)>;
+	using OpenLink = std::function<void(const Link &)>;
+
+	UrlDispatchHandlers(ShowConfirmation showOtherServerConfirmation,
+						OpenLink openOtherServer, OpenLink openDefaultServer)
+		: _showOtherServerConfirmation(std::move(showOtherServerConfirmation)),
+		  _openOtherServer(std::move(openOtherServer)),
+		  _openDefaultServer(std::move(openDefaultServer)) {
+		Expects(_showOtherServerConfirmation != nullptr);
+		Expects(_openOtherServer != nullptr);
+		Expects(_openDefaultServer != nullptr);
+	}
+
+	[[nodiscard]] ShowConfirmation confirmationHandler() const {
+		return _showOtherServerConfirmation;
+	}
+	[[nodiscard]] OpenLink otherServerHandler() const {
+		return _openOtherServer;
+	}
+	[[nodiscard]] OpenLink defaultServerHandler() const {
+		return _openDefaultServer;
+	}
+	void openDefaultServer(const Link &link) const { _openDefaultServer(link); }
+
+  private:
+	ShowConfirmation _showOtherServerConfirmation;
+	OpenLink _openOtherServer;
+	OpenLink _openDefaultServer;
 };
 
 [[nodiscard]] std::optional<Link> Decode(const QString &fragment);

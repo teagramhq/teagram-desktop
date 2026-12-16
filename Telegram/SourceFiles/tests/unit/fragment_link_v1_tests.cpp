@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <functional>
 #include <memory>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -61,6 +62,8 @@ using Core::FragmentLinkV1::RequiresCrossServerConsent;
 using Core::FragmentLinkV1::Type;
 using Core::FragmentLinkV1::UrlDispatchHandlers;
 using Core::FragmentLinkV1::UrlStatus;
+
+static_assert(!std::is_default_constructible_v<UrlDispatchHandlers>);
 
 [[nodiscard]] Link ExpectedLink(const QJsonObject &input) {
 	auto result = Link();
@@ -160,25 +163,21 @@ TEST_CASE(FragmentLinkV1DispatchWaitsForConsentBeforeOpeningOtherServer) {
 	auto discoveryRequests = 0;
 	auto connectionStarts = 0;
 	auto openedDefault = 0;
-	CHECK(DispatchUrl(
-		gate, url,
-		UrlDispatchHandlers{
-			.showOtherServerConfirmation =
-				[&](const Link &shown, ConfirmationPrompt prompt,
-					std::function<void(bool)> callback) {
-					CHECK(prompt == ConfirmationPrompt::OtherServer);
-					shownHost = shown.host;
-					accepted = std::move(callback);
-					return std::function<void()>([] {});
-				},
-			.openOtherServer =
-				[&](const Link &confirmed) {
-					CHECK(confirmed == link);
-					++discoveryRequests;
-					++connectionStarts;
-				},
-			.openDefaultServer = [&](const Link &) { ++openedDefault; },
-		}));
+	CHECK(DispatchUrl(gate, url,
+					  UrlDispatchHandlers(
+						  [&](const Link &shown, ConfirmationPrompt prompt,
+							  std::function<void(bool)> callback) {
+							  CHECK(prompt == ConfirmationPrompt::OtherServer);
+							  shownHost = shown.host;
+							  accepted = std::move(callback);
+							  return std::function<void()>([] {});
+						  },
+						  [&](const Link &confirmed) {
+							  CHECK(confirmed == link);
+							  ++discoveryRequests;
+							  ++connectionStarts;
+						  },
+						  [&](const Link &) { ++openedDefault; })));
 	CHECK(RequiresCrossServerConsent(link));
 	CHECK_EQ(shownHost, u"xn--bcher-kva.example"_q);
 	CHECK_EQ(discoveryRequests, 0);
@@ -205,18 +204,15 @@ TEST_CASE(FragmentLinkV1ConfirmedOpenRunsAfterDispatchReturns) {
 	const auto url = u"https://web.teagram.io/"_q + *code;
 	const auto opened = std::make_shared<int>(0);
 	auto accepted = std::function<void(bool)>();
-	CHECK(DispatchUrl(
-		gate, url,
-		UrlDispatchHandlers{
-			.showOtherServerConfirmation =
-				[&](const Link &, ConfirmationPrompt,
-					std::function<void(bool)> callback) {
-					accepted = std::move(callback);
-					return std::function<void()>([] {});
-				},
-			.openOtherServer = [opened](const Link &) { ++*opened; },
-			.openDefaultServer = [opened](const Link &) { ++*opened; },
-		}));
+	CHECK(DispatchUrl(gate, url,
+					  UrlDispatchHandlers(
+						  [&](const Link &, ConfirmationPrompt,
+							  std::function<void(bool)> callback) {
+							  accepted = std::move(callback);
+							  return std::function<void()>([] {});
+						  },
+						  [opened](const Link &) { ++*opened; },
+						  [opened](const Link &) { ++*opened; })));
 	CHECK_EQ(*opened, 0);
 	CHECK(accepted != nullptr);
 	if (accepted) {
@@ -242,25 +238,21 @@ TEST_CASE(FragmentLinkV1SamePinnedServerOpensInOriginAccount) {
 	auto confirmations = 0;
 	auto openedOtherServer = 0;
 	auto openedOriginAccount = 0;
-	CHECK(DispatchUrl(
-		gate, u"https://web.teagram.io/"_q + *code,
-		UrlDispatchHandlers{
-			.showOtherServerConfirmation =
-				[&](const Link &, ConfirmationPrompt prompt,
-					std::function<void(bool)> callback) {
-					CHECK(prompt == ConfirmationPrompt::SameServer);
-					++confirmations;
-					accepted = std::move(callback);
-					return std::function<void()>([] {});
-				},
-			.openOtherServer = [&](const Link &) { ++openedOtherServer; },
-			.openDefaultServer =
-				[&](const Link &opened) {
-					CHECK(opened == link);
-					++openedOriginAccount;
-				},
-		},
-		&pin));
+	CHECK(DispatchUrl(gate, u"https://web.teagram.io/"_q + *code,
+					  UrlDispatchHandlers(
+						  [&](const Link &, ConfirmationPrompt prompt,
+							  std::function<void(bool)> callback) {
+							  CHECK(prompt == ConfirmationPrompt::SameServer);
+							  ++confirmations;
+							  accepted = std::move(callback);
+							  return std::function<void()>([] {});
+						  },
+						  [&](const Link &) { ++openedOtherServer; },
+						  [&](const Link &opened) {
+							  CHECK(opened == link);
+							  ++openedOriginAccount;
+						  }),
+					  &pin));
 	CHECK_EQ(confirmations, 1);
 	CHECK_EQ(openedOtherServer, 0);
 	CHECK_EQ(openedOriginAccount, 0);
@@ -288,20 +280,18 @@ TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
 	auto confirmations = 0;
 	auto openedOtherServer = 0;
 	auto openedOriginAccount = 0;
-	CHECK(DispatchUrl(
-		gate, u"https://web.teagram.io/"_q + *code,
-		UrlDispatchHandlers{
-			.showOtherServerConfirmation =
-				[&](const Link &, ConfirmationPrompt prompt,
-					std::function<void(bool)>) {
-					CHECK(prompt == ConfirmationPrompt::SameServerInvite);
-					++confirmations;
-					return std::function<void()>([] {});
-				},
-			.openOtherServer = [&](const Link &) { ++openedOtherServer; },
-			.openDefaultServer = [&](const Link &) { ++openedOriginAccount; },
-		},
-		&pin));
+	CHECK(DispatchUrl(gate, u"https://web.teagram.io/"_q + *code,
+					  UrlDispatchHandlers(
+						  [&](const Link &, ConfirmationPrompt prompt,
+							  std::function<void(bool)>) {
+							  CHECK(prompt
+									== ConfirmationPrompt::SameServerInvite);
+							  ++confirmations;
+							  return std::function<void()>([] {});
+						  },
+						  [&](const Link &) { ++openedOtherServer; },
+						  [&](const Link &) { ++openedOriginAccount; }),
+					  &pin));
 	CHECK_EQ(confirmations, 1);
 	CHECK_EQ(openedOtherServer, 0);
 	CHECK_EQ(openedOriginAccount, 0);
@@ -381,13 +371,10 @@ TEST_CASE(FragmentLinkV1NonV1DispatchCancelsPendingConsent) {
 
 	const auto handled = DispatchUrl(
 		gate, u"https://web.teagram.io/turnstile.html?token=abc"_q,
-		UrlDispatchHandlers{
-			.showOtherServerConfirmation
-			= [](const Link &, ConfirmationPrompt,
-				 auto) { return std::function<void()>([] {}); },
-			.openOtherServer = [&](const Link &) { ++opened; },
-			.openDefaultServer = [&](const Link &) { ++opened; },
-		});
+		UrlDispatchHandlers([](const Link &, ConfirmationPrompt,
+							   auto) { return std::function<void()>([] {}); },
+							[&](const Link &) { ++opened; },
+							[&](const Link &) { ++opened; }));
 	CHECK(!handled);
 	CHECK_EQ(closedBoxes, 1);
 	if (firstConsent) {
@@ -408,18 +395,15 @@ TEST_CASE(FragmentLinkV1OsStartUrlCancelsPendingConsent) {
 	auto firstConsent = std::function<void(bool)>();
 	auto closedBoxes = 0;
 	auto opened = 0;
-	CHECK(DispatchUrl(u"https://web.teagram.io/"_q + *code,
-					  UrlDispatchHandlers{
-						  .showOtherServerConfirmation =
-							  [&](const Link &, ConfirmationPrompt,
-								  std::function<void(bool)> consent) {
-								  firstConsent = std::move(consent);
-								  return std::function<void()>(
-									  [&] { ++closedBoxes; });
-							  },
-						  .openOtherServer = [&](const Link &) { ++opened; },
-						  .openDefaultServer = [&](const Link &) { ++opened; },
-					  }));
+	CHECK(DispatchUrl(
+		u"https://web.teagram.io/"_q + *code,
+		UrlDispatchHandlers(
+			[&](const Link &, ConfirmationPrompt,
+				std::function<void(bool)> consent) {
+				firstConsent = std::move(consent);
+				return std::function<void()>([&] { ++closedBoxes; });
+			},
+			[&](const Link &) { ++opened; }, [&](const Link &) { ++opened; })));
 	CHECK_EQ(closedBoxes, 0);
 	CancelPendingConsentForStartUrls(
 		QList<QUrl>{QUrl(u"tg://resolve?domain=bob"_q)});

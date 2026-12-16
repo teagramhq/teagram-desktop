@@ -47,6 +47,7 @@ class AccountsWriteSnapshot final {
 	[[nodiscard]] bool writeAccounts(bool sync) const;
 
   private:
+	AccountsWriteSnapshot() = default;
 	friend class Domain;
 	struct Coordinator final {
 		QMutex mutex;

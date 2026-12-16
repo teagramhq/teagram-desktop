@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_server.h"
 
 #include <functional>
+#include <optional>
 #include <utility>
 
 namespace {
@@ -65,23 +66,30 @@ TEST_CASE(BrowserOnlyRefusalAllowsReplacingPreAuthServer) {
 }
 
 TEST_CASE(ConfirmedFingerprintRequiresFreshConfirmationWhenItChanges) {
-	CHECK(CheckServerFingerprint(0, 42) == ServerFingerprintCheck::Enroll);
+	CHECK(CheckServerFingerprint(std::nullopt, 42)
+		  == ServerFingerprintCheck::Enroll);
 	CHECK(CheckServerFingerprint(42, 42) == ServerFingerprintCheck::Match);
 	CHECK(CheckServerFingerprint(42, 43) == ServerFingerprintCheck::Confirm);
-	CHECK(CheckServerFingerprint(0, 0) == ServerFingerprintCheck::Refuse);
-	CHECK(CheckServerFingerprint(42, 0) == ServerFingerprintCheck::Refuse);
+	CHECK(CheckServerFingerprint(std::nullopt, std::nullopt)
+		  == ServerFingerprintCheck::Refuse);
+	CHECK(CheckServerFingerprint(42, std::nullopt)
+		  == ServerFingerprintCheck::Refuse);
+	CHECK(CheckServerFingerprint(uint64(0), uint64(0))
+		  == ServerFingerprintCheck::Match);
 }
 
 TEST_CASE(CopiedPinIsTheBaselineForARefusedServer) {
-	const auto accepted = AcceptedServerFingerprint(0, 42);
-	CHECK(accepted == 42);
+	const auto accepted = AcceptedServerFingerprint(std::nullopt, 42);
+	CHECK(accepted == std::optional<uint64>(42));
 	CHECK(CheckServerFingerprint(accepted, 43)
 		  == ServerFingerprintCheck::Confirm);
 	CHECK(CheckServerFingerprint(accepted, 42)
 		  == ServerFingerprintCheck::Match);
 	CHECK(AcceptedServerFingerprint(43, 42) == 43);
-	CHECK(AcceptedServerFingerprint(0, 0) == 0);
-	CHECK(CheckServerFingerprint(AcceptedServerFingerprint(0, 0), 43)
+	CHECK(AcceptedServerFingerprint(std::nullopt, std::nullopt)
+		  == std::nullopt);
+	CHECK(CheckServerFingerprint(
+			  AcceptedServerFingerprint(std::nullopt, std::nullopt), 43)
 		  == ServerFingerprintCheck::Enroll);
 }
 

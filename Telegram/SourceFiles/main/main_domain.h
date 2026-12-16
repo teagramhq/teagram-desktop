@@ -24,7 +24,7 @@ namespace Main {
 
 class Account;
 class Session;
-struct PendingLinkedServer;
+class PendingLinkedServer;
 
 class Domain final : public base::has_weak_ptr {
 public:
@@ -90,6 +90,7 @@ public:
 	[[nodiscard]] int activeForStorage() const;
 
 private:
+  friend class Storage::Domain;
   [[nodiscard]] not_null<Main::Account *>
   addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId);
   void activateAfterStarting();

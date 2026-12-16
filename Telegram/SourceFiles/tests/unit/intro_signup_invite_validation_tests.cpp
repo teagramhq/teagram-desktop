@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_server_discovery.h"
 
 #include <memory>
+#include <optional>
 
 namespace {
 
@@ -104,7 +105,7 @@ TEST_CASE(TypeFiveInviteSecretIsBoundToTheLinkedServerPin) {
 	}
 
 	auto mismatched = SignupInviteInputForServer(
-		secret, u"other.example.com:8443"_q, pin, QString(), QString());
+		secret, u"other.example.com:8443"_q, pin, std::nullopt, QString());
 	CHECK(!mismatched.has_value());
 
 	auto wrongDestination = SignupInviteInputForServer(
@@ -112,7 +113,7 @@ TEST_CASE(TypeFiveInviteSecretIsBoundToTheLinkedServerPin) {
 	CHECK(!wrongDestination.has_value());
 
 	auto defaultInviteOnLinkedServer = SignupInviteInputForServer(
-		secret, selection, pin, QString(),
+		secret, selection, pin, std::nullopt,
 		MTP::DefaultTeagramServerDiscoveryOrigin());
 	CHECK(!defaultInviteOnLinkedServer.has_value());
 }

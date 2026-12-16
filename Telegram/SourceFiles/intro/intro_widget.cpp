@@ -82,33 +82,18 @@ using namespace ::Intro::details;
 
 } // namespace
 
-Widget::Widget(
-	QWidget *parent,
-	not_null<Window::Controller*> controller,
-	not_null<Main::Account*> account,
-	EnterPoint point,
-	Main::Account *accountBeforeIntro)
-: RpWidget(parent)
-, _account(account)
-, _data(details::Data{
-	.controller = controller,
-	.accountBeforeIntro = base::make_weak(accountBeforeIntro),
-})
-, _nextStyle(&st::introNextButton)
-, _back(this, object_ptr<Ui::IconButton>(this, st::introBackButton))
-, _settings(
-	this,
-	object_ptr<Ui::RoundButton>(
-		this,
-		tr::lng_menu_settings(),
-		st::defaultBoxButton))
-, _next(
-	this,
-	object_ptr<Ui::RoundButton>(this, nullptr, *_nextStyle))
-, _connecting(std::make_unique<Window::ConnectionState>(
-		this,
-		account,
-		rpl::single(true))) {
+Widget::Widget(QWidget *parent, not_null<Window::Controller *> controller,
+			   not_null<Main::Account *> account, EnterPoint point,
+			   Main::Account *accountBeforeIntro)
+	: RpWidget(parent), _account(account),
+	  _data(details::Data(controller, base::make_weak(accountBeforeIntro))),
+	  _nextStyle(&st::introNextButton),
+	  _back(this, object_ptr<Ui::IconButton>(this, st::introBackButton)),
+	  _settings(this, object_ptr<Ui::RoundButton>(this, tr::lng_menu_settings(),
+												  st::defaultBoxButton)),
+	  _next(this, object_ptr<Ui::RoundButton>(this, nullptr, *_nextStyle)),
+	  _connecting(std::make_unique<Window::ConnectionState>(
+		  this, account, rpl::single(true))) {
 	_settings->entity()->setTextTransform(Ui::RoundButtonTextTransform::ToUpper);
 	controller->setDefaultFloatPlayerDelegate(floatPlayerDelegate());
 
@@ -117,15 +102,14 @@ Widget::Widget(
 	getData()->signupInviteSecret = pendingInvite.secret;
 	getData()->signupInviteOrigin = pendingInvite.discoveryOrigin;
 	if (const auto linkedServer = _account->takePendingLinkedServer()) {
-		getData()->serverSelection = linkedServer->selection;
-		getData()->linkedServerSelection = linkedServer->selection;
-		if (const auto link
-			= std::get_if<Core::FragmentLinkV1::Link>(&linkedServer->opening)) {
-			getData()->linkedFragmentLink = *link;
-		} else {
-			getData()->signupInviteSecret
-				= std::get<QString>(linkedServer->opening);
-			getData()->signupInviteDestination = linkedServer->selection;
+		getData()->serverSelection = linkedServer->selection();
+		getData()->setLinkedServer({
+			.selection = linkedServer->selection(),
+			.opening = linkedServer->opening(),
+		});
+		if (const auto secret
+			= std::get_if<QString>(&linkedServer->opening())) {
+			getData()->signupInviteSecret = *secret;
 			getData()->signupInviteOrigin.clear();
 		}
 	}
@@ -439,7 +423,7 @@ void Widget::setInnerFocus() {
 
 void Widget::setSignupInviteSecret(QString secret, QString discoveryOrigin) {
 	_data.signupInviteSecret = std::move(secret);
-	_data.signupInviteDestination.clear();
+	_data.clearLinkedSignupInviteDestination();
 	_data.signupInviteOrigin = std::move(discoveryOrigin);
 	if (const auto invite = dynamic_cast<details::InviteWidget *>(getStep())) {
 		invite->setInviteSecret(_data.signupInviteSecret);
@@ -447,10 +431,6 @@ void Widget::setSignupInviteSecret(QString secret, QString discoveryOrigin) {
 		moveToStep(new details::InviteWidget(this, _account, getData()),
 				   details::StackAction::Forward, details::Animate::Forward);
 	}
-}
-
-std::optional<Core::FragmentLinkV1::Link> Widget::takeLinkedFragmentLink() {
-	return base::take(_data.linkedFragmentLink);
 }
 
 void Widget::setupStep() {
@@ -843,8 +823,7 @@ void Widget::showServerIdentityChange(
 }
 
 bool Widget::completeLinkedServerReenrollmentInPlace() {
-	if (getData()->linkedServerSelection.isEmpty()
-		|| _account->sessionExists()) {
+	if (!getData()->hasLinkedServer() || _account->sessionExists()) {
 		return false;
 	}
 	setEnabled(false);
@@ -870,7 +849,7 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 	getData()->emailStatus = EmailStatus::None;
 	getData()->signupInviteError = false;
 	getData()->termsLock = Window::TermsLock();
-	getData()->serverSelection = getData()->linkedServerSelection;
+	getData()->serverSelection = *getData()->linkedServerSelection();
 	getData()->serverEndpoint.clear();
 	const auto weak = base::make_weak(this);
 	_account->completeServerReenrollmentInPlace(
@@ -894,7 +873,13 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 						}
 						const auto show = weak->_data.controller->uiShow();
 						if (!show) {
-							acknowledge();
+							LOG((
+								"Intro Error: server re-enrollment cleanup "
+								"failed "
+								"and no UI is available to show its failure."));
+							weak->setEnabled(true);
+							weak->getStep()->showError(
+								tr::lng_intro_server_reenrollment_failed());
 							return;
 						}
 						show->show(Box([=](not_null<Ui::GenericBox *> box) {

@@ -277,7 +277,7 @@ void UsernameWidget::submit() {
 			|| mine.key->fingerprint() != theirs.key->fingerprint()) {
 			continue;
 		}
-		if (const auto linked = base::take(getData()->linkedFragmentLink)) {
+		if (const auto linked = getData()->takeLinkedFragmentLink()) {
 			raw->setPendingConfirmedFragmentLink(*linked);
 		}
 		crl::on_main(raw, [=] {
