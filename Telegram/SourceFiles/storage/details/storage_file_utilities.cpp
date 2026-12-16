@@ -239,9 +239,12 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 			continue;
 		}
 		const auto batch = i->batch;
-		LOG(("Storage Error: dropped queued batch write for '%1' superseded "
-			 "by a synchronous write for '%2'.")
-				.arg(i->base, entry.base));
+		const auto kind = !i->removePaths.isEmpty()
+							  ? u"batch removal"_q
+							  : (batch ? u"batch write"_q : u"plain write"_q);
+		LOG(("Storage Error: dropped queued %1 for base '%2', superseded by "
+			 "a synchronous write for base '%3'.")
+				.arg(kind, i->base, entry.base));
 		i = _scheduled.erase(i);
 		if (batch) {
 			batch->complete(false);
