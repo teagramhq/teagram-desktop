@@ -87,3 +87,15 @@ TEST_CASE(ExpandedConsentAloneStillAsksWindowConsentFirst) {
 	CHECK(Core::details::NextConsentPrompt(consent)
 		  == Core::details::ConsentPrompt::Window);
 }
+
+TEST_CASE(MissingWindowReportsWhyAutomationConsentWasNotShown) {
+	using Core::details::ConsentPrompt;
+	CHECK_EQ(
+		Core::details::ExternalControlConsentError(ConsentPrompt::Window, false)
+			.toString(),
+		u"no Teagram window is open; open one to enable automation"_q);
+	CHECK_EQ(Core::details::ExternalControlConsentError(ConsentPrompt::Expanded,
+														false)
+				 .toString(),
+			 u"no Teagram window is open; open one to enable automation"_q);
+}

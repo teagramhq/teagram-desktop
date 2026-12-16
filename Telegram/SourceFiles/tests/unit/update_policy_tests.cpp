@@ -92,6 +92,13 @@ TEST_CASE(TeagramUpdateNoUpdatePreservesCommittedInstallState) {
 		  == State::UpToDate);
 }
 
+TEST_CASE(TeagramUpdateRelaunchFailurePreservesPendingExplicitRestart) {
+	using State = TeagramUpdateUiState;
+	CHECK(TeagramUpdateStateForRelaunchFailure(true) == State::RestartPending);
+	CHECK(TeagramUpdateStateForRelaunchFailure(false)
+		  == State::AlreadyInstalled);
+}
+
 TEST_CASE(TeagramUpdateControlsAreDisabledDuringRestarting) {
 	using State = TeagramUpdateUiState;
 	CHECK(TeagramUpdateControlDisabled(State::Checking, true));

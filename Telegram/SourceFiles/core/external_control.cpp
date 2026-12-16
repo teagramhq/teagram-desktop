@@ -92,16 +92,18 @@ void FillAutomationConfirmBox(
 	box->setStyle(st::localAutomationBox);
 }
 
-void RequestEnableAutomation(std::string_view preference,
-							 const QString &firstText,
-							 const QString &secondText) {
+[[nodiscard]] bool RequestEnableAutomation(std::string_view preference,
+										   const QString &firstText,
+										   const QString &secondText) {
 	const auto window = Core::App().activePrimaryWindow();
 	if (!window) {
-		return;
+		LOG(("Core External Control: could not request automation consent "
+			 "because no primary window is open."));
+		return false;
 	}
 	static QPointer<Ui::GenericBox> current;
 	if (current) {
-		return;
+		return true;
 	}
 	const auto show = window->uiShow();
 
@@ -120,10 +122,11 @@ void RequestEnableAutomation(std::string_view preference,
 		});
 	};
 	show->show(Box(first));
+	return true;
 }
 
-void RequestEnableWindowAutomation() {
-	RequestEnableAutomation(
+[[nodiscard]] bool RequestEnableWindowAutomation() {
+	return RequestEnableAutomation(
 		Core::details::kWindowAutomationConsentPreference,
 		u"An external program is requesting access over the local socket "
 		u"to read open windows and activate them.\n\nEnable window "
@@ -132,8 +135,8 @@ void RequestEnableWindowAutomation() {
 		u"Just to be sure — confirm once more to enable window automation."_q);
 }
 
-void RequestEnableExpandedAutomation() {
-	RequestEnableAutomation(
+[[nodiscard]] bool RequestEnableExpandedAutomation() {
+	return RequestEnableAutomation(
 		Core::details::kExpandedAutomationConsentPreference,
 		u"An external program is requesting expanded control over the local "
 		u"socket: change proxy settings, read and apply theme files, and lock "
@@ -650,15 +653,14 @@ QByteArray HandleExternalControl(const QString &command) {
 	} else if (const auto consent = Core::details::ReadExternalControlConsent(
 				   Core::App().settings());
 			   !Core::details::ExternalControlAllowed(command, consent)) {
-		if (Core::details::NextConsentPrompt(consent)
-			== Core::details::ConsentPrompt::Window) {
-			RequestEnableWindowAutomation();
-			return Error(u"window automation is disabled — confirm in the "
-						 u"Teagram window to enable"_q);
-		}
-		RequestEnableExpandedAutomation();
-		return Error(u"expanded local automation is disabled — confirm "
-					 u"in the Teagram window to enable"_q);
+		const auto prompt = Core::details::NextConsentPrompt(consent);
+		const auto promptShown
+			= (prompt == Core::details::ConsentPrompt::Window)
+				  ? RequestEnableWindowAutomation()
+				  : RequestEnableExpandedAutomation();
+		return Error(
+			Core::details::ExternalControlConsentError(prompt, promptShown)
+				.toString());
 	} else if (command == u"automation-off"_q) { // TEMP test helper.
 		Core::App().settings().writePref<bool>(
 			Core::details::kWindowAutomationConsentPreference, false);

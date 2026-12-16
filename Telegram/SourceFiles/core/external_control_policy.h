@@ -64,4 +64,18 @@ NextConsentPrompt(ExternalControlConsent consent) {
 	return consent.window ? ConsentPrompt::Expanded : ConsentPrompt::Window;
 }
 
+[[nodiscard]] inline QStringView
+ExternalControlConsentError(ConsentPrompt prompt, bool promptShown) {
+	if (!promptShown) {
+		return u"no Teagram window is open; open one to enable automation";
+	}
+	return (prompt == ConsentPrompt::Window)
+			   ? u"window automation is disabled; confirm in the Teagram "
+				 u"window "
+				 u"to enable"
+			   : u"expanded local automation is disabled; confirm in the "
+				 u"Teagram "
+				 u"window to enable";
+}
+
 } // namespace Core::details
