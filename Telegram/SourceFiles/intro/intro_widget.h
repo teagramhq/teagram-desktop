@@ -211,6 +211,10 @@ public:
 
 	void setInnerFocus();
 	void setSignupInviteSecret(QString secret, QString discoveryOrigin);
+	[[nodiscard]] std::optional<Core::FragmentLinkV1::Link>
+	takeLinkedFragmentLink() {
+		return _data.takeLinkedFragmentLink();
+	}
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	// Test-only entry point that uses the same history/animation wiring as

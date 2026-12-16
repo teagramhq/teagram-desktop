@@ -84,9 +84,6 @@ struct AccountTestPeer {
 	static void SetLocalKey(Account &account, MTP::AuthKeyPtr key) {
 		account._localKey = std::move(key);
 	}
-	static void SetOwner(Account &account, not_null<Main::Account *> owner) {
-		account._owner = owner.get();
-	}
 };
 
 } // namespace Storage
@@ -1947,8 +1944,6 @@ TEST_CASE(ServerReenrollmentAsyncCleanupRetainsMarkerUntilComplete) {
 	auto account
 		= std::make_unique<Main::Account>(&domain, u"reenrollment-async"_q, 0);
 	auto &storage = account->local();
-	Storage::AccountTestPeer::SetOwner(
-		storage, not_null<Main::Account *>(account.get()));
 	Storage::AccountTestPeer::SetLocalKey(storage, MakeEnrollmentStorageKey());
 	CHECK(storage.writeServerReenrollmentTombstone());
 	Storage::AccountTestPeer::SetPrefsKey(storage, 19);
@@ -1996,7 +1991,7 @@ TEST_CASE(LinkedServerAccountLimitRejectsAtMaximum) {
 		accounts.push_back(1);
 	}
 	CHECK(!allowed);
-	CHECK_EQ(accounts.size(), before);
+	CHECK(accounts.size() == before);
 }
 
 TEST_CASE(LinkedServerConfigInheritsOnlyTheMatchingPin) {
