@@ -81,6 +81,10 @@ Step::Step(
 		_hasCover
 			? st::introCoverDescription
 			: st::introDescription)) {
+	_account->mtpValue()
+		| rpl::on_next([=](not_null<MTP::Instance *>) { apiClear(); },
+					   lifetime());
+
 	hide();
 	style::PaletteChanged(
 	) | rpl::on_next([=] {

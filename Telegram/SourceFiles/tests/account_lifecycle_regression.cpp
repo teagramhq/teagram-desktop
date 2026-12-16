@@ -20740,6 +20740,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	};
 	auto step = Intro::details::UsernameWidget(
 		nullptr, account, not_null<Intro::details::Data *>(&introData));
+	auto *const mtpBeforeLogout = &account->mtp();
+	static_cast<void>(step.api());
 	const auto buttonText = [&] {
 		auto text = QString();
 		auto lifetime = rpl::lifetime();
@@ -20762,9 +20764,23 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| buttonText() != nextText) {
 		return false;
 	}
-	account->cancelPendingSessionCreation();
+	account->forcedLogOut();
 	if (!WaitForRegressionCondition([&] { return *blockingCompletion; })
-		|| account->sessionCreationPending()) {
+		|| account->sessionCreationPending()
+		|| &account->mtp() == mtpBeforeLogout
+		|| &step.api().instance() != &account->mtp()) {
+		return false;
+	}
+	auto retryApiFailures = 0;
+	const auto retryApiRequest
+		= step.api()
+			  .request(MTPupdates_GetState())
+			  .fail([&](const MTP::Error &error) {
+				  retryApiFailures += MTP::IsServerEnrollmentPausedError(error);
+			  })
+			  .send();
+	QCoreApplication::processEvents();
+	if (!retryApiFailures || step.api().pending(retryApiRequest)) {
 		return false;
 	}
 	step.startPendingForRegressionTest();
@@ -22089,6 +22105,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("durable authorization snapshot did not "
 									"include its pending user id");
 	}
+	const auto expectedExportAvailableAt
+		= base::unixtime::now() + 2 * 24 * 60 * 60;
+	auto exportSettings = account->session().local().readExportSettings();
+	exportSettings.availableAt = expectedExportAvailableAt;
+	account->session().local().writeExportSettings(exportSettings);
 	const auto systemUnlockWasEnabled
 		= Core::App().settings().systemUnlockEnabled();
 	const auto restorePasscodeState = gsl::finally([&] {
@@ -22156,6 +22177,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"published stored session did not replace the startup placeholder "
 			"with main");
+	}
+	if (account->session().data().exportAvailableAtForRegressionTest()
+		!= expectedExportAvailableAt) {
+		return failAccountLifecycle("delayed stored-session publication "
+									"skipped its saved export reminder");
 	}
 	if (!WaitForRegressionCondition(
 			[&] { return !account->local().mtpAuthorizationWriteFailed(); })) {
@@ -22586,14 +22612,37 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	const auto reloadedActiveAccount = (activeAccountIndex == secondaryIndex)
 										   ? restoredSecondary
 										   : restoredTertiary;
+	const auto reloadedFailedUserId
+		= reloadedFailedAccount
+			  ? reloadedFailedAccount->local()
+					.storedMtpAuthorizationUserIdForRegressionTest()
+			  : std::optional<uint64>();
 	if (domain.accounts().size() != 2 || !reloadedFailedAccount
 		|| !reloadedActiveAccount || &domain.active() != reloadedActiveAccount
-		|| reloadedFailedAccount->willHaveSessionUniqueId(nullptr)
-			   != failedUserId
+		|| reloadedFailedUserId != failedUserId
+		|| reloadedFailedAccount->willHaveSessionUniqueId(nullptr) != 0
+		|| reloadedFailedAccount->sessionExists()
+		|| !reloadedFailedAccount->mtp().config().blocked()
+		|| !HasNoAuthorizationState(
+			not_null<Main::Account *>(reloadedFailedAccount))
 		|| !reloadedFailedAccount->local().mtpAuthorizationWriteFailed()) {
 		return failAccountLifecycle(
 			"switching away from a failed non-active restore removed its "
 			"identity from the saved account list");
+	}
+	domain.activate(not_null<Main::Account *>(reloadedFailedAccount));
+	domain.activate(not_null<Main::Account *>(reloadedActiveAccount));
+	QCoreApplication::processEvents();
+	if (domain.accounts().size() != 2
+		|| !ranges::any_of(domain.accounts(),
+						   [&](const Main::Domain::AccountWithIndex &entry) {
+							   return entry.account.get()
+									  == reloadedFailedAccount;
+						   })
+		|| &domain.active() != reloadedActiveAccount
+		|| !reloadedFailedAccount->local().mtpAuthorizationWriteFailed()) {
+		return failAccountLifecycle("switching away from a marked failed "
+									"restore pruned its recovery account");
 	}
 	restoredSecondary->forcedLogOut();
 	restoredTertiary->forcedLogOut();
@@ -22639,6 +22688,68 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("could not restore the pinned server "
 									"before post-auth failure test");
+	}
+	account->setSessionUserId(UserId(4242));
+	auto resetRestoreSessionCompleted = false;
+	auto resetRestoreSessionCommitted = false;
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool committed) {
+									resetRestoreSessionCommitted = committed;
+									resetRestoreSessionCompleted = true;
+								});
+	static_cast<void>(Storage::details::Sync());
+	if (!WaitForRegressionCondition(
+			[&] { return resetRestoreSessionCompleted; })
+		|| !resetRestoreSessionCommitted || !account->sessionExists()) {
+		return failAccountLifecycle(
+			"could not prepare stored authorization for reset-during-restore");
+	}
+	auto resetRestoreWritesPaused = false;
+	const auto resumeResetRestoreWrites = gsl::finally([&] {
+		if (resetRestoreWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &resetRestoreWritesPaused)) {
+		return failAccountLifecycle(
+			"could not restart with a paused stored-session restore for reset");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	const auto resetRestoreWindow = Core::App().activePrimaryWindow();
+	if (!resetRestoreWindow || resetRestoreWindow->id().account != account
+		|| !account->storedSessionRestorePending()
+		|| resetRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"reset fixture did not enter the stored-session placeholder");
+	}
+	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
+	if (!WaitForRegressionCondition(
+			[&] { return resetRestoreWindow->widget()->hasIntro(); })
+		|| account->sessionExists() || account->storedSessionRestorePending()) {
+		return failAccountLifecycle("resetting keys during a paused stored "
+									"restore left the window blank");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	resetRestoreWritesPaused = false;
+	if (!WaitForRegressionCondition(
+			[&] { return !account->sessionCreationPending(); })) {
+		return failAccountLifecycle(
+			"reset-during-restore left session creation pending");
+	}
+	static_cast<void>(Storage::details::Sync());
+	if (!Main::details::CommitServerForget(&account->local(), originalBinding,
+										   [] {})
+		|| !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not clean up reset-during-restore authorization");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (!ConfigurePinnedServer(account, originalKey)) {
+		return failAccountLifecycle(
+			"could not restore the pin after reset-during-restore");
 	}
 	if (!WriteCachePayload(account, cacheKey, cachePayload)
 		|| !PersistedCachePayloadMatches(account, cacheKey, cachePayload)) {

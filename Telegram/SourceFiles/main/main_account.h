@@ -124,6 +124,7 @@ public:
 	[[nodiscard]] Session *maybeSession() const;
 	[[nodiscard]] rpl::producer<Session*> sessionValue() const;
 	[[nodiscard]] rpl::producer<Session*> sessionChanges() const;
+	[[nodiscard]] rpl::producer<> sessionRestored() const;
 	[[nodiscard]] rpl::producer<> sessionRestoreFailed() const;
 
 	[[nodiscard]] MTP::Instance &mtp() const {
@@ -290,6 +291,7 @@ private:
 	Owned<Session> _session;
 	std::shared_ptr<details::PendingSessionCreation> _pendingSessionCreation;
 	rpl::variable<Session*> _sessionValue;
+	rpl::event_stream<> _sessionRestored;
 	rpl::event_stream<> _sessionRestoreFailed;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;

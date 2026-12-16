@@ -76,8 +76,9 @@ public:
 					  QString signupInviteSecret = {},
 					  QString signupInviteOrigin = {});
 
-	// Drops accounts without a session, stored identity, pending session work,
-	// or open window, except for the active account.
+	// Drops accounts without a session, stored identity, authorization recovery
+	// marker, pending session work, or open window, except for the active
+	// account.
 	void removeRedundantAccounts();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	bool removePendingAccountForRegressionTest(not_null<Account *> account);
@@ -97,7 +98,6 @@ private:
 	void checkForLastProductionConfig(not_null<Main::Account*> account);
 	void updateUnreadBadge();
 	void scheduleUpdateUnreadBadge();
-	void suggestExportIfNeeded();
 
 	const QString _dataName;
 	const std::unique_ptr<Storage::Domain> _local;

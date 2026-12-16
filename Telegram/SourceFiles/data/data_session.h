@@ -262,6 +262,11 @@ class Session final : public base::has_weak_ptr {
 
 	void suggestStartExport(TimeId availableAt);
 	void clearExportSuggestion();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] TimeId exportAvailableAtForRegressionTest() const {
+		return _exportAvailableAt;
+	}
+#endif
 
 	[[nodiscard]] auto passportCredentials() const
 	-> const Passport::SavedCredentials*;

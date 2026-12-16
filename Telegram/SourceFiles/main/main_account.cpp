@@ -1270,6 +1270,10 @@ rpl::producer<Session*> Account::sessionChanges() const {
 	return _sessionValue.changes();
 }
 
+rpl::producer<> Account::sessionRestored() const {
+	return _sessionRestored.events();
+}
+
 rpl::producer<> Account::sessionRestoreFailed() const {
 	return _sessionRestoreFailed.events();
 }
@@ -1697,6 +1701,7 @@ bool Account::startMtp(
 						|| !published->sessionExists()) {
 						return;
 					}
+					published->_sessionRestored.fire({});
 					published->_appConfig->start();
 				})) {
 			// The instance was held behind the enrollment gate until the
@@ -2334,6 +2339,7 @@ void Account::cancelServerEndpointRefresh() {
 
 void Account::resetAuthorizationKeys() {
 	Expects(_mtp != nullptr);
+	const auto storedRestoreWasPending = _storedSessionRestorePending;
 	cancelPendingSessionCreation();
 	if (sessionExists() || _storedSessionRestorePending) {
 		destroySession(DestroyReason::Quitting);
@@ -2354,6 +2360,9 @@ void Account::resetAuthorizationKeys() {
 			&& (!customServer.key
 				|| !config->dcOptions().isAuthorized(customServer.dcId));
 		startMtp(std::move(config), startPaused);
+	}
+	if (storedRestoreWasPending) {
+		_sessionRestoreFailed.fire({});
 	}
 	local().writeMtpConfig();
 	local().writeMtpData();
