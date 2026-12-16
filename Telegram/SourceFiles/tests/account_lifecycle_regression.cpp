@@ -20884,6 +20884,95 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		   && !step.pendingForRegressionTest();
 }
 
+[[nodiscard]] bool PendingLoginSiblingLogoutPreservesPasscode() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.local().hasLocalPasscode()) {
+		return false;
+	}
+	const auto pending
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (pending->sessionExists() || pending->sessionCreationPending()
+		|| pending->willHaveSessionUniqueId(nullptr) != 0) {
+		return false;
+	}
+	const auto systemUnlockWasEnabled = app.settings().systemUnlockEnabled();
+	const auto moderateModeWasEnabled = app.settings().moderateModeEnabled();
+	const auto mainMenuAccountsShown = app.settings().mainMenuAccountsShown();
+	const auto sibling = domain.add(MTP::Environment::Production);
+	const auto siblingWeak = base::make_weak(sibling.get());
+	auto writesPaused = false;
+	const auto cleanup = gsl::finally([&] {
+		pending->cancelPendingSessionCreation();
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+			writesPaused = false;
+		}
+		if (const auto current = siblingWeak.get();
+			current
+			&& (current->sessionExists()
+				|| current->sessionCreationPending())) {
+			current->forcedLogOut();
+		}
+		static_cast<void>(Storage::details::Sync());
+		QCoreApplication::processEvents();
+		QCoreApplication::processEvents();
+		if (domain.started()) {
+			pending->setSessionUserId(UserId());
+			Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
+				*pending);
+			if (domain.local().hasLocalPasscode()) {
+				domain.local().setPasscode(QByteArray());
+			}
+			app.settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
+			app.settings().setModerateModeEnabled(moderateModeWasEnabled);
+			app.settings().setMainMenuAccountsShown(mainMenuAccountsShown);
+			static_cast<void>(Storage::details::Sync());
+			QCoreApplication::processEvents();
+			domain.removeRedundantAccounts();
+		}
+	});
+
+	sibling->mtp().stopForServerEnrollment();
+	sibling->setSessionUserId(UserId(54548));
+	if (!sibling->createSession(RegressionUser(UserId(54548), true, QString()),
+								std::make_unique<Main::SessionSettings>())) {
+		return false;
+	}
+	QCoreApplication::processEvents();
+	static_cast<void>(Storage::details::Sync());
+	domain.local().setPasscode(QByteArray("lifecycle-passcode"));
+	app.settings().setSystemUnlockEnabled(true);
+	app.settings().setModerateModeEnabled(true);
+
+	Storage::details::PauseWriteSchedulingForTest();
+	writesPaused = true;
+	pending->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5D));
+	auto creationCompleted = false;
+	pending->createSessionAsync(RegressionUser(UserId(54549), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool) { creationCompleted = true; });
+	if (!pending->sessionCreationPending() || pending->sessionExists()
+		|| pending->willHaveSessionUniqueId(nullptr) != 0
+		|| creationCompleted) {
+		return false;
+	}
+
+	sibling->forcedLogOut();
+	if (!WaitForRegressionCondition([&] {
+			return domain.accounts().size() == 1
+				   && domain.accounts().front().account.get() == pending.get()
+				   && pending->sessionCreationPending()
+				   && !pending->sessionExists();
+		})) {
+		return false;
+	}
+	return domain.local().hasLocalPasscode()
+		   && app.settings().systemUnlockEnabled()
+		   && app.settings().moderateModeEnabled();
+}
+
 [[nodiscard]] bool UsernameStepSenderRebindsAfterForcedLogout() {
 	auto &domain = Core::App().domain();
 	const auto primary = Core::App().activePrimaryWindow();
@@ -21106,6 +21195,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		  && !shouldInjectFailure("username-retry-unlock");
 	nativeLifecycleResults->Report("username-retry-unlock",
 								   usernameRetryUnlockPassed);
+	nativeLifecycleResults->StartCase("pending-login-sibling-logout-passcode");
+	const auto pendingLoginSiblingLogoutPassed
+		= PendingLoginSiblingLogoutPreservesPasscode()
+		  && !shouldInjectFailure("pending-login-sibling-logout-passcode");
+	nativeLifecycleResults->Report("pending-login-sibling-logout-passcode",
+								   pendingLoginSiblingLogoutPassed);
 	nativeLifecycleResults->StartCase("username-mismatch-error-line");
 	const auto usernameMismatchErrorPassed
 		= UsernameStepShowsServerErrorOnCacheBindingMismatch()
