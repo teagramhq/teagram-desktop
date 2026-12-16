@@ -670,6 +670,17 @@ TEST_CASE(AuthorizationStateCannotCrossServerPin) {
 	CHECK(!SameCustomServerPin(original, changed));
 }
 
+TEST_CASE(CustomServerSessionTagsDistinguishSelectedPorts) {
+	auto first = MakeCustomServer();
+	first.serverSelection = "server.example.com:8443";
+	auto second = first;
+	second.serverSelection = "server.example.com:9443";
+
+	const auto firstTag = MTP::CustomServerSessionTag(first);
+	const auto secondTag = MTP::CustomServerSessionTag(second);
+	CHECK(firstTag != secondTag);
+}
+
 TEST_CASE(CustomServerWebSocketEndpointSurvivesSerialization) {
 	auto options = DcOptions(Environment::Production);
 	auto server = MakeCustomServer();
