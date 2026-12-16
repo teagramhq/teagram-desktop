@@ -54,8 +54,8 @@ TEST_CASE(ProxyRefreshPersistsExpirationForSameAddresses) {
 	CHECK(settings.replaceInListIfChanged(proxy, updated));
 
 	CHECK(settings.list().front().resolvedIPs == proxy.resolvedIPs);
-	CHECK_EQ(settings.list().front().resolvedExpireAt,
-			 updated.resolvedExpireAt);
+	CHECK_EQ(qint64(settings.list().front().resolvedExpireAt),
+			 qint64(updated.resolvedExpireAt));
 }
 
 TEST_CASE(ProxyGoodIpReorderingPersistsToProxyList) {
