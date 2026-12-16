@@ -20978,6 +20978,14 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			})) {
 		return false;
 	}
+	ChannelSaveRequestCapture capture{
+		.instance = &account->mtp(),
+		.usernameSessionOnly = true,
+	};
+	const auto restoreRequestCapture = gsl::finally(
+		[previous = std::exchange(gChannelSaveRequestCapture, &capture)] {
+			gChannelSaveRequestCapture = previous;
+		});
 	bindingFiles = account->local().serverCacheBindingFilesForRegressionTest();
 	auto introData = Intro::details::Data{
 		.controller = not_null<Window::Controller *>(primary),
@@ -20995,21 +21003,36 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	const auto nextText = tr::lng_intro_next(tr::now);
 	const auto waitText = tr::lng_intro_please_wait(tr::now);
 	const auto serverError = Lang::Hard::ServerError();
+	const auto username = u"lifecycle_binding_mismatch_user"_q;
 	const auto submitAfterMismatch = [&] {
-		step.startPendingForRegressionTest();
+		const auto first = capture.requests.size();
+		step.setUsernameForRegressionTest(username);
+		step.submit();
 		if (!step.pendingForRegressionTest()
 			|| !step.usernameFieldReadOnlyForRegressionTest()
-			|| buttonText() != waitText) {
+			|| buttonText() != waitText || capture.requests.size() != first + 1
+			|| capture.requests[first].body.isEmpty()
+			|| static_cast<uint32>(capture.requests[first].body.front())
+				   != mtpc_auth_sendCode) {
 			return false;
 		}
-		step.createSessionForRegressionTest(user);
-		return !step.pendingForRegressionTest()
-			   && !step.usernameFieldReadOnlyForRegressionTest()
-			   && buttonText() == nextText
-			   && step.errorTextForRegressionTest() == serverError
-			   && !account->sessionCreationPending()
-			   && !account->sessionExists()
-			   && account->serverCacheBindingMismatchPending();
+		step.finishAuthenticationForRegressionTest(user);
+		if (capture.requests.size() != first + 2
+			|| static_cast<uint32>(capture.requests.back().body.front())
+				   != mtpc_messages_getDialogFilters
+			|| !FailUsernameSessionRequestForRegressionTest(capture,
+															first + 1)) {
+			return false;
+		}
+		return WaitForRegressionCondition([&] {
+			return !step.pendingForRegressionTest()
+				   && !step.usernameFieldReadOnlyForRegressionTest()
+				   && buttonText() == nextText
+				   && step.errorTextForRegressionTest() == serverError
+				   && !account->sessionCreationPending()
+				   && !account->sessionExists()
+				   && account->serverCacheBindingMismatchPending();
+		});
 	};
 	if (!submitAfterMismatch()) {
 		return false;
