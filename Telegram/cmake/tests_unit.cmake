@@ -127,6 +127,12 @@ PRIVATE
     intro/intro_turnstile.cpp
     intro/intro_username_validation.cpp
     mtproto/connection_http.cpp
+    # This app-only path is exercised by the WEB proxy socket regression test.
+    mtproto/connection_tcp.cpp
+    mtproto/details/mtproto_web_proxy_socket.cpp
+    mtproto/web_proxy/web_proxy_frame.cpp
+    mtproto/web_proxy/web_proxy_transport.cpp
+    mtproto/web_proxy/web_proxy_webview.cpp
     settings/sections/settings_invite_state.cpp
     main/main_account_persistence.cpp
     storage/details/storage_file_utilities.cpp
