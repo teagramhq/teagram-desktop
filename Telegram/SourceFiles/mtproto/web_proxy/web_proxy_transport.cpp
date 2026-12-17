@@ -1824,7 +1824,8 @@ void Transport::Activate(const ProxyData &proxy) {
 		global.webviewRetryScheduled = false;
 		global.webviewFailures = 0;
 		global.webviewRetryDelay = kWebviewRetryMinTimeout;
-		global.webviewSupported = WebviewCarrier::Supported();
+		global.webviewSupported
+			= !global.webviewDisabled && WebviewCarrier::Supported();
 		global.state = State::Connecting;
 		global.browser.clear();
 		const auto transport = global.transport.data();
@@ -1906,6 +1907,7 @@ bool Transport::ToggleWebviewDisabled() {
 			global.transport->webviewUnavailable();
 		}
 	} else if (global.transport && global.active) {
+		global.webviewSupported = WebviewCarrier::Supported();
 		global.webviewFailures = 0;
 		global.webviewRetryDelay = kWebviewRetryMinTimeout;
 		global.webviewRetryScheduled = false;
