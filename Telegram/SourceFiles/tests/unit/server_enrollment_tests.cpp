@@ -3525,7 +3525,7 @@ TEST_CASE(ForgetServerKeepsTombstoneAfterEarlierFailedWrite) {
 		loop.exec();
 	}
 	CHECK(reported);
-	CHECK(reportedResult);
+	CHECK(!reportedResult);
 	Storage::details::FileWriteDescriptor retry(u"forget-probe"_q, basePath);
 	retry.writeData(QByteArray("forget-probe-retry"));
 	CHECK(retry.finish());
