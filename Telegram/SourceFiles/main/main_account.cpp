@@ -964,6 +964,9 @@ void Account::cancelPendingSessionCreation() {
 		|| pending->state() == PendingSessionCreation::State::Completed) {
 		return;
 	}
+	if (_storedSessionRestorePending) {
+		_storedSessionRestoreCancelled = true;
+	}
 	if (pending->state() == PendingSessionCreation::State::RestoringIntent) {
 		return;
 	}
@@ -1720,6 +1723,7 @@ bool Account::startMtp(
 
 	if (restoringSession) {
 		_storedSessionRestorePending = true;
+		_storedSessionRestoreCancelled = false;
 		const auto instance = _mtp.get();
 		const auto generation = _mtpGeneration;
 		const auto weak = base::make_weak(this);
@@ -1736,6 +1740,14 @@ bool Account::startMtp(
 						return;
 					}
 					if (!committed) {
+						if (strong->_storedSessionRestoreCancelled) {
+							strong->_storedSessionRestorePending = false;
+							LOG(("MTP Info: stored authorization restore for "
+								 "account '%1' "
+								 "was cancelled.")
+									.arg(strong->local().dataName()));
+							return;
+						}
 						if (!strong->_serverCacheBindingMismatchPending) {
 							instance->dcOptions().constructBlocked();
 						}
@@ -1873,6 +1885,7 @@ void Account::loggedOut(UserId sessionUserId) {
 	Media::Player::mixer()->stopAndClear();
 	const auto storedSessionRestoreWasPending = _storedSessionRestorePending;
 	destroySession(DestroyReason::LoggedOut);
+	Expects(!sessionExists());
 	if (_mtp) {
 		// Logging out returns the account to enrollment. Stop all queued
 		// work and drop the independent key-destroyer before clearing
@@ -2408,7 +2421,14 @@ void Account::resetAuthorizationKeys() {
 	const auto storedRestoreWasPending = _storedSessionRestorePending;
 	cancelPendingSessionCreation();
 	if (sessionExists() || _storedSessionRestorePending) {
-		destroySession(DestroyReason::Quitting);
+		if (sessionExists()) {
+			LOG(("MTP Info: resetting authorization keys is logging out the "
+				 "live session."));
+		} else {
+			LOG(("MTP Info: resetting authorization keys is cancelling the "
+				 "stored-session restore."));
+		}
+		destroySession(DestroyReason::LoggedOut);
 	}
 	cancelServerEndpointRefresh();
 
@@ -2430,7 +2450,22 @@ void Account::resetAuthorizationKeys() {
 	if (storedRestoreWasPending) {
 		_sessionRestoreFailed.fire({});
 	}
-	local().writeMtpConfig();
+	if (!local().writeMtpConfig()) {
+		LOG(("MTP Error: could not persist replacement authorization config; "
+			 "keeping the account blocked."));
+		_mtp->dcOptions().constructBlocked();
+		local().writeMtpAuthorizationFailureAsync(
+			crl::guard(this, [=](bool written) {
+				if (!written) {
+					LOG(("MTP Error: could not persist the authorization "
+						 "failure "
+						 "marker during key reset."));
+				}
+				if (_mtp) {
+					_mtp->dcOptions().constructBlocked();
+				}
+			}));
+	}
 	local().writeMtpData();
 }
 

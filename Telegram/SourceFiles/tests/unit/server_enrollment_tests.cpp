@@ -1782,18 +1782,33 @@ TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
 
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
+	auto config = MakeEnrollmentConfig();
+	CHECK(config->dcOptions().markAuthorized(2));
+	auto serializedAuthorization = QByteArray();
+	{
+		QDataStream stream(&serializedAuthorization, QIODevice::WriteOnly);
+		stream.setVersion(QDataStream::Qt_5_1);
+		stream << ~uint64(0) << uint64(4242) << qint32(2) << qint32(0)
+			   << qint32(0);
+	}
+	auto restoredAuthorization = QByteArray();
 	auto intentWasDurableBeforeSnapshot = false;
 	Storage::Account *accountPointer = nullptr;
-	auto account
-		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
-			  Storage::details::FileReadDescriptor marker;
-			  intentWasDurableBeforeSnapshot
-				  = accountPointer->mtpAuthorizationWriteFailed()
-					&& Storage::details::ReadEncryptedFile(
-						marker, u"mtp_authorization_write_failed"_q, basePath,
-						key);
-			  return true;
-		  });
+	auto account = std::make_unique<Storage::Account>(
+		basePath, key, std::move(config), false,
+		[serializedAuthorization] { return serializedAuthorization; },
+		[&](const QByteArray &value) { restoredAuthorization = value; },
+		[&] {
+			Storage::details::FileReadDescriptor marker;
+			intentWasDurableBeforeSnapshot
+				= accountPointer->mtpAuthorizationWriteFailed()
+				  && Storage::details::ReadEncryptedFile(
+					  marker, u"mtp_authorization_write_failed"_q, basePath,
+					  key);
+			return intentWasDurableBeforeSnapshot
+				   && accountPointer->writeMtpConfig(true)
+				   && accountPointer->writeMtpData(true);
+		});
 	accountPointer = account.get();
 	auto result = false;
 	auto completed = false;
@@ -1843,9 +1858,23 @@ TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
 		}
 		CHECK(!fromPrefs->mtpAuthorizationWriteFailed());
 	}
-	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	auto restarted = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray(); },
+		[&](const QByteArray &value) { restoredAuthorization = value; });
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(!restarted->mtpAuthorizationWriteFailed());
+	const auto restoredConfig = ReadEnrollmentConfig(basePath, key);
+	CHECK(restoredConfig != nullptr);
+	CHECK(restoredConfig && restoredConfig->dcOptions().isAuthorized(2));
+	restarted->readMtpDataForTest();
+	auto authorizationStream = QDataStream(restoredAuthorization);
+	authorizationStream.setVersion(QDataStream::Qt_5_1);
+	auto tag = uint64(0);
+	auto userId = uint64(0);
+	authorizationStream >> tag >> userId;
+	CHECK_EQ(authorizationStream.status(), QDataStream::Ok);
+	CHECK_EQ(tag, ~uint64(0));
+	CHECK_EQ(userId, uint64(4242));
 }
 
 TEST_CASE(PostAuthAuthorizationAsyncFailureBlocksRestart) {
@@ -2819,8 +2848,12 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 	static_cast<void>(Storage::details::Sync());
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
 
 	const auto blockerPath = directory.path() + u"not-a-directory"_q;
+	const auto basePath = blockerPath + QDir::separator();
 	QFile blocker(blockerPath);
 	CHECK(blocker.open(QIODevice::WriteOnly));
 	blocker.close();
@@ -2834,17 +2867,17 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
 	{
 		Storage::details::WriteBatchScope scope(batch, cancellation);
-		Storage::details::FileWriteDescriptor file(
-			u"authorization"_q, blockerPath + QDir::separator(), false);
+		Storage::details::FileWriteDescriptor file(u"authorization"_q, basePath,
+												   false);
 		file.writeData(QByteArray("authorization"));
 		accepted = file.finish();
 	}
 	auto batchDone = false;
 	auto batchResult = true;
-	auto laterSyncDone = false;
-	auto laterSyncResult = true;
+	auto batchSyncDone = false;
+	auto batchSyncResult = true;
 	const auto maybeQuit = [&] {
-		if (batchDone && laterSyncDone) {
+		if (batchDone && batchSyncDone) {
 			loop.quit();
 		}
 	};
@@ -2853,23 +2886,22 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 		batchDone = true;
 		maybeQuit();
 	});
-	// Sync() keeps reporting an unacknowledged failure until SyncAsync()
-	// acknowledges it, so an unrelated caller of Sync() sees it too.
-	const auto unrelatedSyncResult = Storage::details::Sync();
-	Storage::details::SyncAsync([&](bool written) {
-		laterSyncResult = written;
-		laterSyncDone = true;
-		maybeQuit();
-	});
-	if (!batchDone || !laterSyncDone) {
+	Storage::details::SyncAsync(
+		[&](bool written) {
+			batchSyncResult = written;
+			batchSyncDone = true;
+			maybeQuit();
+		},
+		basePath);
+	if (!batchDone || !batchSyncDone) {
 		timeout.start(10'000);
 		loop.exec();
 	}
 	CHECK(batchDone);
-	CHECK(laterSyncDone);
+	CHECK(batchSyncDone);
 	CHECK(!batchResult);
-	CHECK(!unrelatedSyncResult);
-	CHECK(!laterSyncResult);
+	CHECK(!batchSyncResult);
+	CHECK(!Storage::details::Sync(basePath));
 
 	auto afterFailureAcknowledged = false;
 	auto afterFailureResult = false;
@@ -2883,8 +2915,20 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 		loop.exec();
 	}
 	CHECK(afterFailureAcknowledged);
+	// Async sync reports this failure once; Sync(basePath) keeps exposing it
+	// until a matching retry succeeds.
 	CHECK(afterFailureResult);
+	CHECK(!Storage::details::Sync());
+	CHECK(!Storage::details::Sync(basePath));
+
+	CHECK(blocker.remove());
+	Storage::details::FileWriteDescriptor retry(
+		u"authorization"_q, blockerPath + QDir::separator(), false);
+	retry.writeData(QByteArray("authorization-retry"));
+	CHECK(retry.finish());
 	CHECK(Storage::details::Sync());
+	CHECK(Storage::details::Sync());
+	CHECK(Storage::details::Sync(basePath));
 	CHECK(!batchResult);
 }
 
@@ -3417,17 +3461,45 @@ TEST_CASE(ForgetServerKeepsTombstoneAfterEarlierFailedWrite) {
 	auto account
 		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
 									   QString(), databasePath, true);
+	account->setServerForgetInterruptionForTest(1);
+	CHECK(!account->beginServerForget(binding));
+	CHECK(account->serverForgetPending());
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
 	{
 		auto failing = Storage::details::FileWriteDescriptor(u"forget-probe"_q,
 															 basePath);
 		failing.setCondition([] { return false; });
 		failing.writeData(QByteArray("queued-write"));
 	}
-	CHECK(!account->beginServerForget(binding));
-	CHECK(account->serverForgetPending());
 	const auto tombstone = directory.path() + u"/tdata/server_forget_"_q
 						   + Storage::details::ToFilePart(Storage::FileKey(0));
 	CHECK(QFile::exists(tombstone + 's'));
+	{
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		auto reported = false;
+		auto reportedResult = true;
+		Storage::details::SyncAsync(
+			[&](bool written) {
+				reportedResult = written;
+				reported = true;
+				loop.quit();
+			},
+			basePath);
+		if (!reported) {
+			timeout.start(10'000);
+			loop.exec();
+		}
+		CHECK(reported);
+		CHECK(!reportedResult);
+		CHECK(!account->completeServerForgetForTest(key));
+		CHECK(account->serverForgetPending());
+		CHECK(QFile::exists(tombstone + 's'));
+	}
 	account.reset();
 
 	auto restarted
@@ -3453,7 +3525,11 @@ TEST_CASE(ForgetServerKeepsTombstoneAfterEarlierFailedWrite) {
 		loop.exec();
 	}
 	CHECK(reported);
-	CHECK(!reportedResult);
+	CHECK(reportedResult);
+	Storage::details::FileWriteDescriptor retry(u"forget-probe"_q, basePath);
+	retry.writeData(QByteArray("forget-probe-retry"));
+	CHECK(retry.finish());
+	CHECK(Storage::details::Sync(basePath));
 }
 
 TEST_CASE(ServerReenrollmentKeepsTombstoneAfterEarlierFailedWrite) {
@@ -3514,6 +3590,12 @@ TEST_CASE(ServerReenrollmentKeepsTombstoneAfterEarlierFailedWrite) {
 	}
 	CHECK(reported);
 	CHECK(!reportedResult);
+	CHECK(!Storage::details::Sync(basePath));
+	Storage::details::FileWriteDescriptor retry(u"reenrollment-probe"_q,
+												basePath);
+	retry.writeData(QByteArray("reenrollment-probe-retry"));
+	CHECK(retry.finish());
+	CHECK(Storage::details::Sync(basePath));
 }
 
 TEST_CASE(ServerCleanupKeepsTombstonesWhenQueuedWriteFails) {
@@ -3599,7 +3681,19 @@ TEST_CASE(ServerCleanupKeepsTombstonesWhenQueuedWriteFails) {
 		return reported && !result;
 	};
 	CHECK(syncReportsFailure(reenrollmentBasePath));
+	CHECK(!Storage::details::Sync(reenrollmentBasePath));
 	CHECK(syncReportsFailure(forgetBasePath));
+	CHECK(!Storage::details::Sync(forgetBasePath));
+	Storage::details::FileWriteDescriptor reenrollmentRetry(
+		u"reenrollment-probe"_q, reenrollmentBasePath);
+	reenrollmentRetry.writeData(QByteArray("reenrollment-probe-retry"));
+	CHECK(reenrollmentRetry.finish());
+	CHECK(Storage::details::Sync(reenrollmentBasePath));
+	Storage::details::FileWriteDescriptor forgetRetry(u"forget-probe"_q,
+													  forgetBasePath);
+	forgetRetry.writeData(QByteArray("forget-probe-retry"));
+	CHECK(forgetRetry.finish());
+	CHECK(Storage::details::Sync(forgetBasePath));
 }
 
 TEST_CASE(ForgetServerIgnoresFailedWriteOfAnotherAccount) {
@@ -3661,6 +3755,12 @@ TEST_CASE(ForgetServerIgnoresFailedWriteOfAnotherAccount) {
 	}
 	CHECK(reported);
 	CHECK(!reportedResult);
+	CHECK(!Storage::details::Sync(failingBasePath));
+	Storage::details::FileWriteDescriptor retry(u"forget-probe"_q,
+												failingBasePath);
+	retry.writeData(QByteArray("forget-probe-retry"));
+	CHECK(retry.finish());
+	CHECK(Storage::details::Sync(failingBasePath));
 }
 
 TEST_CASE(AuthorizationFailureMarkerRemovalIsAccountScoped) {

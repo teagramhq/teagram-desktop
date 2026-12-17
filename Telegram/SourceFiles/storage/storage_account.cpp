@@ -937,6 +937,9 @@ void Account::reset() {
 				const auto path = base + name;
 				if (!CheckAccountPath(Operation::Stat, path,
 									  "Storage::Account::remove")) {
+					LOG(("Local Storage Error: account reset could not inspect "
+						 "'%1'.")
+							.arg(path));
 					success = false;
 					continue;
 				}
@@ -946,16 +949,32 @@ void Account::reset() {
 				}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 				if (path == failFileRemovalPath) {
+					LOG(("Local Storage Error: account reset could not remove "
+						 "'%1': "
+						 "injected failure.")
+							.arg(path));
 					success = false;
 					continue;
 				}
 #endif
 				if (!CheckAccountPath(Operation::Unlink, path,
 									  "Storage::Account::remove")) {
+					LOG(("Local Storage Error: account reset could not remove "
+						 "'%1': "
+						 "unlink denied.")
+							.arg(path));
 					success = false;
-				} else if (!QFile::remove(path)) {
+				} else {
+					QFile file(path);
+					if (file.remove()) {
+						continue;
+					}
 					const auto remaining = QFileInfo(path);
 					if (remaining.exists() || remaining.isSymLink()) {
+						LOG(("Local Storage Error: account reset could not "
+							 "remove "
+							 "'%1': %2")
+								.arg(path, file.errorString()));
 						success = false;
 					}
 				}
@@ -967,6 +986,10 @@ void Account::reset() {
 			}
 			if (!CheckAccountPath(Operation::Stat, path,
 								  "Storage::Account::remove")) {
+				LOG(("Local Storage Error: account reset could not inspect "
+					 "directory "
+					 "'%1'.")
+						.arg(path));
 				return false;
 			}
 			const auto info = QFileInfo(path);
@@ -975,13 +998,22 @@ void Account::reset() {
 			}
 			if (!CheckAccountPath(Operation::RecursiveDelete, path,
 								  "Storage::Account::remove")) {
+				LOG(("Local Storage Error: account reset could not recursively "
+					 "remove directory '%1': deletion denied.")
+						.arg(path));
 				return false;
 			}
 			if (QDir(path).removeRecursively()) {
 				return true;
 			}
 			const auto remaining = QFileInfo(path);
-			return !remaining.exists() && !remaining.isSymLink();
+			if (remaining.exists() || remaining.isSymLink()) {
+				LOG(("Local Storage Error: account reset could not recursively "
+					 "remove directory '%1'.")
+						.arg(path));
+				return false;
+			}
+			return true;
 		};
 		const auto legacyTemp = LegacyTempDirectory();
 		success = removeDirectory(legacyTemp) && success;

@@ -20923,7 +20923,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		// Make the post-auth flush fail after the session is published.
 		std::atomic_bool postAuthFailureWriteRan = false;
 		auto postAuthFailureQueued = false;
-		auto postAuthRetryCountAtPublish = uint64(0);
 		auto postAuthSessionLifetime = rpl::lifetime();
 		account->sessionValue() | rpl::filter([](Main::Session *session) {
 			return session != nullptr;
@@ -20931,9 +20930,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			| rpl::on_next(
 				[&](Main::Session *) {
 					postAuthFailureQueued = true;
-					postAuthRetryCountAtPublish
-						= account->local()
-							  .postAuthPrefsAndMapDelayCountForRegressionTest();
 					const auto batch
 						= std::make_shared<Storage::details::WriteBatch>();
 					{
@@ -20958,10 +20954,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 						  && !account->local().mtpAuthorizationWriteFailed()
 						  && postAuthFailureQueued
 						  && postAuthFailureWriteRan.load()
-						  && account->local()
-									 .postAuthPrefsAndMapDelayCountForRegressionTest()
-								 > postAuthRetryCountAtPublish;
+						  && primary->isLayerShown();
 			   })) {
+			return false;
+		}
+		Storage::details::FileWriteDescriptor retry(
+			u"post_auth_flush_failure"_q, account->local().basePath());
+		retry.writeData(QByteArray("post-auth-flush-retry"));
+		if (!retry.finish()
+			|| !Storage::details::Sync(account->local().basePath())) {
 			return false;
 		}
 		retryPassed = true;
@@ -21494,9 +21495,14 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			const auto authorizationDataRemoved
 				= laterLogin->local()
 					  .removeMtpAuthorizationDataForRegressionTest();
+			Storage::details::QueueFileOperation(u"account-reset-cleanup"_q,
+												 laterLogin->local().basePath(),
+												 [] { return true; });
+			const auto cleanupFailureRetried
+				= Storage::details::Sync(laterLogin->local().basePath());
 			return !resetWritten && writeFinished && !writeSucceeded
 				   && oldBindingRetained && !newBindingMatches
-				   && authorizationDataRemoved;
+				   && authorizationDataRemoved && cleanupFailureRetried;
 		}();
 		if (!cleanupFailurePropagates) {
 			return false;
@@ -21567,11 +21573,18 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				otherSyncCompleted = true;
 			},
 			otherBasePath);
+		const auto unrelatedSyncCompleted = WaitForRegressionCondition(
+			[&] { return otherSyncCompleted; }, 10'000);
+		const auto failureStillVisible = !Storage::details::Sync(otherBasePath);
+		Storage::details::FileWriteDescriptor retry(u"reset-probe"_q,
+													otherBasePath);
+		retry.writeData(QByteArray("reset-probe-retry"));
+		const auto retryAccepted = retry.finish();
+		const auto retrySucceeded
+			= retryAccepted && Storage::details::Sync(otherBasePath);
 		return !resetSyncResult && bindingWriteFinished && bindingWriteSucceeded
-			   && newBindingMatches
-			   && WaitForRegressionCondition([&] { return otherSyncCompleted; },
-											 10'000)
-			   && !otherSyncResult;
+			   && newBindingMatches && unrelatedSyncCompleted
+			   && !otherSyncResult && failureStillVisible && retrySucceeded;
 	}();
 	if (!resetFlushKeepsOtherFailures) {
 		return failAccountLifecycle(
@@ -21980,6 +21993,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return firstLoginCompletion && !firstLoginResult
 				   && !account->sessionExists()
 				   && account->mtp().config().blocked()
+				   && account->local().mtpAuthorizationWriteFailed()
+				   && account->local().mtpAuthorizationFailureMarkerPresent()
 				   && logoutFailureWindow->isLayerShown();
 		})) {
 		return failAccountLifecycle("first-login logout config failure did not "
@@ -22770,6 +22785,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| !account->local().mtpAuthorizationDataExistsForRegressionTest()
 		|| account->local().mtpAuthorizationWriteFailed()
 		|| !account->mtp().dcOptions().isAuthorized(2)
+		|| account->local().storedMtpAuthorizationUserIdForRegressionTest()
+			   != std::optional<uint64>(4242)
 		|| account->local().checkServerCacheBinding(originalFingerprint, 4242)
 			   != Storage::ServerCacheBindingStatus::Match
 		|| !domain.local().hasLocalPasscode()
@@ -23453,7 +23470,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!WaitForRegressionCondition(
 			[&] { return !account->sessionCreationPending(); })
 		|| restoreFailureSignals != 1
-		|| !forcedRestoreWindow->widget()->hasIntro()) {
+		|| !forcedRestoreWindow->widget()->hasIntro()
+		|| forcedRestoreWindow->isLayerShown()) {
 		return failAccountLifecycle("the canceled stored-restore callback "
 									"changed the forced-logout UI");
 	}

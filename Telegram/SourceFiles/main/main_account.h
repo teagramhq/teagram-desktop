@@ -304,6 +304,7 @@ private:
 	int32 _sessionUserStreamVersion = 0;
 	Owned<SessionSettings> _storedSessionSettings;
 	bool _storedSessionRestorePending = false;
+	bool _storedSessionRestoreCancelled = false;
 	MTP::Instance::Fields _mtpFields;
 	MTP::AuthKeysList _mtpKeysToDestroy;
 	std::optional<MTP::CustomServer> _mtpKeysToDestroyPin;
