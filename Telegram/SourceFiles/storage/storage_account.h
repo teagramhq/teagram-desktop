@@ -93,8 +93,7 @@ public:
 			Fn<void(const QByteArray &)> restoreMtpAuthorization = nullptr,
 			Fn<bool()> writeMtpAuthorizationOverride = nullptr,
 			QString tempPath = {}, QString databasePath = {},
-			FileKey dataNameKey = 0, bool mtpAuthorizationWriteFailed = false,
-			Main::Account *owner = nullptr);
+			FileKey dataNameKey = 0, bool mtpAuthorizationWriteFailed = false);
 #endif
 	~Account();
 
