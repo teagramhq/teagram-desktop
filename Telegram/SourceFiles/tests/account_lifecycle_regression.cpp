@@ -20920,6 +20920,34 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return false;
 		}
 		qunsetenv(failureVariable.constData());
+		// Make the post-auth flush fail after the session is published.
+		std::atomic_bool postAuthFailureWriteRan = false;
+		auto postAuthFailureQueued = false;
+		auto postAuthRetryCountAtPublish = uint64(0);
+		auto postAuthSessionLifetime = rpl::lifetime();
+		account->sessionValue() | rpl::filter([](Main::Session *session) {
+			return session != nullptr;
+		}) | rpl::take(1)
+			| rpl::on_next(
+				[&](Main::Session *) {
+					postAuthFailureQueued = true;
+					postAuthRetryCountAtPublish
+						= account->local()
+							  .postAuthPrefsAndMapDelayCountForRegressionTest();
+					const auto batch
+						= std::make_shared<Storage::details::WriteBatch>();
+					{
+						Storage::details::WriteBatchScope scope(batch, nullptr);
+						Storage::details::QueueFileOperation(
+							u"post_auth_flush_failure"_q,
+							account->local().basePath(), [&] {
+								postAuthFailureWriteRan = true;
+								return false;
+							});
+					}
+					batch->finish(true, [](bool) {});
+				},
+				postAuthSessionLifetime);
 		if (!authenticate()
 			|| !FailUsernameSessionRequestForRegressionTest(
 				capture, capture.requests.size() - 1)
@@ -20927,7 +20955,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				   return account->sessionExists()
 						  && account->session().userId() == userId
 						  && !account->sessionCreationPending()
-						  && !account->local().mtpAuthorizationWriteFailed();
+						  && !account->local().mtpAuthorizationWriteFailed()
+						  && postAuthFailureQueued
+						  && postAuthFailureWriteRan.load()
+						  && account->local()
+									 .postAuthPrefsAndMapDelayCountForRegressionTest()
+								 > postAuthRetryCountAtPublish;
 			   })) {
 			return false;
 		}
@@ -24373,6 +24406,52 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| !staleFailureAccount->sessionExists()) {
 		return failAccountLifecycle("canceled attempt A's failure changed "
 									"retry attempt B's completion");
+	}
+	// Hold an old-instance failure on the main queue across the reset.
+	Storage::details::PauseWriteSchedulingForTest();
+	auto replacedMtpWritesPaused = true;
+	const auto resumeReplacedMtpWrites = gsl::finally([&] {
+		if (replacedMtpWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFailFromWorker(
+		*staleFailureAccount);
+	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
+		*staleFailureAccount);
+	staleFailureAccount->setSessionUserId(staleFailureUser);
+	const auto replacedMtpAttempt = std::make_shared<StaleAttemptCompletion>();
+	staleFailureAccount->createSessionAsync(
+		RegressionUser(staleFailureUser, true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[replacedMtpAttempt](bool created) {
+			++replacedMtpAttempt->calls;
+			replacedMtpAttempt->result = created;
+		});
+	if (replacedMtpAttempt->calls != 0
+		|| !staleFailureAccount->sessionCreationPending()) {
+		return failAccountLifecycle(
+			"replacement MTP session did not stay "
+			"pending before processing the old failure");
+	}
+	QCoreApplication::processEvents();
+	if (replacedMtpAttempt->calls != 0
+		|| !staleFailureAccount->sessionCreationPending()
+		|| Tests::AccountLifecycleRegressionAccess::
+			pendingAuthorizationFailureObserved(*staleFailureAccount)
+		|| staleFailureAccount->loggingOut()
+		|| staleFailureAccount->sessionExists()) {
+		return failAccountLifecycle("global failure from a replaced MTP "
+									"instance rejected the replacement login");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	replacedMtpWritesPaused = false;
+	if (!WaitForRegressionCondition(
+			[&] { return replacedMtpAttempt->calls == 1; })
+		|| !replacedMtpAttempt->result || !staleFailureAccount->sessionExists()
+		|| staleFailureAccount->loggingOut()) {
+		return failAccountLifecycle("replacement MTP login failed after the "
+									"old global failure was processed");
 	}
 	staleFailureAccount.reset();
 

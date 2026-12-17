@@ -225,6 +225,10 @@ public:
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] std::unique_ptr<MTP::Config> readMtpConfigForRegressionTest();
+	[[nodiscard]] uint64
+	postAuthPrefsAndMapDelayCountForRegressionTest() const {
+		return _postAuthPrefsAndMapDelayCountForRegressionTest;
+	}
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
 	[[nodiscard]] bool removeMtpAuthorizationDataForRegressionTest();
 	[[nodiscard]] std::optional<uint64>
@@ -567,6 +571,9 @@ private:
 	uint64 _mapWriteSerial = 0;
 	uint64 _mapWriteConfirmedSerial = 0;
 	bool _prefsChanged = false;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	uint64 _postAuthPrefsAndMapDelayCountForRegressionTest = 0;
+#endif
 	bool _locationsChanged = false;
 
 	QImage _roundPlaceholder;

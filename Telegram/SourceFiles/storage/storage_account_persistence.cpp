@@ -1934,6 +1934,9 @@ void Account::writePrefsDelayed() {
 }
 
 void Account::writePrefsAndMapDelayed() {
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	++_postAuthPrefsAndMapDelayCountForRegressionTest;
+#endif
 	writePrefsDelayed();
 	writeMapDelayed();
 }

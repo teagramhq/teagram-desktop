@@ -2693,7 +2693,7 @@ TEST_CASE(PostAuthAuthorizationTeardownBeforeCompletionKeepsRestartBlocked) {
 	return persisted == QByteArray("sentinel");
 }
 
-TEST_CASE(PostAuthFailureReschedulesAccountPrefsAndMap) {
+TEST_CASE(WritePrefsAndMapDelayedMarksBothChanged) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 

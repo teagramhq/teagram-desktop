@@ -1641,10 +1641,17 @@ bool Account::startMtp(
 	_mtp->setUpdatesHandler([=](const MTP::Response &message) {
 		checkForUpdates(message) || checkForNewSession(message);
 	});
+	const auto globalFailGeneration = _mtpGeneration;
 	_mtp->setGlobalFailHandler(
 		[=](const MTP::Error &error, const MTP::Response &) {
 			const auto errorType = error.type();
 			crl::on_main(this, [=] {
+				if (_mtpGeneration != globalFailGeneration) {
+					LOG(("MTP Error: ignored global failure %1 from a replaced "
+						 "MTP instance.")
+							.arg(errorType));
+					return;
+				}
 				if (const auto pending = _pendingSessionCreation;
 					pending && pending->recordAuthorizationFailure()) {
 					if (!handlePendingAuthorizationFailure(pending)) {
