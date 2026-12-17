@@ -439,6 +439,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_intro_server_dc_mismatch"       = "This server's configuration does not match this account. Connection is blocked. Contact your server administrator.";
 "lng_intro_server_identity_title"     = "Server identity changed";
 "lng_intro_server_identity_changed"   = "The identity of the server pinned to this account has changed.\n\nPinned fingerprint: {pinned_fingerprint}\nPresented fingerprint: {presented_fingerprint}\n\nThe client cannot distinguish a legitimate key rotation from an interception, so the connection is blocked.\n\nCancel keeps this account and its current pin unchanged. Continue opens a final confirmation. Nothing is deleted until that final confirmation is explicitly accepted.";
+"lng_intro_server_fingerprint_enroll" = "The server presented this RSA key fingerprint: {presented_fingerprint}\n\nBefore continuing, compare this number with the server RSA key fingerprint in the server's startup log. This is the only way to verify the server's MTProto identity. Cancel leaves this account unpinned.";
 "lng_intro_server_identity_cancel"    = "Cancel";
 "lng_intro_server_identity_continue"  = "Continue to confirmation";
 "lng_intro_server_identity_confirm_title" = "Confirm account deletion";

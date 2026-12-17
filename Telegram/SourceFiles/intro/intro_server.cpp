@@ -1111,13 +1111,19 @@ void ServerWidget::commitBinding(
 		discoveryFailed(false);
 		return;
 	}
-	if (check == details::ServerFingerprintCheck::Confirm) {
+	if (details::ServerFingerprintConfirmationRequired(check)) {
 		const auto weak = base::make_weak(this);
+		const auto text = (check == details::ServerFingerprintCheck::Enroll)
+							  ? tr::lng_intro_server_fingerprint_enroll(
+									tr::now, lt_presented_fingerprint,
+									QString::number(qint64(*presented)))
+							  : tr::lng_intro_server_identity_changed(
+									tr::now, lt_pinned_fingerprint,
+									QString::number(qint64(*accepted)),
+									lt_presented_fingerprint,
+									QString::number(qint64(*presented)));
 		Ui::show(Ui::MakeConfirmBox({
-			.text = tr::lng_intro_server_identity_changed(
-				tr::now, lt_pinned_fingerprint,
-				QString::number(qint64(*accepted)), lt_presented_fingerprint,
-				QString::number(qint64(*presented))),
+			.text = text,
 			.confirmed =
 				[weak, presented = *presented, result](Fn<void()> &&close) {
 					if (weak) {

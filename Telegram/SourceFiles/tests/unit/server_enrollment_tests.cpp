@@ -1674,6 +1674,72 @@ TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 	CHECK(restored.isEmpty());
 }
 
+TEST_CASE(AsyncServerReenrollmentSuccessFailureAndRetryCompleteOnce) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto dataName = u"async-reenrollment"_q;
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	const auto basePath = tdataPath + u"account/"_q;
+	const auto tempPath = tdataPath + u"temp/"_q;
+	const auto databasePath = tdataPath + u"database/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto domain = std::make_unique<Main::Domain>(dataName);
+	auto owner = std::make_unique<Main::Account>(domain.get(), dataName, 0);
+	auto account = std::make_unique<Storage::Account>(
+		basePath, key, MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
+		tempPath, databasePath, quint64(31), false, owner.get());
+	CHECK(account->writeServerReenrollmentTombstone());
+	CHECK(account->serverReenrollmentPending());
+
+	auto totalCalls = 0;
+	const auto complete = [&](bool expected) {
+		auto loop = QEventLoop();
+		auto timedOut = false;
+		auto calls = 0;
+		auto result = !expected;
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, [&] {
+			timedOut = true;
+			loop.quit();
+		});
+		account->completeServerReenrollmentAsync([&](bool completed) {
+			++calls;
+			++totalCalls;
+			result = completed;
+			loop.quit();
+		});
+		timeout.start(5000);
+		loop.exec();
+		CHECK(!timedOut);
+		CHECK_EQ(calls, 1);
+		CHECK_EQ(result, expected);
+	};
+
+	complete(true);
+	CHECK_EQ(totalCalls, 1);
+	CHECK(!account->serverReenrollmentCleanupInProgress());
+	CHECK(!account->readServerReenrollmentPending());
+
+	CHECK(account->writeServerReenrollmentTombstone());
+	account->failServerReenrollmentCleanupForRegressionTest();
+	complete(false);
+	CHECK_EQ(totalCalls, 2);
+	CHECK(!account->serverReenrollmentCleanupInProgress());
+	CHECK(account->readServerReenrollmentPending());
+
+	complete(true);
+	CHECK_EQ(totalCalls, 3);
+	CHECK(!account->serverReenrollmentCleanupInProgress());
+	CHECK(!account->readServerReenrollmentPending());
+}
+
 TEST_CASE(StorageWriteOperationGateRejectsAndWaitsForStop) {
 	auto gate = Storage::details::WriteOperationGate();
 	auto lease = gate.begin();

@@ -23,6 +23,15 @@ struct SignupInviteSlot {
 	bool blocked = false;
 };
 
+struct DefaultServerLinkAccountSlot {
+	bool hasSession = false;
+	bool sameEnvironment = false;
+	bool defaultServer = false;
+	bool blocked = false;
+	bool reenrollmentPending = false;
+	bool cleanupInProgress = false;
+};
+
 struct AccountActivationSlot {
 	int index = 0;
 	bool reenrollmentPending = false;
@@ -61,6 +70,24 @@ ConfigureLinkedServerOptions(Config &config,
 [[nodiscard]] constexpr bool CanActivateAccount(bool reenrollmentPending,
 												bool cleanupInProgress) {
 	return !reenrollmentPending && !cleanupInProgress;
+}
+
+[[nodiscard]] inline std::optional<std::size_t> SelectDefaultServerLinkAccount(
+	const std::vector<DefaultServerLinkAccountSlot> &slots) {
+	auto sessionless = std::optional<std::size_t>();
+	for (auto i = std::size_t(0); i != slots.size(); ++i) {
+		const auto &slot = slots[i];
+		if (!slot.sameEnvironment || !slot.defaultServer || slot.blocked
+			|| !CanActivateAccount(slot.reenrollmentPending,
+								   slot.cleanupInProgress)) {
+			continue;
+		} else if (slot.hasSession) {
+			return i;
+		} else if (!sessionless) {
+			sessionless = i;
+		}
+	}
+	return sessionless;
 }
 
 inline constexpr auto kAccountsWriteAttempts = 3;
@@ -200,12 +227,6 @@ SelectSignupInviteWindow(Window *separateWindow, bool isActiveAccount,
 		return separateWindow;
 	}
 	return isActiveAccount ? activePrimaryWindow() : nullptr;
-}
-
-[[nodiscard]] constexpr bool
-CanReceiveDefaultServerSignupInvite(bool hasCustomServer, bool defaultServer,
-									bool blocked) {
-	return !blocked && (!hasCustomServer || defaultServer);
 }
 
 [[nodiscard]] inline std::optional<std::size_t>

@@ -20,6 +20,7 @@ using Intro::details::CanCommitServerSelection;
 using Intro::details::CanResumeSavedServer;
 using Intro::details::CheckServerFingerprint;
 using Intro::details::ServerFingerprintCheck;
+using Intro::details::ServerFingerprintConfirmationRequired;
 using Intro::details::ServerStepIsReadOnly;
 using Intro::details::ServerStepState;
 using Intro::details::ShowServerReenrollmentFailure;
@@ -68,10 +69,18 @@ TEST_CASE(BrowserOnlyRefusalAllowsReplacingPreAuthServer) {
 TEST_CASE(ConfirmedFingerprintRequiresFreshConfirmationWhenItChanges) {
 	CHECK(CheckServerFingerprint(std::nullopt, 42)
 		  == ServerFingerprintCheck::Enroll);
+	CHECK(ServerFingerprintConfirmationRequired(
+		CheckServerFingerprint(std::nullopt, 42)));
 	CHECK(CheckServerFingerprint(42, 42) == ServerFingerprintCheck::Match);
 	CHECK(CheckServerFingerprint(42, 43) == ServerFingerprintCheck::Confirm);
+	CHECK(
+		ServerFingerprintConfirmationRequired(CheckServerFingerprint(42, 43)));
+	CHECK(
+		!ServerFingerprintConfirmationRequired(CheckServerFingerprint(42, 42)));
 	CHECK(CheckServerFingerprint(std::nullopt, std::nullopt)
 		  == ServerFingerprintCheck::Refuse);
+	CHECK(!ServerFingerprintConfirmationRequired(
+		CheckServerFingerprint(std::nullopt, std::nullopt)));
 	CHECK(CheckServerFingerprint(42, std::nullopt)
 		  == ServerFingerprintCheck::Refuse);
 	CHECK(CheckServerFingerprint(uint64(0), uint64(0))

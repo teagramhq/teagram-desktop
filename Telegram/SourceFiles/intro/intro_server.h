@@ -91,6 +91,12 @@ enum class ServerFingerprintCheck {
 	Refuse,
 };
 
+[[nodiscard]] inline bool
+ServerFingerprintConfirmationRequired(ServerFingerprintCheck check) {
+	return check == ServerFingerprintCheck::Enroll
+		   || check == ServerFingerprintCheck::Confirm;
+}
+
 [[nodiscard]] inline std::optional<uint64>
 AcceptedServerFingerprint(std::optional<uint64> confirmed,
 						  std::optional<uint64> held) {

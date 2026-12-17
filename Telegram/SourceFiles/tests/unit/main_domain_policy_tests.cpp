@@ -42,6 +42,49 @@ TEST_CASE(SignupInviteSlotSelectionSkipsSessionedAccounts) {
 	}
 }
 
+TEST_CASE(DefaultServerLinkSelectsAnAvailablePinnedAccount) {
+	using Main::details::DefaultServerLinkAccountSlot;
+	using Main::details::SelectDefaultServerLinkAccount;
+
+	const auto slots = std::vector<DefaultServerLinkAccountSlot>{
+		{.hasSession = true, .sameEnvironment = true},
+		{.sameEnvironment = true, .defaultServer = true},
+		{.sameEnvironment = true, .defaultServer = true, .blocked = true},
+		{.sameEnvironment = true,
+		 .defaultServer = true,
+		 .cleanupInProgress = true},
+	};
+	const auto selected = SelectDefaultServerLinkAccount(slots);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(*selected == 1U);
+	}
+}
+
+TEST_CASE(DefaultServerLinkPrefersAnAuthorizedPinnedAccount) {
+	using Main::details::DefaultServerLinkAccountSlot;
+	using Main::details::SelectDefaultServerLinkAccount;
+
+	const auto slots = std::vector<DefaultServerLinkAccountSlot>{
+		{.sameEnvironment = true, .defaultServer = true},
+		{.hasSession = true, .sameEnvironment = true, .defaultServer = true},
+		{.hasSession = true, .sameEnvironment = false, .defaultServer = true},
+		{.hasSession = true,
+		 .sameEnvironment = true,
+		 .defaultServer = true,
+		 .reenrollmentPending = true},
+	};
+	const auto selected = SelectDefaultServerLinkAccount(slots);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(*selected == 1U);
+	}
+	CHECK(!SelectDefaultServerLinkAccount({
+		{.sameEnvironment = false, .defaultServer = true},
+		{.sameEnvironment = true, .defaultServer = true, .blocked = true},
+	}));
+}
+
 TEST_CASE(ReenrollmentAccountsAreNotReusableAtTheAccountLimit) {
 	using Main::details::CanReuseSessionlessAccount;
 
@@ -102,15 +145,6 @@ TEST_CASE(SignupInviteSlotSelectionRequiresAnUnsessionedDefaultOriginSlot) {
 	if (selected) {
 		CHECK(*selected == 3U);
 	}
-}
-
-TEST_CASE(SignupInviteMayBeRetainedOnlyBeforeEnrollmentOrOnDefaultOrigin) {
-	using Main::details::CanReceiveDefaultServerSignupInvite;
-
-	CHECK(CanReceiveDefaultServerSignupInvite(false, false, false));
-	CHECK(CanReceiveDefaultServerSignupInvite(true, true, false));
-	CHECK(!CanReceiveDefaultServerSignupInvite(true, false, false));
-	CHECK(!CanReceiveDefaultServerSignupInvite(false, false, true));
 }
 
 TEST_CASE(SignupInviteSlotReuseDeliversSecretToOpenPrimaryIntro) {
