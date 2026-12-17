@@ -82,6 +82,9 @@ struct AccountTestPeer {
 	static bool MapChanged(const Account &account) {
 		return account._mapChanged;
 	}
+	static bool PrefsChanged(const Account &account) {
+		return account._prefsChanged;
+	}
 };
 
 } // namespace Storage
@@ -2688,6 +2691,20 @@ TEST_CASE(PostAuthAuthorizationTeardownBeforeCompletionKeepsRestartBlocked) {
 	auto persisted = QByteArray();
 	stored.stream >> persisted;
 	return persisted == QByteArray("sentinel");
+}
+
+TEST_CASE(PostAuthFailureReschedulesAccountPrefsAndMap) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto basePath = directory.path() + u"account/"_q;
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey());
+
+	account->writePrefsAndMapDelayed();
+
+	CHECK(Storage::AccountTestPeer::PrefsChanged(*account));
+	CHECK(Storage::AccountTestPeer::MapChanged(*account));
 }
 
 TEST_CASE(PostAuthCurrentMapIsNotRewrittenByIntentOrClear) {

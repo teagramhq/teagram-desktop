@@ -179,6 +179,7 @@ public:
 	serverCacheBindingRollbackBinding() const;
 
 	void writeSessionSettings();
+	void writePrefsAndMapDelayed();
 	[[nodiscard]] std::optional<Core::TelegramBotToken>
 	telegramStickerBotToken() const;
 	[[nodiscard]] bool

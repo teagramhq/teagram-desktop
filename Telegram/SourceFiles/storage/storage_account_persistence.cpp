@@ -1933,6 +1933,11 @@ void Account::writePrefsDelayed() {
 	_writePrefsTimer.callOnce(kDelayedWriteTimeout);
 }
 
+void Account::writePrefsAndMapDelayed() {
+	writePrefsDelayed();
+	writeMapDelayed();
+}
+
 void Account::readPrefs() {
 	FileReadDescriptor prefs;
 	if (!ReadEncryptedFile(prefs, _prefsKey, _basePath, _localKey)) {

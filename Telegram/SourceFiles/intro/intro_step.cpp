@@ -324,8 +324,7 @@ void Step::createSession(
 								.arg(dataName));
 						if (const auto strong = weak.get()) {
 							if (strong->sessionExists()) {
-								strong->local().writePrefsDelayed();
-								strong->local().writeMapDelayed();
+								strong->local().writePrefsAndMapDelayed();
 								strong->session().saveSettingsDelayed();
 							}
 						}
