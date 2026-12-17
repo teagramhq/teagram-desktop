@@ -20923,12 +20923,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		// Make the post-auth flush fail after the session is published.
 		std::atomic_bool postAuthFailureWriteRan = false;
 		auto postAuthFailureQueued = false;
+		auto postAuthSaveInitiallyInactive = false;
 		auto postAuthSessionLifetime = rpl::lifetime();
 		account->sessionValue() | rpl::filter([](Main::Session *session) {
 			return session != nullptr;
 		}) | rpl::take(1)
 			| rpl::on_next(
-				[&](Main::Session *) {
+				[&](Main::Session *session) {
+					session->saveSettingsNowIfNeeded();
+					postAuthSaveInitiallyInactive
+						= !session->settingsSaveScheduledForRegressionTest();
 					postAuthFailureQueued = true;
 					const auto batch
 						= std::make_shared<Storage::details::WriteBatch>();
@@ -20954,6 +20958,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 						  && !account->local().mtpAuthorizationWriteFailed()
 						  && postAuthFailureQueued
 						  && postAuthFailureWriteRan.load()
+						  && postAuthSaveInitiallyInactive
+						  && account->session()
+								 .settingsSaveScheduledForRegressionTest()
 						  && primary->isLayerShown();
 			   })) {
 			return false;

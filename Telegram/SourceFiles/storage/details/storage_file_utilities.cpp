@@ -108,8 +108,6 @@ struct FailedWrite {
 	QString base;
 	QStringList removePaths;
 	bool operation = false;
-	// Async flushes report each failure once; Sync keeps it sticky until retry.
-	bool reportedByAsyncSync = false;
 };
 
 class WriteManager final {
@@ -118,8 +116,7 @@ public:
 
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
-	[[nodiscard]] bool writeSyncAll(const QString &basePath,
-									bool includeRecordedFailures = true);
+	[[nodiscard]] bool writeSyncAll(const QString &basePath);
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
@@ -136,7 +133,6 @@ private:
 	void recordWriteFailure(const WriteEntry &entry);
 	void clearWriteFailure(const WriteEntry &entry);
 	[[nodiscard]] bool hasWriteFailure(const QString &basePath) const;
-	[[nodiscard]] bool reportWriteFailures(const QString &basePath);
 
 	template <typename File>
 	[[nodiscard]] bool open(File &file, const WriteEntry &entry, char postfix);
@@ -372,12 +368,10 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 	return writeFallback();
 }
 
-bool WriteManager::writeSyncAll(const QString &basePath,
-								bool includeRecordedFailures) {
+bool WriteManager::writeSyncAll(const QString &basePath) {
 	while (writeOneScheduledNow()) {
 	}
-	return includeRecordedFailures ? !hasWriteFailure(basePath)
-								   : !reportWriteFailures(basePath);
+	return !hasWriteFailure(basePath);
 }
 
 void WriteManager::recordWriteFailure(const WriteEntry &entry) {
@@ -390,9 +384,7 @@ void WriteManager::recordWriteFailure(const WriteEntry &entry) {
 		= std::find_if(_failedWrites.begin(), _failedWrites.end(), same);
 	if (i == _failedWrites.end()) {
 		_failedWrites.push_back({entry.basePath, entry.base, entry.removePaths,
-								 bool(entry.operation), false});
-	} else {
-		i->reportedByAsyncSync = false;
+								 bool(entry.operation)});
 	}
 }
 
@@ -414,19 +406,6 @@ bool WriteManager::hasWriteFailure(const QString &basePath) const {
 								  || failed.basePath.isEmpty()
 								  || failed.basePath == basePath;
 					   });
-}
-
-bool WriteManager::reportWriteFailures(const QString &basePath) {
-	auto result = false;
-	for (auto &failed : _failedWrites) {
-		const auto matches = basePath.isEmpty() || failed.basePath.isEmpty()
-							 || failed.basePath == basePath;
-		if (matches && !failed.reportedByAsyncSync) {
-			failed.reportedByAsyncSync = true;
-			result = true;
-		}
-	}
-	return result;
 }
 
 bool WriteManager::writeOneScheduledNow() {
@@ -552,7 +531,7 @@ void AsyncWriteManager::syncAsync(Fn<void(bool)> done,
 	} else {
 		_manager->with(
 			[basePath, done = std::move(done)](WriteManager &manager) mutable {
-				const auto result = manager.writeSyncAll(basePath, false);
+				const auto result = manager.writeSyncAll(basePath);
 				crl::on_main([done = std::move(done), result]() mutable {
 					done(result);
 				});

@@ -2917,9 +2917,7 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 		loop.exec();
 	}
 	CHECK(afterFailureAcknowledged);
-	// Async sync reports this failure once; Sync(basePath) keeps exposing it
-	// until a matching retry succeeds.
-	CHECK(afterFailureResult);
+	CHECK(!afterFailureResult);
 	CHECK(!Storage::details::Sync());
 	CHECK(!Storage::details::Sync(basePath));
 
