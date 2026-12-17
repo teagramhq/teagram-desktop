@@ -25,13 +25,15 @@ TEST_CASE(StockWebProxyTcpSocketRegistersTransportStream) {
 
 	const auto wasDisabled = !MTP::WebProxy::Transport::ToggleWebviewDisabled();
 	if (wasDisabled) {
-		MTP::WebProxy::Transport::ToggleWebviewDisabled();
+		const auto disabled = MTP::WebProxy::Transport::ToggleWebviewDisabled();
+		CHECK(!disabled);
 	}
 	MTP::WebProxy::Transport::Deactivate();
 	const auto restore = gsl::finally([=] {
 		MTP::WebProxy::Transport::Shutdown();
 		if (!wasDisabled) {
-			MTP::WebProxy::Transport::ToggleWebviewDisabled();
+			[[maybe_unused]] const auto disabled
+				= MTP::WebProxy::Transport::ToggleWebviewDisabled();
 		}
 	});
 	MTP::WebProxy::Transport::Activate(proxy);

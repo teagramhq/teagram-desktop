@@ -1859,34 +1859,37 @@ ProxiesBoxController::ProxiesBoxController(not_null<Main::Account*> account)
 	_lastActiveProxy
 		= _settings.isEnabled() ? _settings.selected() : ProxyData();
 
-	_settings.connectionTypeChanges(
-	) | rpl::on_next([=] {
-		_proxySettingsChanges.fire_copy(_settings.settings());
-		const auto active
-			= _settings.isEnabled() ? _settings.selected() : ProxyData();
-		const auto refresh = Main::details::proxyChecksToRefresh(
-			_lastActiveProxy, active, _account->mtp().dcOptions());
-		if (refresh != Main::details::ProxyCheckRefresh::None) {
-			const auto previous = base::take(_lastActiveProxy);
-			_lastActiveProxy = active;
-			if (refresh == Main::details::ProxyCheckRefresh::All) {
-				for (auto &item : _list) {
-					if (!item.deleted) {
-						refreshChecker(item);
+	_settings.connectionTypeChanges()
+		| rpl::on_next(
+			[=] {
+				_proxySettingsChanges.fire_copy(_settings.settings());
+				const auto active = _settings.isEnabled() ? _settings.selected()
+														  : ProxyData();
+				const auto refresh = Main::details::proxyChecksToRefresh(
+					_lastActiveProxy, active, _account->mtp().dcOptions());
+				if (refresh != Main::details::ProxyCheckRefresh::None) {
+					const auto previous = base::take(_lastActiveProxy);
+					_lastActiveProxy = active;
+					if (refresh == Main::details::ProxyCheckRefresh::All) {
+						for (auto &item : _list) {
+							if (!item.deleted) {
+								refreshChecker(item);
+							}
+						}
+					} else {
+						for (const auto &proxy : {previous, active}) {
+							const auto i = findByProxy(proxy);
+							if (i != end(_list) && !i->deleted) {
+								refreshChecker(*i);
+							}
+						}
 					}
+				} else if (const auto i = findByProxy(active);
+						   i != end(_list)) {
+					updateView(*i);
 				}
-			} else {
-				for (const auto &proxy : {previous, active}) {
-					const auto i = findByProxy(proxy);
-					if (i != end(_list) && !i->deleted) {
-						refreshChecker(*i);
-					}
-				}
-			}
-		} else if (const auto i = findByProxy(active); i != end(_list)) {
-			updateView(*i);
-		}
-	}, _lifetime);
+			},
+			_lifetime);
 	_settings.listChanges()
 		| rpl::on_next([=] { synchronizeList(); }, _lifetime);
 	_settings.listDataChanges()
