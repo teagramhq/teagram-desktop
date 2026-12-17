@@ -133,6 +133,7 @@ PRIVATE
     mtproto/web_proxy/web_proxy_frame.cpp
     mtproto/web_proxy/web_proxy_transport.cpp
     mtproto/web_proxy/web_proxy_webview.cpp
+    tests/unit/web_proxy_app_stubs.cpp
     settings/sections/settings_invite_state.cpp
     main/main_account_persistence.cpp
     storage/details/storage_file_utilities.cpp
