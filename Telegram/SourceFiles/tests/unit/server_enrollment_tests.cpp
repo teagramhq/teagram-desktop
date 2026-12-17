@@ -2848,6 +2848,8 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 	static_cast<void>(Storage::details::Sync());
+	// Prior cases may leave sticky failures for their own retry checks.
+	Storage::details::ClearWriteFailuresForTest();
 	Storage::details::PauseWriteSchedulingForTest();
 	const auto resumeWriteScheduling = gsl::finally(
 		[] { Storage::details::ResumeWriteSchedulingForTest(); });

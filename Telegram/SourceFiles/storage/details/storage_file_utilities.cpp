@@ -123,6 +123,7 @@ public:
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
+	void clearWriteFailuresForTest();
 	// clang-format off
 #endif
 
@@ -163,6 +164,7 @@ public:
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
+	void clearWriteFailuresForTest();
 	// clang-format off
 #endif
 
@@ -548,12 +550,13 @@ void AsyncWriteManager::syncAsync(Fn<void(bool)> done,
 	} else if (!_manager) {
 		crl::on_main([done = std::move(done)]() mutable { done(true); });
 	} else {
-		_manager->with([basePath,
-						done = std::move(done)](WriteManager &manager) mutable {
-			const auto result = manager.writeSyncAll(basePath, false);
-			crl::on_main(
-				[done = std::move(done), result]() mutable { done(result); });
-		});
+		_manager->with(
+			[basePath, done = std::move(done)](WriteManager &manager) mutable {
+				const auto result = manager.writeSyncAll(basePath, false);
+				crl::on_main([done = std::move(done), result]() mutable {
+					done(result);
+				});
+			});
 	}
 }
 
@@ -578,6 +581,8 @@ void WriteManager::resumeWriteSchedulingForTest() {
 	scheduleWrite();
 }
 
+void WriteManager::clearWriteFailuresForTest() { _failedWrites.clear(); }
+
 void AsyncWriteManager::pauseWriteSchedulingForTest() {
 	Expects(!_finished);
 	if (!_manager) {
@@ -591,6 +596,14 @@ void AsyncWriteManager::resumeWriteSchedulingForTest() {
 	Expects(!_finished && _manager.has_value());
 	_manager->with_sync(
 		[](WriteManager &manager) { manager.resumeWriteSchedulingForTest(); });
+}
+
+void AsyncWriteManager::clearWriteFailuresForTest() {
+	Expects(!_finished);
+	if (_manager) {
+		_manager->with_sync(
+			[](WriteManager &manager) { manager.clearWriteFailuresForTest(); });
+	}
 }
 #endif
 
@@ -693,6 +706,8 @@ bool HasActiveWriteBatch() { return bool(ActiveWriteBatch); }
 void PauseWriteSchedulingForTest() { Manager.pauseWriteSchedulingForTest(); }
 
 void ResumeWriteSchedulingForTest() { Manager.resumeWriteSchedulingForTest(); }
+
+void ClearWriteFailuresForTest() { Manager.clearWriteFailuresForTest(); }
 #endif
 
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
