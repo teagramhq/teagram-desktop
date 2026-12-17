@@ -12,6 +12,7 @@ remote_build=
 remote_run_dir=
 tmp_production_override_dir=
 tmp_unreadable_dir=
+tmp_systemd_private_dir=
 padding="$(head -c 8192 /dev/zero | /usr/bin/tr '\0' x)"
 system_path="${PATH}"
 hup_pid=
@@ -45,6 +46,9 @@ cleanup() {
 	fi
 	if [[ -n "$tmp_production_override_dir" && -d "$tmp_production_override_dir" ]]; then
 		rm -rf -- "$tmp_production_override_dir"
+	fi
+	if [[ -n "$tmp_systemd_private_dir" && -e "$tmp_systemd_private_dir" ]]; then
+		sudo -n rm -rf -- "$tmp_systemd_private_dir" || true
 	fi
 	rm -rf -- "$test_runs_root"
 	rm -rf -- "$temp_dir"
@@ -270,10 +274,11 @@ prepare_run() {
 }
 
 tmp_entries() {
-	find /tmp -mindepth 1 \
-		\( -path /tmp/.X11-unix -o -path '/tmp/.X[0-9]*-lock' \) -prune -o \
+	local root="${1:-/tmp}"
+	find "$root" -mindepth 1 \
+		\( -type d -uid 0 -path "$root/systemd-private-*" -o -path "$root/.X11-unix" -o -path "$root/.X[0-9]*-lock" \) -prune -o \
 		-printf '%P\n' \( -type d \( ! -readable -o ! -executable \) -prune \) |
-		LC_ALL=C sort
+		LC_ALL=C sort -T "$temp_dir"
 }
 
 tmp_unreadable_dir="$(mktemp -d /tmp/qa-session-unreadable.XXXXXXXX)"
@@ -288,11 +293,69 @@ rm -rf -- "$tmp_unreadable_dir"
 tmp_unreadable_dir=
 
 assert_no_new_tmp_entries() {
-	local before="$1" after new_entries
-	after="$(tmp_entries)"
+	local before="$1" root="${2:-/tmp}" after new_entries
+	after="$(tmp_entries "$root")"
 	new_entries="$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after"))"
-	[[ -z "$new_entries" ]] || fail "The QA session created unexpected paths under /tmp: $new_entries"
+	[[ -z "$new_entries" ]] || fail "The QA session created unexpected paths under $root: $new_entries"
 }
+
+tmp_regression_root="${temp_dir}/tmp-entries-regression"
+mkdir "$tmp_regression_root"
+tmp_systemd_private_before="$(tmp_entries "$tmp_regression_root")"
+tmp_systemd_private_dir="$tmp_regression_root/systemd-private-qa-session-test.service-${run_id}"
+if sudo -n true 2>/dev/null; then
+	# systemd creates PrivateTmp directories as root, so the fixture must be root-owned too.
+	sudo -n mkdir -m 700 "$tmp_systemd_private_dir"
+	sudo -n mkdir -m 700 "$tmp_systemd_private_dir/tmp"
+	sudo -n touch "$tmp_systemd_private_dir/tmp/host-service-file"
+	assert_no_new_tmp_entries "$tmp_systemd_private_before" "$tmp_regression_root"
+	sudo -n rm -rf -- "$tmp_systemd_private_dir"
+	tmp_systemd_private_dir=
+else
+	# CI must prove the host-owned case, so a missing sudo fails there instead of skipping.
+	[[ -z "${CI:-}" ]] || fail 'The host-owned systemd private directory case needs passwordless sudo in CI.'
+	printf '%s\n' 'Skipping the host-owned systemd private directory case: passwordless sudo is needed to create a root-owned fixture.' >&2
+fi
+
+tmp_systemd_private_owned_before="$(tmp_entries "$tmp_regression_root")"
+tmp_systemd_private_owned_dir="$tmp_regression_root/systemd-private-qa-session-owned-${run_id}"
+mkdir "$tmp_systemd_private_owned_dir"
+tmp_systemd_private_owned_output="${temp_dir}/tmp-systemd-private-owned.log"
+if (assert_no_new_tmp_entries "$tmp_systemd_private_owned_before" "$tmp_regression_root") > "$tmp_systemd_private_owned_output" 2>&1; then
+	fail 'The /tmp isolation assertion should reject a systemd private directory owned by the QA session user.'
+fi
+grep -Fq -- "systemd-private-qa-session-owned-${run_id}" "$tmp_systemd_private_owned_output" || {
+	cat "$tmp_systemd_private_owned_output" >&2
+	fail 'The /tmp isolation assertion should identify a systemd private directory owned by the QA session user.'
+}
+rm -rf -- "$tmp_systemd_private_owned_dir"
+
+tmp_systemd_private_file_before="$(tmp_entries "$tmp_regression_root")"
+tmp_systemd_private_file="$tmp_regression_root/systemd-private-qa-session-file-${run_id}"
+touch "$tmp_systemd_private_file"
+tmp_systemd_private_file_output="${temp_dir}/tmp-systemd-private-file.log"
+if (assert_no_new_tmp_entries "$tmp_systemd_private_file_before" "$tmp_regression_root") > "$tmp_systemd_private_file_output" 2>&1; then
+	fail 'The /tmp isolation assertion should reject a regular file named like a systemd private directory.'
+fi
+grep -Fq -- "systemd-private-qa-session-file-${run_id}" "$tmp_systemd_private_file_output" || {
+	cat "$tmp_systemd_private_file_output" >&2
+	fail 'The /tmp isolation assertion should identify a regular file named like a systemd private directory.'
+}
+rm -f -- "$tmp_systemd_private_file"
+
+tmp_session_created_before="$(tmp_entries "$tmp_regression_root")"
+tmp_session_created_dir="$(mktemp -d "$tmp_regression_root/qa-session-test-created.XXXXXXXX")"
+tmp_session_created_name="${tmp_session_created_dir##*/}"
+tmp_session_created_output="${temp_dir}/tmp-session-created.log"
+if (assert_no_new_tmp_entries "$tmp_session_created_before" "$tmp_regression_root") > "$tmp_session_created_output" 2>&1; then
+	fail 'The /tmp isolation assertion should reject a new session-created path.'
+fi
+grep -Fq -- "$tmp_session_created_name" "$tmp_session_created_output" || {
+	cat "$tmp_session_created_output" >&2
+	fail 'The /tmp isolation assertion should identify the new session-created path.'
+}
+rm -rf -- "$tmp_session_created_dir"
+tmp_session_created_dir=
 
 assert_session_tmpdir() {
 	local pid
@@ -681,6 +744,8 @@ second_xauthority="$second_session_dir/Xauthority"
 [[ "$(stat -c '%a' "$first_xauthority")" == 600 && "$(stat -c '%a' "$second_xauthority")" == 600 ]] || fail 'Concurrent session Xauthority files should be private.'
 [[ "$(<"$first_xauthority")" != "$(<"$second_xauthority")" ]] || fail 'Concurrent sessions should receive fresh Xauthority cookies.'
 [[ -n "$first_telegram_pid" && -n "$second_telegram_pid" ]] || fail 'Concurrent sessions should report their Telegram PIDs.'
+# Both stubs must run; either failed check reports the same failure, so the fallback is intended.
+# shellcheck disable=SC2015
 is_running "$first_telegram_pid" && is_running "$second_telegram_pid" || fail 'Both concurrent Telegram stubs should be running.'
 grep -qzFx -- "TMPDIR=$first_run_dir/tmp" "/proc/$first_telegram_pid/environ" || fail 'The first Telegram process should receive its private TMPDIR.'
 grep -qzFx -- "TMPDIR=$second_run_dir/tmp" "/proc/$second_telegram_pid/environ" || fail 'The second Telegram process should receive its private TMPDIR.'
