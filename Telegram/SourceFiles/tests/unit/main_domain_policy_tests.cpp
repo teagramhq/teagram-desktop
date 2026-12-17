@@ -460,7 +460,7 @@ TEST_CASE(ShutdownFlushesLatestAccountsBeforeDelayedWriteAndRestart) {
 		auto restarted = Main::Domain(dataName);
 		CHECK(restarted.local().start(QByteArray())
 			  == Storage::StartResult::Success);
-		CHECK_EQ(restarted.accounts().size(), 2U);
+		CHECK_EQ(int(restarted.accounts().size()), 2);
 	}
 }
 

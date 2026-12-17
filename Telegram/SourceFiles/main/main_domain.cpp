@@ -193,7 +193,7 @@ std::vector<not_null<Account*>> Domain::orderedAccounts() const {
 		return not_null{ a.account.get() };
 	}) | ranges::to_vector;
 	auto sessions = std::vector<Main::details::LegacyAccountOrderId<uint64>>();
-	for (const auto account : accounts) {
+	for (const auto &account : accounts) {
 		if (!account->sessionExists()) {
 			continue;
 		}
