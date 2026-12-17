@@ -320,8 +320,8 @@ Account::Account(const QString &basePath, MTP::AuthKeyPtr localKey,
 				 Fn<void(const QByteArray &)> restoreMtpAuthorization,
 				 Fn<bool()> writeMtpAuthorizationOverride, QString tempPath,
 				 QString databasePath, FileKey dataNameKey,
-				 bool mtpAuthorizationWriteFailed)
-	: _owner(nullptr), _dataNameKey(dataNameKey),
+				 bool mtpAuthorizationWriteFailed, Main::Account *owner)
+	: _owner(owner), _dataNameKey(dataNameKey),
 	  _basePath(basePath.endsWith(QDir::separator())
 					? basePath
 					: basePath + QDir::separator()),
