@@ -40,6 +40,13 @@ TEST_CASE(EveryUpdaterEntryPointIsDenied) {
 	CHECK(!UpdateNetworkAllowed(UpdateEntryPoint::CrashWindowRetry));
 	CHECK(!UpdateNetworkAllowed(UpdateEntryPoint::CrashWindowGetApp));
 	CHECK(!UpdateNetworkAllowed(UpdateEntryPoint::Manual));
+	CHECK(!UpdateNetworkAllowed(UpdateEntryPoint::ProtectedInstall));
+}
+
+TEST_CASE(InstallUpdateRestartFlagCannotLaunchProtectedInstaller) {
+	CHECK(!ShouldInstallProtectedUpdate(true, false));
+	CHECK(!ShouldInstallProtectedUpdate(true, true));
+	CHECK(!ShouldInstallProtectedUpdate(false, false));
 }
 
 TEST_CASE(ServerCannotChooseAnUpdateOrigin) {
@@ -83,6 +90,13 @@ TEST_CASE(TeagramUpdateNoUpdatePreservesCommittedInstallState) {
 		  == State::WaitingForMain);
 	CHECK(TeagramUpdateStateForNoUpdate(false, false, false)
 		  == State::UpToDate);
+}
+
+TEST_CASE(TeagramUpdateRelaunchFailurePreservesPendingExplicitRestart) {
+	using State = TeagramUpdateUiState;
+	CHECK(TeagramUpdateStateForRelaunchFailure(true) == State::RestartPending);
+	CHECK(TeagramUpdateStateForRelaunchFailure(false)
+		  == State::AlreadyInstalled);
 }
 
 TEST_CASE(TeagramUpdateControlsAreDisabledDuringRestarting) {

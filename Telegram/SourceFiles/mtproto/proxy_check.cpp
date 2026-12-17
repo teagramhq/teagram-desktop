@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "mtproto/proxy_check.h"
+#include "main/session_feature_support.h"
 
 #include "mtproto/connection_server_resolving.h"
 #include "mtproto/facade.h"
@@ -51,6 +52,10 @@ void StartProxyCheck(
 	using Variants = DcOptions::Variants;
 
 	ResetProxyCheckers(v4, v6);
+	if (proxy.type == ProxyData::Type::Web
+		&& !Main::details::webProxySupported(mtproto->dcOptions())) {
+		return;
+	}
 	const auto connType = ProxyCheckProtocol(
 		proxy.type,
 		mtproto->dcOptions().hasCustomServer());
