@@ -76,6 +76,14 @@ if [[ "$attempt_now" != "$RUN_ATTEMPT" ]]; then
   exit 0
 fi
 
+# A pull request whose head has moved has a newer run; leave this one alone. This
+# check comes before the budget, so a superseded run never reports exhaustion.
+head_sha="$(current_head)"
+if [[ "$head_sha" != "$EVENT_HEAD_SHA" ]]; then
+  echo "::notice::The pull request moved to a newer head; not retrying run $RUN_ID."
+  exit 0
+fi
+
 if (( RUN_ATTEMPT >= MAX_ATTEMPTS )); then
   message="Run $RUN_ID attempt $RUN_ATTEMPT: the updater fixture job never got a runner after $MAX_ATTEMPTS attempts; the run stays red."
   echo "::error::$message"
@@ -83,13 +91,6 @@ if (( RUN_ATTEMPT >= MAX_ATTEMPTS )); then
     { echo "### Updater fixture runner retry"; echo; echo "$message"; } >> "$GITHUB_STEP_SUMMARY"
   fi
   exit 1
-fi
-
-# A pull request whose head has moved has a newer run; leave this one alone.
-head_sha="$(current_head)"
-if [[ "$head_sha" != "$EVENT_HEAD_SHA" ]]; then
-  echo "::notice::The pull request moved to a newer head; not retrying run $RUN_ID."
-  exit 0
 fi
 
 echo "Waiting $RETRY_DELAY_SECONDS seconds before retrying job $job_id of run $RUN_ID."
