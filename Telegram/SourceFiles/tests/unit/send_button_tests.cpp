@@ -125,7 +125,6 @@ class SendButtonIntegration final : public Ui::Integration {
 SendButtonIntegration &SetupSendButtonTests() {
 	static auto integration = SendButtonIntegration();
 	Ui::Integration::Set(&integration);
-	static auto mainQueue = Ui::MainQueueProcessor();
 	style::internal::StartFonts();
 	style::StartManager(style::kScaleDefault);
 	return integration;
