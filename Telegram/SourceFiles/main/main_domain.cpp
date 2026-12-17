@@ -80,6 +80,21 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 }
 
 void Domain::finish() {
+	if (started() && (_writeAccountsScheduled || _writeAccountsAgain)) {
+		const auto flushed
+			= Main::details::FlushPendingAccountsWriteBeforeFinish(
+				true, *_local, [&](int attempt) {
+					LOG(("App Error: could not write accounts list before "
+						 "shutdown "
+						 "(attempt %1).")
+							.arg(attempt));
+				});
+		if (!flushed) {
+			LOG(("App Error: could not flush accounts list before shutdown."));
+		}
+	}
+	_writeAccountsScheduled = false;
+	_writeAccountsAgain = false;
 	_accountToActivate = -1;
 	_active.reset(nullptr);
 	base::take(_accounts);
@@ -171,12 +186,31 @@ const std::vector<Domain::AccountWithIndex> &Domain::accounts() const {
 }
 
 std::vector<not_null<Account*>> Domain::orderedAccounts() const {
-	const auto order = Core::App().settings().accountsOrder();
+	auto order = Core::App().settings().accountsOrder();
 	auto accounts = ranges::views::all(
 		_accounts
 	) | ranges::views::transform([](const Domain::AccountWithIndex &a) {
 		return not_null{ a.account.get() };
 	}) | ranges::to_vector;
+	auto sessions = std::vector<Main::details::LegacyAccountOrderId<uint64>>();
+	for (const auto account : accounts) {
+		if (!account->sessionExists()) {
+			continue;
+		}
+		const auto &session = account->session();
+		sessions.push_back({
+			.legacyId = MTP::ComposeSessionUniqueId(session.userId().bare, 0,
+													session.isTestMode()),
+			.currentId = session.uniqueId(),
+		});
+	}
+	const auto migratedOrder
+		= Main::details::MigrateLegacyAccountsOrder(order, sessions);
+	if (migratedOrder != order) {
+		order = migratedOrder;
+		Core::App().settings().setAccountsOrder(order);
+		Core::App().saveSettingsDelayed();
+	}
 	ranges::stable_sort(accounts, [&](
 			not_null<Account*> a,
 			not_null<Account*> b) {
@@ -540,7 +574,11 @@ bool Domain::removePasscodeIfEmpty() {
 	if (!_local->hasLocalPasscode()) {
 		return false;
 	}
-	_local->setPasscode(QByteArray());
+	if (_local->setPasscode(QByteArray())
+		!= Storage::PasscodeChangeResult::Saved) {
+		Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
+		return false;
+	}
 	Core::App().settings().setSystemUnlockEnabled(false);
 	Core::App().saveSettingsDelayed();
 	return true;

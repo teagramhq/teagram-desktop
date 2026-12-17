@@ -16,8 +16,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "core/mac_protected_path_runtime.h"
 #include "base/random.h"
-#include "lang/lang_keys.h"
-#include "ui/toast/toast.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QMutexLocker>
@@ -309,18 +307,37 @@ bool Domain::checkPasscode(const QByteArray &passcode) const {
 	return checkKey->equals(_passcodeKey);
 }
 
-void Domain::setPasscode(const QByteArray &passcode) {
+PasscodeChangeResult Domain::setPasscode(const QByteArray &passcode) {
 	Expects(!_passcodeKeySalt.isEmpty());
 	Expects(_localKey != nullptr);
 
+	const auto oldPasscodeKey = _passcodeKey;
+	const auto oldPasscodeKeySalt = _passcodeKeySalt;
+	const auto oldPasscodeKeyEncrypted = _passcodeKeyEncrypted;
+	const auto oldHasLocalPasscode = _hasLocalPasscode;
 	encryptLocalKey(passcode);
-	if (!writeAccounts(true)) {
+	const auto passcodeKey = _passcodeKey;
+	const auto passcodeKeySalt = _passcodeKeySalt;
+	const auto passcodeKeyEncrypted = _passcodeKeyEncrypted;
+	const auto hasLocalPasscode = _hasLocalPasscode;
+	const auto snapshot = prepareAccountsWrite();
+	_passcodeKey = oldPasscodeKey;
+	_passcodeKeySalt = oldPasscodeKeySalt;
+	_passcodeKeyEncrypted = oldPasscodeKeyEncrypted;
+	_hasLocalPasscode = oldHasLocalPasscode;
+	if (!snapshot.writeAccounts(true)) {
 		LOG((
 			"App Error: could not write accounts list after passcode change."));
-		Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
+		_owner->scheduleWriteAccounts();
+		return PasscodeChangeResult::WriteFailed;
 	}
+	_passcodeKey = passcodeKey;
+	_passcodeKeySalt = passcodeKeySalt;
+	_passcodeKeyEncrypted = passcodeKeyEncrypted;
+	_hasLocalPasscode = hasLocalPasscode;
 
 	_passcodeKeyChanged.fire({});
+	return PasscodeChangeResult::Saved;
 }
 
 int Domain::oldVersion() const {

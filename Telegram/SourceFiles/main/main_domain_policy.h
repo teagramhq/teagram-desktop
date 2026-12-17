@@ -8,7 +8,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include <cstddef>
+#include <map>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -92,6 +94,46 @@ WriteAccountsWithRetries(AccountStorage &storage,
 			return false;
 		}
 	}
+}
+
+template <typename Id> struct LegacyAccountOrderId final {
+	Id legacyId = 0;
+	Id currentId = 0;
+};
+
+template <typename Id>
+[[nodiscard]] inline std::vector<Id> MigrateLegacyAccountsOrder(
+	const std::vector<Id> &order,
+	const std::vector<LegacyAccountOrderId<Id>> &sessions) {
+	auto candidates = std::map<Id, std::set<Id>>();
+	for (const auto &session : sessions) {
+		candidates[session.legacyId].insert(session.currentId);
+	}
+	auto migration = std::map<Id, Id>();
+	for (const auto &[legacyId, currentIds] : candidates) {
+		if (currentIds.size() == 1 && *currentIds.begin() != legacyId) {
+			migration.emplace(legacyId, *currentIds.begin());
+		}
+	}
+	auto result = order;
+	for (auto &id : result) {
+		if (const auto i = migration.find(id); i != migration.end()) {
+			id = i->second;
+		}
+	}
+	return result;
+}
+
+template <typename Storage, typename OnAttemptFailed>
+[[nodiscard]] bool
+FlushPendingAccountsWriteBeforeFinish(bool pending, Storage &storage,
+									  OnAttemptFailed &&onAttemptFailed) {
+	if (!pending) {
+		return true;
+	}
+	const auto snapshot = storage.prepareAccountsWrite();
+	return WriteAccountsWithRetries(
+		snapshot, std::forward<OnAttemptFailed>(onAttemptFailed), [] {});
 }
 
 template <typename RunAsync, typename RunOnMain, typename AccountStorage,

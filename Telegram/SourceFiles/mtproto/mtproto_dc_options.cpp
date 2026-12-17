@@ -323,19 +323,6 @@ bool SameCustomServerEndpoint(const CustomServer &left,
 }
 
 std::string CustomServerIdentity(const CustomServer &server) {
-	if (server.empty()) {
-		return std::string();
-	}
-	return (server.hostname.empty() ? server.ip : server.hostname) + '|'
-		   + std::to_string(server.port) + '|'
-		   + NormalizedSelectionEndpoint(server) + '|'
-		   + std::to_string(server.key->fingerprint());
-}
-
-namespace {
-
-[[nodiscard]] std::string
-CustomServerSessionIdentity(const CustomServer &server) {
 	if (server.empty() || !server.key || !server.key->valid()) {
 		return std::string();
 	}
@@ -351,8 +338,6 @@ CustomServerSessionIdentity(const CustomServer &server) {
 		   + std::to_string(server.key->fingerprint());
 }
 
-} // namespace
-
 uint64 CustomServerSessionTag(const CustomServer &server) {
 	if (server.empty() || !server.key || !server.key->valid()) {
 		return 0;
@@ -361,7 +346,7 @@ uint64 CustomServerSessionTag(const CustomServer &server) {
 	static std::map<std::string, uint64> SessionTagSlots;
 	static std::set<uint64> SessionTagUsedSlots;
 
-	const auto identity = CustomServerSessionIdentity(server);
+	const auto identity = CustomServerIdentity(server);
 	const auto lock = std::lock_guard(SessionTagMutex);
 	const auto found = SessionTagSlots.find(identity);
 	if (found != end(SessionTagSlots)) {

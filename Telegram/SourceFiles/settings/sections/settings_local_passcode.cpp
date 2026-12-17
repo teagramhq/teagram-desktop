@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/password_input.h"
 #include "ui/widgets/labels.h"
+#include "ui/toast/toast.h"
 #include "ui/wrap/vertical_layout.h"
 #include "ui/wrap/slide_wrap.h"
 #include "window/window_session_controller.h"
@@ -40,12 +41,16 @@ namespace {
 
 using namespace Builder;
 
-void SetPasscode(
-		not_null<Window::SessionController*> controller,
-		const QString &pass) {
+Storage::PasscodeChangeResult
+SetPasscode(not_null<Window::SessionController *> controller,
+			const QString &pass) {
 	cSetPasscodeBadTries(0);
-	controller->session().domain().local().setPasscode(pass.toUtf8());
-	Core::App().localPasscodeChanged();
+	const auto result
+		= controller->session().domain().local().setPasscode(pass.toUtf8());
+	if (result == Storage::PasscodeChangeResult::Saved) {
+		Core::App().localPasscodeChanged();
+	}
+	return result;
 }
 
 } // namespace
@@ -242,7 +247,14 @@ void LocalPasscodeEnter::setupContent() {
 						return;
 					}
 				}
-				SetPasscode(controller(), newText);
+				if (SetPasscode(controller(), newText)
+					!= Storage::PasscodeChangeResult::Saved) {
+					newPasscode->setFocus();
+					newPasscode->showError();
+					error->show();
+					error->setText(tr::lng_passcode_save_failed(tr::now));
+					return;
+				}
 				if (isCreate) {
 					if (Platform::IsWindows() || _systemUnlockWithBiometric) {
 						Core::App().settings().setSystemUnlockEnabled(true);
@@ -677,11 +689,15 @@ base::weak_qptr<Ui::RpWidget> LocalPasscodeManage::createPinnedToBottom(
 		not_null<Ui::RpWidget*> parent) {
 	const auto weak = base::make_weak(this);
 	auto callback = [=] {
-		controller()->show(
-			Ui::MakeConfirmBox({
-				.text = tr::lng_settings_passcode_disable_sure(),
-				.confirmed = [=](Fn<void()> &&close) {
-					SetPasscode(controller(), QString());
+		controller()->show(Ui::MakeConfirmBox({
+			.text = tr::lng_settings_passcode_disable_sure(),
+			.confirmed =
+				[=](Fn<void()> &&close) {
+					if (SetPasscode(controller(), QString())
+						!= Storage::PasscodeChangeResult::Saved) {
+						Ui::Toast::Show(tr::lng_passcode_save_failed(tr::now));
+						return;
+					}
 					Core::App().settings().setSystemUnlockEnabled(false);
 					Core::App().saveSettingsDelayed();
 
@@ -693,9 +709,9 @@ base::weak_qptr<Ui::RpWidget> LocalPasscodeManage::createPinnedToBottom(
 						controller()->hideSpecialLayer();
 					}
 				},
-				.confirmText = tr::lng_settings_auto_night_disable(),
-				.confirmStyle = &st::attentionBoxButton,
-			}));
+			.confirmText = tr::lng_settings_auto_night_disable(),
+			.confirmStyle = &st::attentionBoxButton,
+		}));
 	};
 	auto bottomButton = CloudPassword::CreateBottomDisableButton(
 		parent,

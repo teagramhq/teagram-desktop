@@ -86,18 +86,15 @@ class Account final {
 public:
 	Account(not_null<Main::Account*> owner, const QString &dataName);
 #ifdef TDESKTOP_UNIT_TESTS
-	Account(
-		const QString &basePath,
-		MTP::AuthKeyPtr localKey,
-		std::shared_ptr<const MTP::Config> config,
-		bool hasStoredCustomServer,
-		Fn<QByteArray()> serializeMtpAuthorization = nullptr,
-		Fn<void(const QByteArray &)> restoreMtpAuthorization = nullptr,
-		Fn<bool()> writeMtpAuthorizationOverride = nullptr,
-		QString tempPath = {},
-		QString databasePath = {},
-		FileKey dataNameKey = 0,
-		bool mtpAuthorizationWriteFailed = false);
+	Account(const QString &basePath, MTP::AuthKeyPtr localKey,
+			std::shared_ptr<const MTP::Config> config,
+			bool hasStoredCustomServer,
+			Fn<QByteArray()> serializeMtpAuthorization = nullptr,
+			Fn<void(const QByteArray &)> restoreMtpAuthorization = nullptr,
+			Fn<bool()> writeMtpAuthorizationOverride = nullptr,
+			QString tempPath = {}, QString databasePath = {},
+			FileKey dataNameKey = 0, bool mtpAuthorizationWriteFailed = false,
+			Main::Account *owner = nullptr);
 #endif
 	~Account();
 
@@ -198,7 +195,7 @@ public:
 	void setServerReenrollmentCleanupHooksForRegressionTest(Fn<void()> before,
 															Fn<void()> after);
 #endif
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void failServerReenrollmentCleanupForRegressionTest();
 #endif
 
@@ -481,7 +478,7 @@ private:
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	bool _failServerReenrollmentTombstoneWriteForTest = false;
 #endif
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	bool _failServerReenrollmentCleanupForRegressionTest = false;
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION

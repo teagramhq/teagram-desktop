@@ -39,6 +39,11 @@ enum class StartResult : uchar {
 	IncorrectPasscodeLegacy,
 };
 
+enum class PasscodeChangeResult : uchar {
+	Saved,
+	WriteFailed,
+};
+
 class Domain;
 
 class AccountsWriteSnapshot final {
@@ -168,7 +173,7 @@ public:
 	void startFromScratch();
 
 	[[nodiscard]] bool checkPasscode(const QByteArray &passcode) const;
-	void setPasscode(const QByteArray &passcode);
+	[[nodiscard]] PasscodeChangeResult setPasscode(const QByteArray &passcode);
 
 	[[nodiscard]] int oldVersion() const;
 	void clearOldVersion();

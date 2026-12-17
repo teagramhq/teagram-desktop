@@ -313,42 +313,34 @@ ReadServerForgetTombstone(
 
 #ifdef TDESKTOP_UNIT_TESTS
 
-Account::Account(
-		const QString &basePath,
-		MTP::AuthKeyPtr localKey,
-		std::shared_ptr<const MTP::Config> config,
-		bool hasStoredCustomServer,
-		Fn<QByteArray()> serializeMtpAuthorization,
-		Fn<void(const QByteArray &)> restoreMtpAuthorization,
-		Fn<bool()> writeMtpAuthorizationOverride,
-		QString tempPath,
-		QString databasePath,
-		FileKey dataNameKey,
-		bool mtpAuthorizationWriteFailed)
-: _owner(nullptr)
-, _dataNameKey(dataNameKey)
-, _basePath(basePath.endsWith(QDir::separator())
-	? basePath
-	: basePath + QDir::separator())
-, _tempPath(tempPath.isEmpty()
-	? _basePath + u"temp/"_q
-	: std::move(tempPath))
-, _databasePath(databasePath.isEmpty()
-	? _basePath + u"database/"_q
-	: std::move(databasePath))
-, _localKey(std::move(localKey))
-, _hasStoredCustomServer(hasStoredCustomServer)
-, _mtpAuthorizationWriteFailed(mtpAuthorizationWriteFailed)
-, _mtpConfig([config = std::move(config)]() -> const MTP::Config & {
-	return *config;
-})
-, _serializeMtpAuthorization(std::move(serializeMtpAuthorization))
-, _restoreMtpAuthorization(std::move(restoreMtpAuthorization))
-, _writeMtpAuthorizationOverride(std::move(writeMtpAuthorizationOverride))
-, _serializeSelf(nullptr)
-, _queueMapWrite(nullptr)
-, _writeMapTimer([this] { writeMap(); })
-, _writePrefsTimer([this] { writePrefs(); }) {
+Account::Account(const QString &basePath, MTP::AuthKeyPtr localKey,
+				 std::shared_ptr<const MTP::Config> config,
+				 bool hasStoredCustomServer,
+				 Fn<QByteArray()> serializeMtpAuthorization,
+				 Fn<void(const QByteArray &)> restoreMtpAuthorization,
+				 Fn<bool()> writeMtpAuthorizationOverride, QString tempPath,
+				 QString databasePath, FileKey dataNameKey,
+				 bool mtpAuthorizationWriteFailed, Main::Account *owner)
+	: _owner(owner), _dataNameKey(dataNameKey),
+	  _basePath(basePath.endsWith(QDir::separator())
+					? basePath
+					: basePath + QDir::separator()),
+	  _tempPath(tempPath.isEmpty() ? _basePath + u"temp/"_q
+								   : std::move(tempPath)),
+	  _databasePath(databasePath.isEmpty() ? _basePath + u"database/"_q
+										   : std::move(databasePath)),
+	  _localKey(std::move(localKey)),
+	  _hasStoredCustomServer(hasStoredCustomServer),
+	  _mtpAuthorizationWriteFailed(mtpAuthorizationWriteFailed),
+	  _mtpConfig([config = std::move(config)]() -> const MTP::Config & {
+		  return *config;
+	  }),
+	  _serializeMtpAuthorization(std::move(serializeMtpAuthorization)),
+	  _restoreMtpAuthorization(std::move(restoreMtpAuthorization)),
+	  _writeMtpAuthorizationOverride(std::move(writeMtpAuthorizationOverride)),
+	  _serializeSelf(nullptr), _queueMapWrite(nullptr),
+	  _writeMapTimer([this] { writeMap(); }),
+	  _writePrefsTimer([this] { writePrefs(); }) {
 	static_cast<void>(readServerReenrollmentPending());
 }
 
@@ -463,7 +455,7 @@ void Account::setServerReenrollmentCleanupHooksForRegressionTest(
 }
 #endif
 
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void Account::failServerReenrollmentCleanupForRegressionTest() {
 	_failServerReenrollmentCleanupForRegressionTest = true;
 }
@@ -968,7 +960,7 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 		= base::take(_serverReenrollmentCleanupBeforeForRegressionTest);
 	afterWorker = base::take(_serverReenrollmentCleanupAfterForRegressionTest);
 #endif
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	failCleanup = _failServerReenrollmentCleanupForRegressionTest;
 	_failServerReenrollmentCleanupForRegressionTest = false;
 #endif

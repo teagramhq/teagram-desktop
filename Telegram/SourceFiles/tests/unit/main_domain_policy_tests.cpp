@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QTemporaryDir>
 
 #include <functional>
+#include <memory>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -415,4 +416,134 @@ TEST_CASE(AccountsWriteRetriesObserveARealDiskFailure) {
 		Storage::details::Sync();
 	}
 	CHECK(QDir::setCurrent(originalPath));
+}
+
+TEST_CASE(ShutdownFlushesLatestAccountsBeforeDelayedWriteAndRestart) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-write-shutdown"_q;
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		auto delayedWorker = std::function<void()>();
+		auto delayedCompletion = std::function<void()>();
+		auto delayedWorkerSucceeded = false;
+		Main::details::WriteAccountsWithRetriesAsync(
+			[&](auto task) { delayedWorker = std::move(task); },
+			[&](auto task) { delayedCompletion = std::move(task); },
+			domain.local().prepareAccountsWrite(), [](int) {},
+			[&](bool succeeded) { delayedWorkerSucceeded = succeeded; });
+		auto linked = std::make_unique<Main::Account>(&domain, dataName, 1);
+		domain.accountAddedInStorage(
+			{.index = 1, .account = std::move(linked)});
+
+		CHECK(Main::details::FlushPendingAccountsWriteBeforeFinish(
+			true, domain.local(), [](int) {}));
+		CHECK(bool(delayedWorker));
+		delayedWorker();
+		CHECK(bool(delayedCompletion));
+		delayedCompletion();
+		CHECK(delayedWorkerSucceeded);
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(QByteArray())
+			  == Storage::StartResult::Success);
+		CHECK_EQ(restarted.accounts().size(), 2U);
+	}
+}
+
+TEST_CASE(FailedPasscodeWriteKeepsPreviousPasscodeUntilRetry) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"passcode-write-retry"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	const auto keyPath
+		= QDir(directory.path()).filePath(u"tdata/key_passcode-write-retry"_q);
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(!domain.local().hasLocalPasscode());
+		CHECK(domain.local().setPasscode(oldPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+
+		auto changeSignals = 0;
+		auto lifetime = rpl::lifetime();
+		domain.local().localPasscodeChanged()
+			| rpl::on_next([&] { ++changeSignals; }, lifetime);
+
+		CHECK(QFile::rename(keyPath + u"s"_q, keyPath + u"1"_q));
+		for (const auto &suffix : {u"s"_q, u"0"_q}) {
+			const auto blocked = keyPath + suffix;
+			CHECK(QDir().mkpath(blocked));
+		}
+		CHECK(domain.local().setPasscode(newPasscode)
+			  == Storage::PasscodeChangeResult::WriteFailed);
+		CHECK(domain.local().checkPasscode(oldPasscode));
+		CHECK(!domain.local().checkPasscode(newPasscode));
+		CHECK(domain.local().hasLocalPasscode());
+		CHECK_EQ(changeSignals, 0);
+
+		for (const auto &suffix : {u"s"_q, u"0"_q}) {
+			CHECK(QDir(keyPath + suffix).removeRecursively());
+		}
+	}
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(oldPasscode)
+			  == Storage::StartResult::Success);
+		CHECK(restarted.local().checkPasscode(oldPasscode));
+		CHECK(!restarted.local().checkPasscode(newPasscode));
+
+		auto changeSignals = 0;
+		auto lifetime = rpl::lifetime();
+		restarted.local().localPasscodeChanged()
+			| rpl::on_next([&] { ++changeSignals; }, lifetime);
+		CHECK(restarted.local().setPasscode(newPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+		CHECK(restarted.local().checkPasscode(newPasscode));
+		CHECK(restarted.local().hasLocalPasscode());
+		CHECK_EQ(changeSignals, 1);
+	}
+}
+
+TEST_CASE(LegacyAccountsOrderMigratesOnlyUnambiguousSessionIds) {
+	using Main::details::LegacyAccountOrderId;
+	using Main::details::MigrateLegacyAccountsOrder;
+	const auto oldOrder = std::vector<uint64>{102, 101};
+	const auto sessions = std::vector<LegacyAccountOrderId<uint64>>{
+		{101, 1001},
+		{102, 1002},
+	};
+	const auto restored = MigrateLegacyAccountsOrder(oldOrder, sessions);
+	CHECK(restored == (std::vector<uint64>{1002, 1001}));
+
+	const auto ambiguous = MigrateLegacyAccountsOrder(
+		std::vector<uint64>{101}, std::vector<LegacyAccountOrderId<uint64>>{
+									  {101, 1001},
+									  {101, 1002},
+								  });
+	CHECK(ambiguous == (std::vector<uint64>{101}));
 }
