@@ -340,12 +340,15 @@ CustomServerSessionIdentity(const CustomServer &server) {
 		return std::string();
 	}
 	auto name = server.hostname.empty() ? server.ip : server.hostname;
+	auto port = server.port;
 	const auto checked
 		= CheckServerSelection(QString::fromStdString(server.serverSelection));
 	if (checked.valid()) {
 		name = checked.host.toStdString();
+		port = checked.operationalPort;
 	}
-	return name + '|' + std::to_string(server.key->fingerprint());
+	return name + '|' + std::to_string(port) + '|'
+		   + std::to_string(server.key->fingerprint());
 }
 
 } // namespace
