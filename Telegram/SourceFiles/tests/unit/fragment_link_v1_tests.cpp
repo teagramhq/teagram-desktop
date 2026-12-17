@@ -177,7 +177,8 @@ TEST_CASE(FragmentLinkV1DispatchWaitsForConsentBeforeOpeningOtherServer) {
 							  ++discoveryRequests;
 							  ++connectionStarts;
 						  },
-						  [&](const Link &) { ++openedDefault; })));
+						  [&](const Link &) { ++openedDefault; },
+						  [](const Link &) {})));
 	CHECK(RequiresCrossServerConsent(link));
 	CHECK_EQ(shownHost, u"xn--bcher-kva.example"_q);
 	CHECK_EQ(discoveryRequests, 0);
@@ -212,7 +213,8 @@ TEST_CASE(FragmentLinkV1ConfirmedOpenRunsAfterDispatchReturns) {
 							  return std::function<void()>([] {});
 						  },
 						  [opened](const Link &) { ++*opened; },
-						  [opened](const Link &) { ++*opened; })));
+						  [opened](const Link &) { ++*opened; },
+						  [](const Link &) {})));
 	CHECK_EQ(*opened, 0);
 	CHECK(accepted != nullptr);
 	if (accepted) {
@@ -237,6 +239,7 @@ TEST_CASE(FragmentLinkV1SamePinnedServerOpensInOriginAccount) {
 	auto accepted = std::function<void(bool)>();
 	auto confirmations = 0;
 	auto openedOtherServer = 0;
+	auto openedDefaultServer = 0;
 	auto openedOriginAccount = 0;
 	CHECK(DispatchUrl(gate, u"https://web.teagram.io/"_q + *code,
 					  UrlDispatchHandlers(
@@ -248,6 +251,7 @@ TEST_CASE(FragmentLinkV1SamePinnedServerOpensInOriginAccount) {
 							  return std::function<void()>([] {});
 						  },
 						  [&](const Link &) { ++openedOtherServer; },
+						  [&](const Link &) { ++openedDefaultServer; },
 						  [&](const Link &opened) {
 							  CHECK(opened == link);
 							  ++openedOriginAccount;
@@ -255,12 +259,14 @@ TEST_CASE(FragmentLinkV1SamePinnedServerOpensInOriginAccount) {
 					  &pin));
 	CHECK_EQ(confirmations, 1);
 	CHECK_EQ(openedOtherServer, 0);
+	CHECK_EQ(openedDefaultServer, 0);
 	CHECK_EQ(openedOriginAccount, 0);
 	CHECK(accepted != nullptr);
 	if (accepted) {
 		accepted(true);
 	}
 	CHECK_EQ(openedOtherServer, 0);
+	CHECK_EQ(openedDefaultServer, 0);
 	CHECK_EQ(openedOriginAccount, 1);
 }
 
@@ -290,7 +296,8 @@ TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
 							  return std::function<void()>([] {});
 						  },
 						  [&](const Link &) { ++openedOtherServer; },
-						  [&](const Link &) { ++openedOriginAccount; }),
+						  [&](const Link &) { ++openedOriginAccount; },
+						  [](const Link &) {}),
 					  &pin));
 	CHECK_EQ(confirmations, 1);
 	CHECK_EQ(openedOtherServer, 0);
@@ -374,7 +381,8 @@ TEST_CASE(FragmentLinkV1NonV1DispatchCancelsPendingConsent) {
 		UrlDispatchHandlers([](const Link &, ConfirmationPrompt,
 							   auto) { return std::function<void()>([] {}); },
 							[&](const Link &) { ++opened; },
-							[&](const Link &) { ++opened; }));
+							[&](const Link &) { ++opened; },
+							[](const Link &) {}));
 	CHECK(!handled);
 	CHECK_EQ(closedBoxes, 1);
 	if (firstConsent) {
@@ -403,7 +411,8 @@ TEST_CASE(FragmentLinkV1OsStartUrlCancelsPendingConsent) {
 				firstConsent = std::move(consent);
 				return std::function<void()>([&] { ++closedBoxes; });
 			},
-			[&](const Link &) { ++opened; }, [&](const Link &) { ++opened; })));
+			[&](const Link &) { ++opened; }, [&](const Link &) { ++opened; },
+			[](const Link &) {})));
 	CHECK_EQ(closedBoxes, 0);
 	CancelPendingConsentForStartUrls(
 		QList<QUrl>{QUrl(u"tg://resolve?domain=bob"_q)});

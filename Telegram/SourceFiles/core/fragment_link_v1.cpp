@@ -697,6 +697,7 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 	const auto showConfirmation = handlers.confirmationHandler();
 	auto openOtherServer = handlers.otherServerHandler();
 	auto openDefaultServer = handlers.defaultServerHandler();
+	auto openSourceAccount = handlers.sourceAccountHandler();
 	const auto showFor = [&](ConfirmationPrompt prompt) {
 		return [show = showConfirmation, prompt](const Link &link,
 												 ConsentResult consent) {
@@ -707,7 +708,7 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 		handlers.openDefaultServer(result.link);
 	} else if (sameOriginRoute) {
 		gate.request(result.link, showFor(prompt),
-					 [open = std::move(openDefaultServer)](
+					 [open = std::move(openSourceAccount)](
 						 const Link &confirmed) { open(confirmed); });
 	} else {
 		gate.request(result.link, showFor(prompt),

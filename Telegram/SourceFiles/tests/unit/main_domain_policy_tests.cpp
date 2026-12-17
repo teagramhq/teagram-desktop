@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_domain_policy.h"
+#include "mtproto/mtproto_dc_options.h"
 #include "storage/details/storage_file_utilities.h"
 #include "storage/storage_domain.h"
 
@@ -580,4 +581,21 @@ TEST_CASE(LegacyAccountsOrderMigratesOnlyUnambiguousSessionIds) {
 									  {101, 1002},
 								  });
 	CHECK(ambiguous == (std::vector<uint64>{101}));
+}
+
+TEST_CASE(LegacyAccountsOrderMigratesTestModeSessionIds) {
+	using Main::details::LegacySessionUniqueIdForOrder;
+	using Main::details::MigrateLegacyAccountsOrder;
+	constexpr auto userId = uint64(101);
+	const auto legacyId = LegacySessionUniqueIdForOrder(userId, true);
+	const auto currentId = MTP::ComposeSessionUniqueId(userId, 0, true);
+	const auto expectedLegacyId = userId | (uint64(1) << 56);
+	CHECK_EQ(legacyId, expectedLegacyId);
+	CHECK(legacyId != currentId);
+	const auto restored = MigrateLegacyAccountsOrder(
+		std::vector<uint64>{legacyId},
+		std::vector<Main::details::LegacyAccountOrderId<uint64>>{
+			{legacyId, currentId},
+		});
+	CHECK(restored == (std::vector<uint64>{currentId}));
 }

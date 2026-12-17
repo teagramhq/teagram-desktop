@@ -119,13 +119,16 @@ class UrlDispatchHandlers final {
 	using OpenLink = std::function<void(const Link &)>;
 
 	UrlDispatchHandlers(ShowConfirmation showOtherServerConfirmation,
-						OpenLink openOtherServer, OpenLink openDefaultServer)
+						OpenLink openOtherServer, OpenLink openDefaultServer,
+						OpenLink openSourceAccount)
 		: _showOtherServerConfirmation(std::move(showOtherServerConfirmation)),
 		  _openOtherServer(std::move(openOtherServer)),
-		  _openDefaultServer(std::move(openDefaultServer)) {
+		  _openDefaultServer(std::move(openDefaultServer)),
+		  _openSourceAccount(std::move(openSourceAccount)) {
 		Expects(_showOtherServerConfirmation != nullptr);
 		Expects(_openOtherServer != nullptr);
 		Expects(_openDefaultServer != nullptr);
+		Expects(_openSourceAccount != nullptr);
 	}
 
 	[[nodiscard]] ShowConfirmation confirmationHandler() const {
@@ -137,12 +140,16 @@ class UrlDispatchHandlers final {
 	[[nodiscard]] OpenLink defaultServerHandler() const {
 		return _openDefaultServer;
 	}
+	[[nodiscard]] OpenLink sourceAccountHandler() const {
+		return _openSourceAccount;
+	}
 	void openDefaultServer(const Link &link) const { _openDefaultServer(link); }
 
   private:
 	ShowConfirmation _showOtherServerConfirmation;
 	OpenLink _openOtherServer;
 	OpenLink _openDefaultServer;
+	OpenLink _openSourceAccount;
 };
 
 [[nodiscard]] std::optional<Link> Decode(const QString &fragment);

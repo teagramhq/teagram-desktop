@@ -199,8 +199,8 @@ std::vector<not_null<Account*>> Domain::orderedAccounts() const {
 		}
 		const auto &session = account->session();
 		sessions.push_back({
-			.legacyId = MTP::ComposeSessionUniqueId(session.userId().bare, 0,
-													session.isTestMode()),
+			.legacyId = Main::details::LegacySessionUniqueIdForOrder(
+				session.userId().bare, session.isTestMode()),
 			.currentId = session.uniqueId(),
 		});
 	}

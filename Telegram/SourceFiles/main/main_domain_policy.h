@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/basic_types.h"
+
 #include <cstddef>
 #include <map>
 #include <optional>
@@ -127,6 +129,14 @@ template <typename Id> struct LegacyAccountOrderId final {
 	Id legacyId = 0;
 	Id currentId = 0;
 };
+
+inline constexpr auto kLegacySessionUniqueIdTestModeBit = uint64(1) << 56;
+
+[[nodiscard]] inline uint64 LegacySessionUniqueIdForOrder(uint64 userBare,
+														  bool testMode) {
+	return userBare
+		   | (testMode ? kLegacySessionUniqueIdTestModeBit : uint64(0));
+}
 
 template <typename Id>
 [[nodiscard]] inline std::vector<Id> MigrateLegacyAccountsOrder(

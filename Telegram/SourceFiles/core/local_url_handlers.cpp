@@ -1990,6 +1990,14 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					selection.normalizedSelection, link);
 				static_cast<void>(domain.addLinkedServerActivated(
 					environment, std::move(pending)));
+			},
+			[weakController, click](const FragmentLinkV1::Link &link) {
+				if (const auto source = weakController.get();
+					source
+					&& OpenFragmentLinkInController(link, source, click)) {
+					return;
+				}
+				Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
 			}),
 		controller ? &originatingPin : nullptr);
 }
