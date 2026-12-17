@@ -274,6 +274,16 @@ class AccountLifecycleRegressionAccess {
 	static void triggerMtpGlobalFail(Main::Account &account) {
 		account._mtp->triggerGlobalFailHandlerForRegressionTest();
 	}
+	static void triggerMtpGlobalFailFromWorker(Main::Account &account) {
+		auto *const mtp = account._mtp.get();
+		std::thread([=] {
+			mtp->triggerGlobalFailHandlerForRegressionTest();
+		}).join();
+	}
+	[[nodiscard]] static bool
+	pendingAuthorizationFailureObserved(const Main::Account &account) {
+		return account.pendingAuthorizationFailureObservedForRegressionTest();
+	}
 	static void recordPendingAuthorizationFailure(Main::Account &account) {
 		account.recordPendingAuthorizationFailureForRegressionTest();
 	}
@@ -21807,7 +21817,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"snapshots");
 	}
 	static_cast<void>(Storage::details::Sync());
-	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
+	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFailFromWorker(
+		*account);
+	if (Tests::AccountLifecycleRegressionAccess::
+			pendingAuthorizationFailureObserved(*account)) {
+		return failAccountLifecycle(
+			"the global failure handler touched pending authorization off the "
+			"GUI thread");
+	}
+	QCoreApplication::processEvents();
 	Storage::details::ResumeWriteSchedulingForTest();
 	logoutWritesPaused = false;
 	if (!WaitForRegressionCondition([&] {

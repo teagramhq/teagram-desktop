@@ -219,6 +219,9 @@ struct details::PendingSessionCreation final {
 		  streamVersion(params.streamVersion),
 		  settings(std::move(params.settings)), done(std::move(params.done)) {}
 
+  private:
+	friend class Account;
+
 	MTP::Instance *mtp;
 	uint64 mtpGeneration = 0;
 	MTP::CustomServer pin;
@@ -243,11 +246,12 @@ struct details::PendingSessionCreation final {
 	std::shared_ptr<Storage::details::WriteCancellation> cancellation
 		= std::make_shared<Storage::details::WriteCancellation>();
 
+  public:
 	[[nodiscard]] State state() const { return _state; }
 	[[nodiscard]] bool active() const {
 		return _state != State::Completed && _state != State::RestoringIntent;
 	}
-	void transition(State next) {
+	[[nodiscard]] bool transition(State next) {
 		const auto allowed
 			= (_state == State::Pending
 			   && (next == State::Writing || next == State::Completed))
@@ -259,8 +263,11 @@ struct details::PendingSessionCreation final {
 				  && (next == State::RestoringIntent
 					  || next == State::Completed))
 			  || (_state == State::RestoringIntent && next == State::Completed);
-		Expects(allowed);
+		if (!allowed) {
+			return false;
+		}
 		_state = next;
+		return true;
 	}
 	void complete(bool result) {
 		if (auto callback = base::take(done)) {
@@ -303,7 +310,10 @@ struct details::PendingSessionCreation final {
 				 "marker; the account is not guaranteed closed across "
 				 "restart."));
 		}
-		transition(State::Completed);
+		if (!transition(State::Completed)) {
+			LOG(("MTP Error: refused to complete the pending session after "
+				 "failure-marker restoration."));
+		}
 		complete(false);
 	}
 
@@ -743,8 +753,11 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 						strong->_pendingSessionCreation = nullptr;
 					}
 					if (reservation->active()) {
-						reservation->transition(
-							PendingSessionCreation::State::Completed);
+						if (!reservation->transition(
+								PendingSessionCreation::State::Completed)) {
+							LOG(("MTP Error: refused to complete the rejected "
+								 "session reservation."));
+						}
 					}
 					reservation->complete(false);
 					return;
@@ -759,8 +772,12 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 					},
 					false);
 				if (!resumed) {
-					reservation->transition(
-						PendingSessionCreation::State::Completed);
+					if (!reservation->transition(
+							PendingSessionCreation::State::Completed)) {
+						LOG(("MTP Error: refused to complete the resumed "
+							 "session "
+							 "reservation."));
+					}
 					reservation->complete(false);
 				}
 			});
@@ -821,7 +838,12 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 				finishPendingSessionCreation(pending, false);
 				return;
 			}
-			pending->transition(PendingSessionCreation::State::Writing);
+			if (!pending->transition(PendingSessionCreation::State::Writing)) {
+				LOG(("MTP Error: refused to start the pending authorization "
+					 "write."));
+				finishPendingSessionCreation(pending, false);
+				return;
+			}
 			_local->writeMtpAuthorizationAsync(
 				pending->cancellation,
 				[=] { return serializeMtpAuthorization(pending->userId); },
@@ -962,19 +984,27 @@ void Account::cancelPendingSessionCreation() {
 	}
 	rollbackPendingServerCacheBinding(pending);
 	if (current && pending->markedAuthorized
-		&& !pending->mtp->dcOptions().constructFromSerialized(
+		&& !_mtp->dcOptions().constructFromSerialized(
 			pending->previousOptions)) {
-		pending->mtp->dcOptions().constructBlocked();
+		_mtp->dcOptions().constructBlocked();
 	}
 	if (!sessionWasPublished) {
 		_session.reset();
 	}
 	if (shouldRestoreFailureMarker) {
-		pending->transition(PendingSessionCreation::State::RestoringIntent);
+		if (!pending->transition(
+				PendingSessionCreation::State::RestoringIntent)) {
+			LOG(("MTP Error: refused to restore the pending authorization "
+				 "failure marker."));
+			pending->complete(false);
+			return;
+		}
 		writePendingSessionCreationFailureMarker(pending);
 		return;
 	}
-	pending->transition(PendingSessionCreation::State::Completed);
+	if (!pending->transition(PendingSessionCreation::State::Completed)) {
+		LOG(("MTP Error: refused to complete the canceled session creation."));
+	}
 	pending->complete(false);
 }
 
@@ -1012,7 +1042,13 @@ void Account::finishPendingSessionCreation(
 	}
 	if (committed && valid) {
 		if (pending->state() == PendingSessionCreation::State::Writing) {
-			pending->transition(PendingSessionCreation::State::ClearingIntent);
+			if (!pending->transition(
+					PendingSessionCreation::State::ClearingIntent)) {
+				LOG(("MTP Error: refused to clear the pending authorization "
+					 "intent."));
+				finishPendingSessionCreation(pending, false);
+				return;
+			}
 			clearPendingSessionCreationIntent(pending, 1);
 			return;
 		}
@@ -1037,8 +1073,12 @@ void Account::finishPendingSessionCreation(
 					 "the "
 					 "account was destroyed during session publication."));
 				if (pending->active()) {
-					pending->transition(
-						PendingSessionCreation::State::Completed);
+					if (!pending->transition(
+							PendingSessionCreation::State::Completed)) {
+						LOG(("MTP Error: refused to complete the destroyed "
+							 "session "
+							 "creation."));
+					}
 					pending->complete(false);
 				}
 				return;
@@ -1066,8 +1106,12 @@ void Account::finishPendingSessionCreation(
 					 "%1.")
 						.arg(reason));
 				if (pending->active()) {
-					pending->transition(
-						PendingSessionCreation::State::Completed);
+					if (!pending->transition(
+							PendingSessionCreation::State::Completed)) {
+						LOG(("MTP Error: refused to complete the rejected "
+							 "session "
+							 "publication."));
+					}
 					if (strong->_pendingSessionCreation == pending) {
 						strong->_pendingSessionCreation = nullptr;
 					}
@@ -1088,7 +1132,11 @@ void Account::finishPendingSessionCreation(
 				}
 				return;
 			}
-			pending->transition(PendingSessionCreation::State::Completed);
+			if (!pending->transition(
+					PendingSessionCreation::State::Completed)) {
+				LOG(("MTP Error: refused to complete the published session "
+					 "creation."));
+			}
 			strong->_pendingSessionCreation = nullptr;
 			strong->local().writeSelf();
 			if (pending->writeMtpDataOnCompletion) {
@@ -1117,12 +1165,12 @@ void Account::finishPendingSessionCreation(
 	rollbackPendingServerCacheBinding(pending);
 	if (isCurrent(pending)) {
 		if (pending->markedAuthorized) {
-			if (!pending->mtp->dcOptions().constructFromSerialized(
+			if (!_mtp->dcOptions().constructFromSerialized(
 					pending->previousOptions)) {
-				pending->mtp->dcOptions().constructBlocked();
+				_mtp->dcOptions().constructBlocked();
 			}
 		} else {
-			pending->mtp->dcOptions().constructBlocked();
+			_mtp->dcOptions().constructBlocked();
 		}
 	}
 	_session.reset();
@@ -1152,14 +1200,22 @@ void Account::finishPendingSessionCreation(
 		}
 	}
 	if (shouldRestoreFailureMarker) {
-		pending->transition(PendingSessionCreation::State::RestoringIntent);
+		if (!pending->transition(
+				PendingSessionCreation::State::RestoringIntent)) {
+			LOG(("MTP Error: refused to restore the failed authorization "
+				 "intent."));
+			pending->complete(false);
+			return;
+		}
 		writePendingSessionCreationFailureMarker(pending);
 		return;
 	}
 	if (_pendingSessionCreation == pending) {
 		_pendingSessionCreation = nullptr;
 	}
-	pending->transition(PendingSessionCreation::State::Completed);
+	if (!pending->transition(PendingSessionCreation::State::Completed)) {
+		LOG(("MTP Error: refused to complete the failed session creation."));
+	}
 	pending->complete(false);
 }
 
@@ -1194,6 +1250,11 @@ void Account::writePendingSessionCreationFailureMarker(
 void Account::recordPendingAuthorizationFailureForRegressionTest() {
 	Expects(_pendingSessionCreation != nullptr);
 	_pendingSessionCreation->recordAuthorizationFailure();
+}
+
+bool Account::pendingAuthorizationFailureObservedForRegressionTest() const {
+	return _pendingSessionCreation
+		   && _pendingSessionCreation->authorizationFailureObserved();
 }
 #endif
 
@@ -1583,9 +1644,9 @@ bool Account::startMtp(
 	_mtp->setGlobalFailHandler(
 		[=](const MTP::Error &error, const MTP::Response &) {
 			const auto errorType = error.type();
-			if (const auto pending = _pendingSessionCreation;
-				pending && pending->recordAuthorizationFailure()) {
-				crl::on_main(this, [=] {
+			crl::on_main(this, [=] {
+				if (const auto pending = _pendingSessionCreation;
+					pending && pending->recordAuthorizationFailure()) {
 					if (!handlePendingAuthorizationFailure(pending)) {
 						LOG(("MTP Error: global failure %1 ignored for a "
 							 "replaced or stale session creation.")
@@ -1594,14 +1655,12 @@ bool Account::startMtp(
 					}
 					LOG(("MTP Error: global failure forced logout: %1")
 							.arg(errorType));
-				});
-			} else if (const auto session = maybeSession()) {
-				crl::on_main(session, [=] {
+				} else if (const auto session = maybeSession()) {
 					LOG(("MTP Error: global failure forced logout: %1")
 							.arg(errorType));
 					logOut();
-				});
-			}
+				}
+			});
 		});
 	const auto mainDcConnection
 		= _mtp->lifetime().make_state<Api::details::UpdateConnectionState>(

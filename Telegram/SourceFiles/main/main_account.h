@@ -267,6 +267,8 @@ private:
 		const std::shared_ptr<details::PendingSessionCreation> &pending);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void recordPendingAuthorizationFailureForRegressionTest();
+	[[nodiscard]] bool
+	pendingAuthorizationFailureObservedForRegressionTest() const;
 #endif
 
 	const not_null<Domain*> _domain;

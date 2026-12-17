@@ -318,11 +318,14 @@ void Step::createSession(
 				[dataName, weak](bool written) {
 					if (!written) {
 						LOG(("Local Storage Error: could not flush post-auth "
-							 "state for account '%1'; rescheduling the "
-							 "session settings save.")
+							 "state for account '%1'; rescheduling account "
+							 "prefs, "
+							 "map, and session settings writes.")
 								.arg(dataName));
 						if (const auto strong = weak.get()) {
 							if (strong->sessionExists()) {
+								strong->local().writePrefsDelayed();
+								strong->local().writeMapDelayed();
 								strong->session().saveSettingsDelayed();
 							}
 						}
