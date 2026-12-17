@@ -220,7 +220,7 @@ struct details::PendingSessionCreation final {
 		  settings(std::move(params.settings)), done(std::move(params.done)) {}
 
   private:
-	friend class Account;
+	friend class ::Main::Account;
 
 	MTP::Instance *mtp;
 	uint64 mtpGeneration = 0;
