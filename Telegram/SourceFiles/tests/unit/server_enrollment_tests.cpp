@@ -2153,6 +2153,31 @@ TEST_CASE(PostAuthIntentFailureRetriesPrefsAndMapBeforeSnapshot) {
 	CHECK(durableIntentSeenAtSnapshot);
 }
 
+TEST_CASE(ExistingServerCacheBindingAcceptsUnknownIdentity) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(account->ensureServerCacheBinding(binding));
+
+	CHECK(account->ensureServerCacheBinding(Storage::ServerCacheBinding()));
+	CHECK(account->checkServerCacheBinding(binding.fingerprint, binding.userId)
+		  == Storage::ServerCacheBindingStatus::Match);
+}
+
 TEST_CASE(QueuedLoginDoesNotReplacePreservedServerCacheBinding) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

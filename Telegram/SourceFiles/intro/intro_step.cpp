@@ -323,8 +323,8 @@ void Step::createSession(
 						if (const auto strong = weak.get();
 							strong && strong->sessionExists()) {
 							strong->session().saveSettingsDelayed();
-							Ui::show(
-								Ui::MakeInformBox(Lang::Hard::ServerError()));
+							Ui::show(Ui::MakeInformBox(
+								Lang::Hard::SecureSaveError()));
 						}
 					}
 				},

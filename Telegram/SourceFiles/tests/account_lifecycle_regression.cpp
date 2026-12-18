@@ -298,7 +298,7 @@ class AccountLifecycleRegressionAccess {
 		});
 	}
 	static void resetAuthorizationKeys(Main::Account &account) {
-		account.resetAuthorizationKeys();
+		static_cast<void>(account.resetAuthorizationKeys());
 	}
 	[[nodiscard]] static std::optional<Storage::ServerCacheBinding>
 	forgetBindingForRegressionTest(const Main::Account &account) {
@@ -20974,7 +20974,28 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		}
 		retryPassed = true;
 	}
-	return retryPassed && cleanFixture();
+	if (!retryPassed) {
+		return false;
+	}
+	if (primary->isLayerShown()) {
+		primary->hideLayer(anim::type::instant);
+	}
+	const auto dataFailureVariable
+		= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_DATA_WRITE");
+	qputenv(dataFailureVariable.constData(), "1");
+	const auto restoreDataFailure
+		= gsl::finally([&] { qunsetenv(dataFailureVariable.constData()); });
+	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
+	const auto resetFailureHandled = WaitForRegressionCondition([&] {
+		return !account->sessionExists() && account->mtp().dcOptions().blocked()
+			   && account->local().mtpAuthorizationWriteFailed()
+			   && account->local().mtpAuthorizationFailureMarkerPresent()
+			   && primary->isLayerShown();
+	});
+	if (primary->isLayerShown()) {
+		primary->hideLayer(anim::type::instant);
+	}
+	return resetFailureHandled && cleanFixture();
 }
 
 [[nodiscard]] bool PendingLoginSiblingLogoutPreservesPasscode() {

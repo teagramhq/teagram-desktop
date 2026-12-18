@@ -920,6 +920,10 @@ bool Account::writeMtpData(bool sync) {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	Tests::RecordLifecycleWriteForRegressionTest(
 		Tests::LifecycleWriteForRegressionTest::AuthorizationReplacementData);
+	if (qEnvironmentVariableIsSet(
+			"TDESKTOP_FAIL_MTP_AUTHORIZATION_DATA_WRITE")) {
+		return false;
+	}
 #endif
 
 #ifdef TDESKTOP_UNIT_TESTS
@@ -993,6 +997,9 @@ bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 		return false;
 	}
 	if (const auto current = readServerCacheBinding()) {
+		if (!binding.fingerprintKnown && !binding.userIdKnown) {
+			return true;
+		}
 		return SameServerCacheBinding(*current, binding);
 	}
 	EncryptedDescriptor marker(sizeof(quint32) + sizeof(quint8)

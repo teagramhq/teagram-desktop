@@ -1899,7 +1899,8 @@ void Account::loggedOut(UserId sessionUserId) {
 			_mtp->dcOptions().constructUnenrolled();
 		}
 		_storedSessionRestorePending = storedSessionRestoreWasPending;
-		resetAuthorizationKeys();
+		const auto replacementWritesAccepted
+			= resetAuthorizationKeys(sessionUserId);
 		if (clearedAuthorization || unbound
 			|| local().mtpAuthorizationWriteFailed()) {
 			const auto pin = _mtp->dcOptions().customServer();
@@ -1912,31 +1913,34 @@ void Account::loggedOut(UserId sessionUserId) {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 			_forgetBindingForRegressionTest = binding;
 #endif
-			local().writeMtpConfigAsync(crl::guard(this, [=](bool written) {
-				if (written) {
-					return;
-				}
-				LOG(("MTP Error: could not persist the cleared authorization "
-					 "config during logout; keeping the account blocked."));
-				local().writeMtpAuthorizationFailureAsync(
-					crl::guard(this, [=](bool marked) {
-						if (!marked) {
-							LOG(("MTP Error: could not persist the "
-								 "authorization failure marker during "
-								 "logout."));
-						}
-						if (_mtp) {
-							_mtp->dcOptions().constructBlocked();
-						}
-						Ui::show(MakePinFailureBox(
-							PinFailure::AuthorizationWriteFailed,
-							crl::guard(this, [=] {
-								return details::CommitServerForget(
-									_local.get(), binding,
-									[] { Core::Restart(); });
-							})));
-					}));
-			}));
+			if (replacementWritesAccepted) {
+				local().writeMtpConfigAsync(crl::guard(this, [=](bool written) {
+					if (written) {
+						return;
+					}
+					LOG(("MTP Error: could not persist the cleared "
+						 "authorization config during logout; keeping the "
+						 "account blocked."));
+					local().writeMtpAuthorizationFailureAsync(
+						crl::guard(this, [=](bool marked) {
+							if (!marked) {
+								LOG(("MTP Error: could not persist the "
+									 "authorization failure marker during "
+									 "logout."));
+							}
+							if (_mtp) {
+								_mtp->dcOptions().constructBlocked();
+							}
+							Ui::show(MakePinFailureBox(
+								PinFailure::AuthorizationWriteFailed,
+								crl::guard(this, [=] {
+									return details::CommitServerForget(
+										_local.get(), binding,
+										[] { Core::Restart(); });
+								})));
+						}));
+				}));
+			}
 		}
 	} else {
 		discardStaleAuthorizationState();
@@ -2041,7 +2045,7 @@ void Account::destroyStaleAuthorizationKeys() {
 			}
 			LOG(("MTP Info: destroying stale keys, count: %1"
 				).arg(_mtpKeysToDestroy.size()));
-			resetAuthorizationKeys();
+			static_cast<void>(resetAuthorizationKeys());
 			return;
 		}
 	}
@@ -2416,8 +2420,9 @@ void Account::cancelServerEndpointRefresh() {
 	_endpointRefresh.reset();
 }
 
-void Account::resetAuthorizationKeys() {
+bool Account::resetAuthorizationKeys(UserId sessionUserId) {
 	Expects(_mtp != nullptr);
+	const auto forgetUserId = sessionUserId ? sessionUserId : loggedOutUserId();
 	const auto storedRestoreWasPending = _storedSessionRestorePending;
 	cancelPendingSessionCreation();
 	if (sessionExists() || _storedSessionRestorePending) {
@@ -2450,23 +2455,50 @@ void Account::resetAuthorizationKeys() {
 	if (storedRestoreWasPending) {
 		_sessionRestoreFailed.fire({});
 	}
-	if (!local().writeMtpConfig()) {
-		LOG(("MTP Error: could not persist replacement authorization config; "
-			 "keeping the account blocked."));
+	const auto pin = _mtp->dcOptions().customServer();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = bool(pin.key),
+		.fingerprint = pin.key ? pin.key->fingerprint() : uint64(0),
+		.userIdKnown = bool(forgetUserId),
+		.userId = forgetUserId.bare,
+	};
+	auto failureScheduled = false;
+	auto writesAccepted = true;
+	const auto scheduleAuthorizationWriteFailure = [&] {
+		if (failureScheduled) {
+			return;
+		}
+		failureScheduled = true;
 		_mtp->dcOptions().constructBlocked();
 		local().writeMtpAuthorizationFailureAsync(
 			crl::guard(this, [=](bool written) {
 				if (!written) {
 					LOG(("MTP Error: could not persist the authorization "
-						 "failure "
-						 "marker during key reset."));
+						 "failure marker during key reset."));
 				}
 				if (_mtp) {
 					_mtp->dcOptions().constructBlocked();
 				}
+				Ui::show(MakePinFailureBox(
+					PinFailure::AuthorizationWriteFailed, crl::guard(this, [=] {
+						return details::CommitServerForget(
+							_local.get(), binding, [] { Core::Restart(); });
+					})));
 			}));
+	};
+	if (!local().writeMtpConfig()) {
+		writesAccepted = false;
+		LOG(("MTP Error: could not persist replacement authorization config; "
+			 "keeping the account blocked."));
+		scheduleAuthorizationWriteFailure();
 	}
-	local().writeMtpData();
+	if (!local().writeMtpData()) {
+		writesAccepted = false;
+		LOG(("MTP Error: could not persist replacement authorization data; "
+			 "keeping the account blocked."));
+		scheduleAuthorizationWriteFailure();
+	}
+	return writesAccepted;
 }
 
 } // namespace Main

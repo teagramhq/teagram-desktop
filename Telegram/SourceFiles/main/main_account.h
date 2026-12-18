@@ -240,7 +240,7 @@ private:
 		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	[[nodiscard]] bool authorizationStateMatchesCurrentPin(
 		const std::optional<MTP::CustomServer> &pin) const;
-	void resetAuthorizationKeys();
+	bool resetAuthorizationKeys(UserId sessionUserId = UserId());
 	[[nodiscard]] MTP::ServerEndpointRefreshEligibility
 	serverEndpointRefreshEligibility(const MTP::CustomServer &pin) const;
 	[[nodiscard]] bool canRefreshServerEndpoint() const;
