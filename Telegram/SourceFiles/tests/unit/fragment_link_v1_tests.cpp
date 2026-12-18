@@ -286,19 +286,18 @@ TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
 	auto confirmations = 0;
 	auto openedOtherServer = 0;
 	auto openedOriginAccount = 0;
-	CHECK(DispatchUrl(gate, u"https://web.teagram.io/"_q + *code,
-					  UrlDispatchHandlers(
-						  [&](const Link &, ConfirmationPrompt prompt,
-							  std::function<void(bool)>) {
-							  CHECK(prompt
-									== ConfirmationPrompt::SameServerInvite);
-							  ++confirmations;
-							  return std::function<void()>([] {});
-						  },
-						  [&](const Link &) { ++openedOtherServer; },
-						  [&](const Link &) { ++openedOriginAccount; },
-						  [](const Link &) {}),
-					  &pin));
+	CHECK(DispatchUrl(
+		gate, u"https://web.teagram.io/"_q + *code,
+		UrlDispatchHandlers(
+			[&](const Link &, ConfirmationPrompt prompt,
+				std::function<void(bool)>) {
+				CHECK(prompt == ConfirmationPrompt::SameServerInvite);
+				++confirmations;
+				return std::function<void()>([] {});
+			},
+			[&](const Link &) { ++openedOtherServer; },
+			[&](const Link &) { ++openedOriginAccount; }, [](const Link &) {}),
+		&pin));
 	CHECK_EQ(confirmations, 1);
 	CHECK_EQ(openedOtherServer, 0);
 	CHECK_EQ(openedOriginAccount, 0);
