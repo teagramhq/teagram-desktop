@@ -82,6 +82,7 @@ void QueueFileOperation(const QString &name, const QString &basePath,
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void PauseWriteSchedulingForTest();
 void ResumeWriteSchedulingForTest();
+void ClearWriteFailuresForTest();
 #endif
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetWriteBeforeCommitForTest(Fn<void()> callback);

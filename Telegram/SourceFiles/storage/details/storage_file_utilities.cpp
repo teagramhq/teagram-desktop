@@ -22,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 namespace Storage {
 namespace details {
@@ -102,6 +103,13 @@ struct WriteEntry {
 	std::shared_ptr<WriteCancellation> cancellation;
 };
 
+struct FailedWrite {
+	QString basePath;
+	QString base;
+	QStringList removePaths;
+	bool operation = false;
+};
+
 class WriteManager final {
 public:
 	explicit WriteManager(crl::weak_on_thread<WriteManager> weak);
@@ -112,6 +120,7 @@ public:
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
+	void clearWriteFailuresForTest();
 	// clang-format off
 #endif
 
@@ -119,9 +128,11 @@ private:
 	// clang-format on
 	void scheduleWrite();
 	void writeScheduled();
-	bool writeOneScheduledNow(const QString &basePath = QString(),
-							  bool *success = nullptr);
+	bool writeOneScheduledNow();
 	[[nodiscard]] bool writeNow(WriteEntry &&entry);
+	void recordWriteFailure(const WriteEntry &entry);
+	void clearWriteFailure(const WriteEntry &entry);
+	[[nodiscard]] bool hasWriteFailure(const QString &basePath) const;
 
 	template <typename File>
 	[[nodiscard]] bool open(File &file, const WriteEntry &entry, char postfix);
@@ -133,6 +144,7 @@ private:
 
 	crl::weak_on_thread<WriteManager> _weak;
 	std::deque<WriteEntry> _scheduled;
+	std::vector<FailedWrite> _failedWrites;
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	bool _writeSchedulingPausedForTest = false;
 #endif
@@ -148,6 +160,7 @@ public:
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
+	void clearWriteFailuresForTest();
 	// clang-format off
 #endif
 
@@ -204,7 +217,13 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 		_scheduled.erase(_scheduled.begin() + i);
 		--barrier;
 		const auto batch = queued.batch;
+		const auto cancellation = queued.cancellation;
 		const auto written = writeNow(std::move(queued));
+		if (!written && !(cancellation && cancellation->cancelled())) {
+			recordWriteFailure(queued);
+		} else if (written) {
+			clearWriteFailure(queued);
+		}
 		if (batch) {
 			batch->complete(written);
 		}
@@ -218,7 +237,13 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 			auto queued = std::move(*i);
 			i = _scheduled.erase(i);
 			const auto batch = queued.batch;
+			const auto cancellation = queued.cancellation;
 			const auto written = writeNow(std::move(queued));
+			if (!written && !(cancellation && cancellation->cancelled())) {
+				recordWriteFailure(queued);
+			} else if (written) {
+				clearWriteFailure(queued);
+			}
 			if (batch) {
 				batch->complete(written);
 			}
@@ -236,7 +261,13 @@ bool WriteManager::writeSync(WriteEntry &&entry) {
 			batch->complete(false);
 		}
 	}
+	const auto cancellation = entry.cancellation;
 	const auto written = writeNow(std::move(entry));
+	if (!written && !(cancellation && cancellation->cancelled())) {
+		recordWriteFailure(entry);
+	} else if (written) {
+		clearWriteFailure(entry);
+	}
 	return written;
 }
 
@@ -338,14 +369,46 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSyncAll(const QString &basePath) {
-	auto result = true;
-	while (writeOneScheduledNow(basePath, &result)) {
+	while (writeOneScheduledNow()) {
 	}
-	return result;
+	return !hasWriteFailure(basePath);
 }
 
-bool WriteManager::writeOneScheduledNow(const QString &basePath,
-										bool *success) {
+void WriteManager::recordWriteFailure(const WriteEntry &entry) {
+	const auto same = [&](const FailedWrite &failed) {
+		return failed.basePath == entry.basePath && failed.base == entry.base
+			   && failed.removePaths == entry.removePaths
+			   && failed.operation == bool(entry.operation);
+	};
+	const auto i
+		= std::find_if(_failedWrites.begin(), _failedWrites.end(), same);
+	if (i == _failedWrites.end()) {
+		_failedWrites.push_back({entry.basePath, entry.base, entry.removePaths,
+								 bool(entry.operation)});
+	}
+}
+
+void WriteManager::clearWriteFailure(const WriteEntry &entry) {
+	const auto same = [&](const FailedWrite &failed) {
+		return failed.basePath == entry.basePath && failed.base == entry.base
+			   && failed.removePaths == entry.removePaths
+			   && failed.operation == bool(entry.operation);
+	};
+	_failedWrites.erase(
+		std::remove_if(_failedWrites.begin(), _failedWrites.end(), same),
+		_failedWrites.end());
+}
+
+bool WriteManager::hasWriteFailure(const QString &basePath) const {
+	return std::any_of(_failedWrites.begin(), _failedWrites.end(),
+					   [&](const FailedWrite &failed) {
+						   return basePath.isEmpty()
+								  || failed.basePath.isEmpty()
+								  || failed.basePath == basePath;
+					   });
+}
+
+bool WriteManager::writeOneScheduledNow() {
 	if (_scheduled.empty()) {
 		return false;
 	}
@@ -357,11 +420,9 @@ bool WriteManager::writeOneScheduledNow(const QString &basePath,
 	const auto cancellation = entry.cancellation;
 	const auto written = writeNow(std::move(entry));
 	if (!written && !(cancellation && cancellation->cancelled())) {
-		if (success
-			&& (basePath.isEmpty() || entry.basePath.isEmpty()
-				|| entry.basePath == basePath)) {
-			*success = false;
-		}
+		recordWriteFailure(entry);
+	} else if (written) {
+		clearWriteFailure(entry);
 	}
 	if (batch) {
 		batch->complete(written);
@@ -499,6 +560,8 @@ void WriteManager::resumeWriteSchedulingForTest() {
 	scheduleWrite();
 }
 
+void WriteManager::clearWriteFailuresForTest() { _failedWrites.clear(); }
+
 void AsyncWriteManager::pauseWriteSchedulingForTest() {
 	Expects(!_finished);
 	if (!_manager) {
@@ -512,6 +575,14 @@ void AsyncWriteManager::resumeWriteSchedulingForTest() {
 	Expects(!_finished && _manager.has_value());
 	_manager->with_sync(
 		[](WriteManager &manager) { manager.resumeWriteSchedulingForTest(); });
+}
+
+void AsyncWriteManager::clearWriteFailuresForTest() {
+	Expects(!_finished);
+	if (_manager) {
+		_manager->with_sync(
+			[](WriteManager &manager) { manager.clearWriteFailuresForTest(); });
+	}
 }
 
 #endif
@@ -615,6 +686,8 @@ bool HasActiveWriteBatch() { return bool(ActiveWriteBatch); }
 void PauseWriteSchedulingForTest() { Manager.pauseWriteSchedulingForTest(); }
 
 void ResumeWriteSchedulingForTest() { Manager.resumeWriteSchedulingForTest(); }
+
+void ClearWriteFailuresForTest() { Manager.clearWriteFailuresForTest(); }
 
 #endif
 
