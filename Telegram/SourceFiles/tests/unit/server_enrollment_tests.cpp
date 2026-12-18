@@ -4040,8 +4040,8 @@ TEST_CASE(MtpConfigAndDataAsyncReportsCommitFailure) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
-	const auto dataPath = directory.path() + u"tdata/"_q;
+	const auto basePath = directory.filePath(u"account"_q) + QDir::separator();
+	const auto dataPath = directory.filePath(u"tdata"_q) + QDir::separator();
 	CHECK(QDir().mkpath(basePath));
 	CHECK(QDir().mkpath(dataPath));
 	auto account = MakeEnrollmentStorageAccount(
