@@ -2771,8 +2771,13 @@ TEST_CASE(ProxySelectionChangesRefreshAndCancelTheRightChecks) {
 TEST_CASE(ProxySelectionChangeRefreshesBothSavedAndNewRows) {
 	auto web = MTP::ProxyData();
 	web.type = MTP::ProxyData::Type::Web;
+	web.setWebAddress(u"proxy.example"_q);
+	web.port = 443;
+	web.password = u"00112233445566778899aabbccddeeff"_q;
 	auto socks = MTP::ProxyData();
 	socks.type = MTP::ProxyData::Type::Socks5;
+	socks.host = u"socks.example"_q;
+	socks.port = 1080;
 	auto updated = std::vector<MTP::ProxyData>();
 
 	Main::details::forEachProxySelectionChange(
