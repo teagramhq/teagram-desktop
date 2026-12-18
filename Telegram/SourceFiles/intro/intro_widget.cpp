@@ -105,6 +105,8 @@ Widget::Widget(QWidget *parent, not_null<Window::Controller *> controller,
 		getData()->serverSelection = linkedServer->selection();
 		getData()->setLinkedServer({
 			.selection = linkedServer->selection(),
+			.displayHost = linkedServer->displayHost(),
+			.sameServerInvite = linkedServer->sameServerInvite(),
 			.opening = linkedServer->opening(),
 		});
 		if (const auto secret
@@ -703,17 +705,20 @@ void ShowServerReenrollmentPrompt(not_null<Main::Account *> account,
 						box->closeBox();
 						return;
 					}
-					const auto started = strong->beginServerReenrollment(
-						Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
-						true);
+					*advancing = true;
 					box->closeBox();
-					if (started) {
-						if (!completeInPlace || !completeInPlace()) {
-							Core::Restart();
-						}
-					} else if (failed) {
-						failed();
-					}
+					strong->beginServerReenrollment(
+						Main::details::ServerReenrollmentPrompt::
+							DestructiveConfirmation,
+						true, [=](bool started) {
+							if (started) {
+								if (!completeInPlace || !completeInPlace()) {
+									Core::Restart();
+								}
+							} else if (failed) {
+								failed();
+							}
+						});
 				},
 				st::attentionBoxButton);
 		}));
@@ -764,14 +769,12 @@ void ShowServerIdentityChange(not_null<Main::Account *> account,
 		qint64(report.pinnedFingerprint));
 	const auto presented = QString::number(
 		qint64(report.presentedFingerprint));
+	const auto host = !report.pinnedHostname.isEmpty() ? report.pinnedHostname
+													   : report.dialledAddress;
 	auto text = tr::lng_intro_server_identity_changed(
-		tr::now,
-		lt_pinned_fingerprint,
-		pinned,
-		lt_presented_fingerprint,
-		presented);
-	if (!report.pinnedHostname.isEmpty()
-		|| !report.dialledAddress.isEmpty()) {
+		tr::now, lt_server, host, lt_pinned_fingerprint, pinned,
+		lt_presented_fingerprint, presented);
+	if (!report.pinnedHostname.isEmpty() || !report.dialledAddress.isEmpty()) {
 		text.append(u"\n\nPinned hostname: "_q)
 			.append(report.pinnedHostname.isEmpty()
 				? u"unknown"_q

@@ -199,6 +199,14 @@ void WriteAccountsWithRetriesAsync(RunAsync &&runAsync, RunOnMain &&runOnMain,
 		});
 }
 
+template <typename ScheduleLatest>
+void RetryAccountsWriteAfterFailure(bool succeeded,
+									ScheduleLatest &&scheduleLatest) {
+	if (!succeeded) {
+		std::forward<ScheduleLatest>(scheduleLatest)();
+	}
+}
+
 [[nodiscard]] inline std::optional<int>
 SelectAccountForActivation(int preferred,
 						   const std::vector<AccountActivationSlot> &slots) {

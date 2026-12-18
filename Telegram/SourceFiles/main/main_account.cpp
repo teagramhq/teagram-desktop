@@ -820,38 +820,69 @@ void Account::setMtpAuthorization(const QByteArray &serialized) {
 		).arg(_mtpKeysToDestroy.size()));
 }
 
-bool Account::beginServerReenrollment(
-		details::ServerReenrollmentPrompt prompt,
-		bool accepted) {
-	return details::CommitServerReenrollment(prompt, accepted, [=] {
-		if (!_mtp) {
-			return false;
+void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
+									  bool accepted, Fn<void(bool)> done) {
+	if (prompt != details::ServerReenrollmentPrompt::DestructiveConfirmation
+		|| !accepted || !_mtp) {
+		if (done) {
+			done(false);
 		}
-		const auto &dcOptions = _mtp->dcOptions();
-		const auto pin = dcOptions.customServer();
-		if (!details::CanReenrollServerPin(pin.key != nullptr,
-										   dcOptions.isAuthorized(pin.dcId),
-										   dcOptions.hasInheritedPinTrust())) {
-			return false;
+		return;
+	}
+	const auto &dcOptions = _mtp->dcOptions();
+	const auto pin = dcOptions.customServer();
+	if (!details::CanReenrollServerPin(pin.key != nullptr,
+									   dcOptions.isAuthorized(pin.dcId),
+									   dcOptions.hasInheritedPinTrust())) {
+		if (done) {
+			done(false);
 		}
-		if (!_domain->local().writeAccounts(true)) {
+		return;
+	}
+	const auto weak = base::make_weak(this);
+	_domain->local().writeAccountsAsync([weak, done = std::move(done)](
+											bool saved) mutable {
+		if (!weak) {
+			return;
+		}
+		if (!saved) {
 			LOG(("MTP Error: could not persist the account list before "
 				 "server re-enrollment."));
-			return false;
-		}
-		if (!_local->writeServerReenrollmentTombstone()) {
-			if (_local->serverReenrollmentPending()) {
-				LOG(("MTP Warning: server re-enrollment marker rewrite "
-					 "failed; the existing marker remains."));
-			} else {
-				LOG(("MTP Error: could not persist a server re-enrollment "
-					 "marker."));
-				return false;
+			Main::details::RetryAccountsWriteAfterFailure(
+				false, [=] { weak->_domain->scheduleWriteAccounts(); });
+			if (done) {
+				done(false);
 			}
+			return;
 		}
-		cancelServerEndpointRefresh();
-		_mtp->stopForServerEnrollment();
-		return true;
+		weak->_local->writeServerReenrollmentTombstoneAsync(
+			[weak, done = std::move(done)](bool written) mutable {
+				if (!weak) {
+					return;
+				}
+				if (!written && !weak->_local->serverReenrollmentPending()) {
+					LOG(("MTP Error: could not persist a server re-enrollment "
+						 "marker."));
+					if (done) {
+						done(false);
+					}
+					return;
+				} else if (!written) {
+					LOG(("MTP Warning: server re-enrollment marker rewrite "
+						 "failed; the existing marker remains."));
+				}
+				if (!weak->_mtp) {
+					if (done) {
+						done(false);
+					}
+					return;
+				}
+				weak->cancelServerEndpointRefresh();
+				weak->_mtp->stopForServerEnrollment();
+				if (done) {
+					done(true);
+				}
+			});
 	});
 }
 

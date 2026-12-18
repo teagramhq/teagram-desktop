@@ -16,7 +16,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QEventLoop>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QTimer>
 
 #include <functional>
 #include <memory>
@@ -451,6 +453,125 @@ TEST_CASE(AccountsWriteRetriesObserveARealDiskFailure) {
 		Storage::details::Sync();
 	}
 	CHECK(QDir::setCurrent(originalPath));
+}
+
+TEST_CASE(FailedLatestAccountWriteReschedulesAfterDelayedOlderWorker) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-write-reschedule"_q;
+	auto delayedOldWorker = std::function<void()>();
+	auto delayedOldCompletion = std::function<void()>();
+	auto delayedOldSucceeded = false;
+	auto retrySnapshot = std::optional<Storage::AccountsWriteSnapshot>();
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		const auto oldSnapshot = domain.local().prepareAccountsWrite();
+		Main::details::WriteAccountsWithRetriesAsync(
+			[&](auto task) { delayedOldWorker = std::move(task); },
+			[&](auto task) { delayedOldCompletion = std::move(task); },
+			oldSnapshot, [](int) {},
+			[&](bool succeeded) { delayedOldSucceeded = succeeded; });
+		auto added = std::make_unique<Main::Account>(&domain, dataName, 1);
+		domain.accountAddedInStorage({.index = 1, .account = std::move(added)});
+		auto latestSnapshot = domain.local().prepareAccountsWrite();
+		const auto keyPath
+			= QDir(directory.path())
+				  .filePath(u"tdata/key_accounts-write-reschedule"_q);
+		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+			const auto blocked = keyPath + suffix;
+			QFile::remove(blocked);
+			CHECK(QDir().mkpath(blocked));
+		}
+		CHECK(!latestSnapshot.writeAccounts(true));
+		Main::details::RetryAccountsWriteAfterFailure(false, [&] {
+			retrySnapshot = domain.local().prepareAccountsWrite();
+		});
+		CHECK(retrySnapshot.has_value());
+		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+			CHECK(QDir(keyPath + suffix).removeRecursively());
+		}
+		CHECK(static_cast<bool>(delayedOldWorker));
+		if (delayedOldWorker) {
+			delayedOldWorker();
+		}
+		CHECK(static_cast<bool>(delayedOldCompletion));
+		if (delayedOldCompletion) {
+			delayedOldCompletion();
+		}
+		CHECK(delayedOldSucceeded);
+		CHECK(retrySnapshot && retrySnapshot->writeAccounts(true));
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(QByteArray())
+			  == Storage::StartResult::Success);
+		CHECK_EQ(int(restarted.accounts().size()), 2);
+	}
+}
+
+TEST_CASE(AsyncPasscodeChangePublishesAfterAccountsWrite) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-async"_q;
+	const auto passcode = QByteArray("async-passcode");
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		auto passcodeSignals = 0;
+		auto lifetime = rpl::lifetime();
+		domain.local().localPasscodeChanged()
+			| rpl::on_next([&] { ++passcodeSignals; }, lifetime);
+		auto completed = false;
+		auto result = Storage::PasscodeChangeResult::WriteFailed;
+		auto loop = QEventLoop();
+		QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+		domain.local().setPasscodeAsync(
+			passcode, [&](Storage::PasscodeChangeResult changed) {
+				completed = true;
+				result = changed;
+				loop.quit();
+			});
+		CHECK(domain.local().checkPasscode(QByteArray()));
+		CHECK(!domain.local().checkPasscode(passcode));
+		CHECK_EQ(passcodeSignals, 0);
+		if (!completed) {
+			loop.exec();
+		}
+		CHECK(completed);
+		CHECK(result == Storage::PasscodeChangeResult::Saved);
+		CHECK_EQ(passcodeSignals, 1);
+		CHECK(domain.local().checkPasscode(passcode));
+		CHECK(!domain.local().checkPasscode(QByteArray()));
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(passcode)
+			  == Storage::StartResult::Success);
+		CHECK(restarted.local().checkPasscode(passcode));
+	}
 }
 
 TEST_CASE(ShutdownFlushesLatestAccountsBeforeDelayedWriteAndRestart) {

@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/weak_ptr.h"
 #include "intro/intro_server_discovery.h"
 #include "intro/intro_step.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
@@ -31,6 +32,7 @@ class LinkButton;
 class RoundButton;
 class ScrollArea;
 class VerticalLayout;
+class GenericBox;
 } // namespace Ui
 
 namespace Intro {
@@ -94,6 +96,12 @@ enum class ServerKeyCheck {
 
 [[nodiscard]] inline bool ServerKeyConfirmationRequired(ServerKeyCheck check) {
 	return check == ServerKeyCheck::Enroll || check == ServerKeyCheck::Confirm;
+}
+
+[[nodiscard]] inline bool
+CanConfirmServerFingerprint(bool active, uint64 currentAttempt,
+							uint64 confirmationAttempt) {
+	return active && (currentAttempt == confirmationAttempt);
 }
 
 [[nodiscard]] inline ServerKeyCheck
@@ -192,6 +200,7 @@ private:
 	QTimer *_deadline = nullptr;
 	QByteArray _localNonce;
 	std::optional<MTP::ServerDiscoveryAttempt> _discoveryAttempt;
+	base::weak_qptr<Ui::GenericBox> _fingerprintBox;
 
 	MTP::ServerSelectionCheck _selection;
 	bool _readOnly = false;

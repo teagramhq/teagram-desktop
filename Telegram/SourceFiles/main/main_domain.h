@@ -83,6 +83,7 @@ public:
 	// Drops session-less accounts that have no window open for them,
 	// except for the active account.
 	void removeRedundantAccounts();
+	void scheduleWriteAccounts();
 
 	// Interface for Storage::Domain.
 	void accountAddedInStorage(AccountWithIndex accountWithIndex);
@@ -97,7 +98,6 @@ private:
   void closeAccountWindows(not_null<Main::Account *> account);
   bool removePasscodeIfEmpty();
   void watchSession(not_null<Account *> account);
-  void scheduleWriteAccounts();
   void checkForLastProductionConfig(not_null<Main::Account *> account);
   void updateUnreadBadge();
   void scheduleUpdateUnreadBadge();

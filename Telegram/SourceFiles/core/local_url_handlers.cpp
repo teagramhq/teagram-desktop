@@ -1886,7 +1886,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					.title
 					= (prompt
 					   == FragmentLinkV1::ConfirmationPrompt::SameServerInvite)
-						  ? tr::lng_fragment_link_same_server_invite_title()
+						  ? tr::lng_fragment_link_same_server_invite_title(
+								tr::now, lt_server, link.host)
 					  : (prompt
 						 == FragmentLinkV1::ConfirmationPrompt::SameServer)
 						  ? tr::lng_fragment_link_same_server_title()
@@ -1902,14 +1903,20 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 				};
 			},
 			.openOtherServer =
-				[environment](const FragmentLinkV1::Link &link) {
+				[environment,
+				 originatingPin](const FragmentLinkV1::Link &link) {
 					auto &domain = Core::App().domain();
 					if (!domain.started()) {
 						Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
 						return;
 					}
+					const auto sameServerInvite
+						= (link.type == FragmentLinkV1::Type::SignUpInvite)
+						  && MTP::CustomServerMatchesSelection(link.host,
+															   originatingPin);
 					auto pending
-						= Main::PendingLinkedServer::ForCrossServerLink(link);
+						= Main::PendingLinkedServer::ForCrossServerLink(
+							link, sameServerInvite);
 					if (!pending) {
 						const auto selection
 							= MTP::CheckServerSelection(link.host);

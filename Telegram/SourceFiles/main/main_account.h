@@ -64,38 +64,51 @@ class PendingLinkedServer final {
 	[[nodiscard]] static PendingLinkedServer
 	ForLink(QString selection, Core::FragmentLinkV1::Link link) {
 		Expects(!selection.isEmpty());
-		return PendingLinkedServer(std::move(selection),
+		return PendingLinkedServer(std::move(selection), {}, false,
 								   Opening(std::move(link)));
 	}
 
-	[[nodiscard]] static PendingLinkedServer ForInviteSecret(QString selection,
-															 QString secret) {
+	[[nodiscard]] static PendingLinkedServer
+	ForInviteSecret(QString selection, QString secret,
+					bool sameServerInvite = false, QString displayHost = {}) {
 		Expects(!selection.isEmpty());
-		return PendingLinkedServer(std::move(selection),
+		return PendingLinkedServer(std::move(selection), std::move(displayHost),
+								   sameServerInvite,
 								   Opening(std::move(secret)));
 	}
 
 	[[nodiscard]] static std::optional<PendingLinkedServer>
-	ForCrossServerLink(const Core::FragmentLinkV1::Link &link) {
+	ForCrossServerLink(const Core::FragmentLinkV1::Link &link,
+					   bool sameServerInvite = false) {
 		const auto selection = MTP::CheckServerSelection(link.host);
 		if (!selection.valid()) {
 			return std::nullopt;
 		}
 		if (link.type == Core::FragmentLinkV1::Type::SignUpInvite) {
 			return ForInviteSecret(selection.normalizedSelection,
-								   QString::fromLatin1(link.secret.toHex()));
+								   QString::fromLatin1(link.secret.toHex()),
+								   sameServerInvite, link.host);
 		}
-		return ForLink(selection.normalizedSelection, link);
+		return PendingLinkedServer(selection.normalizedSelection, link.host,
+								   false, Opening(link));
 	}
 
 	[[nodiscard]] const QString &selection() const { return _selection; }
+	[[nodiscard]] const QString &displayHost() const { return _displayHost; }
+	[[nodiscard]] bool sameServerInvite() const { return _sameServerInvite; }
 	[[nodiscard]] const Opening &opening() const { return _opening; }
 
   private:
-	PendingLinkedServer(QString selection, Opening opening)
-		: _selection(std::move(selection)), _opening(std::move(opening)) {}
+	PendingLinkedServer(QString selection, QString displayHost,
+						bool sameServerInvite, Opening opening)
+		: _selection(std::move(selection)),
+		  _displayHost(displayHost.isEmpty() ? _selection
+											 : std::move(displayHost)),
+		  _sameServerInvite(sameServerInvite), _opening(std::move(opening)) {}
 
 	QString _selection;
+	QString _displayHost;
+	bool _sameServerInvite = false;
 	Opening _opening;
 };
 
@@ -184,9 +197,8 @@ public:
 	// Serialization.
 	[[nodiscard]] QByteArray serializeMtpAuthorization() const;
 	void setMtpAuthorization(const QByteArray &serialized);
-	[[nodiscard]] bool beginServerReenrollment(
-		details::ServerReenrollmentPrompt prompt,
-		bool accepted);
+	void beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
+								 bool accepted, Fn<void(bool)> done);
 	void completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
 										   Fn<void(bool)> done);
 

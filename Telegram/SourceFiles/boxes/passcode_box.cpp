@@ -630,7 +630,8 @@ void PasscodeBox::handleSrpIdInvalid() {
 }
 
 void PasscodeBox::save(bool force) {
-	if (_setRequest) return;
+	if (_setRequest || _localPasscodeSavePending)
+		return;
 
 	QString old = _oldPasscode->text(), pwd = _newPasscode->text(), conf = _reenterPasscode->text();
 	const auto has = currentlyHave();
@@ -710,19 +711,26 @@ void PasscodeBox::save(bool force) {
 	} else {
 		closeReplacedBy();
 		const auto weak = base::make_weak(this);
-		cSetPasscodeBadTries(0);
-		if (_session->domain().local().setPasscode(pwd.toUtf8())
-			== Storage::PasscodeChangeResult::WriteFailed) {
-			_newPasscode->setFocus();
-			_newPasscode->showError();
-			_newError = tr::lng_passcode_save_failed(tr::now);
-			update();
-			return;
-		}
-		Core::App().localPasscodeChanged();
-		if (weak) {
-			closeBox();
-		}
+		_localPasscodeSavePending = true;
+		_session->domain().local().setPasscodeAsync(
+			pwd.toUtf8(), [weak](Storage::PasscodeChangeResult result) {
+				if (result == Storage::PasscodeChangeResult::Saved) {
+					cSetPasscodeBadTries(0);
+					Core::App().localPasscodeChanged();
+				}
+				if (!weak) {
+					return;
+				}
+				weak->_localPasscodeSavePending = false;
+				if (result != Storage::PasscodeChangeResult::Saved) {
+					weak->_newPasscode->setFocus();
+					weak->_newPasscode->showError();
+					weak->_newError = tr::lng_passcode_save_failed(tr::now);
+					weak->update();
+					return;
+				}
+				weak->closeBox();
+			});
 	}
 }
 

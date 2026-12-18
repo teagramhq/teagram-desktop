@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace {
 
 using Intro::details::CanCommitServerSelection;
+using Intro::details::CanConfirmServerFingerprint;
 using Intro::details::CanResumeSavedServer;
 using Intro::details::CheckServerKey;
 using Intro::details::ServerKeyCheck;
@@ -103,6 +104,12 @@ TEST_CASE(ConfirmedServerIdentityUsesRSAKeyBytes) {
 	CHECK(!ServerKeyConfirmationRequired(CheckServerKey(&accepted, &same)));
 	CHECK(CheckServerKey(nullptr, nullptr) == ServerKeyCheck::Refuse);
 	CHECK(!ServerKeyConfirmationRequired(CheckServerKey(nullptr, nullptr)));
+}
+
+TEST_CASE(ServerFingerprintConfirmationRejectsInactiveAndSupersededAttempts) {
+	CHECK(CanConfirmServerFingerprint(true, 7, 7));
+	CHECK(!CanConfirmServerFingerprint(false, 7, 7));
+	CHECK(!CanConfirmServerFingerprint(true, 8, 7));
 }
 
 TEST_CASE(ReenrollmentMarkerBlocksSavedResumeAndServerBinding) {

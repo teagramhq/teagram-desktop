@@ -44,12 +44,20 @@ enum class PasscodeChangeResult : uchar {
 	WriteFailed,
 };
 
+enum class AccountsWriteResult : uchar {
+	Written,
+	Superseded,
+	Failed,
+};
+
 class Domain;
 
 class AccountsWriteSnapshot final {
   public:
 	[[nodiscard]] details::WriteOperation beginWriteOperation() const;
 	[[nodiscard]] bool writeAccounts(bool sync) const;
+	[[nodiscard]] AccountsWriteResult writeAccountsResult(bool sync) const;
+	[[nodiscard]] bool isLatest() const;
 
   private:
 	AccountsWriteSnapshot() = default;
@@ -170,10 +178,13 @@ public:
 		std::unique_ptr<MTP::Config> config);
 	[[nodiscard]] AccountsWriteSnapshot prepareAccountsWrite() const;
 	[[nodiscard]] bool writeAccounts(bool sync = false);
+	void writeAccountsAsync(Fn<void(bool)> done);
 	void startFromScratch();
 
 	[[nodiscard]] bool checkPasscode(const QByteArray &passcode) const;
 	[[nodiscard]] PasscodeChangeResult setPasscode(const QByteArray &passcode);
+	void setPasscodeAsync(const QByteArray &passcode,
+						  Fn<void(PasscodeChangeResult)> done);
 
 	[[nodiscard]] int oldVersion() const;
 	void clearOldVersion();
@@ -195,6 +206,8 @@ private:
 		std::unique_ptr<Main::Account> account);
 	void generateLocalKey();
 	void encryptLocalKey(const QByteArray &passcode);
+	void writeAccountsAsync(AccountsWriteSnapshot snapshot,
+							Fn<void(AccountsWriteResult)> done);
 
 	const not_null<Main::Domain*> _owner;
 	const QString _dataName;

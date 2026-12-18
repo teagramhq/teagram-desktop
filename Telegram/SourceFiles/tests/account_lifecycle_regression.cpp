@@ -3564,11 +3564,15 @@ RestartDomain(Main::Domain &domain,
 			   != Storage::ServerCacheBindingStatus::Mismatch) {
 		return false;
 	}
-	if (account->beginServerReenrollment(
-			Main::details::ServerReenrollmentPrompt::IdentityChange, true)
-		|| account->beginServerReenrollment(
-			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
-			false)
+	auto rejectedIdentityChange = false;
+	auto rejectedConfirmation = false;
+	account->beginServerReenrollment(
+		Main::details::ServerReenrollmentPrompt::IdentityChange, true,
+		[&](bool started) { rejectedIdentityChange = !started; });
+	account->beginServerReenrollment(
+		Main::details::ServerReenrollmentPrompt::DestructiveConfirmation, false,
+		[&](bool started) { rejectedConfirmation = !started; });
+	if (!rejectedIdentityChange || !rejectedConfirmation
 		|| account->local().serverReenrollmentPending()) {
 		return false;
 	}
@@ -21076,9 +21080,19 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"declined user-id change damaged the cached payload");
 	}
-	if (!unenrolled->beginServerReenrollment(
-			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
-			true)
+	auto reenrollmentCompleted = false;
+	auto reenrollmentSucceeded = false;
+	auto reenrollmentLoop = QEventLoop();
+	QTimer::singleShot(5000, &reenrollmentLoop, &QEventLoop::quit);
+	unenrolled->beginServerReenrollment(
+		Main::details::ServerReenrollmentPrompt::DestructiveConfirmation, true,
+		[&](bool succeeded) {
+			reenrollmentCompleted = true;
+			reenrollmentSucceeded = succeeded;
+			reenrollmentLoop.quit();
+		});
+	reenrollmentLoop.exec();
+	if (!reenrollmentCompleted || !reenrollmentSucceeded
 		|| !unenrolled->local().serverReenrollmentPending()
 		|| !RestartDomain(domain)) {
 		return failAccountLifecycle(

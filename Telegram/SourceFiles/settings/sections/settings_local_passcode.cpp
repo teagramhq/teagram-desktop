@@ -36,21 +36,27 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
 
+#include <memory>
+
 namespace Settings {
 namespace {
 
 using namespace Builder;
 
-Storage::PasscodeChangeResult
-SetPasscode(not_null<Window::SessionController *> controller,
-			const QString &pass) {
-	cSetPasscodeBadTries(0);
-	const auto result
-		= controller->session().domain().local().setPasscode(pass.toUtf8());
-	if (result == Storage::PasscodeChangeResult::Saved) {
-		Core::App().localPasscodeChanged();
-	}
-	return result;
+void SetPasscode(not_null<Window::SessionController *> controller,
+				 const QString &pass,
+				 Fn<void(Storage::PasscodeChangeResult)> done) {
+	controller->session().domain().local().setPasscodeAsync(
+		pass.toUtf8(),
+		[done = std::move(done)](Storage::PasscodeChangeResult result) mutable {
+			if (result == Storage::PasscodeChangeResult::Saved) {
+				cSetPasscodeBadTries(0);
+				Core::App().localPasscodeChanged();
+			}
+			if (done) {
+				done(result);
+			}
+		});
 }
 
 } // namespace
@@ -205,6 +211,7 @@ void LocalPasscodeEnter::setupContent() {
 		? (Ui::PasswordInput*)(nullptr)
 		: addField(tr::lng_passcode_confirm_new());
 	const auto error = addError(isCheck ? newPasscode : reenterPasscode);
+	const auto saving = std::make_shared<bool>(false);
 
 	const auto button = content->add(
 		object_ptr<Ui::RoundButton>(
@@ -247,23 +254,42 @@ void LocalPasscodeEnter::setupContent() {
 						return;
 					}
 				}
-				if (SetPasscode(controller(), newText)
-					!= Storage::PasscodeChangeResult::Saved) {
-					newPasscode->setFocus();
-					newPasscode->showError();
-					error->show();
-					error->setText(tr::lng_passcode_save_failed(tr::now));
+				if (*saving) {
 					return;
 				}
-				if (isCreate) {
-					if (Platform::IsWindows() || _systemUnlockWithBiometric) {
-						Core::App().settings().setSystemUnlockEnabled(true);
-						Core::App().saveSettingsDelayed();
-					}
-					_showOther.fire(LocalPasscodeManageId());
-				} else if (isChange) {
-					_showBack.fire({});
-				}
+				*saving = true;
+				button->setDisabled(true);
+				const auto weak = base::make_weak(this);
+				const auto enableSystemUnlock
+					= isCreate
+					  && (Platform::IsWindows() || _systemUnlockWithBiometric);
+				SetPasscode(
+					controller(), newText,
+					[=](Storage::PasscodeChangeResult result) {
+						if (result == Storage::PasscodeChangeResult::Saved
+							&& enableSystemUnlock) {
+							Core::App().settings().setSystemUnlockEnabled(true);
+							Core::App().saveSettingsDelayed();
+						}
+						if (!weak) {
+							return;
+						}
+						*saving = false;
+						button->setDisabled(false);
+						if (result != Storage::PasscodeChangeResult::Saved) {
+							newPasscode->setFocus();
+							newPasscode->showError();
+							error->show();
+							error->setText(
+								tr::lng_passcode_save_failed(tr::now));
+							return;
+						}
+						if (isCreate) {
+							_showOther.fire(LocalPasscodeManageId());
+						} else if (isChange) {
+							_showBack.fire({});
+						}
+					});
 			}
 		} else if (isCheck) {
 			if (!passcodeCanTry()) {
@@ -688,26 +714,36 @@ void LocalPasscodeManage::setupContent() {
 base::weak_qptr<Ui::RpWidget> LocalPasscodeManage::createPinnedToBottom(
 		not_null<Ui::RpWidget*> parent) {
 	const auto weak = base::make_weak(this);
+	const auto saving = std::make_shared<bool>(false);
 	auto callback = [=] {
 		controller()->show(Ui::MakeConfirmBox({
 			.text = tr::lng_settings_passcode_disable_sure(),
 			.confirmed =
-				[=](Fn<void()> &&close) {
-					if (SetPasscode(controller(), QString())
-						!= Storage::PasscodeChangeResult::Saved) {
-						Ui::Toast::Show(tr::lng_passcode_save_failed(tr::now));
+				[=](Fn<void()> &&close) mutable {
+					if (*saving) {
 						return;
 					}
-					Core::App().settings().setSystemUnlockEnabled(false);
-					Core::App().saveSettingsDelayed();
-
-					close();
-					if (weak) {
-						_showBack.fire({});
-					}
-					if (weak) {
-						controller()->hideSpecialLayer();
-					}
+					*saving = true;
+					SetPasscode(
+						controller(), QString(),
+						[=, close = std::move(close)](
+							Storage::PasscodeChangeResult result) mutable {
+							if (result
+								!= Storage::PasscodeChangeResult::Saved) {
+								*saving = false;
+								Ui::Toast::Show(
+									tr::lng_passcode_save_failed(tr::now));
+								return;
+							}
+							Core::App().settings().setSystemUnlockEnabled(
+								false);
+							Core::App().saveSettingsDelayed();
+							close();
+							if (weak) {
+								_showBack.fire({});
+								controller()->hideSpecialLayer();
+							}
+						});
 				},
 			.confirmText = tr::lng_settings_auto_night_disable(),
 			.confirmStyle = &st::attentionBoxButton,

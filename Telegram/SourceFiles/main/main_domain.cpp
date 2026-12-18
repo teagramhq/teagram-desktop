@@ -576,19 +576,25 @@ bool Domain::removePasscodeIfEmpty() {
 	Local::reset();
 
 	// We completely logged out, remove the passcode if it was there.
-	if (Core::App().passcodeLocked()) {
-		Core::App().unlockPasscode();
-	}
 	if (!_local->hasLocalPasscode()) {
 		return false;
 	}
-	if (_local->setPasscode(QByteArray())
-		!= Storage::PasscodeChangeResult::Saved) {
-		Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
-		return false;
-	}
-	Core::App().settings().setSystemUnlockEnabled(false);
-	Core::App().saveSettingsDelayed();
+	const auto weak = base::make_weak(this);
+	_local->setPasscodeAsync(
+		QByteArray(), [weak](Storage::PasscodeChangeResult result) {
+			if (!weak) {
+				return;
+			}
+			if (result != Storage::PasscodeChangeResult::Saved) {
+				Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
+				return;
+			}
+			if (Core::App().passcodeLocked()) {
+				Core::App().unlockPasscode();
+			}
+			Core::App().settings().setSystemUnlockEnabled(false);
+			Core::App().saveSettingsDelayed();
+		});
 	return true;
 }
 
@@ -612,8 +618,12 @@ void Domain::removeRedundantAccounts() {
 		i = _accounts.erase(i);
 	}
 
-	if (!removePasscodeIfEmpty() && _accounts.size() != was) {
-		scheduleWriteAccounts();
+	const auto removed = (_accounts.size() != was);
+	const auto passcodeWrite = removePasscodeIfEmpty();
+	if (removed) {
+		if (!passcodeWrite) {
+			scheduleWriteAccounts();
+		}
 		_accountsChanges.fire({});
 	}
 }

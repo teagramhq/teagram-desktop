@@ -164,6 +164,7 @@ public:
 	// cleanup remains pending until every server-scoped store has been
 	// removed and an empty account can be written back.
 	bool writeServerReenrollmentTombstone();
+	void writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done);
 	bool completeServerReenrollment();
 	void completeServerReenrollmentAsync(Fn<void(bool)> done);
 	[[nodiscard]] bool readServerReenrollmentPending();

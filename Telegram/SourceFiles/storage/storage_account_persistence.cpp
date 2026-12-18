@@ -657,50 +657,116 @@ bool Account::completeServerForget() {
 	return true;
 }
 
-bool Account::writeServerReenrollmentTombstone() {
-	Expects(_localKey != nullptr);
+namespace {
 
-	const auto webviewBots = (!_webviewStorageIdBots.token.isEmpty())
-		? (_webviewStorageIdBots.path.isEmpty()
-			? ((_webviewStorageIdBots.token == Webview::LegacyStorageIdToken())
-				? BaseGlobalPath() + u"webview"_q
-				: _databasePath + u"wvbots"_q)
-			: _webviewStorageIdBots.path)
-		: QString();
-	const auto webviewOther = (!_webviewStorageIdOther.token.isEmpty())
-		? (_webviewStorageIdOther.path.isEmpty()
-			? _databasePath + u"wvother"_q
-			: _webviewStorageIdOther.path)
-		: QString();
-	if (!IsKnownWebviewPath(webviewBots, _databasePath, BaseGlobalPath())
-		|| !IsKnownWebviewPath(
-			webviewOther,
-			_databasePath,
-			BaseGlobalPath())) {
+bool WriteServerReenrollmentTombstone(
+	FileKey dataNameKey, const QString &globalPath, const QString &databasePath,
+	const QString &webviewBots, const QString &webviewOther,
+	const MTP::AuthKeyPtr &localKey, bool failWriteForTest) {
+	using namespace details;
+	if (!IsKnownWebviewPath(webviewBots, databasePath, globalPath)
+		|| !IsKnownWebviewPath(webviewOther, databasePath, globalPath)) {
 		return false;
 	}
-
-	EncryptedDescriptor marker(
-		sizeof(quint32)
-		+ Serialize::stringSize(webviewBots)
-		+ Serialize::stringSize(webviewOther));
+	EncryptedDescriptor marker(sizeof(quint32)
+							   + Serialize::stringSize(webviewBots)
+							   + Serialize::stringSize(webviewOther));
 	marker.stream << quint32(2) << webviewBots << webviewOther;
-	FileWriteDescriptor file(ServerReenrollmentTombstoneName(_dataNameKey),
-							 BaseGlobalPath(), true);
-	file.writeEncrypted(marker, _localKey);
+	FileWriteDescriptor file(ServerReenrollmentTombstoneName(dataNameKey),
+							 globalPath, true);
+	file.writeEncrypted(marker, localKey);
 	auto written = file.finish();
-#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
-	if (_failServerReenrollmentTombstoneWriteForTest) {
-		_failServerReenrollmentTombstoneWriteForTest = false;
-		written = false;
+	return written && !failWriteForTest;
+}
+
+[[nodiscard]] QString WebviewBotsPath(const QString &databasePath,
+									  const Webview::StorageId &storageId) {
+	if (storageId.token.isEmpty()) {
+		return QString();
+	} else if (!storageId.path.isEmpty()) {
+		return storageId.path;
+	} else if (storageId.token == Webview::LegacyStorageIdToken()) {
+		return BaseGlobalPath() + u"webview"_q;
 	}
+	return databasePath + u"wvbots"_q;
+}
+
+[[nodiscard]] QString WebviewOtherPath(const QString &databasePath,
+									   const Webview::StorageId &storageId) {
+	if (storageId.token.isEmpty()) {
+		return QString();
+	}
+	return storageId.path.isEmpty() ? databasePath + u"wvother"_q
+									: storageId.path;
+}
+
+} // namespace
+
+bool Account::writeServerReenrollmentTombstone() {
+	Expects(_localKey != nullptr);
+	const auto globalPath = BaseGlobalPath();
+	const auto webviewBots
+		= WebviewBotsPath(_databasePath, _webviewStorageIdBots);
+	const auto webviewOther
+		= WebviewOtherPath(_databasePath, _webviewStorageIdOther);
+	auto failWrite = false;
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	failWrite
+		= std::exchange(_failServerReenrollmentTombstoneWriteForTest, false);
 #endif
+	const auto written = WriteServerReenrollmentTombstone(
+		_dataNameKey, globalPath, _databasePath, webviewBots, webviewOther,
+		_localKey, failWrite);
 	if (written) {
 		setServerReenrollmentPendingCache(true);
 	} else {
 		static_cast<void>(readServerReenrollmentPending());
 	}
 	return written;
+}
+
+void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(_owner != nullptr);
+	const auto dataNameKey = _dataNameKey;
+	const auto globalPath = BaseGlobalPath();
+	const auto databasePath = _databasePath;
+	const auto webviewBots
+		= WebviewBotsPath(_databasePath, _webviewStorageIdBots);
+	const auto webviewOther
+		= WebviewOtherPath(_databasePath, _webviewStorageIdOther);
+	const auto localKey = _localKey;
+	auto failWrite = false;
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	failWrite
+		= std::exchange(_failServerReenrollmentTombstoneWriteForTest, false);
+#endif
+	const auto operation = details::BeginWriteOperation();
+	if (!operation) {
+		if (done) {
+			done(false);
+		}
+		return;
+	}
+	const auto weak = base::make_weak(_owner);
+	crl::async([this, weak, dataNameKey, globalPath, databasePath, webviewBots,
+				webviewOther, localKey, failWrite,
+				operation = std::move(operation),
+				done = std::move(done)]() mutable {
+		const auto written = WriteServerReenrollmentTombstone(
+			dataNameKey, globalPath, databasePath, webviewBots, webviewOther,
+			localKey, failWrite);
+		crl::on_main(weak, [this, written, done = std::move(done)]() mutable {
+			if (written) {
+				setServerReenrollmentPendingCache(true);
+			} else {
+				static_cast<void>(readServerReenrollmentPending());
+			}
+			if (done) {
+				done(written);
+			}
+		});
+	});
 }
 
 bool Account::readServerReenrollmentPending() {

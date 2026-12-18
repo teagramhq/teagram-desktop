@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "core/mac_protected_path_runtime.h"
 #include "base/random.h"
+#include "base/crl/crl.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QMutexLocker>
@@ -257,23 +258,67 @@ bool Domain::writeAccounts(bool sync) {
 	return prepareAccountsWrite().writeAccounts(sync);
 }
 
+void Domain::writeAccountsAsync(Fn<void(bool)> done) {
+	auto snapshot = prepareAccountsWrite();
+	writeAccountsAsync(snapshot, [snapshot, done = std::move(done)](
+									 AccountsWriteResult result) mutable {
+		if (done) {
+			done(result == AccountsWriteResult::Written && snapshot.isLatest());
+		}
+	});
+}
+
+void Domain::writeAccountsAsync(AccountsWriteSnapshot snapshot,
+								Fn<void(AccountsWriteResult)> done) {
+	const auto operation = snapshot.beginWriteOperation();
+	if (!operation) {
+		if (done) {
+			done(AccountsWriteResult::Failed);
+		}
+		return;
+	}
+	const auto weak = base::make_weak(_owner);
+	crl::async([weak, snapshot = std::move(snapshot),
+				operation = std::move(operation),
+				done = std::move(done)]() mutable {
+		Expects(operation != nullptr);
+		const auto result = snapshot.writeAccountsResult(true);
+		crl::on_main(weak, [result, done = std::move(done)]() mutable {
+			if (done) {
+				done(result);
+			}
+		});
+	});
+}
+
 bool AccountsWriteSnapshot::writeAccounts(bool sync) const {
+	return writeAccountsResult(sync) != AccountsWriteResult::Failed;
+}
+
+bool AccountsWriteSnapshot::isLatest() const {
+	Expects(_coordinator != nullptr);
+	return _coordinator->latestVersion.load(std::memory_order_relaxed)
+		   == _version;
+}
+
+AccountsWriteResult
+AccountsWriteSnapshot::writeAccountsResult(bool sync) const {
 	Expects(_coordinator != nullptr);
 	QMutexLocker lock(&_coordinator->mutex);
 	if (_coordinator->latestVersion.load(std::memory_order_relaxed)
 		!= _version) {
-		return true;
+		return AccountsWriteResult::Superseded;
 	}
 	const auto &path = _path;
 	if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)) {
 		LOG(("App Error: could not stat accounts path: %1").arg(path));
-		return false;
+		return AccountsWriteResult::Failed;
 	}
 	if (!QDir().exists(path)) {
 		if (!CheckDomainPath(Operation::Mkdir, path, Q_FUNC_INFO)
 			|| !QDir().mkpath(path)) {
 			LOG(("App Error: could not create accounts path: %1").arg(path));
-			return false;
+			return AccountsWriteResult::Failed;
 		}
 	}
 
@@ -290,7 +335,8 @@ bool AccountsWriteSnapshot::writeAccounts(bool sync) const {
 	}
 	keyData.stream << qint32(_activeIndex);
 	key.writeEncrypted(keyData, _localKey);
-	return key.finish();
+	return key.finish() ? AccountsWriteResult::Written
+						: AccountsWriteResult::Failed;
 }
 
 void Domain::startFromScratch() {
@@ -338,6 +384,55 @@ PasscodeChangeResult Domain::setPasscode(const QByteArray &passcode) {
 
 	_passcodeKeyChanged.fire({});
 	return PasscodeChangeResult::Saved;
+}
+
+void Domain::setPasscodeAsync(const QByteArray &passcode,
+							  Fn<void(PasscodeChangeResult)> done) {
+	Expects(!_passcodeKeySalt.isEmpty());
+	Expects(_localKey != nullptr);
+
+	const auto oldPasscodeKey = _passcodeKey;
+	const auto oldPasscodeKeySalt = _passcodeKeySalt;
+	const auto oldPasscodeKeyEncrypted = _passcodeKeyEncrypted;
+	const auto oldHasLocalPasscode = _hasLocalPasscode;
+	encryptLocalKey(passcode);
+	const auto passcodeKey = _passcodeKey;
+	const auto passcodeKeySalt = _passcodeKeySalt;
+	const auto passcodeKeyEncrypted = _passcodeKeyEncrypted;
+	const auto hasLocalPasscode = _hasLocalPasscode;
+	const auto snapshot = prepareAccountsWrite();
+	_passcodeKey = oldPasscodeKey;
+	_passcodeKeySalt = oldPasscodeKeySalt;
+	_passcodeKeyEncrypted = oldPasscodeKeyEncrypted;
+	_hasLocalPasscode = oldHasLocalPasscode;
+
+	const auto weak = base::make_weak(_owner);
+	writeAccountsAsync(snapshot, [=, done = std::move(done)](
+									 AccountsWriteResult result) mutable {
+		if (!weak) {
+			return;
+		}
+		if (result == AccountsWriteResult::Written) {
+			_passcodeKey = passcodeKey;
+			_passcodeKeySalt = passcodeKeySalt;
+			_passcodeKeyEncrypted = passcodeKeyEncrypted;
+			_hasLocalPasscode = hasLocalPasscode;
+			_passcodeKeyChanged.fire({});
+			if (!snapshot.isLatest()) {
+				_owner->scheduleWriteAccounts();
+			}
+			if (done) {
+				done(PasscodeChangeResult::Saved);
+			}
+			return;
+		}
+		LOG((
+			"App Error: could not write accounts list after passcode change."));
+		_owner->scheduleWriteAccounts();
+		if (done) {
+			done(PasscodeChangeResult::WriteFailed);
+		}
+	});
 }
 
 int Domain::oldVersion() const {

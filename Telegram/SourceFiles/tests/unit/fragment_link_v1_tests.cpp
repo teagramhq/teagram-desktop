@@ -10,9 +10,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/bytes.h"
 #include "core/fragment_link_v1.h"
 #include "core/local_url_conversion.h"
+#include "core/start_url_queue.h"
 #include "main/main_account.h"
+#include "main/main_domain_policy.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
+#include "mtproto/mtproto_config.h"
 #include "mtproto/mtproto_dc_options.h"
+#include "mtproto/mtproto_server_discovery.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QFile>
@@ -199,6 +203,109 @@ TEST_CASE(FragmentLinkV1DispatchWaitsForConsentBeforeOpeningOtherServer) {
 	CHECK_EQ(connectionStarts, 1);
 }
 
+TEST_CASE(FragmentLinkV1ForeignHostConfirmAndDispatchSmoke) {
+	auto gate = ConfirmationGate();
+	const auto link = Link{.type = Type::Profile,
+						   .host = u"server.example.com:8443"_q,
+						   .username = u"alice"_q};
+	const auto code = Encode(link);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	auto originatingPin = MakeLinkedServerPin();
+	originatingPin.serverSelection = "origin.example.com:443";
+	const auto selectedHost = MTP::CheckServerSelection(link.host);
+	auto matchingPin = MakeLinkedServerPin();
+	matchingPin.dcId = 2;
+	matchingPin.hostname = "server.example.com";
+	matchingPin.port = 8443;
+	matchingPin.serverSelection
+		= selectedHost.normalizedSelection.toStdString();
+	matchingPin.discoveryPolicy = selectedHost.policy;
+	matchingPin.discoveryOrigin
+		= MTP::PublicDiscoveryUrl(selectedHost).toStdString();
+	auto accepted = std::function<void()>();
+	auto routed = 0;
+	auto pending = std::optional<Main::PendingLinkedServer>();
+	auto configured = std::optional<MTP::CustomServer>();
+	CHECK(DispatchUrl(
+		gate, u"https://web.teagram.io/"_q + *code,
+		UrlDispatchHandlers{
+			.showOtherServerConfirmation =
+				[&](const Link &shown, ConfirmationPrompt prompt,
+					std::function<void()> callback) {
+					CHECK(shown == link);
+					CHECK(prompt == ConfirmationPrompt::OtherServer);
+					accepted = std::move(callback);
+					return std::function<void()>([] {});
+				},
+			.openOtherServer =
+				[&](const Link &confirmed) {
+					pending = Main::PendingLinkedServer::ForCrossServerLink(
+						confirmed);
+					const auto selected = Main::details::SelectLinkedServerPin(
+						pending->selection(),
+						std::vector<MTP::CustomServer>{matchingPin},
+						[](const QString &selection,
+						   const MTP::CustomServer &candidate) {
+							return MTP::CustomServerMatchesSelection(selection,
+																	 candidate);
+						});
+					CHECK(selected.has_value());
+					if (selected) {
+						auto config = MTP::Config(MTP::Environment::Production);
+						const auto mainDc
+							= Main::details::ConfigureLinkedServerOptions(
+								config, selected,
+								MTP::Instance::Fields::kNotSetMainDc);
+						CHECK(mainDc.has_value());
+						if (mainDc) {
+							configured = config.dcOptions().customServer();
+							CHECK(Core::FragmentLinkV1::RouteClick(
+								confirmed, *configured,
+								[&](Type type, const Link &target) {
+									CHECK(type == Type::Profile);
+									CHECK(target == link);
+									++routed;
+								}));
+						}
+					}
+				},
+			.openDefaultServer = [](const Link &) {},
+			.openSourceAccount = [](const Link &) {},
+		},
+		&originatingPin));
+	CHECK_EQ(routed, 0);
+	CHECK(!pending.has_value());
+	CHECK(accepted != nullptr);
+	if (accepted) {
+		accepted();
+	}
+	CHECK(pending.has_value());
+	CHECK(configured.has_value());
+	CHECK(configured
+		  && MTP::CustomServerMatchesSelection(link.host, *configured));
+	CHECK(configured && MTP::SameCustomServerPin(*configured, matchingPin));
+	CHECK_EQ(routed, 1);
+}
+
+TEST_CASE(StartUrlBatchIsRemovedBeforeReentrantDelivery) {
+	const auto url = QUrl(u"https://web.teagram.io/#~QQHDpNc"_q);
+	auto pending = QList<QUrl>{url};
+	auto opened = 0;
+	auto process = std::function<bool(const QUrl &)>();
+	process = [&](const QUrl &candidate) {
+		CHECK(candidate == url);
+		++opened;
+		Core::ProcessStartUrlBatch(pending, process);
+		return false;
+	};
+	Core::ProcessStartUrlBatch(pending, process);
+	CHECK_EQ(opened, 1);
+	CHECK(pending.isEmpty());
+}
+
 TEST_CASE(FragmentLinkV1ConfirmedOpenRunsAfterDispatchReturns) {
 	auto gate = ConfirmationGate();
 	const auto link = Link{.type = Type::Profile,
@@ -300,17 +407,25 @@ TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
 	auto confirmations = 0;
 	auto openedOtherServer = 0;
 	auto openedOriginAccount = 0;
+	auto accepted = std::function<void()>();
+	auto pending = std::optional<Main::PendingLinkedServer>();
 	CHECK(DispatchUrl(
 		gate, u"https://web.teagram.io/"_q + *code,
 		UrlDispatchHandlers{
 			.showOtherServerConfirmation =
 				[&](const Link &, ConfirmationPrompt prompt,
-					std::function<void()>) {
+					std::function<void()> callback) {
 					CHECK(prompt == ConfirmationPrompt::SameServerInvite);
 					++confirmations;
+					accepted = std::move(callback);
 					return std::function<void()>([] {});
 				},
-			.openOtherServer = [&](const Link &) { ++openedOtherServer; },
+			.openOtherServer =
+				[&](const Link &confirmed) {
+					++openedOtherServer;
+					pending = Main::PendingLinkedServer::ForCrossServerLink(
+						confirmed, true);
+				},
 			.openDefaultServer = [&](const Link &) { ++openedOriginAccount; },
 			.openSourceAccount = [](const Link &) {},
 		},
@@ -318,6 +433,14 @@ TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
 	CHECK_EQ(confirmations, 1);
 	CHECK_EQ(openedOtherServer, 0);
 	CHECK_EQ(openedOriginAccount, 0);
+	CHECK(!pending.has_value());
+	if (accepted) {
+		accepted();
+	}
+	CHECK_EQ(openedOtherServer, 1);
+	CHECK(pending.has_value());
+	CHECK(pending && pending->sameServerInvite());
+	CHECK(pending && pending->displayHost() == link.host);
 }
 
 TEST_CASE(FragmentLinkV1CrossServerInviteWaitsForConsentAndUsesConfirmedHost) {

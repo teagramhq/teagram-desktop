@@ -403,13 +403,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 "lng_intro_server_title"             = "Your server";
 "lng_intro_server_desc"              = "Enter the address of the server you want to use.";
-"lng_intro_server_linked_title"       = "Different server";
-"lng_intro_server_linked_desc"        = "This link is for a different server. It will be added to a separate account.";
+"lng_intro_server_linked_title"       = "Different server: {server}";
+"lng_intro_server_linked_desc"        = "This link opens a separate account on {server}.";
+"lng_intro_server_same_server_invite_title" = "Another account on {server}";
+"lng_intro_server_same_server_invite_desc" = "This invite is for a server you already use. It will be added as a separate account on {server}.";
 "lng_fragment_link_other_server_title" = "Open a link on another server?";
 "lng_fragment_link_other_server_text" = "This link will connect to a different server:\n\n{server}\n\nContinue only if you recognize this server. It will be added as a separate account, keeping your existing accounts signed in.";
 "lng_fragment_link_same_server_title" = "Open this link?";
 "lng_fragment_link_same_server_text" = "This link opens on the server you are already signed in to:\n\n{server}\n\nContinue only if you recognize this link. It will open in your current account.";
-"lng_fragment_link_same_server_invite_title" = "Create a separate account?";
+"lng_fragment_link_same_server_invite_title" = "Add another account on {server}?";
 "lng_fragment_link_same_server_invite_text" = "This invite is for the server you are already signed in to:\n\n{server}\n\nAccepting it will create a separate account and keep your current account signed in. Continue only if you recognize this invite.";
 "lng_intro_server_address_label"     = "Server address";
 "lng_intro_server_address_ph"        = "server.example.com:443";
@@ -439,8 +441,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_intro_server_key_mismatch"      = "This server no longer matches this account. Connection is blocked. Contact your server administrator.";
 "lng_intro_server_dc_mismatch"       = "This server's configuration does not match this account. Connection is blocked. Contact your server administrator.";
 "lng_intro_server_identity_title"     = "Server identity changed";
-"lng_intro_server_identity_changed"   = "The identity of the server pinned to this account has changed.\n\nPinned fingerprint: {pinned_fingerprint}\nPresented fingerprint: {presented_fingerprint}\n\nThe client cannot distinguish a legitimate key rotation from an interception, so the connection is blocked.\n\nCancel keeps this account and its current pin unchanged. Continue opens a final confirmation. Nothing is deleted until that final confirmation is explicitly accepted.";
-"lng_intro_server_fingerprint_enroll" = "The server presented this RSA key fingerprint: {presented_fingerprint}\n\nBefore continuing, compare this number with the server RSA key fingerprint in the server's startup log. This is the only way to verify the server's MTProto identity. Cancel leaves this account unpinned.";
+"lng_intro_server_identity_changed"   = "The identity of {server}, pinned to this account, has changed.\n\nPinned fingerprint: {pinned_fingerprint}\nPresented fingerprint: {presented_fingerprint}\n\nThe client cannot distinguish a legitimate key rotation from an interception, so the connection is blocked.\n\nCancel keeps this account and its current pin unchanged. Continue opens a final confirmation. Nothing is deleted until that final confirmation is explicitly accepted.";
+"lng_intro_server_fingerprint_enroll" = "{server} presented this RSA key fingerprint: {presented_fingerprint}\n\nBefore continuing, compare this number with the server RSA key fingerprint in the server's startup log. This is the only way to verify the server's MTProto identity. Cancel leaves this account unpinned.";
 "lng_intro_server_identity_cancel"    = "Cancel";
 "lng_intro_server_identity_continue"  = "Continue to confirmation";
 "lng_intro_server_identity_confirm_title" = "Confirm account deletion";

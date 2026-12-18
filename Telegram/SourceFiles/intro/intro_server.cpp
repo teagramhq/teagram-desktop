@@ -74,6 +74,26 @@ void ConfigureAddressField(not_null<Ui::InputField*> field) {
 	return formattedHost + u":"_q + QString::number(server.port);
 }
 
+rpl::producer<QString> LinkedServerTitle(const Data &data) {
+	Expects(data.linkedServer().has_value());
+	const auto &linked = *data.linkedServer();
+	return linked.sameServerInvite
+			   ? tr::lng_intro_server_same_server_invite_title(
+					 lt_server, linked.displayHost)
+			   : tr::lng_intro_server_linked_title(lt_server,
+												   linked.displayHost);
+}
+
+rpl::producer<QString> LinkedServerDescription(const Data &data) {
+	Expects(data.linkedServer().has_value());
+	const auto &linked = *data.linkedServer();
+	return linked.sameServerInvite
+			   ? tr::lng_intro_server_same_server_invite_desc(
+					 lt_server, linked.displayHost)
+			   : tr::lng_intro_server_linked_desc(lt_server,
+												  linked.displayHost);
+}
+
 [[nodiscard]] bool DiscoveryHeadersWithinBound(
 		QNetworkReply *reply) {
 	auto size = 0;
@@ -103,10 +123,10 @@ ServerWidget::ServerWidget(
 	});
 
 	const auto linkedServer = getData()->hasLinkedServer();
-	setTitleText(linkedServer ? tr::lng_intro_server_linked_title()
+	setTitleText(linkedServer ? LinkedServerTitle(*getData())
 				 : _readOnly  ? tr::lng_intro_server_saved_title()
 							  : tr::lng_intro_server_title());
-	setDescriptionText(linkedServer ? tr::lng_intro_server_linked_desc()
+	setDescriptionText(linkedServer ? LinkedServerDescription(*getData())
 					   : _readOnly	? tr::lng_intro_server_saved_desc()
 									: tr::lng_intro_server_desc());
 
@@ -241,7 +261,13 @@ void ServerWidget::setupSelection() {
 	if (getData()->hasLinkedServer()) {
 		_address->rawTextEdit()->setReadOnly(true);
 		_address->setAccessibleDescription(
-			tr::lng_intro_server_linked_desc(tr::now));
+			getData()->linkedServer()->sameServerInvite
+				? tr::lng_intro_server_same_server_invite_desc(
+					  tr::now, lt_server,
+					  getData()->linkedServer()->displayHost)
+				: tr::lng_intro_server_linked_desc(
+					  tr::now, lt_server,
+					  getData()->linkedServer()->displayHost));
 	}
 }
 
@@ -343,9 +369,9 @@ void ServerWidget::setupBound() {
 void ServerWidget::switchToBound() {
 	_readOnly = true;
 	const auto linkedServer = getData()->hasLinkedServer();
-	setTitleText(linkedServer ? tr::lng_intro_server_linked_title()
+	setTitleText(linkedServer ? LinkedServerTitle(*getData())
 							  : tr::lng_intro_server_saved_title());
-	setDescriptionText(linkedServer ? tr::lng_intro_server_linked_desc()
+	setDescriptionText(linkedServer ? LinkedServerDescription(*getData())
 									: tr::lng_intro_server_saved_desc());
 	_addressLabel->hide();
 	_address->hide();
@@ -378,9 +404,9 @@ void ServerWidget::switchToBound() {
 void ServerWidget::switchToSelection() {
 	_readOnly = false;
 	const auto linkedServer = getData()->hasLinkedServer();
-	setTitleText(linkedServer ? tr::lng_intro_server_linked_title()
+	setTitleText(linkedServer ? LinkedServerTitle(*getData())
 							  : tr::lng_intro_server_title());
-	setDescriptionText(linkedServer ? tr::lng_intro_server_linked_desc()
+	setDescriptionText(linkedServer ? LinkedServerDescription(*getData())
 									: tr::lng_intro_server_desc());
 	_addressLabel->show();
 	_address->show();
@@ -1034,6 +1060,8 @@ void ServerWidget::cancelDiscovery() {
 	if (!_discoveryFlow.active()) {
 		return;
 	}
+	const auto fingerprintBox = _fingerprintBox.get();
+	_fingerprintBox = nullptr;
 	_discoveryFlow.cancel();
 	_connecting = false;
 	_localDiscovery->cancel();
@@ -1050,6 +1078,9 @@ void ServerWidget::cancelDiscovery() {
 		disconnect(reply, nullptr, this, nullptr);
 		reply->abort();
 		reply->deleteLater();
+	}
+	if (fingerprintBox) {
+		fingerprintBox->closeBox();
 	}
 	_address->rawTextEdit()->setReadOnly(getData()->hasLinkedServer());
 	_continue->setDisabled(false);
@@ -1117,28 +1148,40 @@ void ServerWidget::commitBinding(
 	}
 	if (details::ServerKeyConfirmationRequired(check)) {
 		const auto weak = base::make_weak(this);
+		const auto attempt = _attempt;
+		const auto host = getData()->linkedServer()
+							  ? getData()->linkedServer()->displayHost
+							  : getData()->serverSelection;
 		const auto text
 			= (check == details::ServerKeyCheck::Enroll)
 				  ? tr::lng_intro_server_fingerprint_enroll(
-						tr::now, lt_presented_fingerprint,
+						tr::now, lt_server, host, lt_presented_fingerprint,
 						QString::number(qint64(server->key->fingerprint())))
 				  : tr::lng_intro_server_identity_changed(
-						tr::now, lt_pinned_fingerprint,
+						tr::now, lt_server, host, lt_pinned_fingerprint,
 						QString::number(qint64(accepted->fingerprint())),
 						lt_presented_fingerprint,
 						QString::number(qint64(server->key->fingerprint())));
-		Ui::show(Ui::MakeConfirmBox({
+		_fingerprintBox = getData()->controller->show(Ui::MakeConfirmBox({
 			.text = text,
 			.confirmed =
-				[weak, confirmed = server->key, result](Fn<void()> &&close) {
-					if (weak) {
+				[weak, attempt, confirmed = server->key,
+				 result](Fn<void()> &&close) {
+					if (weak
+						&& details::CanConfirmServerFingerprint(
+							weak->_connecting, weak->_attempt, attempt)) {
+						weak->_fingerprintBox = nullptr;
 						weak->commitBinding(result, confirmed.get());
 					}
 					close();
 				},
 			.cancelled =
-				[weak] {
-					if (weak) {
+				[weak, attempt](Fn<void()> &&close) {
+					close();
+					if (weak
+						&& details::CanConfirmServerFingerprint(
+							weak->_connecting, weak->_attempt, attempt)) {
+						weak->_fingerprintBox = nullptr;
 						weak->discoveryFailed(false);
 					}
 				},

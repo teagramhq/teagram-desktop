@@ -62,6 +62,8 @@ enum class EmailStatus {
 
 struct LinkedServer final {
 	QString selection;
+	QString displayHost;
+	bool sameServerInvite = false;
 	std::optional<std::variant<Core::FragmentLinkV1::Link, QString>> opening;
 };
 
