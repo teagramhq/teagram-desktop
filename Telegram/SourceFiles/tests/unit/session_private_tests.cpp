@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/connection_http.h"
 #include "mtproto/connection_server_resolving.h"
 #include "mtproto/details/mtproto_dcenter.h"
+#include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/mtp_instance.h"
 #include "mtproto/session.h"
 #include "mtproto/session_private.h"
@@ -20,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "tests/unit/server_endpoint_refresh_test_support.h"
 
 #include <openssl/sha.h>
+#include <zlib.h>
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QEvent>
@@ -28,11 +30,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace {
 
 MTP::DcOptions UnitDcOptions(MTP::Environment::Production);
+
+const char kPinnedTestPublicKey[] = "\
+-----BEGIN RSA PUBLIC KEY-----\n\
+MIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g\n\
+5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO\n\
+62cECs5HKhT5DZ98K33vmWiLowc621dQuwKWSQKjWf50XYFw42h21P2KXUGyp2y/\n\
++aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5gpYc397aYp438fsJoHIgJ2lgMv5h7WY9\n\
+t6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs\n\
+5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB\n\
+-----END RSA PUBLIC KEY-----";
 
 class HttpStatusReply final : public QNetworkReply {
   public:
@@ -340,6 +353,12 @@ class SessionPrivateTestAccess final {
 		return int(session._testConnections.size());
 	}
 
+	static void ConnectToServer(SessionPrivate &session) {
+		session.connectToServer();
+	}
+
+	static int State(const SessionPrivate &session) { return session._state; }
+
 	static bool SessionDataBrowserOnlyRefusal(const SessionPrivate &session) {
 		return session._sessionData->browserOnlyServerRefused();
 	}
@@ -360,6 +379,12 @@ class SessionPrivateTestAccess final {
 	static void Receive(SessionPrivate &session, mtpBuffer packet) {
 		session._connection->received().push_back(std::move(packet));
 		session.handleReceived();
+	}
+
+	static mtpBuffer Ungzip(const SessionPrivate &session,
+							const mtpBuffer &encoded, int sizeLimit) {
+		return session.ungzip(encoded.constData(),
+							  encoded.constData() + encoded.size(), sizeLimit);
 	}
 
 	static mtpMsgId SentMessageId(SessionPrivate &session,
@@ -532,6 +557,32 @@ MakeAuthenticatedServerPacket(const AuthKeyPtr &key, uint64 salt,
 	return packet;
 }
 
+[[nodiscard]] mtpBuffer MakeGzipString(const QByteArray &data) {
+	auto stream = z_stream();
+	if (deflateInit2(&stream, Z_BEST_COMPRESSION, Z_DEFLATED, MAX_WBITS + 16, 8,
+					 Z_DEFAULT_STRATEGY)
+		!= Z_OK) {
+		return {};
+	}
+	auto compressed
+		= QByteArray(int(deflateBound(&stream, uLong(data.size()))), '\0');
+	stream.next_in
+		= reinterpret_cast<Bytef *>(const_cast<char *>(data.constData()));
+	stream.avail_in = uInt(data.size());
+	stream.next_out = reinterpret_cast<Bytef *>(compressed.data());
+	stream.avail_out = uInt(compressed.size());
+	const auto status = deflate(&stream, Z_FINISH);
+	compressed.resize(qsizetype(stream.total_out));
+	deflateEnd(&stream);
+	if (status != Z_STREAM_END) {
+		return {};
+	}
+	auto result = mtpBuffer();
+	MTP_string(std::string(compressed.constData(), compressed.size()))
+		.write(result);
+	return result;
+}
+
 [[nodiscard]] mtpBuffer MakeUntrackedPong() {
 	auto body = mtpBuffer();
 	MTPPong(MTP_pong(MTP_long(mtpMsgId(1)), MTP_long(mtpPingId(2))))
@@ -540,6 +591,21 @@ MakeAuthenticatedServerPacket(const AuthKeyPtr &key, uint64 salt,
 }
 
 [[nodiscard]] mtpBuffer MakeMalformedPong() { return {mtpPrime(0x347773c5)}; }
+
+TEST_CASE(SessionPrivateGzipRespectsRemainingUnpackedBudget) {
+	auto data = std::make_shared<SessionData>(
+		not_null<Session *>(reinterpret_cast<Session *>(quintptr(1))));
+	auto session = SessionPrivateTestAccess::Create(data);
+	const auto encoded = MakeGzipString(QByteArray(1024, 'x'));
+	CHECK(!encoded.empty());
+
+	const auto fits = SessionPrivateTestAccess::Ungzip(*session, encoded, 1024);
+	CHECK_EQ(int(fits.size() * sizeof(mtpPrime)), 1024);
+
+	const auto exceeds
+		= SessionPrivateTestAccess::Ungzip(*session, encoded, 1020);
+	CHECK(exceeds.empty());
+}
 
 [[nodiscard]] mtpBuffer MakeUsernameCheckReply(mtpMsgId requestMsgId) {
 	auto body = mtpBuffer{mtpPrime(0xf35c6d01)};
@@ -1034,4 +1100,39 @@ TEST_CASE(BrowserOnlyServerRefusalStopsSessionRetries) {
 	CHECK(!SessionPrivateTestAccess::SessionDataBrowserOnlyRefusal(*session));
 	CHECK(SessionPrivateTestAccess::TestConnectionCount(*session) > 0);
 	SessionPrivateTestAccess::Disconnect(*session);
+}
+
+TEST_CASE(RefusedWebProxyConnectsNowhereFromSession) {
+	auto pinned = MTP::DcOptions(MTP::Environment::Production);
+	CHECK(pinned.setCustomServer(
+		{.dcId = 2,
+		 .ip = "10.4.1.7",
+		 .port = 8443,
+		 .key = std::make_shared<MTP::details::RSAPublicKey>(bytes::make_span(
+			 kPinnedTestPublicKey, sizeof(kPinnedTestPublicKey) - 1))}));
+	const auto previousOptions = MTP::details::UnitProxyCheckOptions;
+	MTP::details::UnitProxyCheckOptions = &pinned;
+	const auto resetOptions = gsl::finally(
+		[=] { MTP::details::UnitProxyCheckOptions = previousOptions; });
+	auto attempts = 0;
+	SetServerConnectionTestFactory(
+		[&](QThread *thread, const ProxyData &proxy) {
+			++attempts;
+			return ConnectionPointer::New<FakeTransport>(
+				thread, proxy, std::make_shared<TransportLog>());
+		});
+	const auto resetFactory
+		= gsl::finally([] { SetServerConnectionTestFactory({}); });
+	auto data = std::make_shared<SessionData>(
+		not_null<Session *>(reinterpret_cast<Session *>(quintptr(1))));
+	auto options = SessionOptions();
+	options.proxy.type = ProxyData::Type::Web;
+	data->setOptions(std::move(options));
+	auto session = SessionPrivateTestAccess::Create(data);
+
+	SessionPrivateTestAccess::ConnectToServer(*session);
+
+	CHECK_EQ(attempts, 0);
+	CHECK_EQ(SessionPrivateTestAccess::TestConnectionCount(*session), 0);
+	CHECK_EQ(SessionPrivateTestAccess::State(*session), DisconnectedState);
 }
