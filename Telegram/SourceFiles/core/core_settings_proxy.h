@@ -132,7 +132,7 @@ class SettingsProxyListChangesBatch final {
 	~SettingsProxyListChangesBatch();
 
   private:
-	friend class SettingsProxy;
+	friend class ::Core::SettingsProxy;
 	explicit SettingsProxyListChangesBatch(SettingsProxy *owner);
 	SettingsProxy *_owner = nullptr;
 };
