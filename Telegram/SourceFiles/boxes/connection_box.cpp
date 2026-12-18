@@ -469,13 +469,16 @@ void AddProxyFromClipboard(
 	};
 
 	auto success = Result::Failed;
-	for (const auto &maybeUrl : maybeUrls) {
-		const auto trimmed = maybeUrl.trimmed();
-		const auto local = Core::TryConvertUrlToLocal(trimmed);
-		const auto check = local.isEmpty() ? trimmed : local;
-		const auto result = proceedUrl(check);
-		if (success != Result::Success) {
-			success = result;
+	{
+		auto batch = Core::App().settings().proxy().batchListChanges();
+		for (const auto &maybeUrl : maybeUrls) {
+			const auto trimmed = maybeUrl.trimmed();
+			const auto local = Core::TryConvertUrlToLocal(trimmed);
+			const auto check = local.isEmpty() ? trimmed : local;
+			const auto result = proceedUrl(check);
+			if (success != Result::Success) {
+				success = result;
+			}
 		}
 	}
 
@@ -1858,11 +1861,22 @@ ProxiesBoxController::ProxiesBoxController(not_null<Main::Account*> account)
 	}) | ranges::to_vector;
 	_lastActiveProxy
 		= _settings.isEnabled() ? _settings.selected() : ProxyData();
+	_lastSavedSelection = _settings.selected();
 
 	_settings.connectionTypeChanges()
 		| rpl::on_next(
 			[=] {
 				_proxySettingsChanges.fire_copy(_settings.settings());
+				const auto savedSelection = _settings.selected();
+				Main::details::forEachProxySelectionChange(
+					_lastSavedSelection, savedSelection,
+					[=](const ProxyData &proxy) {
+						const auto i = findByProxy(proxy);
+						if (i != end(_list)) {
+							updateView(*i);
+						}
+					});
+				_lastSavedSelection = savedSelection;
 				const auto active = _settings.isEnabled() ? _settings.selected()
 														  : ProxyData();
 				const auto refresh = Main::details::proxyChecksToRefresh(
@@ -1872,7 +1886,14 @@ ProxiesBoxController::ProxiesBoxController(not_null<Main::Account*> account)
 					_lastActiveProxy = active;
 					if (refresh == Main::details::ProxyCheckRefresh::All) {
 						for (auto &item : _list) {
-							if (!item.deleted) {
+							const auto cancelled = Main::details::
+								cancelProxyConnectionCheckIfUnavailable(
+									item.data, active,
+									_account->mtp().dcOptions(), item.deleted,
+									[&] { resetChecker(item); });
+							if (cancelled) {
+								updateView(item);
+							} else {
 								refreshChecker(item);
 							}
 						}
@@ -2106,6 +2127,33 @@ void ProxiesBoxController::ShowApplyConfirmation(
 					st::proxyRowStatusFgOffline->c);
 				relayout();
 			};
+			Core::App().settings().proxy().connectionTypeChanges()
+				| rpl::on_next(
+					[=] {
+						if (!weak || state->finished
+							|| !MTP::HasProxyCheckers(state->v4, state->v6)) {
+							return;
+						}
+						const auto account
+							= controller ? &controller->session().account()
+										 : &Core::App().activeAccount();
+						const auto &settings = Core::App().settings().proxy();
+						const auto active = settings.isEnabled()
+												? settings.selected()
+												: ProxyData();
+						if (Main::details::
+								cancelProxyConnectionCheckIfUnavailable(
+									proxy, active, account->mtp().dcOptions(),
+									false, [=] {
+										state->finished = true;
+										MTP::ResetProxyCheckers(state->v4,
+																state->v6);
+										setUnavailable();
+									})) {
+							return;
+						}
+					},
+					box->lifetime());
 			const auto runCheck = [=] {
 				if (!weak) {
 					return;
@@ -2246,9 +2294,7 @@ auto ProxiesBoxController::proxySettingsValue() const
 
 void ProxiesBoxController::refreshChecker(Item &item) {
 	if (item.data.type == Type::Web) {
-		MTP::ResetProxyCheckers(item.checker, item.checkerv6);
-		item.state = ItemState::NotTested;
-		item.ping = 0;
+		resetChecker(item);
 		updateView(item);
 		return;
 	}
@@ -2291,15 +2337,19 @@ void ProxiesBoxController::refreshChecker(Item &item) {
 				});
 		});
 	if (!started) {
-		MTP::ResetProxyCheckers(item.checker, item.checkerv6);
-		item.state = ItemState::NotTested;
-		item.ping = 0;
+		resetChecker(item);
 		updateView(item);
 		return;
 	}
 	if (!MTP::HasProxyCheckers(item.checker, item.checkerv6)) {
 		item.state = ItemState::Unavailable;
 	}
+}
+
+void ProxiesBoxController::resetChecker(Item &item) {
+	MTP::ResetProxyCheckers(item.checker, item.checkerv6);
+	item.state = ItemState::NotTested;
+	item.ping = 0;
 }
 
 void ProxiesBoxController::synchronizeList() {
@@ -2310,9 +2360,7 @@ void ProxiesBoxController::synchronizeList() {
 		}
 		item.deleted = deleted;
 		if (deleted) {
-			MTP::ResetProxyCheckers(item.checker, item.checkerv6);
-			item.state = ItemState::NotTested;
-			item.ping = 0;
+			resetChecker(item);
 			updateView(item);
 		} else {
 			refreshChecker(item);
@@ -2369,6 +2417,7 @@ void ProxiesBoxController::deleteItem(int id) {
 }
 
 void ProxiesBoxController::deleteItems() {
+	auto batch = _settings.batchListChanges();
 	for (const auto &item : _list) {
 		setDeleted(item.id, true);
 	}
@@ -2453,6 +2502,7 @@ void ProxiesBoxController::setDeleted(int id, bool deleted) {
 	item->deleted = deleted;
 
 	if (deleted) {
+		resetChecker(*item);
 		const auto removed = _settings.removeFromList(item->data);
 		Assert(removed);
 

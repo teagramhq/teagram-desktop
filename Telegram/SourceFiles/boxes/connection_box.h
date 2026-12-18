@@ -126,6 +126,7 @@ private:
 	void updateView(const Item &item);
 	void share(const ProxyData &proxy, bool qr = false);
 	void saveDelayed();
+	void resetChecker(Item &item);
 	void refreshChecker(Item &item);
 
 	bool replaceItemWith(std::vector<Item>::iterator which,
@@ -146,6 +147,7 @@ private:
 	ProxyData _lastSelectedProxy;
 	bool _lastSelectedProxyUsed = false;
 	ProxyData _lastActiveProxy;
+	ProxyData _lastSavedSelection;
 
 	rpl::lifetime _lifetime;
 

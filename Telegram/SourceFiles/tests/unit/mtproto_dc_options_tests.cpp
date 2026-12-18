@@ -1864,6 +1864,114 @@ TEST_CASE(StartProxyCheckRejectsFailedHostnameResolution) {
 	details::UnitProxyCheckOptions = nullptr;
 }
 
+void VerifyDeferredProxyCheckCancellation(bool deleted,
+										  bool switchToRefusedWebSelection) {
+	auto options = DcOptions(Environment::Production);
+	auto server = MakeCustomServer();
+	server.hostname = "proxy-check-cancel.tailaa4918.ts.net";
+	server.ip.clear();
+	server.port = 2443;
+	server.serverSelection = server.hostname;
+	server.discoveryPolicy = ServerDiscoveryPolicy::PublicHttps;
+	server.discoveryOrigin = "https://proxy-check-cancel.tailaa4918.ts.net/"
+							 ".well-known/teagramd/client";
+	CHECK(options.setCustomServer(server));
+	details::UnitProxyCheckOptions = &options;
+
+	const auto fakeInstance = reinterpret_cast<Instance *>(quintptr(1));
+	auto proxy = ProxyData();
+	proxy.type = ProxyData::Type::Socks5;
+	proxy.host = u"127.0.0.1"_q;
+	proxy.port = 1080;
+	auto web = ProxyData();
+	web.type = ProxyData::Type::Web;
+	web.host = u"web-proxy.example"_q;
+	web.port = 443;
+
+	auto loop = QEventLoop();
+	auto lookupContexts = std::vector<QPointer<QObject>>();
+	auto completions = 0;
+	auto info = QHostInfo();
+	info.setAddresses({
+		QHostAddress(u"8.8.8.8"_q),
+		QHostAddress(u"2001:4860:4860::8888"_q),
+	});
+	const auto resolver = details::ServerHostnameResolver{
+		.lookup =
+			[&](const QString &, QObject *context, bool,
+				Fn<void(const QHostInfo &)> callback) {
+				lookupContexts.push_back(context);
+				const auto owner = QPointer<QObject>(context);
+				QTimer::singleShot(
+					20, &loop,
+					[&, owner, callback = std::move(callback), info]() mutable {
+						++completions;
+						if (owner) {
+							callback(info);
+						}
+					});
+				return qint64(1);
+			},
+		.abort = [](qint64) {},
+	};
+	ProxyCheckObservation observation;
+	auto childConnections = 0;
+	const details::UnitConnectionFactory factory
+		= [&](not_null<Instance *>, DcOptions::Variants::Protocol,
+			  QThread *thread, const bytes::vector &, const ProxyData &data) {
+			  ++childConnections;
+			  return details::ConnectionPointer::New<ProxyCheckObserver>(
+				  thread, data, &observation);
+		  };
+	details::UnitConnectionFactoryInstance = &factory;
+	auto v4 = ProxyCheckConnection();
+	auto v6 = ProxyCheckConnection();
+	StartProxyCheck(
+		not_null<Instance *>(fakeInstance), proxy, true, v4, v6,
+		[](details::AbstractConnection *, int) {},
+		[](details::AbstractConnection *) {}, resolver);
+	CHECK(HasProxyCheckers(v4, v6));
+	CHECK(v4);
+	CHECK(v6);
+	CHECK_EQ(int(lookupContexts.size()), 2);
+	for (const auto &context : lookupContexts) {
+		CHECK(!context.isNull());
+	}
+
+	const auto cancel = [&] { ResetProxyCheckers(v4, v6); };
+	if (deleted) {
+		ResetProxyCheckers(v4, v6);
+		CHECK(!HasProxyCheckers(v4, v6));
+		if (switchToRefusedWebSelection) {
+			CHECK(Main::details::cancelProxyConnectionCheckIfUnavailable(
+				proxy, web, options, true, cancel));
+		}
+	} else {
+		CHECK(Main::details::cancelProxyConnectionCheckIfUnavailable(
+			proxy, web, options, false, cancel));
+	}
+	for (const auto &context : lookupContexts) {
+		CHECK(context.isNull());
+	}
+
+	QTimer::singleShot(40, &loop, &QEventLoop::quit);
+	loop.exec();
+	CHECK_EQ(completions, 2);
+	CHECK_EQ(childConnections, 0);
+	CHECK(!HasProxyCheckers(v4, v6));
+
+	details::UnitConnectionFactoryInstance = nullptr;
+	details::UnitProxyCheckOptions = nullptr;
+}
+
+TEST_CASE(RefusedWebSelectionCancelsStatusCheckBeforeDelayedDnsConnects) {
+	VerifyDeferredProxyCheckCancellation(false, false);
+}
+
+TEST_CASE(DeletingProxyCancelsPendingCheckBeforeWebSelection) {
+	VerifyDeferredProxyCheckCancellation(true, true);
+}
+
 TEST_CASE(HostnameConnectionRetriesWithFreshResolution) {
 	auto options = DcOptions(Environment::Production);
 	auto server = MakeCustomServer();
@@ -2658,6 +2766,22 @@ TEST_CASE(ProxySelectionChangesRefreshAndCancelTheRightChecks) {
 		  == Main::details::ProxyCheckRefresh::All);
 	CHECK(Main::details::proxyChecksToRefresh(socks, socks, pinned)
 		  == Main::details::ProxyCheckRefresh::None);
+}
+
+TEST_CASE(ProxySelectionChangeRefreshesBothSavedAndNewRows) {
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	auto updated = std::vector<MTP::ProxyData>();
+
+	Main::details::forEachProxySelectionChange(
+		web, socks,
+		[&](const MTP::ProxyData &proxy) { updated.push_back(proxy); });
+
+	CHECK_EQ(int(updated.size()), 2);
+	CHECK(updated[0] == web);
+	CHECK(updated[1] == socks);
 }
 
 TEST_CASE(WebProxyTransportStopsWhenLastEligibleSessionCloses) {

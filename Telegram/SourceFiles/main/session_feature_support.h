@@ -93,6 +93,27 @@ template <typename Start>
 	return true;
 }
 
+template <typename Cancel>
+[[nodiscard]] inline bool cancelProxyConnectionCheckIfUnavailable(
+	const MTP::ProxyData &candidate, const MTP::ProxyData &active,
+	const MTP::DcOptions &options, bool deleted, Cancel &&cancel) {
+	if (!deleted && proxyConnectionCheckAllowed(candidate, active, options)) {
+		return false;
+	}
+	std::forward<Cancel>(cancel)();
+	return true;
+}
+
+template <typename Update>
+inline void forEachProxySelectionChange(const MTP::ProxyData &previous,
+										const MTP::ProxyData &current,
+										Update &&update) {
+	if (previous != current) {
+		update(previous);
+	}
+	update(current);
+}
+
 [[nodiscard]] inline bool webProxyTransportHasEligibleSession(
 	const std::vector<const MTP::DcOptions *> &sessions) {
 	for (const auto options : sessions) {

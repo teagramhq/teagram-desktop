@@ -25,6 +25,10 @@ struct ProxyDataCacheChange {
 	QString ip;
 };
 
+namespace details {
+class SettingsProxyListChangesBatch;
+}
+
 class SettingsProxy final {
 public:
 	static constexpr auto kProxyRotationTimeouts = std::array{
@@ -74,6 +78,7 @@ public:
 	[[nodiscard]] const std::vector<MTP::ProxyData> &list() const;
 	[[nodiscard]] rpl::producer<> listChanges() const;
 	[[nodiscard]] rpl::producer<ProxyDataCacheChange> listDataChanges() const;
+	[[nodiscard]] details::SettingsProxyListChangesBatch batchListChanges();
 	void setList(std::vector<MTP::ProxyData> value);
 	void addToList(MTP::ProxyData value);
 	void insertToList(int index, MTP::ProxyData value);
@@ -94,7 +99,9 @@ public:
 	bool setFromSerialized(const QByteArray &serialized);
 
 private:
+  friend class details::SettingsProxyListChangesBatch;
   void listChangesNotify();
+  void endListChangesBatch();
   void listDataChangesNotify(ProxyDataCacheChange change);
 
   bool _tryIPv6 = false;
@@ -106,10 +113,30 @@ private:
   MTP::ProxyData _selected;
   std::vector<MTP::ProxyData> _list;
   std::vector<int> _proxyRotationPreferredIndices;
+  int _listChangesBatchCount = 0;
+  bool _listChangesPending = false;
 
   rpl::event_stream<> _connectionTypeChanges;
   rpl::event_stream<> _listChanges;
   rpl::event_stream<ProxyDataCacheChange> _listDataChanges;
 };
+
+namespace details {
+
+class SettingsProxyListChangesBatch final {
+  public:
+	SettingsProxyListChangesBatch(const SettingsProxyListChangesBatch &)
+		= delete;
+	SettingsProxyListChangesBatch &
+	operator=(const SettingsProxyListChangesBatch &) = delete;
+	~SettingsProxyListChangesBatch();
+
+  private:
+	friend class SettingsProxy;
+	explicit SettingsProxyListChangesBatch(SettingsProxy *owner);
+	SettingsProxy *_owner = nullptr;
+};
+
+} // namespace details
 
 } // namespace Core

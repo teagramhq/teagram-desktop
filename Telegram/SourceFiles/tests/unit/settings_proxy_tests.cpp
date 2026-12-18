@@ -103,3 +103,39 @@ TEST_CASE(ProxyDnsRefreshUpdatesCacheWithoutListChanges) {
 			   && proxy.resolvedExpireAt == 200;
 	}));
 }
+
+TEST_CASE(ProxyListBatchNotifiesOpenViewsOnceForBulkEdits) {
+	auto settings = Core::SettingsProxy();
+	auto first = 0;
+	auto second = 0;
+	auto lifetime = rpl::lifetime();
+	settings.listChanges() | rpl::on_next([&] { ++first; }, lifetime);
+	settings.listChanges() | rpl::on_next([&] { ++second; }, lifetime);
+
+	auto proxies = std::vector<MTP::ProxyData>();
+	for (auto i = 0; i != 20; ++i) {
+		auto proxy = MTP::ProxyData();
+		proxy.type = MTP::ProxyData::Type::Socks5;
+		proxy.host = QString::number(i);
+		proxies.push_back(std::move(proxy));
+	}
+	{
+		auto batch = settings.batchListChanges();
+		for (const auto &proxy : proxies) {
+			settings.addToList(proxy);
+		}
+	}
+	CHECK_EQ(first, 1);
+	CHECK_EQ(second, 1);
+	CHECK_EQ(int(settings.list().size()), 20);
+
+	{
+		auto batch = settings.batchListChanges();
+		for (const auto &proxy : proxies) {
+			CHECK(settings.removeFromList(proxy));
+		}
+	}
+	CHECK_EQ(first, 2);
+	CHECK_EQ(second, 2);
+	CHECK(settings.list().empty());
+}

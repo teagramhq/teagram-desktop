@@ -361,7 +361,38 @@ rpl::producer<ProxyDataCacheChange> SettingsProxy::listDataChanges() const {
 	return _listDataChanges.events();
 }
 
-void SettingsProxy::listChangesNotify() { _listChanges.fire({}); }
+details::SettingsProxyListChangesBatch::SettingsProxyListChangesBatch(
+	SettingsProxy *owner)
+	: _owner(owner) {
+	++_owner->_listChangesBatchCount;
+}
+
+details::SettingsProxyListChangesBatch::~SettingsProxyListChangesBatch() {
+	if (_owner) {
+		_owner->endListChangesBatch();
+	}
+}
+
+details::SettingsProxyListChangesBatch SettingsProxy::batchListChanges() {
+	return details::SettingsProxyListChangesBatch(this);
+}
+
+void SettingsProxy::listChangesNotify() {
+	if (_listChangesBatchCount) {
+		_listChangesPending = true;
+		return;
+	}
+	_listChanges.fire({});
+}
+
+void SettingsProxy::endListChangesBatch() {
+	Expects(_listChangesBatchCount > 0);
+	--_listChangesBatchCount;
+	if (!_listChangesBatchCount && _listChangesPending) {
+		_listChangesPending = false;
+		listChangesNotify();
+	}
+}
 
 void SettingsProxy::listDataChangesNotify(ProxyDataCacheChange change) {
 	_listDataChanges.fire(std::move(change));
