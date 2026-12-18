@@ -1277,7 +1277,7 @@ bool Account::completeServerForget() {
 		return false;
 	}
 	const auto tombstone = ServerForgetTombstoneName(_dataNameKey);
-	if (!details::Sync(_basePath)) {
+	if (!details::Sync(_basePath) || details::HasWriteFailure(_basePath)) {
 		LOG(("Storage Error: an earlier queued write failed; keeping the "
 			 "server forget tombstone '%1' pending.")
 				.arg(tombstone));
@@ -1495,7 +1495,7 @@ bool Account::completeServerReenrollment() {
 		return false;
 	}
 
-	if (!details::Sync(_basePath)) {
+	if (!details::Sync(_basePath) || details::HasWriteFailure(_basePath)) {
 		LOG(("Storage Error: an earlier queued write failed; keeping the "
 			 "server re-enrollment tombstone for '%1' pending.")
 				.arg(_basePath));

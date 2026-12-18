@@ -117,6 +117,7 @@ public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	[[nodiscard]] bool writeSyncAll(const QString &basePath);
+	[[nodiscard]] bool hasWriteFailure(const QString &basePath) const;
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
 	void resumeWriteSchedulingForTest();
@@ -128,11 +129,11 @@ private:
 	// clang-format on
 	void scheduleWrite();
 	void writeScheduled();
-	bool writeOneScheduledNow();
+	bool writeOneScheduledNow(const QString &basePath = QString(),
+							  bool *success = nullptr);
 	[[nodiscard]] bool writeNow(WriteEntry &&entry);
 	void recordWriteFailure(const WriteEntry &entry);
 	void clearWriteFailure(const WriteEntry &entry);
-	[[nodiscard]] bool hasWriteFailure(const QString &basePath) const;
 
 	template <typename File>
 	[[nodiscard]] bool open(File &file, const WriteEntry &entry, char postfix);
@@ -155,6 +156,7 @@ public:
 	void write(WriteEntry &&entry);
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	[[nodiscard]] bool sync(const QString &basePath);
+	[[nodiscard]] bool hasWriteFailure(const QString &basePath);
 	void syncAsync(Fn<void(bool)> done, const QString &basePath);
 	void stop();
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
@@ -379,9 +381,10 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 }
 
 bool WriteManager::writeSyncAll(const QString &basePath) {
-	while (writeOneScheduledNow()) {
+	auto result = true;
+	while (writeOneScheduledNow(basePath, &result)) {
 	}
-	return !hasWriteFailure(basePath);
+	return result;
 }
 
 void WriteManager::recordWriteFailure(const WriteEntry &entry) {
@@ -424,7 +427,8 @@ bool WriteManager::hasWriteFailure(const QString &basePath) const {
 					   });
 }
 
-bool WriteManager::writeOneScheduledNow() {
+bool WriteManager::writeOneScheduledNow(const QString &basePath,
+										bool *success) {
 	if (_scheduled.empty()) {
 		return false;
 	}
@@ -437,6 +441,11 @@ bool WriteManager::writeOneScheduledNow() {
 	const auto written = writeNow(std::move(entry));
 	if (!written && !(cancellation && cancellation->cancelled())) {
 		recordWriteFailure(entry);
+		if (success
+			&& (basePath.isEmpty() || entry.basePath.isEmpty()
+				|| entry.basePath == basePath)) {
+			*success = false;
+		}
 	} else if (written) {
 		clearWriteFailure(entry);
 	}
@@ -533,6 +542,16 @@ bool AsyncWriteManager::sync(const QString &basePath) {
 	if (_manager) {
 		_manager->with_sync([&](WriteManager &manager) {
 			result = manager.writeSyncAll(basePath);
+		});
+	}
+	return result;
+}
+
+bool AsyncWriteManager::hasWriteFailure(const QString &basePath) {
+	auto result = false;
+	if (_manager) {
+		_manager->with_sync([&](WriteManager &manager) {
+			result = manager.hasWriteFailure(basePath);
 		});
 	}
 	return result;
@@ -1191,6 +1210,10 @@ bool ReadEncryptedFile(
 }
 
 bool Sync(const QString &basePath) { return Manager.sync(basePath); }
+
+bool HasWriteFailure(const QString &basePath) {
+	return Manager.hasWriteFailure(basePath);
+}
 
 void SyncAsync(Fn<void(bool)> done, const QString &basePath) {
 	Manager.syncAsync(std::move(done), basePath);

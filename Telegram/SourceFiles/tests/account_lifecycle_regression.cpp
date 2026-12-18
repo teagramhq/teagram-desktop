@@ -21561,6 +21561,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (!resetAccount->local().ensureServerCacheBinding(oldBinding)) {
 			return false;
 		}
+		Storage::details::PauseWriteSchedulingForTest();
+		auto writesPaused = true;
+		const auto resumeWriteScheduling = gsl::finally([&] {
+			if (writesPaused) {
+				Storage::details::ResumeWriteSchedulingForTest();
+			}
+		});
 		{
 			auto failing = Storage::details::FileWriteDescriptor(
 				u"reset-probe"_q, otherBasePath);
@@ -21570,6 +21577,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (Storage::details::Sync()) {
 			return false;
 		}
+		Storage::details::ResumeWriteSchedulingForTest();
+		writesPaused = false;
 		resetAccount->local().reset();
 		resetAccount = nullptr;
 		auto laterLogin = std::make_unique<Main::Account>(
@@ -21601,16 +21610,17 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			otherBasePath);
 		const auto unrelatedSyncCompleted = WaitForRegressionCondition(
 			[&] { return otherSyncCompleted; }, 10'000);
-		const auto failureStillVisible = !Storage::details::Sync(otherBasePath);
+		const auto failureStillVisible
+			= Storage::details::HasWriteFailure(otherBasePath);
 		Storage::details::FileWriteDescriptor retry(u"reset-probe"_q,
 													otherBasePath);
 		retry.writeData(QByteArray("reset-probe-retry"));
 		const auto retryAccepted = retry.finish();
 		const auto retrySucceeded
 			= retryAccepted && Storage::details::Sync(otherBasePath);
-		return !resetSyncResult && bindingWriteFinished && bindingWriteSucceeded
-			   && newBindingMatches && unrelatedSyncCompleted
-			   && !otherSyncResult && failureStillVisible && retrySucceeded;
+		return resetSyncResult && bindingWriteFinished && bindingWriteSucceeded
+			   && newBindingMatches && unrelatedSyncCompleted && otherSyncResult
+			   && failureStillVisible && retrySucceeded;
 	}();
 	if (!resetFlushKeepsOtherFailures) {
 		return failAccountLifecycle(

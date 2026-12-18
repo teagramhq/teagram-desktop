@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_signup.h"
 #include "intro/intro_turnstile.h"
 #include "intro/intro_turnstile_panel.h"
+#include "storage/details/storage_file_utilities.h"
 #include "storage/localstorage.h"
 #include "storage/storage_account.h"
 #include "lang/lang_keys.h"
@@ -296,39 +297,41 @@ void Step::createSession(
 				showSessionError();
 				return;
 			}
-			account->local().enforceModernStorageIdBots();
-			auto &session = account->session();
-			session.data().chatsFilters().setPreloaded(filters, tagsEnabled);
-			if (hasFilters) {
-				session.saveSettingsDelayed();
-			}
-			if (!photo.isNull()) {
-				session.api().peerPhoto().upload(session.user(),
-												 {std::move(photo)});
-			}
-			account->appConfig().start();
-			account->appConfig().refresh();
-			if (session.supportMode()) {
-				PrepareSupportMode(&session);
+			auto batch = std::make_shared<Storage::details::WriteBatch>();
+			{
+				Storage::details::WriteBatchScope scope(batch, nullptr);
+				account->local().enforceModernStorageIdBots();
+				auto &session = account->session();
+				session.data().chatsFilters().setPreloaded(filters,
+														   tagsEnabled);
+				if (hasFilters) {
+					session.saveSettingsDelayed();
+				}
+				if (!photo.isNull()) {
+					session.api().peerPhoto().upload(session.user(),
+													 {std::move(photo)});
+				}
+				account->appConfig().start();
+				account->appConfig().refresh();
+				if (session.supportMode()) {
+					PrepareSupportMode(&session);
+				}
 			}
 			const auto dataName = account->local().dataName();
 			const auto weak = base::make_weak(account);
-			const auto basePath = account->local().basePath();
-			Local::syncAsync(
-				[dataName, weak](bool written) {
-					if (!written) {
-						LOG(("Local Storage Error: could not flush post-auth "
-							 "state for account '%1'.")
-								.arg(dataName));
-						if (const auto strong = weak.get();
-							strong && strong->sessionExists()) {
-							strong->session().saveSettingsDelayed();
-							Ui::show(Ui::MakeInformBox(
-								Lang::Hard::SecureSaveError()));
-						}
+			batch->finish(true, [dataName, weak](bool written) {
+				if (!written) {
+					LOG(("Local Storage Error: could not flush post-auth "
+						 "state for account '%1'.")
+							.arg(dataName));
+					if (const auto strong = weak.get();
+						strong && strong->sessionExists()) {
+						strong->session().saveSettingsDelayed();
+						Ui::show(
+							Ui::MakeInformBox(Lang::Hard::SecureSaveError()));
 					}
-				},
-				basePath);
+				}
+			});
 		});
 }
 

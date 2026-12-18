@@ -184,6 +184,7 @@ bool ReadEncryptedFile(
 	const MTP::AuthKeyPtr &key);
 
 [[nodiscard]] bool Sync(const QString &basePath = QString());
+[[nodiscard]] bool HasWriteFailure(const QString &basePath);
 void SyncAsync(Fn<void(bool)> done, const QString &basePath = QString());
 void Finish();
 
