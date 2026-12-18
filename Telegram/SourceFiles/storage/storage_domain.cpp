@@ -315,17 +315,17 @@ void Domain::writeAccountsAsync(AccountsWriteSnapshot snapshot,
 		return;
 	}
 	const auto weak = base::make_weak(_owner);
-	const auto task = [weak, snapshot = std::move(snapshot),
-					   operation = std::move(operation),
-					   done = std::move(done)]() mutable {
-		Expects(operation != nullptr);
-		const auto result = snapshot.writeAccountsResult(true);
-		crl::on_main(weak, [result, done = std::move(done)]() mutable {
-			if (done) {
-				done(result);
-			}
-		});
-	};
+	const auto task
+		= [weak, snapshot = std::move(snapshot),
+		   operation = std::move(operation), done = std::move(done)]() mutable {
+			  Expects(operation != nullptr);
+			  const auto result = snapshot.writeAccountsResult(true);
+			  crl::on_main(weak, [result, done = std::move(done)]() mutable {
+				  if (done) {
+					  done(result);
+				  }
+			  });
+		  };
 #ifdef TDESKTOP_UNIT_TESTS
 	if (_accountsWriteAsyncRunnerForTest) {
 		_accountsWriteAsyncRunnerForTest(std::move(task));
