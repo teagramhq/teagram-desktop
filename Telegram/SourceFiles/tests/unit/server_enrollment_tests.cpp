@@ -4031,6 +4031,66 @@ TEST_CASE(LogoutConfigWriteFailureKeepsAccountClosedAfterRestart) {
 	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
 
+TEST_CASE(MtpConfigAndDataAsyncReportsCommitFailure) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto dataPath = directory.path() + u"tdata/"_q;
+	CHECK(QDir().mkpath(basePath));
+	CHECK(QDir().mkpath(dataPath));
+	auto account = MakeEnrollmentStorageAccount(
+		basePath, MakeEnrollmentStorageKey(),
+		[] { return QByteArray("authorization"); });
+
+	Storage::details::ClearWriteFailuresForTest();
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto clearWriteFailures = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+			writesPaused = false;
+		}
+		static_cast<void>(Storage::details::Sync());
+		Storage::details::ClearWriteFailuresForTest();
+	});
+	Storage::SetMtpDataCommitFailuresForTest(1);
+	const auto restoreDataFailures
+		= gsl::finally([] { Storage::SetMtpDataCommitFailuresForTest(0); });
+	auto completed = false;
+	auto result = true;
+	account->writeMtpConfigAndDataAsync([&](bool written) {
+		result = written;
+		completed = true;
+	});
+	CHECK(!completed);
+
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	if (!completed) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(!Storage::details::Sync(dataPath));
+}
+
 TEST_CASE(ForgetServerTransitionReplaysAfterInterruption) {
 	for (const auto interruption : { 1, 2, 3, 4, 5, 6 }) {
 		QTemporaryDir directory;

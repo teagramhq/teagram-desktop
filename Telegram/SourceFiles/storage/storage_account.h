@@ -80,6 +80,7 @@ enum class MtpAuthorizationWriteFailure {
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetServerCacheBindingRollbackFailuresForTest(int failures);
 void SetMtpConfigWriteFailuresForTest(int failures);
+void SetMtpDataCommitFailuresForTest(int failures);
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 void SetMtpAuthorizationClearFailuresForTest(int failures);
@@ -207,6 +208,7 @@ public:
 	bool writeMtpData(bool sync = false);
 	bool writeMtpConfig(bool sync = false);
 	void writeMtpConfigAsync(Fn<void(bool)> done);
+	void writeMtpConfigAndDataAsync(Fn<void(bool)> done);
 	// A durable marker is written before destructive re-enrollment. The
 	// cleanup remains pending until every server-scoped store has been
 	// removed and an empty account can be written back.

@@ -109,12 +109,24 @@ std::vector<ServerCacheBindingRollback> PendingServerCacheBindingRollbacks;
 std::vector<ServerCacheBindingRollback> FailedServerCacheBindingRollbacks;
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 std::atomic<int> MtpConfigWriteFailuresForTest = 0;
+std::atomic<int> MtpDataCommitFailuresForTest = 0;
 
 [[nodiscard]] bool ShouldFailMtpConfigWriteForTest() {
 	auto failures = MtpConfigWriteFailuresForTest.load();
 	while (failures > 0) {
 		if (MtpConfigWriteFailuresForTest.compare_exchange_weak(failures,
 																failures - 1)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+[[nodiscard]] bool ShouldFailMtpDataCommitForTest() {
+	auto failures = MtpDataCommitFailuresForTest.load();
+	while (failures > 0) {
+		if (MtpDataCommitFailuresForTest.compare_exchange_weak(failures,
+															   failures - 1)) {
 			return true;
 		}
 	}
@@ -400,6 +412,11 @@ ReadServerCacheBinding(const QString &basePath, const MTP::AuthKeyPtr &localKey,
 	const auto size = sizeof(quint32) + Serialize::bytearraySize(serialized);
 
 	FileWriteDescriptor mtp(ToFilePart(dataNameKey), basePath, sync);
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	if (ShouldFailMtpDataCommitForTest()) {
+		mtp.setCondition([] { return false; });
+	}
+#endif
 	EncryptedDescriptor data(size);
 	data.stream << quint32(dbiMtpAuthorization) << serialized;
 	mtp.writeEncrypted(data, localKey);
@@ -479,6 +496,10 @@ void SetServerCacheBindingRollbackFailuresForTest(int failures) {
 
 void SetMtpConfigWriteFailuresForTest(int failures) {
 	MtpConfigWriteFailuresForTest.store(std::max(0, failures));
+}
+
+void SetMtpDataCommitFailuresForTest(int failures) {
+	MtpDataCommitFailuresForTest.store(std::max(0, failures));
 }
 #endif
 
@@ -915,15 +936,27 @@ void Account::writeMtpConfigAsync(Fn<void(bool)> done) {
 	});
 }
 
+void Account::writeMtpConfigAndDataAsync(Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(bool(done));
+
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = true;
+	{
+		details::WriteBatchScope scope(batch, nullptr);
+		accepted = writeMtpConfig(false);
+		accepted = writeMtpData(false) && accepted;
+	}
+	batch->finish(accepted, [done = std::move(done)](bool written) mutable {
+		done(written);
+	});
+}
+
 bool Account::writeMtpData(bool sync) {
 	Expects(_localKey != nullptr);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	Tests::RecordLifecycleWriteForRegressionTest(
 		Tests::LifecycleWriteForRegressionTest::AuthorizationReplacementData);
-	if (qEnvironmentVariableIsSet(
-			"TDESKTOP_FAIL_MTP_AUTHORIZATION_DATA_WRITE")) {
-		return false;
-	}
 #endif
 
 #ifdef TDESKTOP_UNIT_TESTS

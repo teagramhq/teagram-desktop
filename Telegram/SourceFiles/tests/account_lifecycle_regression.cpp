@@ -298,7 +298,7 @@ class AccountLifecycleRegressionAccess {
 		});
 	}
 	static void resetAuthorizationKeys(Main::Account &account) {
-		static_cast<void>(account.resetAuthorizationKeys());
+		account.resetAuthorizationKeys();
 	}
 	[[nodiscard]] static std::optional<Storage::ServerCacheBinding>
 	forgetBindingForRegressionTest(const Main::Account &account) {
@@ -20980,11 +20980,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (primary->isLayerShown()) {
 		primary->hideLayer(anim::type::instant);
 	}
-	const auto dataFailureVariable
-		= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_DATA_WRITE");
-	qputenv(dataFailureVariable.constData(), "1");
+	Storage::SetMtpDataCommitFailuresForTest(1);
 	const auto restoreDataFailure
-		= gsl::finally([&] { qunsetenv(dataFailureVariable.constData()); });
+		= gsl::finally([] { Storage::SetMtpDataCommitFailuresForTest(0); });
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
 	const auto resetFailureHandled = WaitForRegressionCondition([&] {
 		return !account->sessionExists() && account->mtp().dcOptions().blocked()
