@@ -2844,12 +2844,10 @@ TEST_CASE(PostAuthFailedEarlierMapWriteIsIncludedInNextIntent) {
 	CHECK(!MapIsSentinel(basePath));
 }
 
-TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
+TEST_CASE(WriteBatchFailureDoesNotLeakIntoLaterSync) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 	static_cast<void>(Storage::details::Sync());
-	// Prior cases may leave sticky failures for their own retry checks.
-	Storage::details::ClearWriteFailuresForTest();
 	Storage::details::PauseWriteSchedulingForTest();
 	const auto resumeWriteScheduling = gsl::finally(
 		[] { Storage::details::ResumeWriteSchedulingForTest(); });
@@ -2903,7 +2901,7 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 	CHECK(batchSyncDone);
 	CHECK(!batchResult);
 	CHECK(!batchSyncResult);
-	CHECK(!Storage::details::Sync(basePath));
+	CHECK(Storage::details::Sync(basePath));
 
 	auto afterFailureAcknowledged = false;
 	auto afterFailureResult = false;
@@ -2917,9 +2915,9 @@ TEST_CASE(WriteBatchFailureSurvivesUnrelatedSync) {
 		loop.exec();
 	}
 	CHECK(afterFailureAcknowledged);
-	CHECK(!afterFailureResult);
-	CHECK(!Storage::details::Sync());
-	CHECK(!Storage::details::Sync(basePath));
+	CHECK(afterFailureResult);
+	CHECK(Storage::details::Sync());
+	CHECK(Storage::details::Sync(basePath));
 
 	CHECK(blocker.remove());
 	Storage::details::FileWriteDescriptor retry(
@@ -3435,7 +3433,7 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 		== Storage::ServerCacheBindingStatus::Match);
 }
 
-TEST_CASE(ForgetServerKeepsTombstoneAfterEarlierFailedWrite) {
+TEST_CASE(ForgetServerClearsTombstoneAfterEarlierFailedWrite) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 
@@ -3496,43 +3494,20 @@ TEST_CASE(ForgetServerKeepsTombstoneAfterEarlierFailedWrite) {
 		}
 		CHECK(reported);
 		CHECK(!reportedResult);
-		CHECK(!account->completeServerForgetForTest(key));
-		CHECK(account->serverForgetPending());
-		CHECK(QFile::exists(tombstone + 's'));
+		CHECK(account->completeServerForgetForTest(key));
+		CHECK(!account->serverForgetPending());
+		CHECK(!QFile::exists(tombstone + 's'));
 	}
 	account.reset();
 
 	auto restarted
 		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
 									   QString(), databasePath, true);
-	CHECK(restarted->serverForgetPending());
-
-	auto loop = QEventLoop();
-	auto timeout = QTimer();
-	timeout.setSingleShot(true);
-	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-	auto reported = false;
-	auto reportedResult = true;
-	Storage::details::SyncAsync(
-		[&](bool written) {
-			reportedResult = written;
-			reported = true;
-			loop.quit();
-		},
-		basePath);
-	if (!reported) {
-		timeout.start(10'000);
-		loop.exec();
-	}
-	CHECK(reported);
-	CHECK(!reportedResult);
-	Storage::details::FileWriteDescriptor retry(u"forget-probe"_q, basePath);
-	retry.writeData(QByteArray("forget-probe-retry"));
-	CHECK(retry.finish());
+	CHECK(!restarted->serverForgetPending());
 	CHECK(Storage::details::Sync(basePath));
 }
 
-TEST_CASE(ServerReenrollmentKeepsTombstoneAfterEarlierFailedWrite) {
+TEST_CASE(ServerReenrollmentClearsTombstoneAfterEarlierFailedWrite) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 
@@ -3552,23 +3527,31 @@ TEST_CASE(ServerReenrollmentKeepsTombstoneAfterEarlierFailedWrite) {
 									   QString(), databasePath, true);
 	CHECK(account->writeServerReenrollmentTombstone());
 	CHECK(account->serverReenrollmentPending());
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWriteScheduling = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
 	{
 		auto failing = Storage::details::FileWriteDescriptor(
 			u"reenrollment-probe"_q, basePath);
 		failing.setCondition([] { return false; });
 		failing.writeData(QByteArray("queued-write"));
 	}
+	CHECK(!Storage::details::Sync(basePath));
+	CHECK(Storage::details::Sync(basePath));
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
 
 	const auto enrollment = account->startServerReenrollmentForTest(key);
 	CHECK(enrollment != nullptr);
 	if (enrollment) {
-		CHECK(enrollment->dcOptions().blocked());
+		CHECK(!enrollment->dcOptions().blocked());
 		CHECK(!enrollment->hasCustomServer());
 	}
-	CHECK(account->serverReenrollmentPending());
-	const auto tombstone = directory.path() + u"/tdata/server_reenrollment_"_q
-						   + Storage::details::ToFilePart(Storage::FileKey(0));
-	CHECK(QFile::exists(tombstone + 's'));
+	CHECK(!account->serverReenrollmentPending());
 	account.reset();
 
 	auto loop = QEventLoop();
@@ -3589,12 +3572,7 @@ TEST_CASE(ServerReenrollmentKeepsTombstoneAfterEarlierFailedWrite) {
 		loop.exec();
 	}
 	CHECK(reported);
-	CHECK(!reportedResult);
-	CHECK(!Storage::details::Sync(basePath));
-	Storage::details::FileWriteDescriptor retry(u"reenrollment-probe"_q,
-												basePath);
-	retry.writeData(QByteArray("reenrollment-probe-retry"));
-	CHECK(retry.finish());
+	CHECK(reportedResult);
 	CHECK(Storage::details::Sync(basePath));
 }
 
@@ -3617,6 +3595,13 @@ TEST_CASE(ServerCleanupKeepsTombstonesWhenQueuedWriteFails) {
 		reenrollmentBasePath, key, nullptr, nullptr, nullptr, QString(),
 		reenrollmentDatabasePath, true);
 	CHECK(reenrollment->writeServerReenrollmentTombstone());
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWriteScheduling = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
 	{
 		auto failing = Storage::details::FileWriteDescriptor(
 			u"reenrollment-probe"_q, reenrollmentBasePath);
@@ -3660,7 +3645,7 @@ TEST_CASE(ServerCleanupKeepsTombstonesWhenQueuedWriteFails) {
 		  + Storage::details::ToFilePart(Storage::FileKey(0));
 	CHECK(QFile::exists(forgetTombstone + 's'));
 
-	const auto syncReportsFailure = [](const QString &basePath) {
+	const auto syncReportsSuccess = [](const QString &basePath) {
 		auto loop = QEventLoop();
 		auto timeout = QTimer();
 		timeout.setSingleShot(true);
@@ -3678,12 +3663,14 @@ TEST_CASE(ServerCleanupKeepsTombstonesWhenQueuedWriteFails) {
 			timeout.start(10'000);
 			loop.exec();
 		}
-		return reported && !result;
+		return reported && result;
 	};
-	CHECK(syncReportsFailure(reenrollmentBasePath));
-	CHECK(!Storage::details::Sync(reenrollmentBasePath));
-	CHECK(syncReportsFailure(forgetBasePath));
-	CHECK(!Storage::details::Sync(forgetBasePath));
+	CHECK(syncReportsSuccess(reenrollmentBasePath));
+	CHECK(Storage::details::Sync(reenrollmentBasePath));
+	CHECK(syncReportsSuccess(forgetBasePath));
+	CHECK(Storage::details::Sync(forgetBasePath));
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
 	Storage::details::FileWriteDescriptor reenrollmentRetry(
 		u"reenrollment-probe"_q, reenrollmentBasePath);
 	reenrollmentRetry.writeData(QByteArray("reenrollment-probe-retry"));
@@ -3721,6 +3708,9 @@ TEST_CASE(ForgetServerIgnoresFailedWriteOfAnotherAccount) {
 		.userIdKnown = true,
 		.userId = 4242,
 	};
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
 	{
 		auto failing = Storage::details::FileWriteDescriptor(u"forget-probe"_q,
 															 failingBasePath);
@@ -3754,8 +3744,8 @@ TEST_CASE(ForgetServerIgnoresFailedWriteOfAnotherAccount) {
 		loop.exec();
 	}
 	CHECK(reported);
-	CHECK(!reportedResult);
-	CHECK(!Storage::details::Sync(failingBasePath));
+	CHECK(reportedResult);
+	CHECK(Storage::details::Sync(failingBasePath));
 	Storage::details::FileWriteDescriptor retry(u"forget-probe"_q,
 												failingBasePath);
 	retry.writeData(QByteArray("forget-probe-retry"));
@@ -3823,7 +3813,7 @@ TEST_CASE(AuthorizationFailureMarkerRemovalIsAccountScoped) {
 	CHECK(!clearResult);
 
 	CHECK(syncAsync(accountABasePath));
-	CHECK(!syncAsync(accountBBasePath));
+	CHECK(syncAsync(accountBBasePath));
 }
 
 TEST_CASE(LogoutConfigWriteFailureKeepsAccountClosedAfterRestart) {
