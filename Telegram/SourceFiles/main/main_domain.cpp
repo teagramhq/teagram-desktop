@@ -90,7 +90,16 @@ void Domain::finish() {
 							.arg(attempt));
 				});
 		if (!flushed) {
-			LOG(("App Error: could not flush accounts list before shutdown."));
+			auto indexes = QString();
+			for (const auto &entry : _accounts) {
+				if (!indexes.isEmpty()) {
+					indexes += u", "_q;
+				}
+				indexes += QString::number(entry.index);
+			}
+			LOG(("App Error: could not flush accounts list before "
+				 "shutdown; account indexes in the failed snapshot: %1.")
+					.arg(indexes));
 		}
 	}
 	_writeAccountsScheduled = false;
@@ -409,16 +418,15 @@ bool Domain::addLinkedServerActivated(MTP::Environment environment,
 			return MTP::CustomServerMatchesSelection(selection, candidate);
 		});
 	auto config = std::make_unique<MTP::Config>(environment);
-	auto mainDcId = MTP::Instance::Fields::kNotSetMainDc;
-	if (!details::ConfigureLinkedServerOptions(*config, pinnedServer)) {
+	const auto mainDcId = details::ConfigureLinkedServerOptions(
+		*config, pinnedServer, MTP::Instance::Fields::kNotSetMainDc);
+	if (!mainDcId) {
 		LOG(("Fragment Link Error: could not copy an existing "
 			 "linked-server pin."));
 		Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
 		return false;
-	} else if (pinnedServer) {
-		mainDcId = pinnedServer->dcId;
 	}
-	const auto account = addWithConfig(std::move(config), mainDcId);
+	const auto account = addWithConfig(std::move(config), *mainDcId);
 	account->setPendingLinkedServer(std::move(linkedServer));
 	Core::App().ensureSeparateWindowFor(account);
 	return true;

@@ -7,8 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "intro/intro_step.h"
 #include "intro/intro_server_discovery.h"
+#include "intro/intro_step.h"
+#include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/mtproto_server_discovery.h"
 
 #include <QtCore/QByteArray>
@@ -84,35 +85,29 @@ CanCommitServerSelection(const ServerStepState &state) {
 		   && (!state.hasCustomServer || state.browserOnlyServerRefused);
 }
 
-enum class ServerFingerprintCheck {
+enum class ServerKeyCheck {
 	Enroll,
 	Match,
 	Confirm,
 	Refuse,
 };
 
-[[nodiscard]] inline bool
-ServerFingerprintConfirmationRequired(ServerFingerprintCheck check) {
-	return check == ServerFingerprintCheck::Enroll
-		   || check == ServerFingerprintCheck::Confirm;
+[[nodiscard]] inline bool ServerKeyConfirmationRequired(ServerKeyCheck check) {
+	return check == ServerKeyCheck::Enroll || check == ServerKeyCheck::Confirm;
 }
 
-[[nodiscard]] inline std::optional<uint64>
-AcceptedServerFingerprint(std::optional<uint64> confirmed,
-						  std::optional<uint64> held) {
-	return confirmed ? confirmed : held;
-}
-
-[[nodiscard]] inline ServerFingerprintCheck
-CheckServerFingerprint(std::optional<uint64> accepted,
-					   std::optional<uint64> presented) {
-	if (!presented) {
-		return ServerFingerprintCheck::Refuse;
+[[nodiscard]] inline ServerKeyCheck
+CheckServerKey(const MTP::details::RSAPublicKey *accepted,
+			   const MTP::details::RSAPublicKey *presented) {
+	if (!presented || !presented->valid() || (accepted && !accepted->valid())) {
+		return ServerKeyCheck::Refuse;
 	} else if (!accepted) {
-		return ServerFingerprintCheck::Enroll;
+		return ServerKeyCheck::Enroll;
 	}
-	return (*presented == *accepted) ? ServerFingerprintCheck::Match
-									 : ServerFingerprintCheck::Confirm;
+	return (accepted->getN() == presented->getN()
+			&& accepted->getE() == presented->getE())
+			   ? ServerKeyCheck::Match
+			   : ServerKeyCheck::Confirm;
 }
 
 class ServerWidget final : public Step {
@@ -169,9 +164,11 @@ private:
 	void showStatus(const QString &text, bool error);
 	void clearStatus();
 	void announceStatus();
-	void commitBinding(const MTP::ServerDiscoveryResult &result);
-	[[nodiscard]] QString selectionError(
-		MTP::ServerSelectionStatus status) const;
+	void commitBinding(const MTP::ServerDiscoveryResult &result,
+					   const MTP::details::RSAPublicKey *confirmedKey
+					   = nullptr);
+	[[nodiscard]] QString
+	selectionError(MTP::ServerSelectionStatus status) const;
 	[[nodiscard]] bool readOnly() const;
 
 	object_ptr<Ui::ScrollArea> _scroll;

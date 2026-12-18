@@ -1082,10 +1082,9 @@ void ServerWidget::announceStatus() {
 }
 
 void ServerWidget::commitBinding(
-		const MTP::ServerDiscoveryResult &result) {
-	const auto server = MTP::BuildCustomServerFromDiscovery(
-		_selection,
-		result);
+	const MTP::ServerDiscoveryResult &result,
+	const MTP::details::RSAPublicKey *confirmedKey) {
+	const auto server = MTP::BuildCustomServerFromDiscovery(_selection, result);
 	if (!server) {
 		LOG(("Server discovery result could not be bound to a server."));
 		discoveryFailed(false);
@@ -1098,37 +1097,42 @@ void ServerWidget::commitBinding(
 		return;
 	}
 	const auto &held = account().mtp().dcOptions().customServer();
-	const auto heldFingerprint
-		= held.key ? std::optional<uint64>(held.key->fingerprint())
-				   : std::nullopt;
-	const auto accepted = details::AcceptedServerFingerprint(
-		getData()->confirmedServerFingerprint, heldFingerprint);
-	const auto presented
-		= server->key ? std::optional<uint64>(server->key->fingerprint())
-					  : std::nullopt;
-	const auto check = details::CheckServerFingerprint(accepted, presented);
-	if (check == details::ServerFingerprintCheck::Refuse) {
-		discoveryFailed(false);
+	const auto *accepted = confirmedKey ? confirmedKey : held.key.get();
+	const auto check = details::CheckServerKey(accepted, server->key.get());
+	if (check == details::ServerKeyCheck::Refuse) {
+		LOG(("Intro Error: server key check refused enrollment (accepted "
+			 "fingerprint %1, presented fingerprint %2).")
+				.arg(accepted ? QString::number(qint64(accepted->fingerprint()))
+							  : u"none"_q)
+				.arg(server->key
+						 ? QString::number(qint64(server->key->fingerprint()))
+						 : u"none"_q));
+		_discoveryFlow.cancel();
+		resetAfterDiscoveryFailure({
+			.message = tr::lng_intro_server_key_missing(tr::now),
+			.selectionEditable = true,
+			.continueEnabled = true,
+		});
 		return;
 	}
-	if (details::ServerFingerprintConfirmationRequired(check)) {
+	if (details::ServerKeyConfirmationRequired(check)) {
 		const auto weak = base::make_weak(this);
-		const auto text = (check == details::ServerFingerprintCheck::Enroll)
-							  ? tr::lng_intro_server_fingerprint_enroll(
-									tr::now, lt_presented_fingerprint,
-									QString::number(qint64(*presented)))
-							  : tr::lng_intro_server_identity_changed(
-									tr::now, lt_pinned_fingerprint,
-									QString::number(qint64(*accepted)),
-									lt_presented_fingerprint,
-									QString::number(qint64(*presented)));
+		const auto text
+			= (check == details::ServerKeyCheck::Enroll)
+				  ? tr::lng_intro_server_fingerprint_enroll(
+						tr::now, lt_presented_fingerprint,
+						QString::number(qint64(server->key->fingerprint())))
+				  : tr::lng_intro_server_identity_changed(
+						tr::now, lt_pinned_fingerprint,
+						QString::number(qint64(accepted->fingerprint())),
+						lt_presented_fingerprint,
+						QString::number(qint64(server->key->fingerprint())));
 		Ui::show(Ui::MakeConfirmBox({
 			.text = text,
 			.confirmed =
-				[weak, presented = *presented, result](Fn<void()> &&close) {
+				[weak, confirmed = server->key, result](Fn<void()> &&close) {
 					if (weak) {
-						weak->getData()->confirmedServerFingerprint = presented;
-						weak->commitBinding(result);
+						weak->commitBinding(result, confirmed.get());
 					}
 					close();
 				},

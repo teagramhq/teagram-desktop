@@ -278,10 +278,9 @@ private:
 	void applyCustomServerUnlocked(
 		const CustomServer &server,
 		bool allowRestoredPreviouslyAllowedLiteral = false);
-	struct CustomServerAdoption {
-		bool allowRestoredMetadata = false;
-		bool requireFreshUnenrolled = false;
-		bool inheritedPinTrust = false;
+	enum class CustomServerAdoption {
+		Normal,
+		FromExistingAccount,
 	};
 	[[nodiscard]] bool setCustomServer(const CustomServer &server,
 									   CustomServerAdoption adoption);

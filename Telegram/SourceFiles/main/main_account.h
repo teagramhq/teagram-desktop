@@ -75,6 +75,19 @@ class PendingLinkedServer final {
 								   Opening(std::move(secret)));
 	}
 
+	[[nodiscard]] static std::optional<PendingLinkedServer>
+	ForCrossServerLink(const Core::FragmentLinkV1::Link &link) {
+		const auto selection = MTP::CheckServerSelection(link.host);
+		if (!selection.valid()) {
+			return std::nullopt;
+		}
+		if (link.type == Core::FragmentLinkV1::Type::SignUpInvite) {
+			return ForInviteSecret(selection.normalizedSelection,
+								   QString::fromLatin1(link.secret.toHex()));
+		}
+		return ForLink(selection.normalizedSelection, link);
+	}
+
 	[[nodiscard]] const QString &selection() const { return _selection; }
 	[[nodiscard]] const Opening &opening() const { return _opening; }
 

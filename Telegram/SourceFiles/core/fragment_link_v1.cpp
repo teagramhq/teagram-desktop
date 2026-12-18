@@ -21,7 +21,6 @@ namespace Core::FragmentLinkV1 {
 namespace {
 
 const auto kDefaultLinkDomain = u"https://web.teagram.io/"_q;
-const auto kDefaultServerHost = u"server.teagram.io"_q;
 constexpr auto kTextAlphabet = "0123456789abcdefghijklmnopqrstuvwxyz-._:";
 constexpr auto kMaxId = std::numeric_limits<qint64>::max();
 
@@ -679,6 +678,10 @@ UrlResult DecodeUrlForDispatch(ConfirmationGate &gate, const QString &url) {
 bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 				 UrlDispatchHandlers handlers,
 				 const MTP::CustomServer *originatingPin) {
+	Expects(handlers.showOtherServerConfirmation != nullptr);
+	Expects(handlers.openOtherServer != nullptr);
+	Expects(handlers.openDefaultServer != nullptr);
+	Expects(handlers.openSourceAccount != nullptr);
 	const auto result = DecodeUrlForDispatch(gate, url);
 	if (result.status == UrlStatus::NotV1) {
 		return false;
@@ -694,10 +697,10 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 								  : (result.link.type == Type::SignUpInvite
 										 ? ConfirmationPrompt::SameServerInvite
 										 : ConfirmationPrompt::SameServer);
-	const auto showConfirmation = handlers.confirmationHandler();
-	auto openOtherServer = handlers.otherServerHandler();
-	auto openDefaultServer = handlers.defaultServerHandler();
-	auto openSourceAccount = handlers.sourceAccountHandler();
+	const auto showConfirmation
+		= std::move(handlers.showOtherServerConfirmation);
+	auto openOtherServer = std::move(handlers.openOtherServer);
+	auto openSourceAccount = std::move(handlers.openSourceAccount);
 	const auto showFor = [&](ConfirmationPrompt prompt) {
 		return [show = showConfirmation, prompt](const Link &link,
 												 ConsentResult consent) {

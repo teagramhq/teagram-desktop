@@ -814,10 +814,7 @@ void Widget::showServerIdentityChange(
 					tr::lng_intro_server_reenrollment_failed());
 			}
 		},
-		[weak, presented = report.presentedFingerprint] {
-			if (weak) {
-				weak->getData()->confirmedServerFingerprint = presented;
-			}
+		[weak] {
 			return weak && weak->completeLinkedServerReenrollmentInPlace();
 		});
 }

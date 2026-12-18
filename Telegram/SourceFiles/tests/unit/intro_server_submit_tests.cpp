@@ -7,7 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "base/bytes.h"
 #include "intro/intro_server.h"
+#include "mtproto/details/mtproto_rsa_public_key.h"
 
 #include <functional>
 #include <optional>
@@ -15,16 +17,30 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace {
 
-using Intro::details::AcceptedServerFingerprint;
 using Intro::details::CanCommitServerSelection;
 using Intro::details::CanResumeSavedServer;
-using Intro::details::CheckServerFingerprint;
-using Intro::details::ServerFingerprintCheck;
-using Intro::details::ServerFingerprintConfirmationRequired;
+using Intro::details::CheckServerKey;
+using Intro::details::ServerKeyCheck;
+using Intro::details::ServerKeyConfirmationRequired;
 using Intro::details::ServerStepIsReadOnly;
 using Intro::details::ServerStepState;
 using Intro::details::ShowServerReenrollmentFailure;
 using Intro::details::SubmitSavedServer;
+
+constexpr char kServerTestKey[]
+	= "-----BEGIN RSA PUBLIC KEY-----\n"
+	  "MIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g\n"
+	  "5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO\n"
+	  "62cECs5HKhT5DZ98K33vmWiLowc621dQuwKWSQKjWf50XYFw42h21P2KXUGyp2y/\n"
+	  "+aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5gpYc397aYp438fsJoHIgJ2lgMv5h7WY9\n"
+	  "t6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs\n"
+	  "5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB\n"
+	  "-----END RSA PUBLIC KEY-----";
+
+[[nodiscard]] MTP::details::RSAPublicKey MakeServerTestKey() {
+	return MTP::details::RSAPublicKey(
+		bytes::make_span(kServerTestKey, sizeof(kServerTestKey) - 1));
+}
 
 TEST_CASE(BrowserOnlyRefusalReopensSavedServerSelection) {
 	auto refused = ServerStepState();
@@ -66,40 +82,27 @@ TEST_CASE(BrowserOnlyRefusalAllowsReplacingPreAuthServer) {
 	CHECK(!CanCommitServerSelection(authorized));
 }
 
-TEST_CASE(ConfirmedFingerprintRequiresFreshConfirmationWhenItChanges) {
-	CHECK(CheckServerFingerprint(std::nullopt, 42)
-		  == ServerFingerprintCheck::Enroll);
-	CHECK(ServerFingerprintConfirmationRequired(
-		CheckServerFingerprint(std::nullopt, 42)));
-	CHECK(CheckServerFingerprint(42, 42) == ServerFingerprintCheck::Match);
-	CHECK(CheckServerFingerprint(42, 43) == ServerFingerprintCheck::Confirm);
-	CHECK(
-		ServerFingerprintConfirmationRequired(CheckServerFingerprint(42, 43)));
-	CHECK(
-		!ServerFingerprintConfirmationRequired(CheckServerFingerprint(42, 42)));
-	CHECK(CheckServerFingerprint(std::nullopt, std::nullopt)
-		  == ServerFingerprintCheck::Refuse);
-	CHECK(!ServerFingerprintConfirmationRequired(
-		CheckServerFingerprint(std::nullopt, std::nullopt)));
-	CHECK(CheckServerFingerprint(42, std::nullopt)
-		  == ServerFingerprintCheck::Refuse);
-	CHECK(CheckServerFingerprint(uint64(0), uint64(0))
-		  == ServerFingerprintCheck::Match);
-}
+TEST_CASE(ConfirmedServerIdentityUsesRSAKeyBytes) {
+	const auto accepted = MakeServerTestKey();
+	const auto same
+		= MTP::details::RSAPublicKey(accepted.getN(), accepted.getE());
+	auto changedModulus = accepted.getN();
+	changedModulus.back() = bytes::type(
+		gsl::to_integer<unsigned char>(changedModulus.back()) ^ 0x01);
+	const auto changed
+		= MTP::details::RSAPublicKey(changedModulus, accepted.getE());
 
-TEST_CASE(CopiedPinIsTheBaselineForARefusedServer) {
-	const auto accepted = AcceptedServerFingerprint(std::nullopt, 42);
-	CHECK(accepted == std::optional<uint64>(42));
-	CHECK(CheckServerFingerprint(accepted, 43)
-		  == ServerFingerprintCheck::Confirm);
-	CHECK(CheckServerFingerprint(accepted, 42)
-		  == ServerFingerprintCheck::Match);
-	CHECK(AcceptedServerFingerprint(43, 42) == 43);
-	CHECK(AcceptedServerFingerprint(std::nullopt, std::nullopt)
-		  == std::nullopt);
-	CHECK(CheckServerFingerprint(
-			  AcceptedServerFingerprint(std::nullopt, std::nullopt), 43)
-		  == ServerFingerprintCheck::Enroll);
+	CHECK(accepted.valid());
+	CHECK(same.valid());
+	CHECK(changed.valid());
+	CHECK(CheckServerKey(nullptr, &accepted) == ServerKeyCheck::Enroll);
+	CHECK(ServerKeyConfirmationRequired(CheckServerKey(nullptr, &accepted)));
+	CHECK(CheckServerKey(&accepted, &same) == ServerKeyCheck::Match);
+	CHECK(CheckServerKey(&accepted, &changed) == ServerKeyCheck::Confirm);
+	CHECK(ServerKeyConfirmationRequired(CheckServerKey(&accepted, &changed)));
+	CHECK(!ServerKeyConfirmationRequired(CheckServerKey(&accepted, &same)));
+	CHECK(CheckServerKey(nullptr, nullptr) == ServerKeyCheck::Refuse);
+	CHECK(!ServerKeyConfirmationRequired(CheckServerKey(nullptr, nullptr)));
 }
 
 TEST_CASE(ReenrollmentMarkerBlocksSavedResumeAndServerBinding) {

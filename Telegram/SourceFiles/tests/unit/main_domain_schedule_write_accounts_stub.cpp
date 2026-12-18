@@ -9,8 +9,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Main {
 
-// The unit target omits main_domain.cpp but links storage_domain.cpp, which
-// calls this application-only persistence scheduler during account startup.
 void Domain::scheduleWriteAccounts() {}
 
 } // namespace Main

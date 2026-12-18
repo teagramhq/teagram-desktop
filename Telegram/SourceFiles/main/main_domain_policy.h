@@ -54,13 +54,19 @@ template <typename Selection, typename Candidates, typename MatchesSelection>
 }
 
 template <typename Config, typename PinnedServer>
-[[nodiscard]] bool
+[[nodiscard]] std::optional<int>
 ConfigureLinkedServerOptions(Config &config,
-							 const std::optional<PinnedServer> &pinnedServer) {
+							 const std::optional<PinnedServer> &pinnedServer,
+							 int notSetMainDcId) {
 	config.dcOptions().constructUnenrolled();
-	return !pinnedServer
-		   || config.dcOptions().setCustomServerFromExistingAccount(
-			   *pinnedServer);
+	if (pinnedServer) {
+		if (!config.dcOptions().setCustomServerFromExistingAccount(
+				*pinnedServer)) {
+			return std::nullopt;
+		}
+		return pinnedServer->dcId;
+	}
+	return notSetMainDcId;
 }
 
 [[nodiscard]] constexpr bool CanAddLinkedServerAccount(std::size_t accountCount,

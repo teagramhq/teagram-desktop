@@ -26,6 +26,8 @@ struct CustomServer;
 
 namespace Core::FragmentLinkV1 {
 
+inline const auto kDefaultServerHost = u"server.teagram.io"_q;
+
 enum class Type : uchar {
 	Profile = 1,
 	PublicMessage = 2,
@@ -68,23 +70,24 @@ struct UrlResult {
 
 class ConfirmationGate final {
   public:
+	ConfirmationGate(const ConfirmationGate &) = delete;
+	ConfirmationGate &operator=(const ConfirmationGate &) = delete;
+
 	template <typename Show, typename Confirmed>
 	void request(const Link &link, Show &&show, Confirmed &&confirmed) {
 		cancel();
 		const auto generation = ++_state->generation;
 		const auto awaiting = std::make_shared<bool>(true);
-		auto close = show(link, [state = _state, generation, link, awaiting,
-								 confirmed = std::forward<Confirmed>(
-									 confirmed)](bool accepted) mutable {
-			*awaiting = false;
-			if (generation != state->generation) {
-				return;
-			}
-			state->closePending = {};
-			if (accepted) {
+		auto close = show(
+			link, [state = _state, generation, link, awaiting,
+				   confirmed = std::forward<Confirmed>(confirmed)]() mutable {
+				*awaiting = false;
+				if (generation != state->generation) {
+					return;
+				}
+				state->closePending = {};
 				confirmed(link);
-			}
-		});
+			});
 		if (generation == _state->generation && *awaiting) {
 			_state->closePending = std::move(close);
 		} else if (close) {
@@ -109,47 +112,18 @@ class ConfirmationGate final {
 	std::shared_ptr<State> _state = std::make_shared<State>();
 };
 
-using ConsentResult = std::function<void(bool)>;
+using ConsentResult = std::function<void()>;
 using ConfirmationCloser = std::function<void()>;
 
-class UrlDispatchHandlers final {
-  public:
+struct UrlDispatchHandlers final {
 	using ShowConfirmation = std::function<ConfirmationCloser(
 		const Link &, ConfirmationPrompt, ConsentResult)>;
 	using OpenLink = std::function<void(const Link &)>;
 
-	UrlDispatchHandlers(ShowConfirmation showOtherServerConfirmation,
-						OpenLink openOtherServer, OpenLink openDefaultServer,
-						OpenLink openSourceAccount)
-		: _showOtherServerConfirmation(std::move(showOtherServerConfirmation)),
-		  _openOtherServer(std::move(openOtherServer)),
-		  _openDefaultServer(std::move(openDefaultServer)),
-		  _openSourceAccount(std::move(openSourceAccount)) {
-		Expects(_showOtherServerConfirmation != nullptr);
-		Expects(_openOtherServer != nullptr);
-		Expects(_openDefaultServer != nullptr);
-		Expects(_openSourceAccount != nullptr);
-	}
-
-	[[nodiscard]] ShowConfirmation confirmationHandler() const {
-		return _showOtherServerConfirmation;
-	}
-	[[nodiscard]] OpenLink otherServerHandler() const {
-		return _openOtherServer;
-	}
-	[[nodiscard]] OpenLink defaultServerHandler() const {
-		return _openDefaultServer;
-	}
-	[[nodiscard]] OpenLink sourceAccountHandler() const {
-		return _openSourceAccount;
-	}
-	void openDefaultServer(const Link &link) const { _openDefaultServer(link); }
-
-  private:
-	ShowConfirmation _showOtherServerConfirmation;
-	OpenLink _openOtherServer;
-	OpenLink _openDefaultServer;
-	OpenLink _openSourceAccount;
+	ShowConfirmation showOtherServerConfirmation;
+	OpenLink openOtherServer;
+	OpenLink openDefaultServer;
+	OpenLink openSourceAccount;
 };
 
 [[nodiscard]] std::optional<Link> Decode(const QString &fragment);

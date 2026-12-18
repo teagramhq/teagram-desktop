@@ -2020,14 +2020,34 @@ TEST_CASE(LinkedServerConfigInheritsOnlyTheMatchingPin) {
 		return;
 	}
 	auto linked = MTP::Config(MTP::Environment::Production);
-	CHECK(Main::details::ConfigureLinkedServerOptions(linked, selected));
+	const auto linkedMainDcId = Main::details::ConfigureLinkedServerOptions(
+		linked, selected, MTP::Instance::Fields::kNotSetMainDc);
+	CHECK(linkedMainDcId.has_value());
+	if (!linkedMainDcId) {
+		return;
+	}
+	CHECK_EQ(*linkedMainDcId, pin.dcId);
+	CHECK(MTP::SameCustomServerPin(linked.dcOptions().customServer(), pin));
 	CHECK(!linked.dcOptions().unenrolled());
 	CHECK(linked.dcOptions().hasInheritedPinTrust());
 	CHECK(!linked.dcOptions().isAuthorized(pin.dcId));
 
 	auto invalid = MTP::Config(MTP::Environment::Production);
-	CHECK(!Main::details::ConfigureLinkedServerOptions(
-		invalid, std::optional<MTP::CustomServer>(MTP::CustomServer())));
+	const auto failedMainDcId = Main::details::ConfigureLinkedServerOptions(
+		invalid, std::optional<MTP::CustomServer>(MTP::CustomServer()),
+		MTP::Instance::Fields::kNotSetMainDc);
+	CHECK(!failedMainDcId.has_value());
+
+	auto unpinned = MTP::Config(MTP::Environment::Production);
+	const auto unpinnedMainDcId = Main::details::ConfigureLinkedServerOptions(
+		unpinned, std::optional<MTP::CustomServer>(),
+		MTP::Instance::Fields::kNotSetMainDc);
+	CHECK(unpinnedMainDcId.has_value());
+	if (unpinnedMainDcId) {
+		CHECK_EQ(*unpinnedMainDcId, MTP::Instance::Fields::kNotSetMainDc);
+	}
+	CHECK(unpinned.dcOptions().unenrolled());
+	CHECK(!unpinned.dcOptions().hasCustomServer());
 }
 
 TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {

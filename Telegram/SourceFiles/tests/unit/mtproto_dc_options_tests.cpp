@@ -766,6 +766,43 @@ TEST_CASE(VersionNineDefaultsInheritedPinTrustToFalse) {
 	CHECK(!restored.hasInheritedPinTrust());
 }
 
+TEST_CASE(VersionTenRequiresInheritedPinTrustTrailer) {
+	auto options = DcOptions(Environment::Production);
+	CHECK(options.setCustomServer(MakeCustomServer()));
+	auto serialized = options.serialize();
+	serialized.chop(sizeof(qint32));
+
+	auto restored = DcOptions(Environment::Production);
+	CHECK(!restored.constructFromSerialized(serialized));
+}
+
+TEST_CASE(VersionTenRejectsInvalidInheritedPinTrustValue) {
+	auto options = DcOptions(Environment::Production);
+	CHECK(options.setCustomServer(MakeCustomServer()));
+	auto serialized = options.serialize();
+	QDataStream stream(&serialized, QIODevice::ReadWrite);
+	stream.setVersion(QDataStream::Qt_5_1);
+	CHECK(stream.device()->seek(serialized.size() - qint64(sizeof(qint32))));
+	stream << qint32(2);
+	CHECK(stream.status() == QDataStream::Ok);
+
+	auto restored = DcOptions(Environment::Production);
+	CHECK(!restored.constructFromSerialized(serialized));
+}
+
+TEST_CASE(VersionTenRejectsInheritedPinTrustWithoutPin) {
+	auto options = DcOptions(Environment::Production);
+	auto serialized = options.serialize();
+	QDataStream stream(&serialized, QIODevice::ReadWrite);
+	stream.setVersion(QDataStream::Qt_5_1);
+	CHECK(stream.device()->seek(serialized.size() - qint64(sizeof(qint32))));
+	stream << qint32(1);
+	CHECK(stream.status() == QDataStream::Ok);
+
+	auto restored = DcOptions(Environment::Production);
+	CHECK(!restored.constructFromSerialized(serialized));
+}
+
 TEST_CASE(WebSocketFallbackWaitsForTcpExhaustion) {
 	using details::ShouldAttemptWebSocketFallback;
 	using ProxyType = ProxyData::Type;

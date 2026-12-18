@@ -101,7 +101,6 @@ struct Data {
 	// sent to MTProto and is cleared by the account lifecycle.
 	QString serverSelection;
 	QString serverEndpoint;
-	std::optional<uint64> confirmedServerFingerprint;
 
 	// The phone_code_hash UsernameWidget obtained for its username, so
 	// a back-and-forward loop reuses it instead of burning another
