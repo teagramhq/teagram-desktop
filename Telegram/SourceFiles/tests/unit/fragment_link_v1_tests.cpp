@@ -443,6 +443,55 @@ TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
 	CHECK(pending && pending->displayHost() == link.host);
 }
 
+TEST_CASE(DefaultServerInviteMatchesSourcePinForHostlessAndExplicitLinks) {
+	auto pin = MakeLinkedServerPin();
+	pin.serverSelection = "server.teagram.io:443";
+	const auto selection
+		= MTP::CheckServerSelection(u"server.teagram.io"_q).normalizedSelection;
+	for (const auto &host : std::vector<QString>{
+			 QString(),
+			 u"server.teagram.io:443"_q,
+		 }) {
+		const auto link = Link{
+			.type = Type::SignUpInvite,
+			.host = host,
+			.secret = QByteArray(32, 's'),
+		};
+		const auto code = Encode(link);
+		CHECK(code.has_value());
+		if (!code) {
+			continue;
+		}
+		auto gate = ConfirmationGate();
+		auto opened = false;
+		CHECK(DispatchUrl(
+			gate, u"https://web.teagram.io/"_q + *code,
+			UrlDispatchHandlers{
+				.showOtherServerConfirmation
+				= [](const Link &, ConfirmationPrompt,
+					 auto) { return std::function<void()>([] {}); },
+				.openOtherServer = [](const Link &) {},
+				.openDefaultServer =
+					[&](const Link &routed) {
+						opened = true;
+						const auto sameServerInvite
+							= Main::details::SameServerDefaultInvite(
+								routed.host, selection, pin,
+								MTP::CustomServerMatchesSelection);
+						const auto pending
+							= Main::PendingLinkedServer::ForInviteSecret(
+								selection,
+								QString::fromLatin1(routed.secret.toHex()),
+								sameServerInvite, routed.host);
+						CHECK(sameServerInvite);
+						CHECK(pending.sameServerInvite());
+					},
+				.openSourceAccount = [](const Link &) {},
+			}));
+		CHECK(opened);
+	}
+}
+
 TEST_CASE(FragmentLinkV1CrossServerInviteWaitsForConsentAndUsesConfirmedHost) {
 	auto gate = ConfirmationGate();
 	const auto link = Link{

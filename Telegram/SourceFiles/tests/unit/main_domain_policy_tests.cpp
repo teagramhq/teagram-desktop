@@ -10,7 +10,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_domain_policy.h"
+#include "mtproto/mtproto_config.h"
 #include "mtproto/mtproto_dc_options.h"
+#include "storage/storage_account.h"
 #include "storage/details/storage_file_utilities.h"
 #include "storage/storage_domain.h"
 
@@ -22,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <functional>
 #include <memory>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -55,7 +58,7 @@ TEST_CASE(DefaultServerLinkSelectsAnAvailablePinnedAccount) {
 		{.sameEnvironment = true, .defaultServer = true, .blocked = true},
 		{.sameEnvironment = true,
 		 .defaultServer = true,
-		 .cleanupInProgress = true},
+		 .serverReenrollmentReserved = true},
 	};
 	const auto selected = SelectDefaultServerLinkAccount(slots);
 	CHECK(selected.has_value());
@@ -75,7 +78,7 @@ TEST_CASE(DefaultServerLinkPrefersAnAuthorizedPinnedAccount) {
 		{.hasSession = true,
 		 .sameEnvironment = true,
 		 .defaultServer = true,
-		 .reenrollmentPending = true},
+		 .serverReenrollmentReserved = true},
 	};
 	const auto selected = SelectDefaultServerLinkAccount(slots);
 	CHECK(selected.has_value());
@@ -91,11 +94,10 @@ TEST_CASE(DefaultServerLinkPrefersAnAuthorizedPinnedAccount) {
 TEST_CASE(ReenrollmentAccountsAreNotReusableAtTheAccountLimit) {
 	using Main::details::CanReuseSessionlessAccount;
 
-	CHECK(CanReuseSessionlessAccount(false, true, false, false));
-	CHECK(!CanReuseSessionlessAccount(false, true, true, false));
-	CHECK(!CanReuseSessionlessAccount(false, true, false, true));
-	CHECK(!CanReuseSessionlessAccount(true, true, false, false));
-	CHECK(!CanReuseSessionlessAccount(false, false, false, false));
+	CHECK(CanReuseSessionlessAccount(false, true, false));
+	CHECK(!CanReuseSessionlessAccount(false, true, true));
+	CHECK(!CanReuseSessionlessAccount(true, true, false));
+	CHECK(!CanReuseSessionlessAccount(false, false, false));
 }
 
 TEST_CASE(ReenrollmentAccountsAreNotChosenForActivation) {
@@ -103,8 +105,8 @@ TEST_CASE(ReenrollmentAccountsAreNotChosenForActivation) {
 	using Main::details::SelectAccountForActivation;
 
 	const auto slots = std::vector<AccountActivationSlot>{
-		{.index = 0, .reenrollmentPending = true},
-		{.index = 1, .cleanupInProgress = true},
+		{.index = 0, .serverReenrollmentReserved = true},
+		{.index = 1, .serverReenrollmentReserved = true},
 		{.index = 2},
 	};
 	const auto selected = SelectAccountForActivation(0, slots);
@@ -116,8 +118,8 @@ TEST_CASE(ReenrollmentAccountsAreNotChosenForActivation) {
 	CHECK(SelectAccountForActivation(1, slots) == selected);
 
 	const auto reserved = std::vector<AccountActivationSlot>{
-		{.index = 0, .reenrollmentPending = true},
-		{.index = 1, .cleanupInProgress = true},
+		{.index = 0, .serverReenrollmentReserved = true},
+		{.index = 1, .serverReenrollmentReserved = true},
 	};
 	CHECK(!SelectAccountForActivation(0, reserved));
 }
@@ -571,6 +573,143 @@ TEST_CASE(AsyncPasscodeChangePublishesAfterAccountsWrite) {
 		CHECK(restarted.local().start(passcode)
 			  == Storage::StartResult::Success);
 		CHECK(restarted.local().checkPasscode(passcode));
+	}
+}
+
+TEST_CASE(AsyncPasscodeChangeSurvivesAccountSnapshotInterleavingAndRestart) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-interleaving"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode(oldPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+
+		auto workers = std::vector<Fn<void()>>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { workers.push_back(std::move(task)); });
+		const auto runWorker = [&](std::size_t index) {
+			auto task = std::move(workers[index]);
+			auto worker
+				= std::thread([task = std::move(task)]() mutable { task(); });
+			worker.join();
+		};
+
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		auto passcodeDone = false;
+		auto passcodeResult = Storage::PasscodeChangeResult::WriteFailed;
+		domain.local().setPasscodeAsync(
+			newPasscode, [&](Storage::PasscodeChangeResult result) {
+				passcodeDone = true;
+				passcodeResult = result;
+				loop.quit();
+			});
+		CHECK_EQ(workers.size(), 1U);
+		if (!workers.empty()) {
+			runWorker(0);
+		}
+		// The first write is on disk, but its main-thread completion has not
+		// run. An account switch writes a newer snapshot in this window.
+		const auto accountSnapshot = domain.local().prepareAccountsWrite();
+		CHECK(accountSnapshot.writeAccountsResult(true)
+			  == Storage::AccountsWriteResult::Written);
+		if (!passcodeDone) {
+			timeout.start(5000);
+			loop.exec();
+		}
+		CHECK(passcodeDone);
+		CHECK(passcodeResult == Storage::PasscodeChangeResult::Saved);
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(newPasscode)
+			  == Storage::StartResult::Success);
+		CHECK(restarted.local().checkPasscode(newPasscode));
+		CHECK(!restarted.local().checkPasscode(oldPasscode));
+	}
+}
+
+TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"reenrollment-marker-reservation"_q;
+	const auto localKey
+		= std::make_shared<MTP::AuthKey>(MTP::AuthKey::Data{{gsl::byte{}}});
+	auto markerDone = false;
+	auto markerWritten = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	{
+		auto owner = Main::Domain(dataName);
+		auto account = std::make_unique<Main::Account>(&owner, dataName, 0);
+		account->local().startAdded(localKey);
+		account->local().reserveServerReenrollmentSlot();
+		auto delayedWorker = Fn<void()>();
+		account->local().setServerReenrollmentTombstoneWriteRunnerForTest(
+			[&](Fn<void()> task) { delayedWorker = std::move(task); });
+		account->local().writeServerReenrollmentTombstoneAsync(
+			[&](bool written) {
+				markerDone = true;
+				markerWritten = written;
+				loop.quit();
+			});
+		CHECK(bool(delayedWorker));
+		CHECK(!markerDone);
+		const auto reserved = account->local().serverReenrollmentSlotReserved();
+		// Closing the last window leaves a sessionless account eligible for
+		// removal unless the pending marker reserves its index.
+		CHECK(
+			!Main::details::CanReuseSessionlessAccount(false, true, reserved));
+		CHECK(!Main::details::CanRemoveRedundantAccount(false, false, false,
+														reserved));
+		CHECK(!Main::details::CanActivateAccount(reserved));
+		if (delayedWorker) {
+			auto worker = std::thread(
+				[task = std::move(delayedWorker)]() mutable { task(); });
+			worker.join();
+		}
+		if (!markerDone) {
+			timeout.start(5000);
+			loop.exec();
+		}
+		CHECK(markerDone);
+		CHECK(markerWritten);
+		CHECK(account->local().serverReenrollmentPending());
+	}
+	Storage::details::Sync();
+	{
+		auto reopenedOwner = Main::Domain(dataName);
+		auto reopened = Main::Account(&reopenedOwner, dataName, 0);
+		CHECK(reopened.local().serverReenrollmentPending());
 	}
 }
 

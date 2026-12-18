@@ -65,6 +65,7 @@ class AccountsWriteSnapshot final {
 	struct Coordinator final {
 		QMutex mutex;
 		std::atomic<quint64> latestVersion = 0;
+		std::atomic<quint64> persistedPasscodeVersion = 0;
 	};
 
 	QString _path;
@@ -76,6 +77,7 @@ class AccountsWriteSnapshot final {
 	int _activeIndex = 0;
 	std::shared_ptr<Coordinator> _coordinator;
 	quint64 _version = 0;
+	quint64 _passcodeVersion = 0;
 };
 
 namespace details {
@@ -192,7 +194,16 @@ public:
 	[[nodiscard]] rpl::producer<> localPasscodeChanged() const;
 	[[nodiscard]] bool hasLocalPasscode() const;
 
-private:
+#ifdef TDESKTOP_UNIT_TESTS
+	void setAccountsWriteAsyncRunnerForTest(Fn<void(Fn<void()>)> runner);
+#endif
+
+  private:
+	struct QueuedPasscodeChange final {
+		QByteArray passcode;
+		Fn<void(PasscodeChangeResult)> done;
+	};
+
 	enum class StartModernResult {
 		Success,
 		IncorrectPasscode,
@@ -208,6 +219,8 @@ private:
 	void encryptLocalKey(const QByteArray &passcode);
 	void writeAccountsAsync(AccountsWriteSnapshot snapshot,
 							Fn<void(AccountsWriteResult)> done);
+	void writeQueuedAccountsAsync();
+	void startQueuedPasscodeChange();
 
 	const not_null<Main::Domain*> _owner;
 	const QString _dataName;
@@ -218,11 +231,21 @@ private:
 	MTP::AuthKeyPtr _passcodeKey;
 	QByteArray _passcodeKeySalt;
 	QByteArray _passcodeKeyEncrypted;
+	QByteArray _pendingPasscodeKeySalt;
+	QByteArray _pendingPasscodeKeyEncrypted;
 	int _oldVersion = 0;
+	quint64 _passcodeVersion = 0;
+	quint64 _pendingPasscodeVersion = 0;
 
 	bool _hasLocalPasscode = false;
 	rpl::event_stream<> _passcodeKeyChanged;
-
+	bool _passcodeWriteInProgress = false;
+	bool _queuedAccountsWrite = false;
+	std::vector<Fn<void(bool)>> _queuedAccountsWriteCallbacks;
+	std::vector<QueuedPasscodeChange> _queuedPasscodeChanges;
+#ifdef TDESKTOP_UNIT_TESTS
+	Fn<void(Fn<void()>)> _accountsWriteAsyncRunnerForTest;
+#endif
 };
 
 } // namespace Storage

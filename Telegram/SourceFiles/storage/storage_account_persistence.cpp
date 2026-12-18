@@ -467,6 +467,13 @@ void Account::failServerReenrollmentTombstoneWriteForTest() {
 }
 #endif
 
+#ifdef TDESKTOP_UNIT_TESTS
+void Account::setServerReenrollmentTombstoneWriteRunnerForTest(
+	Fn<void(Fn<void()>)> runner) {
+	_serverReenrollmentTombstoneWriteRunnerForTest = std::move(runner);
+}
+#endif
+
 std::optional<ServerCacheBinding> Account::readServerCacheBinding() const {
 	const auto base = _basePath + kServerCacheBindingFile;
 	const auto exists = QFileInfo::exists(base + 's')
@@ -722,12 +729,22 @@ bool Account::writeServerReenrollmentTombstone() {
 	} else {
 		static_cast<void>(readServerReenrollmentPending());
 	}
+	_serverReenrollmentWritePending = false;
 	return written;
+}
+
+void Account::reserveServerReenrollmentSlot() {
+	_serverReenrollmentWritePending = true;
+}
+
+void Account::releaseServerReenrollmentSlot() {
+	_serverReenrollmentWritePending = false;
 }
 
 void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
 	Expects(_localKey != nullptr);
 	Expects(_owner != nullptr);
+	_serverReenrollmentWritePending = true;
 	const auto dataNameKey = _dataNameKey;
 	const auto globalPath = BaseGlobalPath();
 	const auto databasePath = _databasePath;
@@ -743,16 +760,17 @@ void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
 #endif
 	const auto operation = details::BeginWriteOperation();
 	if (!operation) {
+		_serverReenrollmentWritePending = false;
 		if (done) {
 			done(false);
 		}
 		return;
 	}
 	const auto weak = base::make_weak(_owner);
-	crl::async([this, weak, dataNameKey, globalPath, databasePath, webviewBots,
-				webviewOther, localKey, failWrite,
-				operation = std::move(operation),
-				done = std::move(done)]() mutable {
+	const auto task = [this, weak, dataNameKey, globalPath, databasePath,
+					   webviewBots, webviewOther, localKey, failWrite,
+					   operation = std::move(operation),
+					   done = std::move(done)]() mutable {
 		const auto written = WriteServerReenrollmentTombstone(
 			dataNameKey, globalPath, databasePath, webviewBots, webviewOther,
 			localKey, failWrite);
@@ -762,11 +780,20 @@ void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
 			} else {
 				static_cast<void>(readServerReenrollmentPending());
 			}
+			_serverReenrollmentWritePending = false;
 			if (done) {
 				done(written);
 			}
 		});
-	});
+	};
+#ifdef TDESKTOP_UNIT_TESTS
+	if (const auto runner
+		= base::take(_serverReenrollmentTombstoneWriteRunnerForTest)) {
+		runner(std::move(task));
+		return;
+	}
+#endif
+	crl::async(std::move(task));
 }
 
 bool Account::readServerReenrollmentPending() {

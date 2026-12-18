@@ -165,17 +165,25 @@ public:
 	// removed and an empty account can be written back.
 	bool writeServerReenrollmentTombstone();
 	void writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done);
+	void reserveServerReenrollmentSlot();
+	void releaseServerReenrollmentSlot();
 	bool completeServerReenrollment();
 	void completeServerReenrollmentAsync(Fn<void(bool)> done);
 	[[nodiscard]] bool readServerReenrollmentPending();
 	void setServerReenrollmentPendingCache(bool pending);
 	[[nodiscard]] bool serverReenrollmentPending() const;
+	[[nodiscard]] bool serverReenrollmentSlotReserved() const {
+		return _serverReenrollmentWritePending || _serverReenrollmentPending
+			   || _serverReenrollmentCleanupInProgress;
+	}
 	[[nodiscard]] bool serverReenrollmentCleanupInProgress() const {
 		return _serverReenrollmentCleanupInProgress;
 	}
 #ifdef TDESKTOP_UNIT_TESTS
 	void readMtpDataForTest();
 	void readMtpAuthorizationFailureMarkerForTest();
+	void setServerReenrollmentTombstoneWriteRunnerForTest(
+		Fn<void(Fn<void()>)> runner);
 	[[nodiscard]] std::unique_ptr<MTP::Config> startServerReenrollmentForTest(
 		MTP::AuthKeyPtr localKey);
 	[[nodiscard]] bool completeServerForgetForTest(
@@ -451,6 +459,7 @@ private:
 	bool _mtpAuthorizationWriteFailed = false;
 	bool _serverForgetBlocked = false;
 	bool _serverReenrollmentPending = false;
+	bool _serverReenrollmentWritePending = false;
 	bool _serverReenrollmentCleanupInProgress = false;
 
 	base::flat_map<PeerId, FileKey> _draftsMap;
@@ -473,6 +482,7 @@ private:
 	Fn<void(const QByteArray &)> _restoreMtpAuthorization;
 #ifdef TDESKTOP_UNIT_TESTS
 	Fn<bool()> _writeMtpAuthorizationOverride;
+	Fn<void(Fn<void()>)> _serverReenrollmentTombstoneWriteRunnerForTest;
 	int _serverReenrollmentInterruptionForTest = 0;
 	int _serverForgetInterruptionForTest = 0;
 #endif

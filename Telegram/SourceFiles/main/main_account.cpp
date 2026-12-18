@@ -834,12 +834,14 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 	const auto pin = dcOptions.customServer();
 	if (!details::CanReenrollServerPin(pin.key != nullptr,
 									   dcOptions.isAuthorized(pin.dcId),
-									   dcOptions.hasInheritedPinTrust())) {
+									   dcOptions.hasInheritedPinTrust())
+		|| _local->serverReenrollmentSlotReserved()) {
 		if (done) {
 			done(false);
 		}
 		return;
 	}
+	_local->reserveServerReenrollmentSlot();
 	const auto weak = base::make_weak(this);
 	_domain->local().writeAccountsAsync([weak, done = std::move(done)](
 											bool saved) mutable {
@@ -847,6 +849,7 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 			return;
 		}
 		if (!saved) {
+			weak->_local->releaseServerReenrollmentSlot();
 			LOG(("MTP Error: could not persist the account list before "
 				 "server re-enrollment."));
 			Main::details::RetryAccountsWriteAfterFailure(
@@ -862,6 +865,7 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 					return;
 				}
 				if (!written && !weak->_local->serverReenrollmentPending()) {
+					weak->_local->releaseServerReenrollmentSlot();
 					LOG(("MTP Error: could not persist a server re-enrollment "
 						 "marker."));
 					if (done) {

@@ -30,14 +30,12 @@ struct DefaultServerLinkAccountSlot {
 	bool sameEnvironment = false;
 	bool defaultServer = false;
 	bool blocked = false;
-	bool reenrollmentPending = false;
-	bool cleanupInProgress = false;
+	bool serverReenrollmentReserved = false;
 };
 
 struct AccountActivationSlot {
 	int index = 0;
-	bool reenrollmentPending = false;
-	bool cleanupInProgress = false;
+	bool serverReenrollmentReserved = false;
 };
 
 template <typename Selection, typename Candidates, typename MatchesSelection>
@@ -51,6 +49,14 @@ template <typename Selection, typename Candidates, typename MatchesSelection>
 		}
 	}
 	return std::nullopt;
+}
+
+template <typename Selection, typename ServerPin, typename MatchesSelection>
+[[nodiscard]] bool SameServerDefaultInvite(
+	const Selection &linkHost, const Selection &defaultSelection,
+	const ServerPin &sourcePin, MatchesSelection &&matchesSelection) {
+	return (linkHost.isEmpty() || matchesSelection(linkHost, sourcePin))
+		   && matchesSelection(defaultSelection, sourcePin);
 }
 
 template <typename Config, typename PinnedServer>
@@ -75,9 +81,16 @@ ConfigureLinkedServerOptions(Config &config,
 		   && (accountCount < static_cast<std::size_t>(maximumAccounts));
 }
 
-[[nodiscard]] constexpr bool CanActivateAccount(bool reenrollmentPending,
-												bool cleanupInProgress) {
-	return !reenrollmentPending && !cleanupInProgress;
+[[nodiscard]] constexpr bool
+CanRemoveRedundantAccount(bool isActive, bool hasWindow, bool hasSession,
+						  bool serverReenrollmentReserved) {
+	return !isActive && !hasWindow && !hasSession
+		   && !serverReenrollmentReserved;
+}
+
+[[nodiscard]] constexpr bool
+CanActivateAccount(bool serverReenrollmentReserved) {
+	return !serverReenrollmentReserved;
 }
 
 [[nodiscard]] inline std::optional<std::size_t> SelectDefaultServerLinkAccount(
@@ -86,8 +99,7 @@ ConfigureLinkedServerOptions(Config &config,
 	for (auto i = std::size_t(0); i != slots.size(); ++i) {
 		const auto &slot = slots[i];
 		if (!slot.sameEnvironment || !slot.defaultServer || slot.blocked
-			|| !CanActivateAccount(slot.reenrollmentPending,
-								   slot.cleanupInProgress)) {
+			|| !CanActivateAccount(slot.serverReenrollmentReserved)) {
 			continue;
 		} else if (slot.hasSession) {
 			return i;
@@ -212,14 +224,12 @@ SelectAccountForActivation(int preferred,
 						   const std::vector<AccountActivationSlot> &slots) {
 	for (const auto &slot : slots) {
 		if (slot.index == preferred
-			&& CanActivateAccount(slot.reenrollmentPending,
-								  slot.cleanupInProgress)) {
+			&& CanActivateAccount(slot.serverReenrollmentReserved)) {
 			return slot.index;
 		}
 	}
 	for (const auto &slot : slots) {
-		if (CanActivateAccount(slot.reenrollmentPending,
-							   slot.cleanupInProgress)) {
+		if (CanActivateAccount(slot.serverReenrollmentReserved)) {
 			return slot.index;
 		}
 	}
@@ -228,10 +238,8 @@ SelectAccountForActivation(int preferred,
 
 [[nodiscard]] constexpr bool
 CanReuseSessionlessAccount(bool hasSession, bool sameEnvironment,
-						   bool reenrollmentPending,
-						   bool reenrollmentCleanupInProgress) {
-	return !hasSession && sameEnvironment && !reenrollmentPending
-		   && !reenrollmentCleanupInProgress;
+						   bool serverReenrollmentReserved) {
+	return !hasSession && sameEnvironment && !serverReenrollmentReserved;
 }
 
 template <typename ApplyToOpenIntro, typename QueueForIntro>

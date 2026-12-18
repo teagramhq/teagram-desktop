@@ -1152,10 +1152,19 @@ void ServerWidget::commitBinding(
 		const auto host = getData()->linkedServer()
 							  ? getData()->linkedServer()->displayHost
 							  : getData()->serverSelection;
+		const auto immediateNewKeyAcceptance
+			= state.browserOnlyServerRefused
+			  && check == details::ServerKeyCheck::Confirm;
 		const auto text
 			= (check == details::ServerKeyCheck::Enroll)
 				  ? tr::lng_intro_server_fingerprint_enroll(
 						tr::now, lt_server, host, lt_presented_fingerprint,
+						QString::number(qint64(server->key->fingerprint())))
+			  : immediateNewKeyAcceptance
+				  ? tr::lng_intro_server_identity_changed_accept_now(
+						tr::now, lt_server, host, lt_pinned_fingerprint,
+						QString::number(qint64(accepted->fingerprint())),
+						lt_presented_fingerprint,
 						QString::number(qint64(server->key->fingerprint())))
 				  : tr::lng_intro_server_identity_changed(
 						tr::now, lt_server, host, lt_pinned_fingerprint,
@@ -1164,6 +1173,10 @@ void ServerWidget::commitBinding(
 						QString::number(qint64(server->key->fingerprint())));
 		_fingerprintBox = getData()->controller->show(Ui::MakeConfirmBox({
 			.text = text,
+			.confirmText
+			= immediateNewKeyAcceptance
+				  ? tr::lng_intro_server_identity_accept_new_key_now()
+				  : tr::lng_intro_server_identity_continue(),
 			.confirmed =
 				[weak, attempt, confirmed = server->key,
 				 result](Fn<void()> &&close) {
@@ -1182,7 +1195,7 @@ void ServerWidget::commitBinding(
 						&& details::CanConfirmServerFingerprint(
 							weak->_connecting, weak->_attempt, attempt)) {
 						weak->_fingerprintBox = nullptr;
-						weak->discoveryFailed(false);
+						weak->cancelDiscovery();
 					}
 				},
 		}));

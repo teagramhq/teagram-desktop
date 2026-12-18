@@ -235,14 +235,19 @@ AccountsWriteSnapshot Domain::prepareAccountsWrite() const {
 	auto result = AccountsWriteSnapshot();
 	result._path = BaseGlobalPath();
 	result._name = ComputeKeyName(_dataName);
-	result._passcodeKeySalt = _passcodeKeySalt;
-	result._passcodeKeyEncrypted = _passcodeKeyEncrypted;
+	result._passcodeKeySalt
+		= _passcodeWriteInProgress ? _pendingPasscodeKeySalt : _passcodeKeySalt;
+	result._passcodeKeyEncrypted = _passcodeWriteInProgress
+									   ? _pendingPasscodeKeyEncrypted
+									   : _passcodeKeyEncrypted;
 	result._localKey = _localKey;
 	result._activeIndex = _owner->activeForStorage();
 	result._coordinator = _accountsWriteCoordinator;
 	result._version = _accountsWriteCoordinator->latestVersion.fetch_add(
 						  1, std::memory_order_relaxed)
 					  + 1;
+	result._passcodeVersion
+		= _passcodeWriteInProgress ? _pendingPasscodeVersion : _passcodeVersion;
 	result._accountIndices.reserve(list.size());
 	for (const auto &[index, account] : list) {
 		result._accountIndices.push_back(index);
@@ -259,6 +264,13 @@ bool Domain::writeAccounts(bool sync) {
 }
 
 void Domain::writeAccountsAsync(Fn<void(bool)> done) {
+	if (_passcodeWriteInProgress) {
+		_queuedAccountsWrite = true;
+		if (done) {
+			_queuedAccountsWriteCallbacks.push_back(std::move(done));
+		}
+		return;
+	}
 	auto snapshot = prepareAccountsWrite();
 	writeAccountsAsync(snapshot, [snapshot, done = std::move(done)](
 									 AccountsWriteResult result) mutable {
@@ -267,6 +279,31 @@ void Domain::writeAccountsAsync(Fn<void(bool)> done) {
 		}
 	});
 }
+
+void Domain::writeQueuedAccountsAsync() {
+	if (_passcodeWriteInProgress || !_queuedAccountsWrite) {
+		return;
+	}
+	_queuedAccountsWrite = false;
+	auto callbacks = base::take(_queuedAccountsWriteCallbacks);
+	auto snapshot = prepareAccountsWrite();
+	writeAccountsAsync(snapshot, [snapshot, callbacks = std::move(callbacks)](
+									 AccountsWriteResult result) mutable {
+		const auto saved
+			= (result == AccountsWriteResult::Written) && snapshot.isLatest();
+		for (auto &callback : callbacks) {
+			if (callback) {
+				callback(saved);
+			}
+		}
+	});
+}
+
+#ifdef TDESKTOP_UNIT_TESTS
+void Domain::setAccountsWriteAsyncRunnerForTest(Fn<void(Fn<void()>)> runner) {
+	_accountsWriteAsyncRunnerForTest = std::move(runner);
+}
+#endif
 
 void Domain::writeAccountsAsync(AccountsWriteSnapshot snapshot,
 								Fn<void(AccountsWriteResult)> done) {
@@ -278,9 +315,9 @@ void Domain::writeAccountsAsync(AccountsWriteSnapshot snapshot,
 		return;
 	}
 	const auto weak = base::make_weak(_owner);
-	crl::async([weak, snapshot = std::move(snapshot),
-				operation = std::move(operation),
-				done = std::move(done)]() mutable {
+	const auto task = [weak, snapshot = std::move(snapshot),
+					   operation = std::move(operation),
+					   done = std::move(done)]() mutable {
 		Expects(operation != nullptr);
 		const auto result = snapshot.writeAccountsResult(true);
 		crl::on_main(weak, [result, done = std::move(done)]() mutable {
@@ -288,7 +325,14 @@ void Domain::writeAccountsAsync(AccountsWriteSnapshot snapshot,
 				done(result);
 			}
 		});
-	});
+	};
+#ifdef TDESKTOP_UNIT_TESTS
+	if (_accountsWriteAsyncRunnerForTest) {
+		_accountsWriteAsyncRunnerForTest(std::move(task));
+		return;
+	}
+#endif
+	crl::async(std::move(task));
 }
 
 bool AccountsWriteSnapshot::writeAccounts(bool sync) const {
@@ -335,8 +379,12 @@ AccountsWriteSnapshot::writeAccountsResult(bool sync) const {
 	}
 	keyData.stream << qint32(_activeIndex);
 	key.writeEncrypted(keyData, _localKey);
-	return key.finish() ? AccountsWriteResult::Written
-						: AccountsWriteResult::Failed;
+	if (!key.finish()) {
+		return AccountsWriteResult::Failed;
+	}
+	_coordinator->persistedPasscodeVersion.store(_passcodeVersion,
+												 std::memory_order_release);
+	return AccountsWriteResult::Written;
 }
 
 void Domain::startFromScratch() {
@@ -356,22 +404,35 @@ bool Domain::checkPasscode(const QByteArray &passcode) const {
 PasscodeChangeResult Domain::setPasscode(const QByteArray &passcode) {
 	Expects(!_passcodeKeySalt.isEmpty());
 	Expects(_localKey != nullptr);
+	if (_passcodeWriteInProgress) {
+		return PasscodeChangeResult::WriteFailed;
+	}
 
 	const auto oldPasscodeKey = _passcodeKey;
 	const auto oldPasscodeKeySalt = _passcodeKeySalt;
 	const auto oldPasscodeKeyEncrypted = _passcodeKeyEncrypted;
 	const auto oldHasLocalPasscode = _hasLocalPasscode;
+	const auto oldPasscodeVersion = _passcodeVersion;
+	const auto passcodeVersion = oldPasscodeVersion + 1;
 	encryptLocalKey(passcode);
 	const auto passcodeKey = _passcodeKey;
 	const auto passcodeKeySalt = _passcodeKeySalt;
 	const auto passcodeKeyEncrypted = _passcodeKeyEncrypted;
 	const auto hasLocalPasscode = _hasLocalPasscode;
+	_passcodeVersion = passcodeVersion;
 	const auto snapshot = prepareAccountsWrite();
+	_passcodeVersion = oldPasscodeVersion;
 	_passcodeKey = oldPasscodeKey;
 	_passcodeKeySalt = oldPasscodeKeySalt;
 	_passcodeKeyEncrypted = oldPasscodeKeyEncrypted;
 	_hasLocalPasscode = oldHasLocalPasscode;
-	if (!snapshot.writeAccounts(true)) {
+	const auto result = snapshot.writeAccountsResult(true);
+	const auto saved
+		= (result == AccountsWriteResult::Written)
+		  || (_accountsWriteCoordinator->persistedPasscodeVersion.load(
+				  std::memory_order_acquire)
+			  == passcodeVersion);
+	if (!saved) {
 		LOG((
 			"App Error: could not write accounts list after passcode change."));
 		_owner->scheduleWriteAccounts();
@@ -381,6 +442,7 @@ PasscodeChangeResult Domain::setPasscode(const QByteArray &passcode) {
 	_passcodeKeySalt = passcodeKeySalt;
 	_passcodeKeyEncrypted = passcodeKeyEncrypted;
 	_hasLocalPasscode = hasLocalPasscode;
+	_passcodeVersion = passcodeVersion;
 
 	_passcodeKeyChanged.fire({});
 	return PasscodeChangeResult::Saved;
@@ -390,6 +452,13 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 							  Fn<void(PasscodeChangeResult)> done) {
 	Expects(!_passcodeKeySalt.isEmpty());
 	Expects(_localKey != nullptr);
+	if (_passcodeWriteInProgress) {
+		_queuedPasscodeChanges.push_back({
+			.passcode = passcode,
+			.done = std::move(done),
+		});
+		return;
+	}
 
 	const auto oldPasscodeKey = _passcodeKey;
 	const auto oldPasscodeKeySalt = _passcodeKeySalt;
@@ -400,11 +469,16 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 	const auto passcodeKeySalt = _passcodeKeySalt;
 	const auto passcodeKeyEncrypted = _passcodeKeyEncrypted;
 	const auto hasLocalPasscode = _hasLocalPasscode;
-	const auto snapshot = prepareAccountsWrite();
 	_passcodeKey = oldPasscodeKey;
 	_passcodeKeySalt = oldPasscodeKeySalt;
 	_passcodeKeyEncrypted = oldPasscodeKeyEncrypted;
 	_hasLocalPasscode = oldHasLocalPasscode;
+	_pendingPasscodeKeySalt = passcodeKeySalt;
+	_pendingPasscodeKeyEncrypted = passcodeKeyEncrypted;
+	_pendingPasscodeVersion = _passcodeVersion + 1;
+	_passcodeWriteInProgress = true;
+	const auto passcodeVersion = _pendingPasscodeVersion;
+	const auto snapshot = prepareAccountsWrite();
 
 	const auto weak = base::make_weak(_owner);
 	writeAccountsAsync(snapshot, [=, done = std::move(done)](
@@ -412,27 +486,55 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 		if (!weak) {
 			return;
 		}
-		if (result == AccountsWriteResult::Written) {
+		const auto saved
+			= (result == AccountsWriteResult::Written)
+			  || (_accountsWriteCoordinator->persistedPasscodeVersion.load(
+					  std::memory_order_acquire)
+				  == passcodeVersion);
+		if (saved) {
 			_passcodeKey = passcodeKey;
 			_passcodeKeySalt = passcodeKeySalt;
 			_passcodeKeyEncrypted = passcodeKeyEncrypted;
 			_hasLocalPasscode = hasLocalPasscode;
+			_passcodeVersion = passcodeVersion;
 			_passcodeKeyChanged.fire({});
+			if (!weak) {
+				return;
+			}
 			if (!snapshot.isLatest()) {
 				_owner->scheduleWriteAccounts();
 			}
-			if (done) {
-				done(PasscodeChangeResult::Saved);
-			}
+		} else {
+			LOG(("App Error: could not write accounts list after passcode "
+				 "change."));
+			_owner->scheduleWriteAccounts();
+		}
+		_pendingPasscodeKeySalt.clear();
+		_pendingPasscodeKeyEncrypted.clear();
+		_pendingPasscodeVersion = 0;
+		_passcodeWriteInProgress = false;
+		startQueuedPasscodeChange();
+		if (!weak) {
 			return;
 		}
-		LOG((
-			"App Error: could not write accounts list after passcode change."));
-		_owner->scheduleWriteAccounts();
+		writeQueuedAccountsAsync();
+		if (!weak) {
+			return;
+		}
 		if (done) {
-			done(PasscodeChangeResult::WriteFailed);
+			done(saved ? PasscodeChangeResult::Saved
+					   : PasscodeChangeResult::WriteFailed);
 		}
 	});
+}
+
+void Domain::startQueuedPasscodeChange() {
+	if (_passcodeWriteInProgress || _queuedPasscodeChanges.empty()) {
+		return;
+	}
+	auto change = std::move(_queuedPasscodeChanges.front());
+	_queuedPasscodeChanges.erase(_queuedPasscodeChanges.begin());
+	setPasscodeAsync(change.passcode, std::move(change.done));
 }
 
 int Domain::oldVersion() const {

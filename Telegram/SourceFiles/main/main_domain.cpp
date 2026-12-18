@@ -139,9 +139,8 @@ void Domain::activateFromStorage(int index) {
 	for (const auto &[accountIndex, account] : _accounts) {
 		slots.push_back({
 			.index = accountIndex,
-			.reenrollmentPending = account->local().serverReenrollmentPending(),
-			.cleanupInProgress
-			= account->local().serverReenrollmentCleanupInProgress(),
+			.serverReenrollmentReserved
+			= account->local().serverReenrollmentSlotReserved(),
 		});
 	}
 	_accountToActivate
@@ -174,8 +173,7 @@ void Domain::activateAfterStarting() {
 	auto safeToActivate = (Account *)nullptr;
 	for (const auto &[index, account] : _accounts) {
 		if (details::CanActivateAccount(
-				account->local().serverReenrollmentPending(),
-				account->local().serverReenrollmentCleanupInProgress())) {
+				account->local().serverReenrollmentSlotReserved())) {
 			if (!safeToActivate || index == _accountToActivate) {
 				safeToActivate = account.get();
 			}
@@ -476,8 +474,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			if (details::CanReuseSessionlessAccount(
 					account->sessionExists(),
 					account->mtp().environment() == environment,
-					account->local().serverReenrollmentPending(),
-					account->local().serverReenrollmentCleanupInProgress())) {
+					account->local().serverReenrollmentSlotReserved())) {
 				added(account.get());
 				return true;
 			}
@@ -501,8 +498,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 				= config.blocked()
 				  || !details::CanReuseSessionlessAccount(
 					  hasSession, sameEnvironment,
-					  account->local().serverReenrollmentPending(),
-					  account->local().serverReenrollmentCleanupInProgress()),
+					  account->local().serverReenrollmentSlotReserved()),
 			});
 		}
 		if (const auto selected = details::SelectSignupInviteSlot(slots)) {
@@ -556,8 +552,7 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 				that->close();
 			}
 		} else if (details::CanActivateAccount(
-					   other->local().serverReenrollmentPending(),
-					   other->local().serverReenrollmentCleanupInProgress())
+					   other->local().serverReenrollmentSlotReserved())
 				   && (!another
 					   || (other->sessionExists()
 						   && !another->sessionExists()))) {
@@ -603,14 +598,14 @@ void Domain::removeRedundantAccounts() {
 
 	const auto was = _accounts.size();
 	for (auto i = _accounts.begin(); i != _accounts.end();) {
-		const auto reenrollmentPending
-			= i->account->local().serverReenrollmentPending();
 		// The active account may not have a window during startup or a
 		// headless regression, but dropping it invalidates _active.
-		if (i->account.get() == _active.current()
-			|| Core::App().separateWindowFor(not_null(i->account.get()))
-			|| i->account->sessionExists() || reenrollmentPending
-			|| i->account->local().serverReenrollmentCleanupInProgress()) {
+		if (!details::CanRemoveRedundantAccount(
+				i->account.get() == _active.current(),
+				Core::App().separateWindowFor(not_null(i->account.get()))
+					!= nullptr,
+				i->account->sessionExists(),
+				i->account->local().serverReenrollmentSlotReserved())) {
 			++i;
 			continue;
 		}

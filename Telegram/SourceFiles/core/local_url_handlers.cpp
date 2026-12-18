@@ -1952,10 +1952,24 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 						return;
 					}
 					if (link.type == FragmentLinkV1::Type::SignUpInvite) {
+						auto sameServerInvite = false;
+						if (source) {
+							const auto &sourcePin = source->session()
+														.account()
+														.mtp()
+														.config()
+														.customServer();
+							sameServerInvite
+								= Main::details::SameServerDefaultInvite(
+									link.host, selection.normalizedSelection,
+									sourcePin,
+									MTP::CustomServerMatchesSelection);
+						}
 						auto pending
 							= Main::PendingLinkedServer::ForInviteSecret(
 								selection.normalizedSelection,
-								QString::fromLatin1(link.secret.toHex()));
+								QString::fromLatin1(link.secret.toHex()),
+								sameServerInvite, link.host);
 						static_cast<void>(domain.addLinkedServerActivated(
 							environment, std::move(pending)));
 						return;
@@ -1985,12 +1999,9 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 							.defaultServer = MTP::IsDefaultTeagramServer(
 								config.customServer()),
 							.blocked = config.blocked(),
-							.reenrollmentPending
+							.serverReenrollmentReserved
 							= entry.account->local()
-								  .serverReenrollmentPending(),
-							.cleanupInProgress
-							= entry.account->local()
-								  .serverReenrollmentCleanupInProgress(),
+								  .serverReenrollmentSlotReserved(),
 						});
 					}
 					if (const auto selected
