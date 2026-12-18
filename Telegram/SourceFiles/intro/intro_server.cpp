@@ -79,9 +79,9 @@ rpl::producer<QString> LinkedServerTitle(const Data &data) {
 	const auto &linked = *data.linkedServer();
 	return linked.sameServerInvite
 			   ? tr::lng_intro_server_same_server_invite_title(
-					 lt_server, linked.displayHost)
-			   : tr::lng_intro_server_linked_title(lt_server,
-												   linked.displayHost);
+					 lt_server, rpl::single(linked.displayHost))
+			   : tr::lng_intro_server_linked_title(
+					 lt_server, rpl::single(linked.displayHost));
 }
 
 rpl::producer<QString> LinkedServerDescription(const Data &data) {
@@ -89,9 +89,9 @@ rpl::producer<QString> LinkedServerDescription(const Data &data) {
 	const auto &linked = *data.linkedServer();
 	return linked.sameServerInvite
 			   ? tr::lng_intro_server_same_server_invite_desc(
-					 lt_server, linked.displayHost)
-			   : tr::lng_intro_server_linked_desc(lt_server,
-												  linked.displayHost);
+					 lt_server, rpl::single(linked.displayHost))
+			   : tr::lng_intro_server_linked_desc(
+					 lt_server, rpl::single(linked.displayHost));
 }
 
 [[nodiscard]] bool DiscoveryHeadersWithinBound(
