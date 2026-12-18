@@ -1890,8 +1890,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 								tr::now, lt_server, link.host)
 					  : (prompt
 						 == FragmentLinkV1::ConfirmationPrompt::SameServer)
-						  ? tr::lng_fragment_link_same_server_title()
-						  : tr::lng_fragment_link_other_server_title(),
+						  ? tr::lng_fragment_link_same_server_title(tr::now)
+						  : tr::lng_fragment_link_other_server_title(tr::now),
 				});
 				const auto weakBox
 					= strongController ? strongController->show(std::move(box))
