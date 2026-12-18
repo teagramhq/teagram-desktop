@@ -2931,6 +2931,94 @@ TEST_CASE(WriteBatchFailureStaysStickyUntilRetry) {
 	CHECK(!batchResult);
 }
 
+TEST_CASE(CanceledBatchWriteDoesNotPoisonSync) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::ClearWriteFailuresForTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+
+	const auto basePath = directory.path() + QDir::separator();
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	{
+		Storage::details::WriteBatchScope scope(batch, cancellation);
+		Storage::details::FileWriteDescriptor file(u"canceled-write"_q,
+												   basePath, false);
+		file.writeData(QByteArray("canceled"));
+		CHECK(file.finish());
+	}
+	cancellation->cancel();
+
+	CHECK(Storage::details::Sync(basePath));
+	Storage::details::ClearWriteFailuresForTest();
+}
+
+TEST_CASE(BatchWriteFailureDrainedByBarrierStaysSticky) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::ClearWriteFailuresForTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+
+	const auto blockerPath = directory.path() + u"not-a-directory"_q;
+	const auto baseA = blockerPath + QDir::separator();
+	QFile blocker(blockerPath);
+	CHECK(blocker.open(QIODevice::WriteOnly));
+	blocker.close();
+	const auto baseB = directory.path() + u"other"_q + QDir::separator();
+	CHECK(QDir().mkpath(baseB));
+
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	{
+		Storage::details::WriteBatchScope scope(batch, nullptr);
+		Storage::details::FileWriteDescriptor queued(u"authorization"_q, baseA,
+													 false);
+		queued.writeData(QByteArray("authorization"));
+		CHECK(queued.finish());
+	}
+
+	Test::Unit::ClearCapturedLogs();
+	Storage::details::FileWriteDescriptor barrier(u"barrier"_q, baseB, true);
+	barrier.writeData(QByteArray("barrier"));
+	CHECK(barrier.finish());
+	const auto logs = Test::Unit::TakeCapturedLogs();
+	CHECK(logs.contains(u"marking it unsynced"_q));
+	CHECK(logs.contains(baseA));
+	CHECK(logs.contains(u"authorization"_q));
+	CHECK(!Storage::details::Sync(baseA));
+	Storage::details::ClearWriteFailuresForTest();
+}
+
+TEST_CASE(OperationFailureDrainedBySameBaseWriteStaysSticky) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::ClearWriteFailuresForTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+
+	const auto basePath = directory.path() + QDir::separator();
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	{
+		Storage::details::WriteBatchScope scope(batch, nullptr);
+		Storage::details::QueueFileOperation(u"failing-operation"_q, basePath,
+											 [] { return false; });
+	}
+
+	Storage::details::FileWriteDescriptor barrier(u"barrier"_q, basePath, true);
+	barrier.writeData(QByteArray("barrier"));
+	CHECK(barrier.finish());
+	CHECK(!Storage::details::Sync(basePath));
+	Storage::details::ClearWriteFailuresForTest();
+}
+
 TEST_CASE(PlainWriteFailureStaysStickyUntilRetry) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

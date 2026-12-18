@@ -302,39 +302,49 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 	const auto simple = path('0');
 	const auto backup = path('1');
 	QSaveFile save;
-	if (open(save, 's') && write(save)) {
-		if (CheckPath(Operation::Rename, safe)) {
-			const auto commit = [&] {
+	if (open(save, 's')) {
+		if (write(save)) {
+			if (CheckPath(Operation::Rename, safe)) {
+				const auto commit = [&] {
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
-				RunWriteBeforeCommitHookForTest();
+					RunWriteBeforeCommitHookForTest();
 #endif
+					if (entry.cancellation && entry.cancellation->cancelled()) {
+						return false;
+					}
+					if (!save.commit()) {
+						return false;
+					}
+					if (CheckPath(Operation::Unlink, simple)) {
+						QFile::remove(simple);
+					}
+					if (CheckPath(Operation::Unlink, backup)) {
+						QFile::remove(backup);
+					}
+					return true;
+				};
+				const auto committed = commit();
+				if (committed) {
+					return true;
+				}
 				if (entry.cancellation && entry.cancellation->cancelled()) {
 					return false;
 				}
-				if (!save.commit()) {
-					return false;
-				}
-				if (CheckPath(Operation::Unlink, simple)) {
-					QFile::remove(simple);
-				}
-				if (CheckPath(Operation::Unlink, backup)) {
-					QFile::remove(backup);
-				}
-				return true;
-			};
-			const auto committed = commit();
-			if (committed) {
-				return true;
 			}
-			if (entry.cancellation && entry.cancellation->cancelled()) {
-				return false;
-			}
+			LOG(("Storage Error: Could not commit '%1'.").arg(safe));
+		} else {
+			LOG(("Storage Error: Could not write '%1' for base '%2': %3.")
+					.arg(safe, entry.basePath, save.errorString()));
 		}
-		LOG(("Storage Error: Could not commit '%1'.").arg(safe));
 	}
 	const auto writeFallback = [&] {
 		QFile plain;
-		if (!open(plain, '0') || !write(plain)) {
+		if (!open(plain, '0')) {
+			return false;
+		}
+		if (!write(plain)) {
+			LOG(("Storage Error: Could not write '%1' for base '%2': %3.")
+					.arg(simple, entry.basePath, plain.errorString()));
 			return false;
 		}
 		base::Platform::FlushFileData(plain);
@@ -383,6 +393,12 @@ void WriteManager::recordWriteFailure(const WriteEntry &entry) {
 	const auto i
 		= std::find_if(_failedWrites.begin(), _failedWrites.end(), same);
 	if (i == _failedWrites.end()) {
+		const auto file = !entry.base.isEmpty()
+							  ? entry.base
+							  : entry.removePaths.join(u", "_q);
+		LOG(("Storage Error: Could not persist '%1' for base '%2', "
+			 "marking it unsynced.")
+				.arg(file, entry.basePath));
 		_failedWrites.push_back({entry.basePath, entry.base, entry.removePaths,
 								 bool(entry.operation)});
 	}
