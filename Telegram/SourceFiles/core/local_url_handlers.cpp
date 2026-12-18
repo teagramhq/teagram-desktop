@@ -1908,7 +1908,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 						Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
 						return;
 					}
-					const auto pending
+					auto pending
 						= Main::PendingLinkedServer::ForCrossServerLink(link);
 					if (!pending) {
 						const auto selection

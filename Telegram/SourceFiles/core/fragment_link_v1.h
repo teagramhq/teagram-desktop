@@ -70,6 +70,7 @@ struct UrlResult {
 
 class ConfirmationGate final {
   public:
+	ConfirmationGate() = default;
 	ConfirmationGate(const ConfirmationGate &) = delete;
 	ConfirmationGate &operator=(const ConfirmationGate &) = delete;
 
