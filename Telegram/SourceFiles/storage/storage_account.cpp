@@ -853,7 +853,7 @@ Account::ReadMapResult Account::readMapWith(
 	return ReadMapResult::Success;
 }
 
-void Account::reset() {
+void Account::reset(Fn<void(bool)> done) {
 	_writeSearchSuggestionsTimer.cancel();
 
 	auto names = collectGoodNames();
@@ -1031,10 +1031,13 @@ void Account::reset() {
 		details::QueueFileOperation(u"account-reset-cleanup"_q, _basePath,
 									cleanup);
 	}
-	batch->finish(accepted, [](bool written) {
+	batch->finish(accepted, [done = std::move(done)](bool written) mutable {
 		if (!written) {
 			LOG(("Local Storage Error: could not flush account reset "
 				 "writes."));
+		}
+		if (done) {
+			done(written);
 		}
 	});
 }

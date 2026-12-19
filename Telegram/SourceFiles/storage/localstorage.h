@@ -50,7 +50,6 @@ namespace Local {
 
 void start();
 void sync();
-void syncAsync(Fn<void(bool)> done, const QString &basePath = QString());
 void finish();
 
 void writeSettings();

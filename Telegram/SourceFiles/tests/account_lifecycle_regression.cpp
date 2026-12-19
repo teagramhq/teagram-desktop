@@ -284,6 +284,10 @@ class AccountLifecycleRegressionAccess {
 	pendingAuthorizationFailureObserved(const Main::Account &account) {
 		return account.pendingAuthorizationFailureObservedForRegressionTest();
 	}
+	[[nodiscard]] static bool
+	pendingAuthorizationWriteStarted(const Main::Account &account) {
+		return account.pendingAuthorizationWriteStartedForRegressionTest();
+	}
 	static void recordPendingAuthorizationFailure(Main::Account &account) {
 		account.recordPendingAuthorizationFailureForRegressionTest();
 	}
@@ -21780,7 +21784,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					Storage::details::ResumeWriteSchedulingForTest();
 				}
 			});
-			resetAccount->local().reset();
+			struct ResetCompletion final {
+				bool completed = false;
+				bool succeeded = true;
+			};
+			const auto resetCompletion = std::make_shared<ResetCompletion>();
+			resetAccount->local().reset([resetCompletion](bool cleaned) {
+				resetCompletion->succeeded = cleaned;
+				resetCompletion->completed = true;
+			});
 			resetAccount = nullptr;
 			auto laterLogin = std::make_unique<Main::Account>(
 				&domain, u"lifecycle-reset-cleanup-failure"_q, 0);
@@ -21805,6 +21817,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			qunsetenv(failCleanupVariable.constData());
 			const auto writeFinished = WaitForRegressionCondition(
 				[&] { return writeCompletion->completed; }, 10'000);
+			const auto resetFinished = WaitForRegressionCondition(
+				[&] { return resetCompletion->completed; }, 10'000);
 			const auto oldBindingRetained
 				= laterLogin->local().checkServerCacheBinding(11, 12)
 				  == Storage::ServerCacheBindingStatus::Match;
@@ -21863,7 +21877,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 						 == Storage::ServerCacheBindingStatus::Match
 				  && !Storage::details::HasWriteFailure(
 					  laterLogin->local().basePath());
-			return !resetWritten && writeFinished && !writeCompletion->succeeded
+			return !resetWritten && resetFinished && !resetCompletion->succeeded
+				   && writeFinished && !writeCompletion->succeeded
 				   && oldBindingRetained && !newBindingMatches
 				   && authorizationDataRemoved && cleanupFailureRetried
 				   && bindingRetrySucceeded;
@@ -22070,22 +22085,65 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	auto cancelledCompletion = false;
 	auto cancelledResult = true;
+	Storage::details::PauseWriteSchedulingForTest();
+	auto keyResetWritesPaused = true;
+	const auto resumeKeyResetWrites = gsl::finally([&] {
+		if (keyResetWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto snapshotsBeforeKeyReset
+		= GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot;
 	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
 								std::make_unique<Main::SessionSettings>(),
 								[&](bool created) {
 									cancelledResult = created;
 									cancelledCompletion = true;
 								});
+	if (!Storage::details::Sync(account->local().basePath())
+		|| !WaitForRegressionCondition(
+			[&] {
+				return Tests::AccountLifecycleRegressionAccess::
+					pendingAuthorizationWriteStarted(*account);
+			},
+			10'000)
+		|| account->sessionExists()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != snapshotsBeforeKeyReset) {
+		return failAccountLifecycle(
+			"key-reset fixture did not reach the pending authorization write");
+	}
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
-	if (!cancelledCompletion || cancelledResult || account->sessionExists()) {
+	if (cancelledCompletion || account->sessionExists()) {
 		return failAccountLifecycle(
 			"authorization-key reset did not cancel pending session creation");
 	}
-	QCoreApplication::processEvents();
-	QCoreApplication::processEvents();
-	if (account->sessionExists()) {
+	Storage::details::ResumeWriteSchedulingForTest();
+	keyResetWritesPaused = false;
+	if (!WaitForRegressionCondition(
+			[&] {
+				return cancelledCompletion && !cancelledResult
+					   && !account->sessionCreationPending()
+					   && !account->authorizationResetPending();
+			},
+			10'000)
+		|| account->sessionExists()) {
 		return failAccountLifecycle(
-			"canceled authorization completion published a late session");
+			"key reset did not finish canceling the pending authorization "
+			"write");
+	}
+	static_cast<void>(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	if (!RestartDomain(domain)) {
+		return failAccountLifecycle("could not restart after key reset during "
+									"pending session creation");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists() || account->mtp().dcOptions().isAuthorized(2)
+		|| !HasNoAuthorizationState(account)) {
+		return failAccountLifecycle(
+			"key reset restored pending authorization on restart");
 	}
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle(

@@ -185,7 +185,9 @@ bool ReadEncryptedFile(
 
 [[nodiscard]] bool Sync(const QString &basePath = QString());
 [[nodiscard]] bool HasWriteFailure(const QString &basePath);
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SyncAsync(Fn<void(bool)> done, const QString &basePath = QString());
+#endif
 void Finish();
 
 } // namespace details

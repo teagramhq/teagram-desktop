@@ -378,9 +378,9 @@ public:
 		uint32 len,
 		const void *key128) const;
 
-	void reset();
+	void reset(Fn<void(bool)> done = nullptr);
 
-private:
+  private:
 #ifdef TDESKTOP_UNIT_TESTS
 	friend struct AccountTestPeer;
 #endif

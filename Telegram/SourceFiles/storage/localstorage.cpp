@@ -370,10 +370,6 @@ void sync() {
 	}
 }
 
-void syncAsync(Fn<void(bool)> done, const QString &basePath) {
-	Storage::details::SyncAsync(std::move(done), basePath);
-}
-
 void finish() {
 	delete base::take(_localLoader);
 	Storage::details::Finish();

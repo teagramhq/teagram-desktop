@@ -284,6 +284,8 @@ private:
 	void recordPendingAuthorizationFailureForRegressionTest();
 	[[nodiscard]] bool
 	pendingAuthorizationFailureObservedForRegressionTest() const;
+	[[nodiscard]] bool
+	pendingAuthorizationWriteStartedForRegressionTest() const;
 #endif
 
 	const not_null<Domain*> _domain;

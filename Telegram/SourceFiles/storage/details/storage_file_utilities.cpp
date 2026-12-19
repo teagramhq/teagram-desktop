@@ -157,7 +157,9 @@ public:
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	[[nodiscard]] bool sync(const QString &basePath);
 	[[nodiscard]] bool hasWriteFailure(const QString &basePath);
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void syncAsync(Fn<void(bool)> done, const QString &basePath);
+#endif
 	void stop();
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void pauseWriteSchedulingForTest();
@@ -557,6 +559,7 @@ bool AsyncWriteManager::hasWriteFailure(const QString &basePath) {
 	return result;
 }
 
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void AsyncWriteManager::syncAsync(Fn<void(bool)> done,
 								  const QString &basePath) {
 	if (_finished) {
@@ -573,6 +576,7 @@ void AsyncWriteManager::syncAsync(Fn<void(bool)> done,
 			});
 	}
 }
+#endif
 
 void AsyncWriteManager::stop() {
 	if (_manager) {
@@ -1215,9 +1219,11 @@ bool HasWriteFailure(const QString &basePath) {
 	return Manager.hasWriteFailure(basePath);
 }
 
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SyncAsync(Fn<void(bool)> done, const QString &basePath) {
 	Manager.syncAsync(std::move(done), basePath);
 }
+#endif
 
 void Finish() {
 	Manager.stop();
