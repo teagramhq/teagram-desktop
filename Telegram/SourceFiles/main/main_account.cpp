@@ -912,7 +912,8 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 					_mtp->dcOptions().constructBlocked();
 				}
 			} else {
-				_mtp->dcOptions().constructBlocked();
+				static_cast<void>(pending->mtp->dcOptions().clearAuthorized());
+				pending->mtp->dcOptions().constructBlocked();
 			}
 			_session.reset();
 		});
@@ -931,6 +932,19 @@ bool Account::isCurrent(
 		   && _mtp.get() == pending->mtp
 		   && SameAuthorizationPin(pending->pin,
 								   pending->mtp->dcOptions().customServer());
+}
+
+bool Account::isCurrentAuthorizationReset(uint64 generation,
+										  const MTP::Instance *instance,
+										  const MTP::CustomServer &pin) const {
+	if (!instance || generation != _mtpGeneration || _mtp.get() != instance) {
+		return false;
+	}
+	if (_authorizationResetBlockedGeneration == generation) {
+		return SameAuthorizationPin(_authorizationResetBlockedPin, pin)
+			   && instance->dcOptions().blocked();
+	}
+	return SameAuthorizationPin(pin, instance->dcOptions().customServer());
 }
 
 void Account::setPendingSessionCreation(
@@ -2448,7 +2462,9 @@ void Account::resetAuthorizationKeys(UserId sessionUserId) {
 	if (storedRestoreWasPending) {
 		_sessionRestoreFailed.fire({});
 	}
-	const auto pin = _mtp->dcOptions().customServer();
+	const auto resetMtp = _mtp.get();
+	const auto resetGeneration = _mtpGeneration;
+	const auto pin = resetMtp->dcOptions().customServer();
 	const auto binding = Storage::ServerCacheBinding{
 		.fingerprintKnown = bool(pin.key),
 		.fingerprint = pin.key ? pin.key->fingerprint() : uint64(0),
@@ -2458,28 +2474,43 @@ void Account::resetAuthorizationKeys(UserId sessionUserId) {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	_forgetBindingForRegressionTest = binding;
 #endif
-	local().writeMtpConfigAndDataAsync(crl::guard(this, [=](bool written) {
+	_local->writeMtpConfigAndDataAsync(crl::guard(this, [=](bool written) {
+		if (!isCurrentAuthorizationReset(resetGeneration, resetMtp, pin)) {
+			LOG(("MTP Info: ignored a stale authorization reset completion."));
+			finishAuthorizationResetWrite(resetGeneration, resetMtp, pin,
+										  false);
+			return;
+		}
 		if (written) {
-			finishAuthorizationResetWrite(true);
+			finishAuthorizationResetWrite(resetGeneration, resetMtp, pin, true);
 			return;
 		}
 		LOG(("MTP Error: could not persist replacement authorization state; "
 			 "keeping the account blocked."));
-		if (_mtp) {
-			_mtp->dcOptions().constructBlocked();
-		}
-		local().writeMtpAuthorizationFailureAsync(
+		_authorizationResetBlockedGeneration = resetGeneration;
+		_authorizationResetBlockedPin = pin;
+		resetMtp->dcOptions().constructBlocked();
+		_local->writeMtpAuthorizationFailureAsync(
 			crl::guard(this, [=](bool marked) {
-				finishAuthorizationResetWrite(false);
+				const auto current = isCurrentAuthorizationReset(
+					resetGeneration, resetMtp, pin);
+				finishAuthorizationResetWrite(resetGeneration, resetMtp, pin,
+											  false);
+				if (!current) {
+					LOG(("MTP Info: ignored a stale authorization reset marker "
+						 "completion."));
+					return;
+				}
 				if (!marked) {
 					LOG(("MTP Error: could not persist the authorization "
 						 "failure marker during key reset."));
 				}
-				if (_mtp) {
-					_mtp->dcOptions().constructBlocked();
-				}
 				Ui::show(MakePinFailureBox(
 					PinFailure::AuthorizationWriteFailed, crl::guard(this, [=] {
+						if (!isCurrentAuthorizationReset(resetGeneration,
+														 resetMtp, pin)) {
+							return false;
+						}
 						return details::CommitServerForget(
 							_local.get(), binding, [] { Core::Restart(); });
 					})));
@@ -2487,10 +2518,22 @@ void Account::resetAuthorizationKeys(UserId sessionUserId) {
 	}));
 }
 
-void Account::finishAuthorizationResetWrite(bool written) {
+void Account::finishAuthorizationResetWrite(uint64 generation,
+											MTP::Instance *instance,
+											MTP::CustomServer pin,
+											bool written) {
 	Expects(_authorizationResetWritesPending > 0);
+	if (written && isCurrentAuthorizationReset(generation, instance, pin)) {
+		_authorizationResetSucceededGeneration = generation;
+		_authorizationResetSucceededMtp = instance;
+		_authorizationResetSucceededPin = std::move(pin);
+	}
 	--_authorizationResetWritesPending;
-	if (!written || _authorizationResetWritesPending) {
+	if (_authorizationResetWritesPending
+		|| _authorizationResetSucceededGeneration != _mtpGeneration
+		|| _authorizationResetSucceededMtp != _mtp.get() || !_mtp
+		|| !SameAuthorizationPin(_authorizationResetSucceededPin,
+								 _mtp->dcOptions().customServer())) {
 		return;
 	}
 	const auto domain = _domain;

@@ -455,6 +455,7 @@ bool Domain::removePasscodeIfEmpty() {
 	const auto account = _active.current();
 	if (!account || account->sessionExists()
 		|| account->sessionCreationPending()
+		|| account->authorizationResetPending()
 		|| account->willHaveSessionUniqueId(nullptr) != 0
 		|| account->local().mtpAuthorizationWriteFailed()) {
 		return false;

@@ -21033,14 +21033,152 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Storage::SetMtpDataCommitFailuresForTest(0);
 	domain.removeRedundantAccounts();
 	QCoreApplication::processEvents();
+	static_cast<void>(Storage::details::Sync());
 	const auto redundant = domain.add(MTP::Environment::Production);
 	const auto redundantRef = base::make_weak(redundant.get());
-	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
+	if (redundant->mtp().config().blocked()) {
+		return false;
+	}
+	Storage::SetMtpDataCommitFailuresForTest(1);
+	Storage::details::PauseWriteSchedulingForTest();
+	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*redundant);
+	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*redundant);
+	Storage::details::ResumeWriteSchedulingForTest();
+	const auto resetSyncSucceeded = Storage::details::Sync();
 	const auto resetSuccessHandled
-		= Storage::details::Sync()
+		= !resetSyncSucceeded
 		  && WaitForRegressionCondition([&] { return !redundantRef.get(); });
+	Storage::SetMtpDataCommitFailuresForTest(0);
 	const auto cleanupSucceeded = cleanFixture();
 	return resetSuccessHandled && cleanupSucceeded;
+}
+
+[[nodiscard]] bool LastAccountResetFailurePreservesPasscode() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.local().hasLocalPasscode()) {
+		return false;
+	}
+	const auto account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (account->sessionExists() || account->sessionCreationPending()
+		|| account->authorizationResetPending()) {
+		return false;
+	}
+	const auto accountRef = base::make_weak(account.get());
+	const auto systemUnlockWasEnabled = app.settings().systemUnlockEnabled();
+	auto writesPaused = false;
+	auto cleanupDone = false;
+	auto cleanupSucceeded = false;
+	const auto cleanFixture = [&] {
+		if (cleanupDone) {
+			return cleanupSucceeded;
+		}
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+			writesPaused = false;
+		}
+		Storage::SetMtpDataCommitFailuresForTest(0);
+		if (const auto current = accountRef.get()) {
+			if (current->sessionExists() || current->sessionCreationPending()) {
+				current->forcedLogOut();
+			}
+			static_cast<void>(Storage::details::Sync());
+			QCoreApplication::processEvents();
+			QCoreApplication::processEvents();
+			const auto resetFinished = WaitForRegressionCondition(
+				[&] { return !current->authorizationResetPending(); });
+			current->setSessionUserId(UserId());
+			current->mtp().dcOptions().constructUnenrolled();
+			const auto configRestored = current->local().writeMtpConfig(true);
+			auto markerCleared = false;
+			auto markerClearSucceeded = false;
+			current->local().clearMtpAuthorizationFailureAsync(
+				[&](bool cleared) {
+					markerClearSucceeded = cleared;
+					markerCleared = true;
+				});
+			const auto markerClearFinished
+				= WaitForRegressionCondition([&] { return markerCleared; });
+			const auto authorizationDataRemoved
+				= current->local()
+					  .removeMtpAuthorizationDataForRegressionTest();
+			static_cast<void>(Storage::details::Sync());
+			cleanupSucceeded
+				= resetFinished && configRestored && markerClearFinished
+				  && markerClearSucceeded && authorizationDataRemoved
+				  && !current->local().mtpAuthorizationWriteFailed()
+				  && !current->local()
+						  .mtpAuthorizationDataExistsForRegressionTest();
+		} else {
+			cleanupSucceeded = false;
+		}
+		if (domain.local().hasLocalPasscode()) {
+			domain.local().setPasscode(QByteArray());
+		}
+		app.settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
+		static_cast<void>(Storage::details::Sync());
+		if (const auto primary = app.activePrimaryWindow();
+			primary && primary->isLayerShown()) {
+			primary->hideLayer(anim::type::instant);
+		}
+		cleanupDone = true;
+		return cleanupSucceeded;
+	};
+	const auto cleanup
+		= gsl::finally([&] { static_cast<void>(cleanFixture()); });
+	domain.local().setPasscode(QByteArray("lifecycle-reset-passcode"));
+	app.settings().setSystemUnlockEnabled(true);
+	if (!Storage::details::Sync()) {
+		return false;
+	}
+	Storage::SetMtpDataCommitFailuresForTest(1);
+	const auto clearDataFailures
+		= gsl::finally([] { Storage::SetMtpDataCommitFailuresForTest(0); });
+	Storage::details::PauseWriteSchedulingForTest();
+	writesPaused = true;
+	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
+	domain.removeRedundantAccounts();
+	const auto protectionsPreservedWhilePending
+		= domain.local().hasLocalPasscode()
+		  && app.settings().systemUnlockEnabled();
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	const auto resetFailureHandled = WaitForRegressionCondition([&] {
+		const auto current = accountRef.get();
+		return current && !current->authorizationResetPending()
+			   && current->mtp().dcOptions().blocked()
+			   && current->local().mtpAuthorizationWriteFailed()
+			   && current->local().mtpAuthorizationFailureMarkerPresent();
+	});
+	if (const auto primary = app.activePrimaryWindow();
+		primary && primary->isLayerShown()) {
+		primary->hideLayer(anim::type::instant);
+	}
+	const auto protectionsPreservedAfterFailure
+		= domain.local().hasLocalPasscode()
+		  && app.settings().systemUnlockEnabled();
+	if (!resetFailureHandled || !protectionsPreservedWhilePending
+		|| !protectionsPreservedAfterFailure) {
+		return false;
+	}
+	Storage::SetMtpDataCommitFailuresForTest(0);
+	auto markerCleared = false;
+	auto markerClearSucceeded = false;
+	account->local().clearMtpAuthorizationFailureAsync([&](bool cleared) {
+		markerClearSucceeded = cleared;
+		markerCleared = true;
+	});
+	if (!WaitForRegressionCondition([&] { return markerCleared; })
+		|| !markerClearSucceeded) {
+		return false;
+	}
+	domain.removeRedundantAccounts();
+	const auto protectionsRemovedAfterCleanup
+		= !domain.local().hasLocalPasscode()
+		  && !app.settings().systemUnlockEnabled();
+	return protectionsRemovedAfterCleanup && cleanFixture();
 }
 
 [[nodiscard]] bool PendingLoginSiblingLogoutPreservesPasscode() {
@@ -21156,6 +21294,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	domain.local().setPasscode(QByteArray("lifecycle-passcode"));
 	app.settings().setSystemUnlockEnabled(true);
 	app.settings().setModerateModeEnabled(true);
+	sibling->forcedLogOut();
+	if (!Storage::details::Sync() || !siblingWeak.get()
+		|| !siblingWeak.get()->authorizationResetPending()) {
+		return false;
+	}
 
 	Storage::details::PauseWriteSchedulingForTest();
 	writesPaused = true;
@@ -21173,7 +21316,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return false;
 	}
 
-	sibling->forcedLogOut();
+	QCoreApplication::processEvents();
 	if (!WaitForRegressionCondition([&] {
 			return domain.accounts().size() == 1
 				   && domain.accounts().front().account.get() == pending.get()
@@ -21448,6 +21591,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		  && !shouldInjectFailure("username-retry-unlock");
 	nativeLifecycleResults->Report("username-retry-unlock",
 								   usernameRetryUnlockPassed);
+	nativeLifecycleResults->StartCase("last-account-reset-passcode");
+	const auto lastAccountResetPasscodePassed
+		= LastAccountResetFailurePreservesPasscode()
+		  && !shouldInjectFailure("last-account-reset-passcode");
+	nativeLifecycleResults->Report("last-account-reset-passcode",
+								   lastAccountResetPasscodePassed);
 	nativeLifecycleResults->StartCase("pending-login-sibling-logout-passcode");
 	const auto pendingLoginSiblingLogoutPassed
 		= PendingLoginSiblingLogoutPreservesPasscode()
@@ -21606,11 +21755,34 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				  && WaitForRegressionCondition(
 					  [&] { return cleanupRetryCompletion->completed; })
 				  && cleanupRetryCompletion->succeeded
+				  && Storage::details::HasWriteFailure(
+					  laterLogin->local().basePath());
+			struct BindingRetryCompletion final {
+				bool completed = false;
+				bool succeeded = false;
+			};
+			const auto bindingRetryCompletion
+				= std::make_shared<BindingRetryCompletion>();
+			laterLogin->local().ensureServerCacheBindingAsync(
+				oldBinding,
+				std::make_shared<Storage::details::WriteCancellation>(),
+				[bindingRetryCompletion](bool written) {
+					bindingRetryCompletion->succeeded = written;
+					bindingRetryCompletion->completed = true;
+				});
+			const auto bindingRetrySucceeded
+				= Storage::details::Sync(laterLogin->local().basePath())
+				  && WaitForRegressionCondition(
+					  [&] { return bindingRetryCompletion->completed; })
+				  && bindingRetryCompletion->succeeded
+				  && laterLogin->local().checkServerCacheBinding(11, 12)
+						 == Storage::ServerCacheBindingStatus::Match
 				  && !Storage::details::HasWriteFailure(
 					  laterLogin->local().basePath());
 			return !resetWritten && writeFinished && !writeCompletion->succeeded
 				   && oldBindingRetained && !newBindingMatches
-				   && authorizationDataRemoved && cleanupFailureRetried;
+				   && authorizationDataRemoved && cleanupFailureRetried
+				   && bindingRetrySucceeded;
 		}();
 		if (!cleanupFailurePropagates) {
 			return false;
@@ -21983,13 +22155,20 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	static_cast<void>(Storage::details::Sync());
 	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFailFromWorker(
 		*account);
-	if (Tests::AccountLifecycleRegressionAccess::
-			pendingAuthorizationFailureObserved(*account)) {
+	if (!Tests::AccountLifecycleRegressionAccess::
+			pendingAuthorizationFailureObserved(*account)
+		|| logoutState->completed || !account->sessionCreationPending()
+		|| account->authorizationResetPending() || account->loggingOut()) {
 		return failAccountLifecycle(
-			"the global failure handler touched pending authorization off the "
-			"GUI thread");
+			"worker failure was not recorded before GUI-thread teardown");
 	}
 	QCoreApplication::processEvents();
+	if (logoutState->completed || !account->sessionCreationPending()
+		|| !account->authorizationResetPending() || account->sessionExists()) {
+		return failAccountLifecycle(
+			"forced logout did not wait for the pending reset write after GUI "
+			"dispatch");
+	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	logoutWritesPaused = false;
 	if (!WaitForRegressionCondition([&] {
@@ -22101,7 +22280,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"first-login logout fixture has no window for the Forget prompt");
 	}
-	Storage::SetMtpConfigWriteFailuresForTest(2);
+	Storage::SetMtpConfigWriteFailuresForTest(1);
 	const auto resetConfigFailures
 		= gsl::finally([] { Storage::SetMtpConfigWriteFailuresForTest(0); });
 	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
@@ -22137,6 +22316,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("asynchronous logout reset did not finish "
 									"removing the old cache binding");
 	}
+	Storage::SetMtpConfigWriteFailuresForTest(0);
 	if (const auto primary = Core::App().activePrimaryWindow()) {
 		primary->hideLayer(anim::type::instant);
 	}
@@ -22699,36 +22879,30 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("map-write failure during marker clear "
 									"did not follow a committed snapshot");
 	}
+	const auto mapWriteFailurePath = account->local().basePath();
+	if (!Storage::details::HasWriteFailure(mapWriteFailurePath)) {
+		return failAccountLifecycle(
+			"map-write failure during marker clear was not retained before "
+			"teardown");
+	}
 	qunsetenv(mapClearFailureVariable.constData());
 	qunsetenv(forceClearMapVariable.constData());
-	static_cast<void>(Storage::details::Sync());
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle("could not restart after map-write "
 									"failure during marker clear");
 	}
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	if (Storage::details::HasWriteFailure(mapWriteFailurePath)) {
+		return failAccountLifecycle(
+			"successful map rewrite did not clear the marker-clear failure");
+	}
 	if (account->sessionExists()
 		|| !account->local().mtpAuthorizationWriteFailed()
 		|| !account->mtp().config().blocked()
 		|| account->mtp().dcOptions().isAuthorized(2)) {
 		return failAccountLifecycle("map-write failure during marker clear "
 									"restored authorization after restart");
-	}
-	auto mapWriteFailureConsumed = false;
-	auto mapWriteFailureResult = true;
-	Storage::details::SyncAsync(
-		[&](bool written) {
-			mapWriteFailureResult = written;
-			mapWriteFailureConsumed = true;
-		},
-		account->local().basePath());
-	if (!WaitForRegressionCondition([&] { return mapWriteFailureConsumed; },
-									10'000)
-		|| mapWriteFailureResult) {
-		return failAccountLifecycle(
-			"account-scoped sync did not consume the expected marker-clear "
-			"map failure");
 	}
 	if (!Main::details::CommitServerForget(
 			&account->local(),

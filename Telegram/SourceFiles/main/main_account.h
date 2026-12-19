@@ -244,6 +244,10 @@ private:
 		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	[[nodiscard]] bool authorizationStateMatchesCurrentPin(
 		const std::optional<MTP::CustomServer> &pin) const;
+	[[nodiscard]] bool
+	isCurrentAuthorizationReset(uint64 generation,
+								const MTP::Instance *instance,
+								const MTP::CustomServer &pin) const;
 	void resetAuthorizationKeys(UserId sessionUserId = UserId());
 	[[nodiscard]] MTP::ServerEndpointRefreshEligibility
 	serverEndpointRefreshEligibility(const MTP::CustomServer &pin) const;
@@ -273,7 +277,9 @@ private:
 		bool written);
 	void writePendingSessionCreationFailureMarker(
 		const std::shared_ptr<details::PendingSessionCreation> &pending);
-	void finishAuthorizationResetWrite(bool written);
+	void finishAuthorizationResetWrite(uint64 generation,
+									   MTP::Instance *instance,
+									   MTP::CustomServer pin, bool written);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void recordPendingAuthorizationFailureForRegressionTest();
 	[[nodiscard]] bool
@@ -305,6 +311,11 @@ private:
 	std::shared_ptr<details::PendingSessionCreation>
 		_pendingSessionCreationFailureTarget;
 	uint64 _authorizationResetWritesPending = 0;
+	uint64 _authorizationResetBlockedGeneration = 0;
+	MTP::CustomServer _authorizationResetBlockedPin;
+	uint64 _authorizationResetSucceededGeneration = 0;
+	MTP::Instance *_authorizationResetSucceededMtp = nullptr;
+	MTP::CustomServer _authorizationResetSucceededPin;
 	rpl::variable<Session*> _sessionValue;
 	rpl::event_stream<> _sessionRestored;
 	rpl::event_stream<> _sessionRestoreFailed;
