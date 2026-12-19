@@ -767,10 +767,10 @@ void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
 		return;
 	}
 	const auto weak = base::make_weak(_owner);
-	auto task = [this, weak, dataNameKey, globalPath, databasePath,
-					   webviewBots, webviewOther, localKey, failWrite,
-					   operation = std::move(operation),
-					   done = std::move(done)]() mutable {
+	auto task = [this, weak, dataNameKey, globalPath, databasePath, webviewBots,
+				 webviewOther, localKey, failWrite,
+				 operation = std::move(operation),
+				 done = std::move(done)]() mutable {
 		const auto written = WriteServerReenrollmentTombstone(
 			dataNameKey, globalPath, databasePath, webviewBots, webviewOther,
 			localKey, failWrite);
