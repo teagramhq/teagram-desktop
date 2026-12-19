@@ -20920,10 +20920,20 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return false;
 		}
 		qunsetenv(failureVariable.constData());
-		// Make the post-auth flush fail after the session is published.
+		// Inject a failure into the production post-auth write batch.
 		std::atomic_bool postAuthFailureWriteRan = false;
 		auto postAuthFailureQueued = false;
 		auto postAuthSaveInitiallyInactive = false;
+		Intro::details::SetPostAuthBatchWriteForRegressionTest([&] {
+			postAuthFailureQueued = true;
+			Storage::details::QueueFileOperation(
+				u"post_auth_flush_failure"_q, account->local().basePath(), [&] {
+					postAuthFailureWriteRan = true;
+					return false;
+				});
+		});
+		const auto clearPostAuthFailureInjection = gsl::finally(
+			[] { Intro::details::SetPostAuthBatchWriteForRegressionTest({}); });
 		auto postAuthSessionLifetime = rpl::lifetime();
 		account->sessionValue() | rpl::filter([](Main::Session *session) {
 			return session != nullptr;
@@ -20933,19 +20943,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					session->saveSettingsNowIfNeeded();
 					postAuthSaveInitiallyInactive
 						= !session->settingsSaveScheduledForRegressionTest();
-					postAuthFailureQueued = true;
-					const auto batch
-						= std::make_shared<Storage::details::WriteBatch>();
-					{
-						Storage::details::WriteBatchScope scope(batch, nullptr);
-						Storage::details::QueueFileOperation(
-							u"post_auth_flush_failure"_q,
-							account->local().basePath(), [&] {
-								postAuthFailureWriteRan = true;
-								return false;
-							});
-					}
-					batch->finish(true, [](bool) {});
 				},
 				postAuthSessionLifetime);
 		if (!authenticate()
