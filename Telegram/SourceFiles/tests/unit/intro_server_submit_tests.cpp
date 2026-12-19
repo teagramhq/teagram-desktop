@@ -24,7 +24,7 @@ using Intro::details::CheckServerKey;
 using Intro::details::ServerKeyCheck;
 using Intro::details::ServerKeyConfirmationRequired;
 using Intro::details::ServerStepIsReadOnly;
-using Intro::details::ServerStepState;
+using Intro::details::ServerStepMode;
 using Intro::details::ShowServerReenrollmentFailure;
 using Intro::details::SubmitSavedServer;
 
@@ -44,43 +44,20 @@ constexpr char kServerTestKey[]
 }
 
 TEST_CASE(BrowserOnlyRefusalReopensSavedServerSelection) {
-	auto refused = ServerStepState();
-	refused.hasCustomServer = true;
-	refused.browserOnlyServerRefused = true;
-	CHECK(!ServerStepIsReadOnly(refused));
-
-	auto ordinary = refused;
-	ordinary.browserOnlyServerRefused = false;
-	CHECK(ServerStepIsReadOnly(ordinary));
-
-	auto authorized = refused;
-	authorized.hasSession = true;
-	CHECK(ServerStepIsReadOnly(authorized));
-
-	auto blocked = refused;
-	blocked.blocked = true;
-	CHECK(ServerStepIsReadOnly(blocked));
+	CHECK(
+		!ServerStepIsReadOnly(ServerStepMode::BrowserOnlyRefusedCustomServer));
+	CHECK(ServerStepIsReadOnly(ServerStepMode::SavedCustomServer));
+	CHECK(ServerStepIsReadOnly(ServerStepMode::AuthorizedCustomServer));
+	CHECK(ServerStepIsReadOnly(ServerStepMode::Blocked));
 }
 
 TEST_CASE(BrowserOnlyRefusalAllowsReplacingPreAuthServer) {
-	CHECK(CanCommitServerSelection(ServerStepState()));
-
-	auto refused = ServerStepState();
-	refused.hasCustomServer = true;
-	refused.browserOnlyServerRefused = true;
-	CHECK(CanCommitServerSelection(refused));
-
-	auto ordinary = refused;
-	ordinary.browserOnlyServerRefused = false;
-	CHECK(!CanCommitServerSelection(ordinary));
-
-	auto blocked = refused;
-	blocked.blocked = true;
-	CHECK(!CanCommitServerSelection(blocked));
-
-	auto authorized = refused;
-	authorized.hasSession = true;
-	CHECK(!CanCommitServerSelection(authorized));
+	CHECK(CanCommitServerSelection(ServerStepMode::Selection));
+	CHECK(CanCommitServerSelection(
+		ServerStepMode::BrowserOnlyRefusedCustomServer));
+	CHECK(!CanCommitServerSelection(ServerStepMode::SavedCustomServer));
+	CHECK(!CanCommitServerSelection(ServerStepMode::Blocked));
+	CHECK(!CanCommitServerSelection(ServerStepMode::AuthorizedCustomServer));
 }
 
 TEST_CASE(ConfirmedServerIdentityUsesRSAKeyBytes) {
@@ -113,8 +90,7 @@ TEST_CASE(ServerFingerprintConfirmationRejectsInactiveAndSupersededAttempts) {
 }
 
 TEST_CASE(ReenrollmentMarkerBlocksSavedResumeAndServerBinding) {
-	auto pending = ServerStepState();
-	pending.serverReenrollmentPending = true;
+	const auto pending = ServerStepMode::ReenrollmentPending;
 	CHECK(ServerStepIsReadOnly(pending));
 	CHECK(!CanResumeSavedServer(pending));
 	CHECK(!CanCommitServerSelection(pending));
@@ -132,8 +108,7 @@ TEST_CASE(SubmitSavedServerShowsErrorOnRefusal) {
 	auto wentToUsername = false;
 	const auto showError = [&] { showedError = true; };
 	const auto advance = [&] { wentToUsername = true; };
-	auto refused = ServerStepState();
-	refused.browserOnlyServerRefused = true;
+	const auto refused = ServerStepMode::BrowserOnlyRefused;
 	SubmitSavedServer(refused, showError, advance);
 
 	CHECK(showedError);

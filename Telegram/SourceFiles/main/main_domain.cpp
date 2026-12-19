@@ -397,13 +397,16 @@ Domain::addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId) {
 	return account;
 }
 
-bool Domain::addLinkedServerActivated(MTP::Environment environment,
+void Domain::addLinkedServerActivated(MTP::Environment environment,
 									  PendingLinkedServer linkedServer) {
 	Expects(started());
 	removeRedundantAccounts();
 	if (!details::CanAddLinkedServerAccount(accounts().size(), maxAccounts())) {
+		LOG(("Fragment Link Error: account limit reached while adding "
+			 "linked server %1.")
+				.arg(linkedServer.displayHost()));
 		Ui::Toast::Show(tr::lng_accounts_limit_title(tr::now));
-		return false;
+		return;
 	}
 	auto candidates = std::vector<MTP::CustomServer>();
 	candidates.reserve(_accounts.size());
@@ -422,12 +425,11 @@ bool Domain::addLinkedServerActivated(MTP::Environment environment,
 		LOG(("Fragment Link Error: could not copy an existing "
 			 "linked-server pin."));
 		Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
-		return false;
+		return;
 	}
 	const auto account = addWithConfig(std::move(config), *mainDcId);
 	account->setPendingLinkedServer(std::move(linkedServer));
 	Core::App().ensureSeparateWindowFor(account);
-	return true;
 }
 
 bool Domain::addActivated(MTP::Environment environment, bool newWindow,
@@ -581,7 +583,7 @@ bool Domain::removePasscodeIfEmpty() {
 				return;
 			}
 			if (result != Storage::PasscodeChangeResult::Saved) {
-				Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
+				Ui::Toast::Show(tr::lng_passcode_save_failed(tr::now));
 				return;
 			}
 			if (Core::App().passcodeLocked()) {

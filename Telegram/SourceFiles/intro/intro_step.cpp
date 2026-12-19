@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "intro/intro_step.h"
 
+#include "intro/intro_account_policy.h"
 #include "intro/intro_widget.h"
 #include "intro/intro_signup.h"
 #include "intro/intro_turnstile.h"
@@ -37,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_auto_download.h"
 #include "data/data_session.h"
 #include "data/data_chat_filters.h"
+#include "mtproto/mtproto_dc_options.h"
 #include "window/window_controller.h"
 #include "styles/style_intro.h"
 #include "styles/style_window.h"
@@ -234,12 +236,13 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 	for (const auto &[index, existing] : Core::App().domain().accounts()) {
 		const auto raw = existing.get();
 		if (const auto session = raw->maybeSession()) {
-			if (raw->mtp().environment() == _account->mtp().environment()
-				&& UserId(user.c_user().vid()) == session->userId()
-				&& MTP::CustomServerIdentity(
-					   raw->mtp().dcOptions().customServer())
-					   == MTP::CustomServerIdentity(
-						   _account->mtp().dcOptions().customServer())) {
+			if (CanReuseExistingAccount(
+					_account->mtp().environment(), UserId(user.c_user().vid()),
+					MTP::CustomServerIdentity(
+						_account->mtp().dcOptions().customServer()),
+					raw->mtp().environment(), session->userId(),
+					MTP::CustomServerIdentity(
+						raw->mtp().dcOptions().customServer()))) {
 				if (const auto linked = getData()->takeLinkedFragmentLink()) {
 					raw->setPendingConfirmedFragmentLink(*linked);
 				}

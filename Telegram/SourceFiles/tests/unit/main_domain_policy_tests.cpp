@@ -420,7 +420,7 @@ TEST_CASE(SupersededAccountWriteSnapshotDoesNotOverwriteNewerState) {
 		auto oldSnapshot = domain.local().prepareAccountsWrite();
 		domain.activateFromStorage(99);
 		auto newSnapshot = domain.local().prepareAccountsWrite();
-		CHECK(newSnapshot.writeAccounts(true));
+		CHECK(domain.local().writeAccounts(newSnapshot, true));
 
 		const auto destination
 			= QDir(directory.path())
@@ -433,7 +433,7 @@ TEST_CASE(SupersededAccountWriteSnapshotDoesNotOverwriteNewerState) {
 		const auto before = read();
 		CHECK(!before.isEmpty());
 
-		CHECK(oldSnapshot.writeAccounts(true));
+		CHECK(domain.local().writeAccounts(oldSnapshot, true));
 		CHECK_EQ(read(), before);
 	}
 	CHECK(QDir::setCurrent(originalPath));
@@ -529,7 +529,7 @@ TEST_CASE(FailedLatestAccountWriteReschedulesAfterDelayedOlderWorker) {
 			QFile::remove(blocked);
 			CHECK(QDir().mkpath(blocked));
 		}
-		CHECK(!latestSnapshot.writeAccounts(true));
+		CHECK(!domain.local().writeAccounts(latestSnapshot, true));
 		Main::details::RetryAccountsWriteAfterFailure(false, [&] {
 			retrySnapshot = domain.local().prepareAccountsWrite();
 		});
@@ -546,7 +546,8 @@ TEST_CASE(FailedLatestAccountWriteReschedulesAfterDelayedOlderWorker) {
 			delayedOldCompletion();
 		}
 		CHECK(delayedOldSucceeded);
-		CHECK(retrySnapshot && retrySnapshot->writeAccounts(true));
+		CHECK(retrySnapshot
+			  && domain.local().writeAccounts(*retrySnapshot, true));
 	}
 	Storage::details::Sync();
 	{
@@ -1042,7 +1043,7 @@ TEST_CASE(AsyncPasscodeFailureRejectsSnapshotsUntilUiCompletion) {
 	if (!workerTask) {
 		return;
 	}
-	const auto inFlight = domain.local().prepareAccountsWrite();
+	auto inFlight = domain.local().prepareAccountsWrite();
 	auto worker
 		= std::thread([task = std::move(workerTask)]() mutable { task(); });
 	worker.join();
@@ -1057,9 +1058,8 @@ TEST_CASE(AsyncPasscodeFailureRejectsSnapshotsUntilUiCompletion) {
 	CHECK(result == Storage::PasscodeChangeResult::WriteFailed);
 	CHECK(domain.local().checkPasscode(oldPasscode));
 	CHECK(!domain.local().checkPasscode(newPasscode));
-	CHECK(domain.local().prepareAccountsWrite().writeAccountsResult(true)
-		  == Storage::AccountsWriteResult::Written);
-	static_cast<void>(inFlight);
+	CHECK(domain.local().writeAccounts(inFlight, true));
+	CHECK(inFlight.isLatest());
 	Storage::details::Sync();
 	auto restarted = Main::Domain(dataName);
 	CHECK(restarted.local().start(oldPasscode)

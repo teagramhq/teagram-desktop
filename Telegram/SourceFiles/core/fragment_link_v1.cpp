@@ -678,10 +678,6 @@ UrlResult DecodeUrlForDispatch(ConfirmationGate &gate, const QString &url) {
 bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 				 UrlDispatchHandlers handlers,
 				 const MTP::CustomServer *originatingPin) {
-	Expects(handlers.showOtherServerConfirmation != nullptr);
-	Expects(handlers.openOtherServer != nullptr);
-	Expects(handlers.openDefaultServer != nullptr);
-	Expects(handlers.openSourceAccount != nullptr);
 	const auto result = DecodeUrlForDispatch(gate, url);
 	if (result.status == UrlStatus::NotV1) {
 		return false;
@@ -698,9 +694,10 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 										 ? ConfirmationPrompt::SameServerInvite
 										 : ConfirmationPrompt::SameServer);
 	const auto showConfirmation
-		= std::move(handlers.showOtherServerConfirmation);
-	auto openOtherServer = std::move(handlers.openOtherServer);
-	auto openSourceAccount = std::move(handlers.openSourceAccount);
+		= std::move(handlers._showOtherServerConfirmation);
+	auto openOtherServer = std::move(handlers._openOtherServer);
+	const auto openDefaultServer = std::move(handlers._openDefaultServer);
+	auto openSourceAccount = std::move(handlers._openSourceAccount);
 	const auto showFor = [&](ConfirmationPrompt prompt) {
 		return [show = showConfirmation, prompt](const Link &link,
 												 ConsentResult consent) {
@@ -708,7 +705,7 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 		};
 	};
 	if (!RequiresCrossServerConsent(result.link)) {
-		handlers.openDefaultServer(result.link);
+		openDefaultServer(result.link);
 	} else if (sameOriginRoute) {
 		gate.request(result.link, showFor(prompt),
 					 [open = std::move(openSourceAccount)](

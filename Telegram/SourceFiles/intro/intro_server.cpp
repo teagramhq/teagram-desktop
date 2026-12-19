@@ -77,21 +77,21 @@ void ConfigureAddressField(not_null<Ui::InputField*> field) {
 rpl::producer<QString> LinkedServerTitle(const Data &data) {
 	Expects(data.linkedServer().has_value());
 	const auto &linked = *data.linkedServer();
-	return linked.sameServerInvite
+	return linked.sameServerInvite()
 			   ? tr::lng_intro_server_same_server_invite_title(
-					 lt_server, rpl::single(linked.displayHost))
+					 lt_server, rpl::single(linked.displayHost()))
 			   : tr::lng_intro_server_linked_title(
-					 lt_server, rpl::single(linked.displayHost));
+					 lt_server, rpl::single(linked.displayHost()));
 }
 
 rpl::producer<QString> LinkedServerDescription(const Data &data) {
 	Expects(data.linkedServer().has_value());
 	const auto &linked = *data.linkedServer();
-	return linked.sameServerInvite
+	return linked.sameServerInvite()
 			   ? tr::lng_intro_server_same_server_invite_desc(
-					 lt_server, rpl::single(linked.displayHost))
+					 lt_server, rpl::single(linked.displayHost()))
 			   : tr::lng_intro_server_linked_desc(
-					 lt_server, rpl::single(linked.displayHost));
+					 lt_server, rpl::single(linked.displayHost()));
 }
 
 [[nodiscard]] bool DiscoveryHeadersWithinBound(
@@ -160,18 +160,26 @@ bool ServerWidget::readOnly() const {
 	return ServerStepIsReadOnly(serverStepState());
 }
 
-ServerStepState ServerWidget::serverStepState() const {
+ServerStepMode ServerWidget::serverStepState() const {
 	const auto &options = account().mtp().dcOptions();
-	auto result = ServerStepState();
-	result.blocked = options.blocked();
-	result.hasSession = account().sessionExists();
-	result.hasCustomServer = options.hasCustomServer();
-	result.browserOnlyServerRefused
-		= account().mtp().hasBrowserOnlyServerRefusal();
-	result.serverReenrollmentPending
-		= account().local().serverReenrollmentPending()
-		  || account().local().serverReenrollmentCleanupInProgress();
-	return result;
+	if (options.blocked()) {
+		return ServerStepMode::Blocked;
+	}
+	if (account().local().serverReenrollmentPending()
+		|| account().local().serverReenrollmentCleanupInProgress()) {
+		return ServerStepMode::ReenrollmentPending;
+	}
+	const auto hasCustomServer = options.hasCustomServer();
+	if (account().sessionExists()) {
+		return hasCustomServer ? ServerStepMode::AuthorizedCustomServer
+							   : ServerStepMode::AuthorizedSession;
+	}
+	if (account().mtp().hasBrowserOnlyServerRefusal()) {
+		return hasCustomServer ? ServerStepMode::BrowserOnlyRefusedCustomServer
+							   : ServerStepMode::BrowserOnlyRefused;
+	}
+	return hasCustomServer ? ServerStepMode::SavedCustomServer
+						   : ServerStepMode::Selection;
 }
 
 void ServerWidget::refreshMode() {
@@ -184,7 +192,7 @@ void ServerWidget::refreshMode() {
 			switchToSelection();
 		}
 	}
-	if (!_readOnly && !state.hasSession && state.browserOnlyServerRefused) {
+	if (!_readOnly && ServerStepWasBrowserOnlyRefused(state)) {
 		account().mtp().stopForServerEnrollment();
 	}
 }
@@ -261,13 +269,13 @@ void ServerWidget::setupSelection() {
 	if (getData()->hasLinkedServer()) {
 		_address->rawTextEdit()->setReadOnly(true);
 		_address->setAccessibleDescription(
-			getData()->linkedServer()->sameServerInvite
+			getData()->linkedServer()->sameServerInvite()
 				? tr::lng_intro_server_same_server_invite_desc(
 					  tr::now, lt_server,
-					  getData()->linkedServer()->displayHost)
+					  getData()->linkedServer()->displayHost())
 				: tr::lng_intro_server_linked_desc(
 					  tr::now, lt_server,
-					  getData()->linkedServer()->displayHost));
+					  getData()->linkedServer()->displayHost()));
 	}
 }
 
@@ -600,7 +608,7 @@ void ServerWidget::submitSelection() {
 		return;
 	}
 	const auto selection = getData()->linkedServer()
-							   ? getData()->linkedServer()->selection
+							   ? getData()->linkedServer()->selection()
 							   : _address->getLastText();
 	if (!SubmitServerSelection(
 			selection,
@@ -1150,10 +1158,10 @@ void ServerWidget::commitBinding(
 		const auto weak = base::make_weak(this);
 		const auto attempt = _attempt;
 		const auto host = getData()->linkedServer()
-							  ? getData()->linkedServer()->displayHost
+							  ? getData()->linkedServer()->displayHost()
 							  : getData()->serverSelection;
 		const auto immediateNewKeyAcceptance
-			= state.browserOnlyServerRefused
+			= details::ServerStepWasBrowserOnlyRefused(state)
 			  && check == details::ServerKeyCheck::Confirm;
 		const auto text
 			= (check == details::ServerKeyCheck::Enroll)
@@ -1213,7 +1221,7 @@ void ServerWidget::commitBinding(
 				MTP::ReinitializeMainDcAfterServerReplacement(
 					{
 						.browserOnlyServerRefused
-						= state.browserOnlyServerRefused,
+						= details::ServerStepWasBrowserOnlyRefused(state),
 						.hasAuthenticatedSession = account().sessionExists(),
 						.currentMainDcId = previousMainDcId,
 						.replacementDcId = server->dcId,

@@ -55,7 +55,6 @@ class Domain;
 class AccountsWriteSnapshot final {
   public:
 	[[nodiscard]] details::WriteOperation beginWriteOperation() const;
-	[[nodiscard]] bool writeAccounts(bool sync) const;
 	[[nodiscard]] AccountsWriteResult writeAccountsResult(bool sync) const;
 	[[nodiscard]] bool isLatest() const;
 
@@ -187,6 +186,8 @@ public:
 		std::unique_ptr<MTP::Config> config);
 	[[nodiscard]] AccountsWriteSnapshot prepareAccountsWrite() const;
 	[[nodiscard]] bool writeAccounts(bool sync = false);
+	[[nodiscard]] bool writeAccounts(AccountsWriteSnapshot &snapshot,
+									 bool sync);
 	void writeAccountsAsync(Fn<void(bool)> done);
 	void startFromScratch();
 

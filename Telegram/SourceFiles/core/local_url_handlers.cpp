@@ -1849,19 +1849,18 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	const auto weakPrimary = base::make_weak(primary);
 	return FragmentLinkV1::DispatchUrl(
 		url,
-		FragmentLinkV1::UrlDispatchHandlers{
-			.showOtherServerConfirmation
-			= [weakController, weakPrimary](
-				  const FragmentLinkV1::Link &link,
-				  FragmentLinkV1::ConfirmationPrompt prompt,
-				  std::function<void()> confirmed) -> std::function<void()> {
+		FragmentLinkV1::UrlDispatchHandlers(
+			[weakController, weakPrimary](
+				const FragmentLinkV1::Link &link,
+				FragmentLinkV1::ConfirmationPrompt prompt,
+				std::function<void()> confirmed) -> std::function<void()> {
 				const auto strongController = weakController.get();
 				const auto strongPrimary = weakPrimary.get();
 				if (!strongController && !strongPrimary) {
 					LOG(("Fragment Link Error: cannot "
 						 "show cross-server confirmation "
 						 "without an active window."));
-					Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+					Ui::Toast::Show(tr::lng_open_link_no_window(tr::now));
 					return {};
 				}
 				auto box = Ui::MakeConfirmBox({
@@ -1902,138 +1901,150 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					}
 				};
 			},
-			.openOtherServer =
-				[environment,
-				 originatingPin](const FragmentLinkV1::Link &link) {
-					auto &domain = Core::App().domain();
-					if (!domain.started()) {
-						Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
-						return;
-					}
-					const auto sameServerInvite
-						= (link.type == FragmentLinkV1::Type::SignUpInvite)
-						  && MTP::CustomServerMatchesSelection(link.host,
-															   originatingPin);
-					auto pending
-						= Main::PendingLinkedServer::ForCrossServerLink(
-							link, sameServerInvite);
-					if (!pending) {
-						const auto selection
-							= MTP::CheckServerSelection(link.host);
-						const auto message
-							= (selection.status
-							   == MTP::ServerSelectionStatus::PublicIpLiteral)
-								  ? tr::lng_intro_server_use_domain(tr::now)
-								  : tr::lng_intro_server_address_invalid(
-										tr::now);
-						Ui::Toast::Show(message);
-						return;
-					}
-					static_cast<void>(domain.addLinkedServerActivated(
-						environment, std::move(*pending)));
-				},
-			.openDefaultServer =
-				[weakController, click,
-				 environment](const FragmentLinkV1::Link &link) {
-					const auto source = weakController.get();
-					auto &domain = Core::App().domain();
-					if (!domain.started()) {
-						Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
-						return;
-					}
-					const auto selection = MTP::CheckServerSelection(
-						FragmentLinkV1::kDefaultServerHost);
-					if (!selection.valid()) {
-						LOG(("Fragment Link Error: default server host %1 is "
-							 "invalid (selection status %2).")
-								.arg(FragmentLinkV1::kDefaultServerHost)
-								.arg(int(selection.status)));
-						Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
-						return;
-					}
-					if (link.type == FragmentLinkV1::Type::SignUpInvite) {
-						auto sameServerInvite = false;
-						if (source) {
-							const auto &sourcePin = source->session()
-														.account()
-														.mtp()
-														.config()
-														.customServer();
-							sameServerInvite
-								= Main::details::SameServerDefaultInvite(
-									link.host, selection.normalizedSelection,
-									sourcePin,
-									MTP::CustomServerMatchesSelection);
-						}
-						auto pending
-							= Main::PendingLinkedServer::ForInviteSecret(
-								selection.normalizedSelection,
-								QString::fromLatin1(link.secret.toHex()),
-								sameServerInvite, link.host);
-						static_cast<void>(domain.addLinkedServerActivated(
-							environment, std::move(pending)));
-						return;
-					}
+			[environment, originatingPin](const FragmentLinkV1::Link &link) {
+				auto &domain = Core::App().domain();
+				if (!domain.started()) {
+					LOG(("Fragment Link Error: app domain is not started; "
+						 "can't open linked server %1.")
+							.arg(link.host));
+					Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+					return;
+				}
+				const auto sameServerInvite
+					= (link.type == FragmentLinkV1::Type::SignUpInvite)
+					  && MTP::CustomServerMatchesSelection(link.host,
+														   originatingPin);
+				auto pending = Main::PendingLinkedServer::ForCrossServerLink(
+					link, sameServerInvite);
+				if (!pending) {
+					const auto selection = MTP::CheckServerSelection(link.host);
+					LOG(("Fragment Link Error: rejected linked server %1 "
+						 "with selection status %2.")
+							.arg(link.host)
+							.arg(int(selection.status)));
+					const auto message
+						= (selection.status
+						   == MTP::ServerSelectionStatus::PublicIpLiteral)
+							  ? tr::lng_intro_server_use_domain(tr::now)
+							  : tr::lng_intro_server_address_invalid(tr::now);
+					Ui::Toast::Show(message);
+					return;
+				}
+				domain.addLinkedServerActivated(environment,
+												std::move(*pending));
+			},
+			[weakController, click,
+			 environment](const FragmentLinkV1::Link &link) {
+				const auto source = weakController.get();
+				auto &domain = Core::App().domain();
+				if (!domain.started()) {
+					LOG(("Fragment Link Error: app domain is not started; "
+						 "can't open default-server link %1.")
+							.arg(link.host));
+					Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+					return;
+				}
+				const auto selection = MTP::CheckServerSelection(
+					FragmentLinkV1::kDefaultServerHost);
+				if (!selection.valid()) {
+					LOG(("Fragment Link Error: default server host %1 is "
+						 "invalid (selection status %2).")
+							.arg(FragmentLinkV1::kDefaultServerHost)
+							.arg(int(selection.status)));
+					Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+					return;
+				}
+				if (link.type == FragmentLinkV1::Type::SignUpInvite) {
+					auto sameServerInvite = false;
 					if (source) {
 						const auto &sourcePin = source->session()
 													.account()
 													.mtp()
 													.config()
 													.customServer();
-						if (MTP::IsDefaultTeagramServer(sourcePin)
-							&& OpenFragmentLinkInController(link, source,
-															click)) {
-							return;
-						}
+						sameServerInvite
+							= Main::details::SameServerDefaultInvite(
+								link.host, selection.normalizedSelection,
+								sourcePin, MTP::CustomServerMatchesSelection);
 					}
-					const auto &accounts = domain.accounts();
-					auto slots = std::vector<
-						Main::details::DefaultServerLinkAccountSlot>();
-					slots.reserve(accounts.size());
-					for (const auto &entry : accounts) {
-						const auto &config = entry.account->mtp().config();
-						slots.push_back({
-							.hasSession = entry.account->sessionExists(),
-							.sameEnvironment
-							= entry.account->mtp().environment() == environment,
-							.defaultServer = MTP::IsDefaultTeagramServer(
-								config.customServer()),
-							.blocked = config.blocked(),
-							.serverReenrollmentReserved
-							= entry.account->local()
-								  .serverReenrollmentSlotReserved(),
-						});
-					}
-					if (const auto selected
-						= Main::details::SelectDefaultServerLinkAccount(
-							slots)) {
-						auto target
-							= not_null(accounts[*selected].account.get());
-						target->setPendingConfirmedFragmentLink(link);
-						if (const auto window
-							= Core::App().ensureSeparateWindowFor(target)) {
-							window->widget()->openPendingLinkedFragmentLink();
-						} else {
-							Ui::Toast::Show(
-								tr::lng_open_link_unsupported(tr::now));
-						}
-						return;
-					}
-					auto pending = Main::PendingLinkedServer::ForLink(
-						selection.normalizedSelection, link);
-					static_cast<void>(domain.addLinkedServerActivated(
-						environment, std::move(pending)));
-				},
-			.openSourceAccount =
-				[weakController, click](const FragmentLinkV1::Link &link) {
-					if (const auto source = weakController.get();
-						source
+					auto pending = Main::PendingLinkedServer::ForInviteSecret(
+						selection.normalizedSelection,
+						QString::fromLatin1(link.secret.toHex()),
+						sameServerInvite, link.host);
+					domain.addLinkedServerActivated(environment,
+													std::move(pending));
+					return;
+				}
+				if (source) {
+					const auto &sourcePin = source->session()
+												.account()
+												.mtp()
+												.config()
+												.customServer();
+					if (MTP::IsDefaultTeagramServer(sourcePin)
 						&& OpenFragmentLinkInController(link, source, click)) {
 						return;
 					}
-					Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
-				},
-		},
+				}
+				const auto &accounts = domain.accounts();
+				auto slots = std::vector<
+					Main::details::DefaultServerLinkAccountSlot>();
+				slots.reserve(accounts.size());
+				for (const auto &entry : accounts) {
+					const auto &config = entry.account->mtp().config();
+					slots.push_back({
+						.hasSession = entry.account->sessionExists(),
+						.sameEnvironment
+						= entry.account->mtp().environment() == environment,
+						.defaultServer
+						= MTP::IsDefaultTeagramServer(config.customServer()),
+						.blocked = config.blocked(),
+						.serverReenrollmentReserved
+						= entry.account->local()
+							  .serverReenrollmentSlotReserved(),
+					});
+				}
+				if (const auto selected
+					= Main::details::SelectDefaultServerLinkAccount(slots)) {
+					auto target = not_null(accounts[*selected].account.get());
+					const auto opened
+						= Main::details::OpenConfirmedFragmentLinkInWindow(
+							[&] {
+								return Core::App().ensureSeparateWindowFor(
+									target);
+							},
+							[&] {
+								target->setPendingConfirmedFragmentLink(link);
+							},
+							[](const auto &window) {
+								window->widget()
+									->openPendingLinkedFragmentLink();
+							});
+					if (!opened) {
+						LOG(("Fragment Link Error: no window is available "
+							 "to open confirmed default-server link %1.")
+								.arg(link.host));
+						Ui::Toast::Show(tr::lng_open_link_no_window(tr::now));
+					}
+					return;
+				}
+				auto pending = Main::PendingLinkedServer::ForLink(
+					selection.normalizedSelection, link);
+				domain.addLinkedServerActivated(environment,
+												std::move(pending));
+			},
+			[weakController, click](const FragmentLinkV1::Link &link) {
+				if (const auto source = weakController.get();
+					source
+					&& OpenFragmentLinkInController(link, source, click)) {
+					return;
+				}
+				LOG(("Fragment Link Error: source-account route failed "
+					 "for host %1 (type %2).")
+						.arg(link.host)
+						.arg(int(link.type)));
+				Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+			}),
 		controller ? &originatingPin : nullptr);
 }
 

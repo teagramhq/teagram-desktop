@@ -86,11 +86,14 @@ class ConfirmationGate final {
 				if (generation != state->generation) {
 					return;
 				}
-				state->closePending = {};
+				if (state->pending
+					&& state->pending->generation == generation) {
+					state->pending.reset();
+				}
 				confirmed(link);
 			});
 		if (generation == _state->generation && *awaiting) {
-			_state->closePending = std::move(close);
+			_state->pending = Pending{generation, std::move(close)};
 		} else if (close) {
 			close();
 		}
@@ -98,16 +101,21 @@ class ConfirmationGate final {
 
 	void cancel() {
 		++_state->generation;
-		auto close = std::exchange(_state->closePending, {});
-		if (close) {
-			close();
+		auto pending = std::exchange(_state->pending, std::nullopt);
+		if (pending && pending->closer) {
+			pending->closer();
 		}
 	}
 
   private:
+	struct Pending final {
+		std::uint64_t generation = 0;
+		std::function<void()> closer;
+	};
+
 	struct State {
 		std::uint64_t generation = 0;
-		std::function<void()> closePending;
+		std::optional<Pending> pending;
 	};
 
 	std::shared_ptr<State> _state = std::make_shared<State>();
@@ -116,15 +124,34 @@ class ConfirmationGate final {
 using ConsentResult = std::function<void()>;
 using ConfirmationCloser = std::function<void()>;
 
-struct UrlDispatchHandlers final {
+class UrlDispatchHandlers final {
+  public:
 	using ShowConfirmation = std::function<ConfirmationCloser(
 		const Link &, ConfirmationPrompt, ConsentResult)>;
 	using OpenLink = std::function<void(const Link &)>;
 
-	ShowConfirmation showOtherServerConfirmation;
-	OpenLink openOtherServer;
-	OpenLink openDefaultServer;
-	OpenLink openSourceAccount;
+	UrlDispatchHandlers(ShowConfirmation showOtherServerConfirmation,
+						OpenLink openOtherServer, OpenLink openDefaultServer,
+						OpenLink openSourceAccount)
+		: _showOtherServerConfirmation(std::move(showOtherServerConfirmation)),
+		  _openOtherServer(std::move(openOtherServer)),
+		  _openDefaultServer(std::move(openDefaultServer)),
+		  _openSourceAccount(std::move(openSourceAccount)) {
+		Expects(_showOtherServerConfirmation != nullptr);
+		Expects(_openOtherServer != nullptr);
+		Expects(_openDefaultServer != nullptr);
+		Expects(_openSourceAccount != nullptr);
+	}
+
+  private:
+	friend bool DispatchUrl(ConfirmationGate &gate, const QString &url,
+							UrlDispatchHandlers handlers,
+							const MTP::CustomServer *originatingPin);
+
+	ShowConfirmation _showOtherServerConfirmation;
+	OpenLink _openOtherServer;
+	OpenLink _openDefaultServer;
+	OpenLink _openSourceAccount;
 };
 
 [[nodiscard]] std::optional<Link> Decode(const QString &fragment);

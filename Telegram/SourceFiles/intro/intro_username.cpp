@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_username.h"
 
 #include "config.h"
+#include "intro/intro_account_policy.h"
 #include "intro/intro_password_check.h"
 #include "intro/intro_signup_error.h"
 #include "intro/intro_signup_invite.h"
@@ -262,19 +263,19 @@ void UsernameWidget::submit() {
 		const auto raw = existing.get();
 		if (!raw->maybeSession()) {
 			continue;
-		} else if (raw->mtp().environment() != account().mtp().environment()) {
-			continue;
-		} else if (!raw->session().user()
-			|| wire.compare(
-				raw->session().user()->username(),
-				Qt::CaseInsensitive) != 0) {
+		}
+		const auto existingUser = raw->session().user();
+		if (!existingUser) {
 			continue;
 		}
 		const auto &theirs = raw->mtp().dcOptions().customServer();
+		const auto mineIdentity = MTP::CustomServerIdentity(mine);
+		const auto theirIdentity = MTP::CustomServerIdentity(theirs);
 		if (mine.empty() || theirs.empty()
-			|| !MTP::SameCustomServerEndpoint(mine, theirs) || !mine.key
-			|| !theirs.key
-			|| mine.key->fingerprint() != theirs.key->fingerprint()) {
+			|| !CanReuseExistingAccount(
+				account().mtp().environment(), wire.toCaseFolded(),
+				mineIdentity, raw->mtp().environment(),
+				existingUser->username().toCaseFolded(), theirIdentity)) {
 			continue;
 		}
 		if (const auto linked = getData()->takeLinkedFragmentLink()) {

@@ -72,6 +72,7 @@ class PendingLinkedServer final {
 	ForInviteSecret(QString selection, QString secret, bool sameServerInvite,
 					QString displayHost = {}) {
 		Expects(!selection.isEmpty());
+		Expects(!secret.isEmpty());
 		return PendingLinkedServer(std::move(selection), std::move(displayHost),
 								   sameServerInvite,
 								   Opening(std::move(secret)));

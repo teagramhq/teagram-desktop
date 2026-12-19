@@ -72,7 +72,7 @@ public:
 	void notifyUnreadBadgeChanged();
 
 	[[nodiscard]] not_null<Main::Account*> add(MTP::Environment environment);
-	bool addLinkedServerActivated(MTP::Environment environment,
+	void addLinkedServerActivated(MTP::Environment environment,
 								  PendingLinkedServer linkedServer);
 	void maybeActivate(not_null<Main::Account*> account);
 	void activate(not_null<Main::Account*> account);

@@ -40,29 +40,40 @@ namespace details {
 
 class ServerWidgetDiscovery;
 
-struct ServerStepState {
-	bool blocked = false;
-	bool hasSession = false;
-	bool hasCustomServer = false;
-	bool browserOnlyServerRefused = false;
-	bool serverReenrollmentPending = false;
+enum class ServerStepMode {
+	Selection,
+	SavedCustomServer,
+	BrowserOnlyRefused,
+	BrowserOnlyRefusedCustomServer,
+	AuthorizedSession,
+	AuthorizedCustomServer,
+	Blocked,
+	ReenrollmentPending,
 };
 
-[[nodiscard]] inline bool ServerStepLocked(const ServerStepState &state) {
-	return state.blocked || state.hasSession || state.serverReenrollmentPending;
+[[nodiscard]] inline bool ServerStepLocked(ServerStepMode mode) {
+	return (mode == ServerStepMode::Blocked)
+		   || (mode == ServerStepMode::AuthorizedSession)
+		   || (mode == ServerStepMode::AuthorizedCustomServer)
+		   || (mode == ServerStepMode::ReenrollmentPending);
 }
 
-[[nodiscard]] inline bool CanResumeSavedServer(const ServerStepState &state) {
-	return !ServerStepLocked(state) && !state.browserOnlyServerRefused;
+[[nodiscard]] inline bool ServerStepWasBrowserOnlyRefused(ServerStepMode mode) {
+	return (mode == ServerStepMode::BrowserOnlyRefused)
+		   || (mode == ServerStepMode::BrowserOnlyRefusedCustomServer);
 }
 
-inline void SubmitSavedServer(const ServerStepState &state,
+[[nodiscard]] inline bool CanResumeSavedServer(ServerStepMode mode) {
+	return !ServerStepLocked(mode) && !ServerStepWasBrowserOnlyRefused(mode);
+}
+
+inline void SubmitSavedServer(ServerStepMode mode,
 							  Fn<void()> showBrowserOnlyError,
 							  Fn<void()> continueToUsername) {
-	if (ServerStepLocked(state)) {
+	if (ServerStepLocked(mode)) {
 		return;
 	}
-	if (state.browserOnlyServerRefused) {
+	if (ServerStepWasBrowserOnlyRefused(mode)) {
 		showBrowserOnlyError();
 		return;
 	}
@@ -75,16 +86,17 @@ void ShowServerReenrollmentFailure(Show &&show, Restart &&restart) {
 		[restart = std::forward<Restart>(restart)]() mutable { restart(); });
 }
 
-[[nodiscard]] inline bool ServerStepIsReadOnly(const ServerStepState &state) {
-	return state.blocked || state.serverReenrollmentPending
-		   || (state.hasCustomServer
-			   && (state.hasSession || !state.browserOnlyServerRefused));
+[[nodiscard]] inline bool ServerStepIsReadOnly(ServerStepMode mode) {
+	return (mode == ServerStepMode::Blocked)
+		   || (mode == ServerStepMode::ReenrollmentPending)
+		   || (mode == ServerStepMode::AuthorizedCustomServer)
+		   || (mode == ServerStepMode::SavedCustomServer);
 }
 
-[[nodiscard]] inline bool
-CanCommitServerSelection(const ServerStepState &state) {
-	return !ServerStepLocked(state)
-		   && (!state.hasCustomServer || state.browserOnlyServerRefused);
+[[nodiscard]] inline bool CanCommitServerSelection(ServerStepMode mode) {
+	return !ServerStepLocked(mode)
+		   && ((mode == ServerStepMode::Selection)
+			   || ServerStepWasBrowserOnlyRefused(mode));
 }
 
 enum class ServerKeyCheck {
@@ -145,7 +157,7 @@ protected:
 private:
 	void layoutContent();
 	void refreshMode();
-	[[nodiscard]] ServerStepState serverStepState() const;
+	[[nodiscard]] ServerStepMode serverStepState() const;
 	void setupSelection();
 	void setupBound();
 	void switchToBound();

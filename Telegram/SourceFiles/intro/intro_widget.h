@@ -61,10 +61,46 @@ enum class EmailStatus {
 };
 
 struct LinkedServer final {
-	QString selection;
-	QString displayHost;
-	bool sameServerInvite = false;
-	std::optional<std::variant<Core::FragmentLinkV1::Link, QString>> opening;
+	using Opening = std::variant<Core::FragmentLinkV1::Link, QString>;
+
+	LinkedServer(QString selection, bool sameServerInvite, Opening opening,
+				 QString displayHost = {})
+		: _selection(std::move(selection)),
+		  _displayHost(displayHost.isEmpty() ? _selection
+											 : std::move(displayHost)),
+		  _sameServerInvite(sameServerInvite), _opening(std::move(opening)) {
+		Expects(!_selection.isEmpty());
+	}
+
+	[[nodiscard]] const QString &selection() const { return _selection; }
+	[[nodiscard]] const QString &displayHost() const { return _displayHost; }
+	[[nodiscard]] bool sameServerInvite() const { return _sameServerInvite; }
+	[[nodiscard]] const std::optional<Opening> &opening() const {
+		return _opening;
+	}
+	void clearInviteDestination() {
+		if (_opening && std::holds_alternative<QString>(*_opening)) {
+			_opening.reset();
+		}
+	}
+	[[nodiscard]] std::optional<Core::FragmentLinkV1::Link> takeFragmentLink() {
+		if (!_opening) {
+			return std::nullopt;
+		}
+		const auto link = std::get_if<Core::FragmentLinkV1::Link>(&*_opening);
+		if (!link) {
+			return std::nullopt;
+		}
+		auto result = std::move(*link);
+		_opening.reset();
+		return result;
+	}
+
+  private:
+	QString _selection;
+	QString _displayHost;
+	bool _sameServerInvite = false;
+	std::optional<Opening> _opening;
 };
 
 struct Data {
@@ -130,38 +166,31 @@ struct Data {
 		return _linkedServer;
 	}
 	[[nodiscard]] std::optional<QString> linkedServerSelection() const {
-		return _linkedServer ? std::optional<QString>(_linkedServer->selection)
-							 : std::nullopt;
+		return _linkedServer
+				   ? std::optional<QString>(_linkedServer->selection())
+				   : std::nullopt;
 	}
 	[[nodiscard]] std::optional<QString> signupInviteDestination() const {
-		if (!_linkedServer || !_linkedServer->opening
-			|| !std::holds_alternative<QString>(*_linkedServer->opening)) {
+		if (!_linkedServer || !_linkedServer->opening()
+			|| !std::holds_alternative<QString>(*_linkedServer->opening())) {
 			return std::nullopt;
 		}
-		return _linkedServer->selection;
+		return _linkedServer->selection();
 	}
 	void setLinkedServer(LinkedServer linkedServer) {
 		_linkedServer = std::move(linkedServer);
 	}
 	void clearLinkedSignupInviteDestination() {
-		if (_linkedServer && _linkedServer->opening
-			&& std::holds_alternative<QString>(*_linkedServer->opening)) {
-			_linkedServer->opening.reset();
+		if (_linkedServer) {
+			_linkedServer->clearInviteDestination();
 		}
 	}
 	[[nodiscard]] std::optional<Core::FragmentLinkV1::Link>
 	takeLinkedFragmentLink() {
-		if (!_linkedServer || !_linkedServer->opening) {
+		if (!_linkedServer) {
 			return std::nullopt;
 		}
-		const auto link
-			= std::get_if<Core::FragmentLinkV1::Link>(&*_linkedServer->opening);
-		if (!link) {
-			return std::nullopt;
-		}
-		auto result = std::move(*link);
-		_linkedServer->opening.reset();
-		return result;
+		return _linkedServer->takeFragmentLink();
 	}
 
   private:

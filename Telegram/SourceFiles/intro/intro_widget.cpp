@@ -103,12 +103,9 @@ Widget::Widget(QWidget *parent, not_null<Window::Controller *> controller,
 	getData()->signupInviteOrigin = pendingInvite.discoveryOrigin;
 	if (const auto linkedServer = _account->takePendingLinkedServer()) {
 		getData()->serverSelection = linkedServer->selection();
-		getData()->setLinkedServer({
-			.selection = linkedServer->selection(),
-			.displayHost = linkedServer->displayHost(),
-			.sameServerInvite = linkedServer->sameServerInvite(),
-			.opening = linkedServer->opening(),
-		});
+		getData()->setLinkedServer(details::LinkedServer(
+			linkedServer->selection(), linkedServer->sameServerInvite(),
+			linkedServer->opening(), linkedServer->displayHost()));
 		if (const auto secret
 			= std::get_if<QString>(&linkedServer->opening())) {
 			getData()->signupInviteSecret = *secret;

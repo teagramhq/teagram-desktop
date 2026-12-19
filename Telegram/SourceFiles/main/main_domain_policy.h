@@ -110,6 +110,20 @@ CanActivateAccount(bool serverReenrollmentReserved) {
 	return sessionless;
 }
 
+template <typename EnsureWindow, typename SetPendingLink, typename OpenLink>
+[[nodiscard]] bool
+OpenConfirmedFragmentLinkInWindow(EnsureWindow &&ensureWindow,
+								  SetPendingLink &&setPendingLink,
+								  OpenLink &&openLink) {
+	auto window = std::forward<EnsureWindow>(ensureWindow)();
+	if (!window) {
+		return false;
+	}
+	std::forward<SetPendingLink>(setPendingLink)();
+	std::forward<OpenLink>(openLink)(window);
+	return true;
+}
+
 inline constexpr auto kAccountsWriteAttempts = 3;
 
 [[nodiscard]] constexpr bool ShouldRetryAccountsWrite(int failedAttempts) {

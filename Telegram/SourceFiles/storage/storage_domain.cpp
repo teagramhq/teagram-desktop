@@ -263,7 +263,34 @@ details::WriteOperation AccountsWriteSnapshot::beginWriteOperation() const {
 }
 
 bool Domain::writeAccounts(bool sync) {
-	return prepareAccountsWrite().writeAccounts(sync);
+	auto snapshot = prepareAccountsWrite();
+	return writeAccounts(snapshot, sync);
+}
+
+bool Domain::writeAccounts(AccountsWriteSnapshot &snapshot, bool sync) {
+	Expects(snapshot._coordinator == _accountsWriteCoordinator);
+	const auto result = snapshot.writeAccountsResult(sync);
+	if (result != AccountsWriteResult::Superseded
+		|| (snapshot._passcodeVersion == snapshot._committedPasscodeVersion)) {
+		return result != AccountsWriteResult::Failed;
+	}
+	auto committed = snapshot;
+	{
+		QMutexLocker lock(&snapshot._coordinator->mutex);
+		if (snapshot._coordinator->rejectedPasscodeVersion.load(
+				std::memory_order_acquire)
+			!= snapshot._passcodeVersion) {
+			return true;
+		}
+		snapshot._version = snapshot._coordinator->latestVersion.fetch_add(
+								1, std::memory_order_relaxed)
+							+ 1;
+		committed._version = snapshot._version;
+	}
+	committed._passcodeKeySalt = snapshot._committedPasscodeKeySalt;
+	committed._passcodeKeyEncrypted = snapshot._committedPasscodeKeyEncrypted;
+	committed._passcodeVersion = snapshot._committedPasscodeVersion;
+	return committed.writeAccountsResult(sync) == AccountsWriteResult::Written;
 }
 
 void Domain::writeAccountsAsync(Fn<void(bool)> done) {
@@ -408,30 +435,6 @@ void Domain::writePasscodeAccountsAsync(AccountsWriteSnapshot snapshot,
 	}
 #endif
 	crl::async(std::move(task));
-}
-
-bool AccountsWriteSnapshot::writeAccounts(bool sync) const {
-	const auto result = writeAccountsResult(sync);
-	if (result != AccountsWriteResult::Superseded
-		|| (_passcodeVersion == _committedPasscodeVersion)) {
-		return result != AccountsWriteResult::Failed;
-	}
-	auto committed = *this;
-	{
-		QMutexLocker lock(&_coordinator->mutex);
-		if (_coordinator->rejectedPasscodeVersion.load(
-				std::memory_order_acquire)
-			!= _passcodeVersion) {
-			return true;
-		}
-		committed._version = _coordinator->latestVersion.fetch_add(
-								 1, std::memory_order_relaxed)
-							 + 1;
-	}
-	committed._passcodeKeySalt = _committedPasscodeKeySalt;
-	committed._passcodeKeyEncrypted = _committedPasscodeKeyEncrypted;
-	committed._passcodeVersion = _committedPasscodeVersion;
-	return committed.writeAccountsResult(sync) == AccountsWriteResult::Written;
 }
 
 bool AccountsWriteSnapshot::isLatest() const {

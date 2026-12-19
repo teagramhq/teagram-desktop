@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "config.h"
 #include "core/mac_protected_path_access.h"
+#include "intro/intro_account_policy.h"
 #include "intro/intro_server_discovery.h"
 #include "main/main_account.h"
 #include "main/main_account_persistence.h"
@@ -18,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtp_instance.h"
 #include "mtproto/mtproto_auth_key.h"
 #include "mtproto/mtproto_config.h"
+#include "mtproto/mtproto_dc_options.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/mtproto_server_enrollment.h"
 #include "mtproto/mtproto_server_discovery.h"
@@ -1673,6 +1675,31 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 		}
 		CHECK(!storedLinked->dcOptions().hasInheritedPinTrust());
 	}
+}
+
+TEST_CASE(AccountReuseRequiresMatchingEnvironmentUserAndServerPin) {
+	const auto pin = MakeEndpointRefreshPin("100.124.236.66");
+	auto changedPin = pin;
+	changedPin.key = std::make_shared<details::RSAPublicKey>(
+		bytes::make_span(kDifferentEnrollmentServerKey,
+						 sizeof(kDifferentEnrollmentServerKey) - 1));
+	const auto pinIdentity = MTP::CustomServerIdentity(pin);
+	const auto changedPinIdentity = MTP::CustomServerIdentity(changedPin);
+	CHECK(pinIdentity != changedPinIdentity);
+
+	const auto same = Intro::details::CanReuseExistingAccount(
+		MTP::Environment::Production, uint64(42), pinIdentity,
+		MTP::Environment::Production, uint64(42), pinIdentity);
+	CHECK(same);
+	CHECK(!Intro::details::CanReuseExistingAccount(
+		MTP::Environment::Production, uint64(42), pinIdentity,
+		MTP::Environment::Test, uint64(42), pinIdentity));
+	CHECK(!Intro::details::CanReuseExistingAccount(
+		MTP::Environment::Production, uint64(42), pinIdentity,
+		MTP::Environment::Production, uint64(43), pinIdentity));
+	CHECK(!Intro::details::CanReuseExistingAccount(
+		MTP::Environment::Production, uint64(42), pinIdentity,
+		MTP::Environment::Production, uint64(42), changedPinIdentity));
 }
 
 TEST_CASE(LinkedServerPinSelectionRequiresMatchingHostAndValidKey) {

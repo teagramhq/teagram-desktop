@@ -832,10 +832,24 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 	}
 	const auto &dcOptions = _mtp->dcOptions();
 	const auto pin = dcOptions.customServer();
-	if (!details::CanReenrollServerPin(pin.key != nullptr,
-									   dcOptions.isAuthorized(pin.dcId),
-									   dcOptions.hasInheritedPinTrust())
-		|| _local->serverReenrollmentSlotReserved()) {
+	const auto pinAuthorized = dcOptions.isAuthorized(pin.dcId);
+	const auto inheritedPinTrust = dcOptions.hasInheritedPinTrust();
+	const auto canReenroll = details::CanReenrollServerPin(
+		pin.key != nullptr, pinAuthorized, inheritedPinTrust);
+	const auto slotReserved = _local->serverReenrollmentSlotReserved();
+	if (!canReenroll || slotReserved) {
+		if (!canReenroll) {
+			LOG(("MTP Warning: refusing server re-enrollment because its pin "
+				 "is not eligible (has key %1, authorized %2, inherited trust "
+				 "%3).")
+					.arg(int(pin.key != nullptr))
+					.arg(int(pinAuthorized))
+					.arg(int(inheritedPinTrust)));
+		}
+		if (slotReserved) {
+			LOG(("MTP Warning: refusing server re-enrollment because an "
+				 "account slot is already reserved."));
+		}
 		if (done) {
 			done(false);
 		}
