@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/session.h"
 #include "mtproto/mtproto_config.h"
 #include "mtproto/mtproto_dc_options.h"
+#include "mtproto/mtproto_server_enrollment.h"
 #include "mtproto/config_loader.h"
 #include "mtproto/sender.h"
 #include "storage/localstorage.h"
@@ -659,10 +660,9 @@ void Instance::Private::suggestMainDcId(DcId mainDcId) {
 
 void Instance::Private::setMainDcId(DcId mainDcId) {
 	if (!_mainSession) {
-		if (!_serverEnrollmentGate.networkAllowed()) {
-			_mainDcIdForced = true;
-			_mainDcId = mainDcId;
-			_writeKeysRequests.fire({});
+		if (SetMainDcIdWhileServerEnrollmentPaused(
+				_serverEnrollmentGate.networkAllowed(), _mainDcIdForced,
+				_mainDcId, mainDcId, [&] { _writeKeysRequests.fire({}); })) {
 			return;
 		}
 		LOG(("MTP Error: attempting to change mainDcId in an MTP instance without main session."));
