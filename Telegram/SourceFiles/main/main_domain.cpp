@@ -487,7 +487,8 @@ void Domain::removeRedundantAccounts() {
 			|| i->account->willHaveSessionUniqueId(nullptr) != 0
 			|| i->account->local().mtpAuthorizationWriteFailed()
 			|| i->account->sessionCreationPending()
-			|| i->account->storedSessionRestorePending()) {
+			|| i->account->storedSessionRestorePending()
+			|| i->account->authorizationResetPending()) {
 			++i;
 			continue;
 		}

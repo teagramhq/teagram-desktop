@@ -90,6 +90,9 @@ public:
 	[[nodiscard]] bool storedSessionRestorePending() const {
 		return _storedSessionRestorePending;
 	}
+	[[nodiscard]] bool authorizationResetPending() const {
+		return _authorizationResetWritesPending != 0;
+	}
 	[[nodiscard]] bool sessionCreationPending() const {
 		return bool(_pendingSessionCreation);
 	}
@@ -261,11 +264,16 @@ private:
 	void clearPendingSessionCreationIntent(
 		const std::shared_ptr<details::PendingSessionCreation> &pending,
 		int retriesLeft);
+	void setPendingSessionCreation(
+		std::shared_ptr<details::PendingSessionCreation> pending);
+	void clearPendingSessionCreation(
+		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	void finishPendingSessionCreationAfterFailureMarker(
 		const std::shared_ptr<details::PendingSessionCreation> &pending,
 		bool written);
 	void writePendingSessionCreationFailureMarker(
 		const std::shared_ptr<details::PendingSessionCreation> &pending);
+	void finishAuthorizationResetWrite(bool written);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void recordPendingAuthorizationFailureForRegressionTest();
 	[[nodiscard]] bool
@@ -294,6 +302,9 @@ private:
 
 	Owned<Session> _session;
 	std::shared_ptr<details::PendingSessionCreation> _pendingSessionCreation;
+	std::shared_ptr<details::PendingSessionCreation>
+		_pendingSessionCreationFailureTarget;
+	uint64 _authorizationResetWritesPending = 0;
 	rpl::variable<Session*> _sessionValue;
 	rpl::event_stream<> _sessionRestored;
 	rpl::event_stream<> _sessionRestoreFailed;

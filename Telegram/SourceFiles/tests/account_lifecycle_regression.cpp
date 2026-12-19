@@ -20962,11 +20962,23 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			   })) {
 			return false;
 		}
-		Storage::details::FileWriteDescriptor retry(
-			u"post_auth_flush_failure"_q, account->local().basePath());
-		retry.writeData(QByteArray("post-auth-flush-retry"));
-		if (!retry.finish()
-			|| !Storage::details::Sync(account->local().basePath())) {
+		auto retryBatch = std::make_shared<Storage::details::WriteBatch>();
+		auto retryCompleted = false;
+		auto retrySucceeded = false;
+		{
+			Storage::details::WriteBatchScope scope(retryBatch, nullptr);
+			Storage::details::QueueFileOperation(u"post_auth_flush_failure"_q,
+												 account->local().basePath(),
+												 [] { return true; });
+		}
+		retryBatch->finish(true, [&](bool written) {
+			retrySucceeded = written;
+			retryCompleted = true;
+		});
+		if (!Storage::details::Sync(account->local().basePath())
+			|| !WaitForRegressionCondition([&] { return retryCompleted; })
+			|| !retrySucceeded
+			|| Storage::details::HasWriteFailure(account->local().basePath())) {
 			return false;
 		}
 		retryPassed = true;
@@ -20977,14 +20989,33 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (primary->isLayerShown()) {
 		primary->hideLayer(anim::type::instant);
 	}
+	if (!Storage::details::Sync()) {
+		return false;
+	}
 	Storage::SetMtpDataCommitFailuresForTest(1);
 	const auto restoreDataFailure
 		= gsl::finally([] { Storage::SetMtpDataCommitFailuresForTest(0); });
+	Storage::details::PauseWriteSchedulingForTest();
+	auto resetWritesPaused = true;
+	const auto resumeResetWrites = gsl::finally([&] {
+		if (resetWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
+	domain.removeRedundantAccounts();
+	const auto resetAccountRetained = bool(accountRef.get());
+	Storage::details::ResumeWriteSchedulingForTest();
+	resetWritesPaused = false;
+	if (!resetAccountRetained) {
+		return false;
+	}
 	const auto resetFailureHandled = WaitForRegressionCondition([&] {
-		return !account->sessionExists() && account->mtp().dcOptions().blocked()
-			   && account->local().mtpAuthorizationWriteFailed()
-			   && account->local().mtpAuthorizationFailureMarkerPresent()
+		const auto current = accountRef.get();
+		return current && !current->sessionExists()
+			   && current->mtp().dcOptions().blocked()
+			   && current->local().mtpAuthorizationWriteFailed()
+			   && current->local().mtpAuthorizationFailureMarkerPresent()
 			   && primary->isLayerShown();
 	});
 	if (primary->isLayerShown()) {
@@ -21490,6 +21521,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					QFile::remove(path);
 				}
 			});
+			Storage::details::PauseWriteSchedulingForTest();
+			auto writesPaused = true;
+			const auto resumeWriteScheduling = gsl::finally([&] {
+				if (writesPaused) {
+					Storage::details::ResumeWriteSchedulingForTest();
+				}
+			});
 			resetAccount->local().reset();
 			resetAccount = nullptr;
 			auto laterLogin = std::make_unique<Main::Account>(
@@ -21506,6 +21544,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					writeCompleted = true;
 				});
 			const auto resetWritten = Storage::details::Sync();
+			Storage::details::ResumeWriteSchedulingForTest();
+			writesPaused = false;
 			qunsetenv(failCleanupVariable.constData());
 			const auto writeFinished = WaitForRegressionCondition(
 				[&] { return writeCompleted; }, 10'000);
@@ -21518,11 +21558,28 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			const auto authorizationDataRemoved
 				= laterLogin->local()
 					  .removeMtpAuthorizationDataForRegressionTest();
-			Storage::details::QueueFileOperation(u"account-reset-cleanup"_q,
-												 laterLogin->local().basePath(),
-												 [] { return true; });
+			auto cleanupRetryBatch
+				= std::make_shared<Storage::details::WriteBatch>();
+			auto cleanupRetryCompleted = false;
+			auto cleanupRetrySucceeded = false;
+			{
+				Storage::details::WriteBatchScope scope(cleanupRetryBatch,
+														nullptr);
+				Storage::details::QueueFileOperation(
+					u"account-reset-cleanup"_q, laterLogin->local().basePath(),
+					[] { return true; });
+			}
+			cleanupRetryBatch->finish(true, [&](bool written) {
+				cleanupRetrySucceeded = written;
+				cleanupRetryCompleted = true;
+			});
 			const auto cleanupFailureRetried
-				= Storage::details::Sync(laterLogin->local().basePath());
+				= Storage::details::Sync(laterLogin->local().basePath())
+				  && WaitForRegressionCondition(
+					  [&] { return cleanupRetryCompleted; })
+				  && cleanupRetrySucceeded
+				  && !Storage::details::HasWriteFailure(
+					  laterLogin->local().basePath());
 			return !resetWritten && writeFinished && !writeSucceeded
 				   && oldBindingRetained && !newBindingMatches
 				   && authorizationDataRemoved && cleanupFailureRetried;
