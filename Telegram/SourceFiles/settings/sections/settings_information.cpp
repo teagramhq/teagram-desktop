@@ -1111,8 +1111,7 @@ not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupAdd() {
 			if (Main::details::CanReuseSessionlessAccount(
 					raw->sessionExists(),
 					raw->mtp().environment() == environment,
-					raw->local().serverReenrollmentPending(),
-					raw->local().serverReenrollmentCleanupInProgress())) {
+					raw->local().serverReenrollmentSlotReserved())) {
 				found = true;
 			}
 		}

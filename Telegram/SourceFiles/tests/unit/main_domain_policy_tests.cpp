@@ -620,7 +620,7 @@ TEST_CASE(AsyncPasscodeChangeSurvivesAccountSnapshotInterleavingAndRestart) {
 				passcodeResult = result;
 				loop.quit();
 			});
-		CHECK_EQ(workers.size(), 1U);
+		CHECK_EQ(int(workers.size()), 1);
 		if (!workers.empty()) {
 			runWorker(0);
 		}
