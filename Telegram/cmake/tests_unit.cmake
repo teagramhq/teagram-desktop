@@ -133,6 +133,7 @@ PRIVATE
     storage/storage_account_persistence.cpp
     storage/storage_server_forget_startup.cpp
     storage/storage_domain.cpp
+    tests/unit/main_domain_schedule_write_accounts_stub.cpp
     tests/unit/crl_on_main_update_requests_stub.cpp
     tests/unit/api_compose_with_ai_tests.cpp
     tests/unit/bio_save_failure_tests.cpp
@@ -157,6 +158,7 @@ PRIVATE
     tests/unit/intro_username_validation_tests.cpp
     tests/unit/local_url_conversion_tests.cpp
     tests/unit/main_domain_policy_tests.cpp
+    tests/unit/storage_startup_selector_tests.cpp
     tests/unit/fragment_link_v1_tests.cpp
     tests/unit/media_clip_check_streaming_tests.cpp
     tests/unit/sticker_import_tests.cpp
@@ -194,6 +196,10 @@ PRIVATE
     mtproto/session_private.cpp
     mtproto/session_private.h
 )
+
+# Match the lifecycle-only refusal-queue declaration used by mtproto_response.
+set_property(SOURCE ${src_loc}/tests/unit/mtp_instance_tests.cpp APPEND
+    PROPERTY COMPILE_DEFINITIONS TDESKTOP_LIFECYCLE_REGRESSION)
 
 if(UNIX)
     nice_target_sources(test_unit ${src_loc}

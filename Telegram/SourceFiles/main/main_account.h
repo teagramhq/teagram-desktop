@@ -7,13 +7,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/weak_ptr.h"
+#include "core/fragment_link_v1.h"
 #include "mtproto/mtproto_auth_key.h"
 #include "mtproto/mtproto_dc_options.h"
 #include "mtproto/mtproto_server_enrollment.h"
 #include "mtproto/mtp_instance.h"
-#include "base/weak_ptr.h"
 
 #include <optional>
+#include <variant>
+#include <utility>
 
 class QTimer;
 
@@ -52,6 +55,61 @@ class AppConfig;
 struct PendingSignupInvite {
 	QString secret;
 	QString discoveryOrigin;
+};
+
+class PendingLinkedServer final {
+  public:
+	using Opening = std::variant<Core::FragmentLinkV1::Link, QString>;
+
+	[[nodiscard]] static PendingLinkedServer
+	ForLink(QString selection, Core::FragmentLinkV1::Link link) {
+		Expects(!selection.isEmpty());
+		return PendingLinkedServer(std::move(selection), {}, false,
+								   Opening(std::move(link)));
+	}
+
+	[[nodiscard]] static PendingLinkedServer
+	ForInviteSecret(QString selection, QString secret, bool sameServerInvite,
+					QString displayHost = {}) {
+		Expects(!selection.isEmpty());
+		return PendingLinkedServer(std::move(selection), std::move(displayHost),
+								   sameServerInvite,
+								   Opening(std::move(secret)));
+	}
+
+	[[nodiscard]] static std::optional<PendingLinkedServer>
+	ForCrossServerLink(const Core::FragmentLinkV1::Link &link,
+					   bool sameServerInvite = false) {
+		const auto selection = MTP::CheckServerSelection(link.host);
+		if (!selection.valid()) {
+			return std::nullopt;
+		}
+		if (link.type == Core::FragmentLinkV1::Type::SignUpInvite) {
+			return ForInviteSecret(selection.normalizedSelection,
+								   QString::fromLatin1(link.secret.toHex()),
+								   sameServerInvite, link.host);
+		}
+		return PendingLinkedServer(selection.normalizedSelection, link.host,
+								   false, Opening(link));
+	}
+
+	[[nodiscard]] const QString &selection() const { return _selection; }
+	[[nodiscard]] const QString &displayHost() const { return _displayHost; }
+	[[nodiscard]] bool sameServerInvite() const { return _sameServerInvite; }
+	[[nodiscard]] const Opening &opening() const { return _opening; }
+
+  private:
+	PendingLinkedServer(QString selection, QString displayHost,
+						bool sameServerInvite, Opening opening)
+		: _selection(std::move(selection)),
+		  _displayHost(displayHost.isEmpty() ? _selection
+											 : std::move(displayHost)),
+		  _sameServerInvite(sameServerInvite), _opening(std::move(opening)) {}
+
+	QString _selection;
+	QString _displayHost;
+	bool _sameServerInvite = false;
+	Opening _opening;
 };
 
 class Account final : public base::has_weak_ptr {
@@ -139,11 +197,10 @@ public:
 	// Serialization.
 	[[nodiscard]] QByteArray serializeMtpAuthorization() const;
 	void setMtpAuthorization(const QByteArray &serialized);
-	// Write the wipe intent before stopping the pinned account. The next
-	// launch owns the destructive cleanup and only then returns to enrollment.
-	[[nodiscard]] bool beginServerReenrollment(
-		details::ServerReenrollmentPrompt prompt,
-		bool accepted);
+	void beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
+								 bool accepted, Fn<void(bool)> done);
+	void completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
+										   Fn<void(bool)> done);
 
 	void suggestMainDcId(MTP::DcId mainDcId);
 	void destroyStaleAuthorizationKeys();
@@ -152,6 +209,14 @@ public:
 	void handleLoginCode(const QString &code) const;
 	void setPendingSignupInvite(PendingSignupInvite invite);
 	[[nodiscard]] PendingSignupInvite takePendingSignupInvite();
+	void setPendingLinkedServer(PendingLinkedServer linkedServer);
+	[[nodiscard]] std::optional<PendingLinkedServer> takePendingLinkedServer();
+	void setPendingConfirmedFragmentLink(Core::FragmentLinkV1::Link link);
+	[[nodiscard]] std::optional<Core::FragmentLinkV1::Link>
+	takePendingConfirmedFragmentLink();
+	[[nodiscard]] bool hasPendingLinkedServer() const {
+		return _pendingLinkedServer.has_value();
+	}
 
 #ifdef TDESKTOP_UNIT_TESTS
 	[[nodiscard]] static QString storageBasePathForTest(
@@ -225,7 +290,8 @@ private:
 	const std::unique_ptr<Storage::Account> _local;
 
 	std::unique_ptr<MTP::Instance> _mtp;
-	rpl::variable<MTP::Instance*> _mtpValue;
+	rpl::variable<std::pair<MTP::Instance *, uint64>> _mtpValue;
+	uint64 _mtpValueGeneration = 0;
 	std::unique_ptr<MTP::Instance> _mtpForKeysDestroy;
 	std::unique_ptr<MTP::Instance> _mtpForEndpointVerification;
 	MTP::AuthKeyPtr _endpointRefreshProofKey;
@@ -244,6 +310,8 @@ private:
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
 	PendingSignupInvite _pendingSignupInvite;
+	std::optional<PendingLinkedServer> _pendingLinkedServer;
+	std::optional<Core::FragmentLinkV1::Link> _pendingConfirmedFragmentLink;
 
 	UserId _sessionUserId = 0;
 	QByteArray _sessionUserSerialized;

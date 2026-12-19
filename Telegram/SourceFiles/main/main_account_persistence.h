@@ -29,6 +29,9 @@ enum class ServerReenrollmentPrompt {
 	bool accepted,
 	Fn<bool()> commit);
 
+[[nodiscard]] bool CanReenrollServerPin(bool hasPinnedKey, bool pinAuthorized,
+										bool inheritedPinTrust);
+
 [[nodiscard]] bool ShouldBlockRestoredSessionWithoutServerPin(
 	bool hasRestoredUserId,
 	bool hasReadableServerPin);

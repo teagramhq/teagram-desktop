@@ -7,8 +7,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/basic_types.h"
+
 #include <cstddef>
+#include <map>
 #include <optional>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace Main::details {
@@ -19,6 +24,223 @@ struct SignupInviteSlot {
 	bool defaultServer = false;
 	bool blocked = false;
 };
+
+struct DefaultServerLinkAccountSlot {
+	bool hasSession = false;
+	bool sameEnvironment = false;
+	bool defaultServer = false;
+	bool blocked = false;
+	bool serverReenrollmentReserved = false;
+};
+
+struct AccountActivationSlot {
+	int index = 0;
+	bool serverReenrollmentReserved = false;
+};
+
+template <typename Selection, typename Candidates, typename MatchesSelection>
+[[nodiscard]] auto SelectLinkedServerPin(const Selection &selection,
+										 const Candidates &candidates,
+										 MatchesSelection &&matchesSelection)
+	-> std::optional<typename Candidates::value_type> {
+	for (const auto &candidate : candidates) {
+		if (matchesSelection(selection, candidate)) {
+			return candidate;
+		}
+	}
+	return std::nullopt;
+}
+
+template <typename Selection, typename ServerPin, typename MatchesSelection>
+[[nodiscard]] bool SameServerDefaultInvite(
+	const Selection &linkHost, const Selection &defaultSelection,
+	const ServerPin &sourcePin, MatchesSelection &&matchesSelection) {
+	return (linkHost.isEmpty() || matchesSelection(linkHost, sourcePin))
+		   && matchesSelection(defaultSelection, sourcePin);
+}
+
+template <typename Config, typename PinnedServer>
+[[nodiscard]] std::optional<int>
+ConfigureLinkedServerOptions(Config &config,
+							 const std::optional<PinnedServer> &pinnedServer,
+							 int notSetMainDcId) {
+	config.dcOptions().constructUnenrolled();
+	if (pinnedServer) {
+		if (!config.dcOptions().setCustomServerFromExistingAccount(
+				*pinnedServer)) {
+			return std::nullopt;
+		}
+		return pinnedServer->dcId;
+	}
+	return notSetMainDcId;
+}
+
+[[nodiscard]] constexpr bool CanAddLinkedServerAccount(std::size_t accountCount,
+													   int maximumAccounts) {
+	return (maximumAccounts > 0)
+		   && (accountCount < static_cast<std::size_t>(maximumAccounts));
+}
+
+[[nodiscard]] constexpr bool
+CanRemoveRedundantAccount(bool isActive, bool hasWindow, bool hasSession,
+						  bool serverReenrollmentReserved) {
+	return !isActive && !hasWindow && !hasSession
+		   && !serverReenrollmentReserved;
+}
+
+[[nodiscard]] constexpr bool
+CanActivateAccount(bool serverReenrollmentReserved) {
+	return !serverReenrollmentReserved;
+}
+
+[[nodiscard]] inline std::optional<std::size_t> SelectDefaultServerLinkAccount(
+	const std::vector<DefaultServerLinkAccountSlot> &slots) {
+	auto sessionless = std::optional<std::size_t>();
+	for (auto i = std::size_t(0); i != slots.size(); ++i) {
+		const auto &slot = slots[i];
+		if (!slot.sameEnvironment || !slot.defaultServer || slot.blocked
+			|| !CanActivateAccount(slot.serverReenrollmentReserved)) {
+			continue;
+		} else if (slot.hasSession) {
+			return i;
+		} else if (!sessionless) {
+			sessionless = i;
+		}
+	}
+	return sessionless;
+}
+
+inline constexpr auto kAccountsWriteAttempts = 3;
+
+[[nodiscard]] constexpr bool ShouldRetryAccountsWrite(int failedAttempts) {
+	return failedAttempts < kAccountsWriteAttempts;
+}
+
+template <typename AccountStorage, typename OnAttemptFailed,
+		  typename ShowFailureToast>
+[[nodiscard]] bool
+WriteAccountsWithRetries(AccountStorage &storage,
+						 OnAttemptFailed &&onAttemptFailed,
+						 ShowFailureToast &&showFailureToast) {
+	auto failedAttempts = 0;
+	while (true) {
+		auto succeeded = false;
+		{
+			const auto operation = storage.beginWriteOperation();
+			if (!operation) {
+				return false;
+			}
+			succeeded = storage.writeAccounts(true);
+		}
+		if (succeeded) {
+			return true;
+		}
+		onAttemptFailed(++failedAttempts);
+		if (!ShouldRetryAccountsWrite(failedAttempts)) {
+			showFailureToast();
+			return false;
+		}
+	}
+}
+
+template <typename Id> struct LegacyAccountOrderId final {
+	Id legacyId = 0;
+	Id currentId = 0;
+};
+
+inline constexpr auto kLegacySessionUniqueIdTestModeBit = uint64(1) << 56;
+
+[[nodiscard]] inline uint64 LegacySessionUniqueIdForOrder(uint64 userBare,
+														  bool testMode) {
+	return userBare
+		   | (testMode ? kLegacySessionUniqueIdTestModeBit : uint64(0));
+}
+
+template <typename Id>
+[[nodiscard]] inline std::vector<Id> MigrateLegacyAccountsOrder(
+	const std::vector<Id> &order,
+	const std::vector<LegacyAccountOrderId<Id>> &sessions) {
+	auto candidates = std::map<Id, std::set<Id>>();
+	for (const auto &session : sessions) {
+		candidates[session.legacyId].insert(session.currentId);
+	}
+	auto migration = std::map<Id, Id>();
+	for (const auto &[legacyId, currentIds] : candidates) {
+		if (currentIds.size() == 1 && *currentIds.begin() != legacyId) {
+			migration.emplace(legacyId, *currentIds.begin());
+		}
+	}
+	auto result = order;
+	for (auto &id : result) {
+		if (const auto i = migration.find(id); i != migration.end()) {
+			id = i->second;
+		}
+	}
+	return result;
+}
+
+template <typename Storage, typename OnAttemptFailed>
+[[nodiscard]] bool
+FlushPendingAccountsWriteBeforeFinish(bool pending, Storage &storage,
+									  OnAttemptFailed &&onAttemptFailed) {
+	if (!pending) {
+		return true;
+	}
+	const auto snapshot = storage.prepareAccountsWrite();
+	return WriteAccountsWithRetries(
+		snapshot, std::forward<OnAttemptFailed>(onAttemptFailed), [] {});
+}
+
+template <typename RunAsync, typename RunOnMain, typename AccountStorage,
+		  typename OnAttemptFailed, typename OnComplete>
+void WriteAccountsWithRetriesAsync(RunAsync &&runAsync, RunOnMain &&runOnMain,
+								   AccountStorage storage,
+								   OnAttemptFailed &&onAttemptFailed,
+								   OnComplete &&onComplete) {
+	std::forward<RunAsync>(runAsync)(
+		[storage = std::move(storage),
+		 runOnMain = std::forward<RunOnMain>(runOnMain),
+		 onAttemptFailed = std::forward<OnAttemptFailed>(onAttemptFailed),
+		 onComplete = std::forward<OnComplete>(onComplete)]() mutable {
+			const auto succeeded
+				= WriteAccountsWithRetries(storage, onAttemptFailed, [] {});
+			runOnMain(
+				[succeeded, onComplete = std::move(onComplete)]() mutable {
+					onComplete(succeeded);
+				});
+		});
+}
+
+template <typename ScheduleLatest>
+void RetryAccountsWriteAfterFailure(bool succeeded,
+									ScheduleLatest &&scheduleLatest) {
+	if (!succeeded) {
+		std::forward<ScheduleLatest>(scheduleLatest)();
+	}
+}
+
+[[nodiscard]] inline std::optional<int>
+SelectAccountForActivation(int preferred,
+						   const std::vector<AccountActivationSlot> &slots) {
+	for (const auto &slot : slots) {
+		if (slot.index == preferred
+			&& CanActivateAccount(slot.serverReenrollmentReserved)) {
+			return slot.index;
+		}
+	}
+	for (const auto &slot : slots) {
+		if (CanActivateAccount(slot.serverReenrollmentReserved)) {
+			return slot.index;
+		}
+	}
+	return std::nullopt;
+}
+
+[[nodiscard]] constexpr bool
+CanReuseSessionlessAccount(bool hasSession, bool sameEnvironment,
+						   bool serverReenrollmentReserved) {
+	return !hasSession && sameEnvironment && !serverReenrollmentReserved;
+}
 
 template <typename ApplyToOpenIntro, typename QueueForIntro>
 void DeliverSignupInviteToIntro(bool newWindow, bool hasOpenIntro,
@@ -39,12 +261,6 @@ SelectSignupInviteWindow(Window *separateWindow, bool isActiveAccount,
 	return isActiveAccount ? activePrimaryWindow() : nullptr;
 }
 
-[[nodiscard]] constexpr bool
-CanReceiveDefaultServerSignupInvite(bool hasCustomServer, bool defaultServer,
-									bool blocked) {
-	return !blocked && (!hasCustomServer || defaultServer);
-}
-
 [[nodiscard]] inline std::optional<std::size_t>
 SelectSignupInviteSlot(const std::vector<SignupInviteSlot> &slots) {
 	for (auto i = std::size_t(0); i != slots.size(); ++i) {
@@ -55,6 +271,12 @@ SelectSignupInviteSlot(const std::vector<SignupInviteSlot> &slots) {
 		}
 	}
 	return std::nullopt;
+}
+
+[[nodiscard]] constexpr bool
+CanOpenPendingConfirmedLink(bool hasMainWindow, bool passcodeLocked,
+							bool setupEmailLocked) {
+	return hasMainWindow && !passcodeLocked && !setupEmailLocked;
 }
 
 } // namespace Main::details

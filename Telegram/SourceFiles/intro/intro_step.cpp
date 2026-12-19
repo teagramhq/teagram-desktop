@@ -235,10 +235,21 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 		const auto raw = existing.get();
 		if (const auto session = raw->maybeSession()) {
 			if (raw->mtp().environment() == _account->mtp().environment()
-				&& UserId(user.c_user().vid()) == session->userId()) {
+				&& UserId(user.c_user().vid()) == session->userId()
+				&& MTP::CustomServerIdentity(
+					   raw->mtp().dcOptions().customServer())
+					   == MTP::CustomServerIdentity(
+						   _account->mtp().dcOptions().customServer())) {
+				if (const auto linked = getData()->takeLinkedFragmentLink()) {
+					raw->setPendingConfirmedFragmentLink(*linked);
+				}
 				_account->logOut();
 				crl::on_main(raw, [=] {
 					Core::App().domain().activate(raw);
+					if (const auto window
+						= Core::App().separateWindowFor(not_null(raw))) {
+						window->widget()->openPendingLinkedFragmentLink();
+					}
 					Local::sync();
 				});
 				return;

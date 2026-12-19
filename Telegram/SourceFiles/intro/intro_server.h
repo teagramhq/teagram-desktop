@@ -7,13 +7,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "intro/intro_step.h"
+#include "base/weak_ptr.h"
 #include "intro/intro_server_discovery.h"
+#include "intro/intro_step.h"
+#include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/mtproto_server_discovery.h"
 
 #include <QtCore/QByteArray>
 #include <QtCore/QList>
 #include <QtCore/QString>
+
+#include <optional>
+#include <utility>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -27,6 +32,7 @@ class LinkButton;
 class RoundButton;
 class ScrollArea;
 class VerticalLayout;
+class GenericBox;
 } // namespace Ui
 
 namespace Intro {
@@ -34,37 +40,82 @@ namespace details {
 
 class ServerWidgetDiscovery;
 
-inline void SubmitSavedServer(bool blocked, bool hasSession,
-							  bool browserOnlyServerRefused,
+struct ServerStepState {
+	bool blocked = false;
+	bool hasSession = false;
+	bool hasCustomServer = false;
+	bool browserOnlyServerRefused = false;
+	bool serverReenrollmentPending = false;
+};
+
+[[nodiscard]] inline bool ServerStepLocked(const ServerStepState &state) {
+	return state.blocked || state.hasSession || state.serverReenrollmentPending;
+}
+
+[[nodiscard]] inline bool CanResumeSavedServer(const ServerStepState &state) {
+	return !ServerStepLocked(state) && !state.browserOnlyServerRefused;
+}
+
+inline void SubmitSavedServer(const ServerStepState &state,
 							  Fn<void()> showBrowserOnlyError,
 							  Fn<void()> continueToUsername) {
-	if (blocked || hasSession) {
+	if (ServerStepLocked(state)) {
 		return;
 	}
-	if (browserOnlyServerRefused) {
+	if (state.browserOnlyServerRefused) {
 		showBrowserOnlyError();
 		return;
 	}
 	continueToUsername();
 }
 
-struct ServerStepState {
-	bool blocked = false;
-	bool hasSession = false;
-	bool hasCustomServer = false;
-	bool browserOnlyServerRefused = false;
-};
+template <typename Show, typename Restart>
+void ShowServerReenrollmentFailure(Show &&show, Restart &&restart) {
+	std::forward<Show>(show)(
+		[restart = std::forward<Restart>(restart)]() mutable { restart(); });
+}
 
 [[nodiscard]] inline bool ServerStepIsReadOnly(const ServerStepState &state) {
-	return state.blocked
+	return state.blocked || state.serverReenrollmentPending
 		   || (state.hasCustomServer
 			   && (state.hasSession || !state.browserOnlyServerRefused));
 }
 
 [[nodiscard]] inline bool
 CanCommitServerSelection(const ServerStepState &state) {
-	return !state.blocked && !state.hasSession
+	return !ServerStepLocked(state)
 		   && (!state.hasCustomServer || state.browserOnlyServerRefused);
+}
+
+enum class ServerKeyCheck {
+	Enroll,
+	Match,
+	Confirm,
+	Refuse,
+};
+
+[[nodiscard]] inline bool ServerKeyConfirmationRequired(ServerKeyCheck check) {
+	return check == ServerKeyCheck::Enroll || check == ServerKeyCheck::Confirm;
+}
+
+[[nodiscard]] inline bool
+CanConfirmServerFingerprint(bool active, uint64 currentAttempt,
+							uint64 confirmationAttempt) {
+	return active && (currentAttempt == confirmationAttempt);
+}
+
+[[nodiscard]] inline ServerKeyCheck
+CheckServerKey(const MTP::details::RSAPublicKey *accepted,
+			   const MTP::details::RSAPublicKey *presented) {
+	if (!presented || !presented->valid() || (accepted && !accepted->valid())) {
+		return ServerKeyCheck::Refuse;
+	} else if (!accepted) {
+		return ServerKeyCheck::Enroll;
+	}
+	return (accepted->getN() == presented->getN()
+			&& accepted->getE() == presented->getE())
+			   ? ServerKeyCheck::Match
+			   : ServerKeyCheck::Confirm;
 }
 
 class ServerWidget final : public Step {
@@ -74,9 +125,7 @@ public:
 		not_null<Main::Account*> account,
 		not_null<Data*> data);
 
-	bool hasBack() const override {
-		return true;
-	}
+	[[nodiscard]] bool hasBack() const override;
 
 	[[nodiscard]] int nextButtonTop() const override;
 
@@ -123,9 +172,11 @@ private:
 	void showStatus(const QString &text, bool error);
 	void clearStatus();
 	void announceStatus();
-	void commitBinding(const MTP::ServerDiscoveryResult &result);
-	[[nodiscard]] QString selectionError(
-		MTP::ServerSelectionStatus status) const;
+	void commitBinding(const MTP::ServerDiscoveryResult &result,
+					   const MTP::details::RSAPublicKey *confirmedKey
+					   = nullptr);
+	[[nodiscard]] QString
+	selectionError(MTP::ServerSelectionStatus status) const;
 	[[nodiscard]] bool readOnly() const;
 
 	object_ptr<Ui::ScrollArea> _scroll;
@@ -149,6 +200,7 @@ private:
 	QTimer *_deadline = nullptr;
 	QByteArray _localNonce;
 	std::optional<MTP::ServerDiscoveryAttempt> _discoveryAttempt;
+	base::weak_qptr<Ui::GenericBox> _fingerprintBox;
 
 	MTP::ServerSelectionCheck _selection;
 	bool _readOnly = false;

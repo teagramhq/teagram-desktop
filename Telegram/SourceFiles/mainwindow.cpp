@@ -17,18 +17,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/shadow.h"
 #include "ui/widgets/tooltip.h"
+#include "ui/toast/toast.h"
 #include "ui/emoji_config.h"
 #include "ui/ui_utility.h"
 #include "lang/lang_cloud_manager.h"
 #include "lang/lang_instance.h"
-#include "core/sandbox.h"
+#include "lang/lang_keys.h"
 #include "core/application.h"
+#include "core/local_url_handlers.h"
+#include "core/sandbox.h"
 #include "export/export_manager.h"
 #include "inline_bots/bot_attach_web_view.h" // AttachWebView::cancel.
 #include "intro/intro_widget.h"
 #include "main/main_session.h"
 #include "main/main_account.h" // Account::sessionValue.
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "mainwidget.h"
 #include "ui/boxes/confirm_box.h"
 #include "boxes/connection_box.h"
@@ -102,6 +106,12 @@ MainWindow::MainWindow(not_null<Window::Controller*> controller)
 	) | rpl::on_next([=] {
 		Ui::ForceFullRepaint(this);
 	}, lifetime());
+
+	Core::App().domain().activeChanges()
+		| rpl::filter([=](not_null<Main::Account *> active) {
+			  return (active.get() == id().account);
+		  })
+		| rpl::on_next([=] { openPendingLinkedFragmentLink(); }, lifetime());
 
 	setAttribute(Qt::WA_OpaquePaintEvent);
 }
@@ -178,6 +188,32 @@ void MainWindow::preventOrInvoke(Fn<void()> callback) {
 	callback();
 }
 
+void MainWindow::openPendingLinkedFragmentLink() {
+	if (!Main::details::CanOpenPendingConfirmedLink(
+			_main != nullptr, _passcodeLock != nullptr,
+			_setupEmailLock != nullptr)) {
+		return;
+	}
+	if (const auto linked = account().takePendingConfirmedFragmentLink()) {
+		_pendingLinkedFragmentLink = linked;
+	}
+	if (!_pendingLinkedFragmentLink) {
+		return;
+	}
+	const auto link = *_pendingLinkedFragmentLink;
+	_pendingLinkedFragmentLink.reset();
+	if (const auto controller = sessionController()) {
+		if (!Core::OpenConfirmedFragmentLinkV1(link, controller)) {
+			LOG(("Fragment Link Error: a confirmed link did not open."));
+			Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+		}
+	} else {
+		LOG(("Fragment Link Error: dropping a confirmed link "
+			 "because the window has no session controller."));
+		Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+	}
+}
+
 void MainWindow::setupPasscodeLock() {
 	auto animated = (_main || _intro);
 	auto oldContentCache = animated ? grabForSlideAnimation() : QPixmap();
@@ -248,6 +284,7 @@ void MainWindow::clearSetupEmailLock() {
 		_main->show();
 		updateControlsGeometry();
 		_main->showAnimated(std::move(oldContentCache), true);
+		openPendingLinkedFragmentLink();
 	}
 }
 
@@ -272,6 +309,7 @@ void MainWindow::clearPasscodeLock() {
 		_main->show();
 		updateControlsGeometry();
 		_main->showAnimated(std::move(oldContentCache), true);
+		openPendingLinkedFragmentLink();
 		Core::App().checkStartUrls();
 	}
 }
@@ -328,6 +366,18 @@ void MainWindow::setupMain(
 		MsgId singlePeerShowAtMsgId,
 		QPixmap oldContentCache) {
 	Expects(account().sessionExists());
+	const auto initialController = sessionController();
+	if (_intro) {
+		auto linked = _intro->takeLinkedFragmentLink();
+		if (initialController) {
+			_pendingLinkedFragmentLink = std::move(linked);
+		} else if (linked || _pendingLinkedFragmentLink) {
+			_pendingLinkedFragmentLink.reset();
+			LOG(("Fragment Link Error: dropping a confirmed link because the "
+				 "window has no session controller."));
+			Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+		}
+	}
 
 	const auto animated = _intro
 		|| (_passcodeLock && !Core::App().passcodeLocked())
@@ -362,6 +412,7 @@ void MainWindow::setupMain(
 		} else {
 			_main->activate();
 		}
+		openPendingLinkedFragmentLink();
 		Core::App().checkStartUrls();
 	}
 	fixOrder();

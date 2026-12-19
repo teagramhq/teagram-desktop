@@ -155,6 +155,7 @@ class ServerEndpointRefreshTransaction final {
 
 struct ServerReplacementState {
 	bool browserOnlyServerRefused = false;
+	bool hasAuthenticatedSession = true;
 	DcId currentMainDcId = 0;
 	DcId replacementDcId = 0;
 };

@@ -590,6 +590,55 @@ TEST_CASE(PinnedCustomServerSurvivesSerialization) {
 	}
 }
 
+TEST_CASE(ExistingServerPinCopiesOnlyIntoFreshUnenrolledOptions) {
+	const auto server = MakeCustomServer();
+	auto ordinary = DcOptions(Environment::Production);
+	CHECK(!ordinary.setCustomServerFromExistingAccount(server));
+
+	auto linked = DcOptions(Environment::Production);
+	linked.constructUnenrolled();
+	CHECK(linked.setCustomServerFromExistingAccount(server));
+	CHECK(linked.hasCustomServer());
+	CHECK(linked.isCustomServerPinned(server.dcId));
+	CHECK(MTP::SameCustomServerPin(linked.customServer(), server));
+	CHECK(!linked.isAuthorized(server.dcId));
+	CHECK(linked.hasInheritedPinTrust());
+}
+
+TEST_CASE(ExistingServerPinTrustPersistsIndependentlyOfAuthorization) {
+	const auto server = MakeCustomServer();
+	auto linked = DcOptions(Environment::Production);
+	linked.constructUnenrolled();
+	CHECK(linked.setCustomServerFromExistingAccount(server));
+	CHECK(linked.hasInheritedPinTrust());
+	CHECK(!linked.isAuthorized(server.dcId));
+	CHECK(linked.hasCustomServer());
+	CHECK(MTP::SameCustomServerPin(linked.customServer(), server));
+
+	auto restored = DcOptions(Environment::Production);
+	CHECK(restored.constructFromSerialized(linked.serialize()));
+	CHECK(restored.hasInheritedPinTrust());
+	CHECK(!restored.isAuthorized(server.dcId));
+}
+
+TEST_CASE(ConfirmedCopiedPinReplacementLeavesTheSourcePinUnchanged) {
+	const auto server = MakeCustomServer();
+	auto source = DcOptions(Environment::Production);
+	CHECK(source.setCustomServer(server));
+
+	auto linked = DcOptions(Environment::Production);
+	linked.constructUnenrolled();
+	CHECK(linked.setCustomServerFromExistingAccount(server));
+
+	linked.constructUnenrolled();
+	CHECK(!linked.hasCustomServer());
+	CHECK(!linked.hasInheritedPinTrust());
+
+	CHECK(source.hasCustomServer());
+	CHECK(MTP::SameCustomServerPin(source.customServer(), server));
+	CHECK(!source.hasInheritedPinTrust());
+}
+
 // Authorization state is server-scoped. A copied key-destruction state may
 // only be reused when the endpoint and verified key are exactly unchanged.
 TEST_CASE(AuthorizationStateCannotCrossServerPin) {
@@ -619,6 +668,17 @@ TEST_CASE(AuthorizationStateCannotCrossServerPin) {
 	changed = original;
 	changed.webSocketOnly = true;
 	CHECK(!SameCustomServerPin(original, changed));
+}
+
+TEST_CASE(CustomServerSessionTagsDistinguishSelectedPorts) {
+	auto first = MakeCustomServer();
+	first.serverSelection = "server.example.com:8443";
+	auto second = first;
+	second.serverSelection = "server.example.com:9443";
+
+	const auto firstTag = MTP::CustomServerSessionTag(first);
+	const auto secondTag = MTP::CustomServerSessionTag(second);
+	CHECK(firstTag != secondTag);
 }
 
 TEST_CASE(CustomServerWebSocketEndpointSurvivesSerialization) {
@@ -676,7 +736,7 @@ TEST_CASE(VersionEightWebSocketBindingRestoresWithTcpFirstMode) {
 	CHECK(options.setCustomServer(server));
 
 	auto versionEight = options.serialize();
-	versionEight.chop(sizeof(qint32));
+	versionEight.chop(sizeof(qint32) * 2);
 	QDataStream stream(&versionEight, QIODevice::ReadWrite);
 	stream.setVersion(QDataStream::Qt_5_1);
 	CHECK(stream.device()->seek(0));
@@ -688,6 +748,59 @@ TEST_CASE(VersionEightWebSocketBindingRestoresWithTcpFirstMode) {
 	CHECK(!restored.customServer().webSocketOnly);
 	CHECK_EQ(restored.customServer().webSocketEndpoint,
 			 server.webSocketEndpoint);
+}
+
+TEST_CASE(VersionNineDefaultsInheritedPinTrustToFalse) {
+	auto options = DcOptions(Environment::Production);
+	CHECK(options.setCustomServer(MakeCustomServer()));
+	auto versionNine = options.serialize();
+	versionNine.chop(sizeof(qint32));
+	QDataStream stream(&versionNine, QIODevice::ReadWrite);
+	stream.setVersion(QDataStream::Qt_5_1);
+	CHECK(stream.device()->seek(0));
+	stream << qint32(-9);
+	CHECK(stream.status() == QDataStream::Ok);
+
+	auto restored = DcOptions(Environment::Production);
+	CHECK(restored.constructFromSerialized(versionNine));
+	CHECK(!restored.hasInheritedPinTrust());
+}
+
+TEST_CASE(VersionTenRequiresInheritedPinTrustTrailer) {
+	auto options = DcOptions(Environment::Production);
+	CHECK(options.setCustomServer(MakeCustomServer()));
+	auto serialized = options.serialize();
+	serialized.chop(sizeof(qint32));
+
+	auto restored = DcOptions(Environment::Production);
+	CHECK(!restored.constructFromSerialized(serialized));
+}
+
+TEST_CASE(VersionTenRejectsInvalidInheritedPinTrustValue) {
+	auto options = DcOptions(Environment::Production);
+	CHECK(options.setCustomServer(MakeCustomServer()));
+	auto serialized = options.serialize();
+	QDataStream stream(&serialized, QIODevice::ReadWrite);
+	stream.setVersion(QDataStream::Qt_5_1);
+	CHECK(stream.device()->seek(serialized.size() - qint64(sizeof(qint32))));
+	stream << qint32(2);
+	CHECK(stream.status() == QDataStream::Ok);
+
+	auto restored = DcOptions(Environment::Production);
+	CHECK(!restored.constructFromSerialized(serialized));
+}
+
+TEST_CASE(VersionTenRejectsInheritedPinTrustWithoutPin) {
+	auto options = DcOptions(Environment::Production);
+	auto serialized = options.serialize();
+	QDataStream stream(&serialized, QIODevice::ReadWrite);
+	stream.setVersion(QDataStream::Qt_5_1);
+	CHECK(stream.device()->seek(serialized.size() - qint64(sizeof(qint32))));
+	stream << qint32(1);
+	CHECK(stream.status() == QDataStream::Ok);
+
+	auto restored = DcOptions(Environment::Production);
+	CHECK(!restored.constructFromSerialized(serialized));
 }
 
 TEST_CASE(WebSocketFallbackWaitsForTcpExhaustion) {
@@ -1246,6 +1359,20 @@ TEST_CASE(DiscoveredCustomServerMetadataSurvivesSerialization) {
 	CHECK_EQ(got.discoveryOrigin, server.discoveryOrigin);
 }
 
+TEST_CASE(CustomServerMatchesSelectionRequiresTheSamePinnedHostAndPort) {
+	auto server = MakeCustomServer();
+	CHECK(CustomServerMatchesSelection(u"10.4.1.7:8443"_q, server));
+	CHECK(!CustomServerMatchesSelection(u"10.4.1.7:443"_q, server));
+	CHECK(!CustomServerMatchesSelection(u"server.example.com:8443"_q, server));
+
+	server.serverSelection = "server.example.com:8443";
+	CHECK(CustomServerMatchesSelection(u"server.example.com:8443"_q, server));
+	CHECK(!CustomServerMatchesSelection(u"10.4.1.7:8443"_q, server));
+
+	server.key = std::make_shared<details::RSAPublicKey>();
+	CHECK(!CustomServerMatchesSelection(u"server.example.com:8443"_q, server));
+}
+
 TEST_CASE(StoredPublicLocalDirectPinLoadsButNewOneIsRefused) {
 	auto options = DcOptions(Environment::Production);
 	auto server = MakeCustomServer();
@@ -1561,7 +1688,7 @@ TEST_CASE(HistoricalLiteralBindingsRestoreUnchanged) {
 
 	const auto serialized = options.serialize();
 	const auto historicalTail
-		= int(sizeof(qint32) * 7 + server.serverSelection.size()
+		= int(sizeof(qint32) * 9 + server.serverSelection.size()
 			  + server.discoveryOrigin.size());
 	const auto customBlockEnd = serialized.size() - historicalTail;
 	for (const auto &[version, tail] : {
@@ -3116,4 +3243,23 @@ TEST_CASE(RefusedOverwriteLeavesFallbackBlockInForce) {
 	keyless.key = nullptr;
 	CHECK(!options.setCustomServer(keyless));
 	CHECK(options.refusesProductionFallback());
+}
+
+TEST_CASE(LinkedServerCopyStartsWithoutAuthorizedDcs) {
+	const auto server = MakeCustomServer();
+	auto source = DcOptions(Environment::Production);
+	CHECK(source.setCustomServer(server));
+	CHECK(source.markAuthorized(server.dcId));
+	CHECK(source.isAuthorized(server.dcId));
+
+	auto linked = DcOptions(Environment::Production);
+	linked.constructUnenrolled();
+	CHECK(linked.setCustomServerFromExistingAccount(server));
+	CHECK(linked.hasCustomServer());
+	CHECK(MTP::SameCustomServerPin(linked.customServer(), server));
+	for (auto dcId = DcId(1); dcId <= 5; ++dcId) {
+		CHECK(!linked.isAuthorized(dcId));
+	}
+	CHECK(!linked.isAuthorized(server.dcId));
+	CHECK(source.isAuthorized(server.dcId));
 }

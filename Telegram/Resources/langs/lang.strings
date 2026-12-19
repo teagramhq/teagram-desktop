@@ -403,6 +403,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 "lng_intro_server_title"             = "Your server";
 "lng_intro_server_desc"              = "Enter the address of the server you want to use.";
+"lng_intro_server_linked_title"       = "Different server: {server}";
+"lng_intro_server_linked_desc"        = "This link opens a separate account on {server}.";
+"lng_intro_server_same_server_invite_title" = "Another account on {server}";
+"lng_intro_server_same_server_invite_desc" = "This invite is for a server you already use. It will be added as a separate account on {server}.";
+"lng_fragment_link_other_server_title" = "Open a link on another server?";
+"lng_fragment_link_other_server_text" = "This link will connect to a different server:\n\n{server}\n\nContinue only if you recognize this server. It will be added as a separate account, keeping your existing accounts signed in.";
+"lng_fragment_link_same_server_title" = "Open this link?";
+"lng_fragment_link_same_server_text" = "This link opens on the server you are already signed in to:\n\n{server}\n\nContinue only if you recognize this link. It will open in your current account.";
+"lng_fragment_link_same_server_invite_title" = "Add another account on {server}?";
+"lng_fragment_link_same_server_invite_text" = "This invite is for the server you are already signed in to:\n\n{server}\n\nAccepting it will create a separate account and keep your current account signed in. Continue only if you recognize this invite.";
 "lng_intro_server_address_label"     = "Server address";
 "lng_intro_server_address_ph"        = "server.example.com:443";
 "lng_intro_server_continue"          = "Continue";
@@ -422,16 +432,21 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_intro_server_address_ipv6"      = "Put the IPv6 address in brackets, for example [2001:db8::1]:443.";
 "lng_intro_server_connecting"        = "Connecting…";
 "lng_intro_server_connect_failed"    = "Could not connect to this server. Check the address and your connection, then try again.";
+"lng_intro_server_key_missing"       = "This server did not provide a usable RSA key. Check its configuration and try again.";
 "lng_intro_server_unsupported"       = "This server could not complete the connection. Check the address or contact your server administrator.";
 "lng_intro_server_browser_only"      = "This server works only in the browser.";
 "lng_server_feature_unavailable"    = "This feature isn't available on this server.";
+"lng_signup_invite_other_server"    = "This invite is for {server}, not the server you chose here. Open the invite link again to add that server.";
 "lng_intro_server_save_failed"       = "Could not save this server on this device. Try again.";
 "lng_intro_server_key_mismatch"      = "This server no longer matches this account. Connection is blocked. Contact your server administrator.";
 "lng_intro_server_dc_mismatch"       = "This server's configuration does not match this account. Connection is blocked. Contact your server administrator.";
 "lng_intro_server_identity_title"     = "Server identity changed";
-"lng_intro_server_identity_changed"   = "The identity of the server pinned to this account has changed.\n\nPinned fingerprint: {pinned_fingerprint}\nPresented fingerprint: {presented_fingerprint}\n\nThe client cannot distinguish a legitimate key rotation from an interception, so the connection is blocked.\n\nCancel keeps this account and its current pin unchanged. Continue opens a final confirmation. Nothing is deleted until that final confirmation is explicitly accepted.";
+"lng_intro_server_identity_changed"   = "The identity of {server}, pinned to this account, has changed.\n\nPinned fingerprint: {pinned_fingerprint}\nPresented fingerprint: {presented_fingerprint}\n\nThe client cannot distinguish a legitimate key rotation from an interception, so the connection is blocked.\n\nCancel keeps this account and its current pin unchanged. Continue opens a final confirmation. Nothing is deleted until that final confirmation is explicitly accepted.";
+"lng_intro_server_identity_changed_accept_now" = "The identity of {server}, pinned to this account, has changed.\n\nPinned fingerprint: {pinned_fingerprint}\nPresented fingerprint: {presented_fingerprint}\n\nThe client cannot distinguish a legitimate key rotation from an interception, so the connection is blocked. Compare the presented fingerprint with the server's startup log before accepting. Accepting replaces this account's pinned key with the presented key and reconnects immediately. Cancel leaves the current pin unchanged.";
+"lng_intro_server_fingerprint_enroll" = "{server} presented this RSA key fingerprint: {presented_fingerprint}\n\nBefore continuing, compare this number with the server RSA key fingerprint in the server's startup log. This is the only way to verify the server's MTProto identity. Cancel leaves this account unpinned.";
 "lng_intro_server_identity_cancel"    = "Cancel";
 "lng_intro_server_identity_continue"  = "Continue to confirmation";
+"lng_intro_server_identity_accept_new_key_now" = "Accept new key and reconnect now";
 "lng_intro_server_identity_confirm_title" = "Confirm account deletion";
 "lng_intro_server_identity_confirm"   = "This is the final confirmation. Accepting permanently deletes this account's server-scoped keys, sessions, cached messages and peers, endpoint, and server identity before returning to enrollment. This cannot be undone.";
 "lng_intro_server_identity_confirm_forget" = "Delete account data and continue";
@@ -1478,6 +1493,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_passcode_create_button" = "Save Passcode";
 "lng_passcode_check_button" = "Submit";
 "lng_passcode_change_button" = "Save Passcode";
+"lng_passcode_save_failed" = "Could not save your passcode. Please try again.";
 "lng_passcode_create_title" = "Create Local Passcode";
 "lng_passcode_check_title" = "Enter Passcode";
 "lng_passcode_change_title" = "Enter Passcode";
@@ -4970,6 +4986,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_auction_preview_free_upgrade" = "You can upgrade your gift for free, sell it on the market, or set it as your profile cover.";
 
 "lng_accounts_limit_title" = "Limit Reached";
+"lng_accounts_save_failed" = "Could not save your accounts on this device. Signed-in accounts may be lost after a restart.";
 "lng_accounts_limit1#one" = "You have reached the limit of **{count}** connected account.";
 "lng_accounts_limit1#other" = "You have reached the limit of **{count}** connected accounts.";
 "lng_accounts_limit2" = "You can free one place by subscribing to **Telegram Premium** with one of these connected accounts:";

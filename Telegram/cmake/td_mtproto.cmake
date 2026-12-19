@@ -60,6 +60,11 @@ PRIVATE
     mtproto/mtproto_response.h
 )
 
+# mtproto_response implements the refusal queue used by the app's
+# lifecycle-regression hooks. Compile its test hook alongside mtp_instance.cpp.
+set_property(SOURCE ${src_loc}/mtproto/mtproto_response.cpp APPEND
+    PROPERTY COMPILE_DEFINITIONS TDESKTOP_LIFECYCLE_REGRESSION)
+
 target_include_directories(td_mtproto
 PUBLIC
     ${src_loc}

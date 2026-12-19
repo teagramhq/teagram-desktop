@@ -25,7 +25,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "core/application.h"
 #include "core/core_cloud_password.h"
+#include "mainwindow.h"
 #include "mtproto/mtproto_dc_options.h"
+#include "window/window_controller.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/facade.h" // MTP::RequestSent
 #include "base/bytes.h"
@@ -269,17 +271,21 @@ void UsernameWidget::submit() {
 			continue;
 		}
 		const auto &theirs = raw->mtp().dcOptions().customServer();
-		if (mine.empty()
-			|| theirs.empty()
-			|| mine.ip != theirs.ip
-			|| mine.port != theirs.port
-			|| !mine.key
+		if (mine.empty() || theirs.empty()
+			|| !MTP::SameCustomServerEndpoint(mine, theirs) || !mine.key
 			|| !theirs.key
 			|| mine.key->fingerprint() != theirs.key->fingerprint()) {
 			continue;
 		}
+		if (const auto linked = getData()->takeLinkedFragmentLink()) {
+			raw->setPendingConfirmedFragmentLink(*linked);
+		}
 		crl::on_main(raw, [=] {
 			Core::App().domain().activate(raw);
+			if (const auto window
+				= Core::App().separateWindowFor(not_null(raw))) {
+				window->widget()->openPendingLinkedFragmentLink();
+			}
 		});
 		return;
 	}

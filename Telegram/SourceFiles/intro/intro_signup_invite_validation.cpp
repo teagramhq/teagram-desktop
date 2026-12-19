@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "intro/intro_signup_invite_validation.h"
 
+#include "mtproto/mtproto_dc_options.h"
+
 namespace Intro::details {
 
 QString NormalizeInviteSecret(const QString &input) {
@@ -26,6 +28,25 @@ QString NormalizeInviteSecret(const QString &input) {
 		}
 	}
 	return result;
+}
+
+std::optional<QString> SignupInviteInputForServer(
+	const QString &input, const std::optional<QString> &linkedServerSelection,
+	const MTP::CustomServer &pin,
+	const std::optional<QString> &signupInviteDestination,
+	const QString &signupInviteOrigin) {
+	const auto matchesLinkedServer
+		= !linkedServerSelection
+		  || MTP::CustomServerMatchesSelection(*linkedServerSelection, pin);
+	const auto matchesInviteDestination
+		= !signupInviteDestination
+		  || MTP::CustomServerMatchesSelection(*signupInviteDestination, pin);
+	const auto matchesInviteOrigin
+		= signupInviteOrigin.isEmpty()
+		  || MTP::IsDefaultTeagramServerForOrigin(signupInviteOrigin, pin);
+	const auto matches = matchesLinkedServer && matchesInviteDestination
+						 && matchesInviteOrigin;
+	return matches ? std::optional<QString>(input) : std::nullopt;
 }
 
 bool ShouldStartInviteStep(bool inviteMode, bool inviteRejected,

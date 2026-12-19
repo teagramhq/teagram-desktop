@@ -13,10 +13,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/animations.h"
 #include "window/window_lock_widgets.h"
 #include "core/core_cloud_password.h"
+#include "core/fragment_link_v1.h"
 #include "media/player/media_player_float.h"
 
 #include <memory>
 #include <optional>
+#include <utility>
+#include <variant>
 
 namespace MTP {
 struct PinnedServerFailureReport;
@@ -57,7 +60,19 @@ enum class EmailStatus {
 	SetupRequired,
 };
 
+struct LinkedServer final {
+	QString selection;
+	QString displayHost;
+	bool sameServerInvite = false;
+	std::optional<std::variant<Core::FragmentLinkV1::Link, QString>> opening;
+};
+
 struct Data {
+	Data(not_null<Window::Controller *> controller,
+		 base::weak_ptr<Main::Account> accountBeforeIntro)
+		: controller(controller),
+		  accountBeforeIntro(std::move(accountBeforeIntro)) {}
+
 	// Required for the UserpicButton.
 	const not_null<Window::Controller*> controller;
 
@@ -108,6 +123,49 @@ struct Data {
 
 	rpl::event_stream<> updated;
 
+	[[nodiscard]] bool hasLinkedServer() const {
+		return _linkedServer.has_value();
+	}
+	[[nodiscard]] const std::optional<LinkedServer> &linkedServer() const {
+		return _linkedServer;
+	}
+	[[nodiscard]] std::optional<QString> linkedServerSelection() const {
+		return _linkedServer ? std::optional<QString>(_linkedServer->selection)
+							 : std::nullopt;
+	}
+	[[nodiscard]] std::optional<QString> signupInviteDestination() const {
+		if (!_linkedServer || !_linkedServer->opening
+			|| !std::holds_alternative<QString>(*_linkedServer->opening)) {
+			return std::nullopt;
+		}
+		return _linkedServer->selection;
+	}
+	void setLinkedServer(LinkedServer linkedServer) {
+		_linkedServer = std::move(linkedServer);
+	}
+	void clearLinkedSignupInviteDestination() {
+		if (_linkedServer && _linkedServer->opening
+			&& std::holds_alternative<QString>(*_linkedServer->opening)) {
+			_linkedServer->opening.reset();
+		}
+	}
+	[[nodiscard]] std::optional<Core::FragmentLinkV1::Link>
+	takeLinkedFragmentLink() {
+		if (!_linkedServer || !_linkedServer->opening) {
+			return std::nullopt;
+		}
+		const auto link
+			= std::get_if<Core::FragmentLinkV1::Link>(&*_linkedServer->opening);
+		if (!link) {
+			return std::nullopt;
+		}
+		auto result = std::move(*link);
+		_linkedServer->opening.reset();
+		return result;
+	}
+
+  private:
+	std::optional<LinkedServer> _linkedServer;
 };
 
 enum class StackAction {
@@ -131,12 +189,11 @@ enum class EnterPoint : uchar {
 	Qr,
 };
 
-void ShowServerIdentityChange(
-	not_null<Main::Account*> account,
-	const MTP::PinnedServerFailureReport &report,
-	std::shared_ptr<Ui::Show> show,
-	Fn<void()> resetDialog,
-	Fn<void()> failed);
+void ShowServerIdentityChange(not_null<Main::Account *> account,
+							  const MTP::PinnedServerFailureReport &report,
+							  std::shared_ptr<Ui::Show> show,
+							  Fn<void()> resetDialog, Fn<void()> failed,
+							  Fn<bool()> completeInPlace = {});
 
 class Widget
 	: public Ui::RpWidget
@@ -155,6 +212,10 @@ public:
 
 	void setInnerFocus();
 	void setSignupInviteSecret(QString secret, QString discoveryOrigin);
+	[[nodiscard]] std::optional<Core::FragmentLinkV1::Link>
+	takeLinkedFragmentLink() {
+		return _data.takeLinkedFragmentLink();
+	}
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	// Test-only entry point that uses the same history/animation wiring as
@@ -209,6 +270,8 @@ private:
 	void showServerIdentityChange(
 		const MTP::PinnedServerFailureReport &report);
 	void showServerCacheBindingMismatch();
+	[[nodiscard]] bool completeLinkedServerReenrollmentInPlace();
+	void releaseStepApisBeforeMtpDestroy();
 
 	// FloatDelegate
 	[[nodiscard]] auto floatPlayerDelegate()
@@ -262,7 +325,6 @@ private:
 	bool _nextShown = true;
 	bool _serverReenrollmentDialogShown = false;
 	Ui::Animations::Simple _nextShownAnimation;
-
 };
 
 } // namespace Intro

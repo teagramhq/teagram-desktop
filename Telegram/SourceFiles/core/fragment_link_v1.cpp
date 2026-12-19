@@ -21,7 +21,6 @@ namespace Core::FragmentLinkV1 {
 namespace {
 
 const auto kDefaultLinkDomain = u"https://web.teagram.io/"_q;
-const auto kDefaultServerHost = u"server.teagram.io"_q;
 constexpr auto kTextAlphabet = "0123456789abcdefghijklmnopqrstuvwxyz-._:";
 constexpr auto kMaxId = std::numeric_limits<qint64>::max();
 
@@ -656,15 +655,103 @@ UrlResult DecodeUrl(const QString &url) {
 				   : UrlResult{UrlStatus::Invalid, {}};
 }
 
+namespace {
+
+[[nodiscard]] ConfirmationGate &PendingConfirmationGate() {
+	static auto gate = ConfirmationGate();
+	return gate;
+}
+
+} // namespace
+
+void CancelPendingConsentForStartUrls(const QList<QUrl> &urls) {
+	if (!urls.isEmpty()) {
+		PendingConfirmationGate().cancel();
+	}
+}
+
+UrlResult DecodeUrlForDispatch(ConfirmationGate &gate, const QString &url) {
+	gate.cancel();
+	return DecodeUrl(url);
+}
+
+bool DispatchUrl(ConfirmationGate &gate, const QString &url,
+				 UrlDispatchHandlers handlers,
+				 const MTP::CustomServer *originatingPin) {
+	Expects(handlers.showOtherServerConfirmation != nullptr);
+	Expects(handlers.openOtherServer != nullptr);
+	Expects(handlers.openDefaultServer != nullptr);
+	Expects(handlers.openSourceAccount != nullptr);
+	const auto result = DecodeUrlForDispatch(gate, url);
+	if (result.status == UrlStatus::NotV1) {
+		return false;
+	} else if (result.status == UrlStatus::Invalid) {
+		return true;
+	}
+	const auto sameHost = originatingPin && !result.link.host.isEmpty()
+						  && MTP::CustomServerMatchesSelection(result.link.host,
+															   *originatingPin);
+	const auto sameOriginRoute
+		= sameHost && result.link.type != Type::SignUpInvite;
+	const auto prompt = !sameHost ? ConfirmationPrompt::OtherServer
+								  : (result.link.type == Type::SignUpInvite
+										 ? ConfirmationPrompt::SameServerInvite
+										 : ConfirmationPrompt::SameServer);
+	const auto showConfirmation
+		= std::move(handlers.showOtherServerConfirmation);
+	auto openOtherServer = std::move(handlers.openOtherServer);
+	auto openSourceAccount = std::move(handlers.openSourceAccount);
+	const auto showFor = [&](ConfirmationPrompt prompt) {
+		return [show = showConfirmation, prompt](const Link &link,
+												 ConsentResult consent) {
+			return show(link, prompt, std::move(consent));
+		};
+	};
+	if (!RequiresCrossServerConsent(result.link)) {
+		handlers.openDefaultServer(result.link);
+	} else if (sameOriginRoute) {
+		gate.request(result.link, showFor(prompt),
+					 [open = std::move(openSourceAccount)](
+						 const Link &confirmed) { open(confirmed); });
+	} else {
+		gate.request(result.link, showFor(prompt),
+					 [open = std::move(openOtherServer)](
+						 const Link &confirmed) { open(confirmed); });
+	}
+	return true;
+}
+
+bool DispatchUrl(const QString &url, UrlDispatchHandlers handlers,
+				 const MTP::CustomServer *originatingPin) {
+	return DispatchUrl(PendingConfirmationGate(), url, std::move(handlers),
+					   originatingPin);
+}
+
 bool IsV1UrlCandidate(const QString &url) {
 	return DecodeUrl(url).status != UrlStatus::NotV1;
 }
 
-bool CanOpenOnDefaultServer(const Link &link) { return link.host.isEmpty(); }
+bool CanOpenOnDefaultServer(const Link &link) {
+	if (link.host.isEmpty()) {
+		return true;
+	}
+	const auto selection = MTP::CheckServerSelection(link.host);
+	return selection.valid() && selection.host == kDefaultServerHost
+		   && selection.operationalPort == 443;
+}
+
+bool RequiresCrossServerConsent(const Link &link) {
+	return !CanOpenOnDefaultServer(link);
+}
 
 std::optional<Type> AccountDispatchForClick(const Link &link,
 											const MTP::CustomServer &server) {
-	if (!MTP::IsDefaultTeagramServer(server) || !CanOpenOnDefaultServer(link)) {
+	const auto matchesServer
+		= CanOpenOnDefaultServer(link)
+			  ? MTP::IsDefaultTeagramServer(server)
+			  : !link.host.isEmpty()
+					&& MTP::CustomServerMatchesSelection(link.host, server);
+	if (!matchesServer) {
 		return std::nullopt;
 	}
 	switch (link.type) {

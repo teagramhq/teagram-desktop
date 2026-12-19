@@ -163,6 +163,7 @@ private:
 	bool _cloudPwd = false;
 	CloudFields _cloudFields;
 	mtpRequestId _setRequest = 0;
+	bool _localPasscodeSavePending = false;
 
 	crl::time _lastSrpIdInvalidTime = 0;
 	bool _skipEmailWarning = false;

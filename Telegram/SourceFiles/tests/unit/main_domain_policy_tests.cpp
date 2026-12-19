@@ -7,9 +7,37 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "main/main_app_config.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 #include "main/main_domain_policy.h"
+#include "mtproto/mtproto_config.h"
+#include "mtproto/mtproto_dc_options.h"
+#include "mtproto/mtp_instance.h"
+#include "storage/storage_account.h"
+#include "storage/details/storage_file_utilities.h"
+#include "storage/storage_domain.h"
 
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QEventLoop>
+#include <QtCore/QMutex>
+#include <QtCore/QTemporaryDir>
+#include <QtCore/QTimer>
+#include <QtCore/QWaitCondition>
+
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
+
+static_assert(!std::is_default_constructible_v<Main::PendingLinkedServer>);
+static_assert(!std::is_aggregate_v<Main::PendingLinkedServer>);
+static_assert(!std::is_default_constructible_v<Storage::AccountsWriteSnapshot>);
 
 TEST_CASE(SignupInviteSlotSelectionSkipsSessionedAccounts) {
 	using Main::details::SelectSignupInviteSlot;
@@ -24,6 +52,82 @@ TEST_CASE(SignupInviteSlotSelectionSkipsSessionedAccounts) {
 	if (selected) {
 		CHECK(*selected == 1U);
 	}
+}
+
+TEST_CASE(DefaultServerLinkSelectsAnAvailablePinnedAccount) {
+	using Main::details::DefaultServerLinkAccountSlot;
+	using Main::details::SelectDefaultServerLinkAccount;
+
+	const auto slots = std::vector<DefaultServerLinkAccountSlot>{
+		{.hasSession = true, .sameEnvironment = true},
+		{.sameEnvironment = true, .defaultServer = true},
+		{.sameEnvironment = true, .defaultServer = true, .blocked = true},
+		{.sameEnvironment = true,
+		 .defaultServer = true,
+		 .serverReenrollmentReserved = true},
+	};
+	const auto selected = SelectDefaultServerLinkAccount(slots);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(*selected == 1U);
+	}
+}
+
+TEST_CASE(DefaultServerLinkPrefersAnAuthorizedPinnedAccount) {
+	using Main::details::DefaultServerLinkAccountSlot;
+	using Main::details::SelectDefaultServerLinkAccount;
+
+	const auto slots = std::vector<DefaultServerLinkAccountSlot>{
+		{.sameEnvironment = true, .defaultServer = true},
+		{.hasSession = true, .sameEnvironment = true, .defaultServer = true},
+		{.hasSession = true, .sameEnvironment = false, .defaultServer = true},
+		{.hasSession = true,
+		 .sameEnvironment = true,
+		 .defaultServer = true,
+		 .serverReenrollmentReserved = true},
+	};
+	const auto selected = SelectDefaultServerLinkAccount(slots);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(*selected == 1U);
+	}
+	CHECK(!SelectDefaultServerLinkAccount({
+		{.sameEnvironment = false, .defaultServer = true},
+		{.sameEnvironment = true, .defaultServer = true, .blocked = true},
+	}));
+}
+
+TEST_CASE(ReenrollmentAccountsAreNotReusableAtTheAccountLimit) {
+	using Main::details::CanReuseSessionlessAccount;
+
+	CHECK(CanReuseSessionlessAccount(false, true, false));
+	CHECK(!CanReuseSessionlessAccount(false, true, true));
+	CHECK(!CanReuseSessionlessAccount(true, true, false));
+	CHECK(!CanReuseSessionlessAccount(false, false, false));
+}
+
+TEST_CASE(ReenrollmentAccountsAreNotChosenForActivation) {
+	using Main::details::AccountActivationSlot;
+	using Main::details::SelectAccountForActivation;
+
+	const auto slots = std::vector<AccountActivationSlot>{
+		{.index = 0, .serverReenrollmentReserved = true},
+		{.index = 1, .serverReenrollmentReserved = true},
+		{.index = 2},
+	};
+	const auto selected = SelectAccountForActivation(0, slots);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(*selected == 2);
+	}
+	CHECK(SelectAccountForActivation(2, slots) == selected);
+	CHECK(SelectAccountForActivation(1, slots) == selected);
+
+	const auto reserved = std::vector<AccountActivationSlot>{
+		{.index = 0, .serverReenrollmentReserved = true},
+		{.index = 1, .serverReenrollmentReserved = true},
+	};
+	CHECK(!SelectAccountForActivation(0, reserved));
 }
 
 TEST_CASE(SignupInviteSlotSelectionFailsWhenAllSlotsAreUnavailable) {
@@ -52,15 +156,6 @@ TEST_CASE(SignupInviteSlotSelectionRequiresAnUnsessionedDefaultOriginSlot) {
 	if (selected) {
 		CHECK(*selected == 3U);
 	}
-}
-
-TEST_CASE(SignupInviteMayBeRetainedOnlyBeforeEnrollmentOrOnDefaultOrigin) {
-	using Main::details::CanReceiveDefaultServerSignupInvite;
-
-	CHECK(CanReceiveDefaultServerSignupInvite(false, false, false));
-	CHECK(CanReceiveDefaultServerSignupInvite(true, true, false));
-	CHECK(!CanReceiveDefaultServerSignupInvite(true, false, false));
-	CHECK(!CanReceiveDefaultServerSignupInvite(false, false, true));
 }
 
 TEST_CASE(SignupInviteSlotReuseDeliversSecretToOpenPrimaryIntro) {
@@ -125,4 +220,1119 @@ TEST_CASE(SignupInviteQueuesWhenNoIntroIsOpen) {
 		[&] { pendingInvite = u"signup-secret"_q; });
 	CHECK(!liveIntroCalled);
 	CHECK_EQ(pendingInvite, u"signup-secret"_q);
+}
+
+TEST_CASE(PendingConfirmedLinkWaitsForAnUnlockedMainWindow) {
+	using Main::details::CanOpenPendingConfirmedLink;
+
+	CHECK(CanOpenPendingConfirmedLink(true, false, false));
+	CHECK(!CanOpenPendingConfirmedLink(true, true, false));
+	CHECK(!CanOpenPendingConfirmedLink(true, false, true));
+	CHECK(!CanOpenPendingConfirmedLink(false, false, false));
+}
+
+TEST_CASE(AppConfigRefreshWaitsForReenrollmentResumeBeforeSignup) {
+	auto gate = MTP::ServerEnrollmentGate(true);
+	auto lifetime = rpl::lifetime();
+	auto events = std::vector<QString>();
+	Main::details::RefreshAppConfigWhenServerReady(
+		&gate, [&] { events.push_back(u"config"_q); }, lifetime);
+	CHECK(events.empty());
+
+	const auto committed = MTP::CommitServerEnrollment(
+		[] { return true; }, [] { return true; },
+		[&] { gate.resumeIf(true, [&] { CHECK(gate.start()); }, [] {}); });
+	CHECK(committed);
+	CHECK(events == (std::vector<QString>{u"config"_q}));
+
+	events.push_back(u"signup"_q);
+	CHECK(events == (std::vector<QString>{u"config"_q, u"signup"_q}));
+}
+
+TEST_CASE(AccountsWriteRetriesUntilSuccessWithoutShowingFailure) {
+	using Main::details::WriteAccountsWithRetries;
+
+	struct StorageStub {
+		int writeAttempts = 0;
+		bool beginWriteOperation() { return true; }
+		bool writeAccounts(bool sync) {
+			CHECK(sync);
+			return ++writeAttempts == 3;
+		}
+	};
+	auto storage = StorageStub();
+	auto failedAttempts = std::vector<int>();
+	auto failureToastCount = 0;
+	const auto succeeded = WriteAccountsWithRetries(
+		storage, [&](int attempt) { failedAttempts.push_back(attempt); },
+		[&] { ++failureToastCount; });
+
+	CHECK(succeeded);
+	CHECK_EQ(storage.writeAttempts, 3);
+	CHECK(failedAttempts == (std::vector<int>{1, 2}));
+	CHECK_EQ(failureToastCount, 0);
+}
+
+TEST_CASE(AccountsWriteShowsFailureAfterExhaustingRetries) {
+	using Main::details::WriteAccountsWithRetries;
+
+	struct StorageStub {
+		int writeAttempts = 0;
+		bool beginWriteOperation() { return true; }
+		bool writeAccounts(bool sync) {
+			CHECK(sync);
+			++writeAttempts;
+			return false;
+		}
+	};
+	auto storage = StorageStub();
+	auto failedAttempts = std::vector<int>();
+	auto failureToastCount = 0;
+	const auto succeeded = WriteAccountsWithRetries(
+		storage, [&](int attempt) { failedAttempts.push_back(attempt); },
+		[&] { ++failureToastCount; });
+
+	CHECK(!succeeded);
+	CHECK_EQ(storage.writeAttempts, 3);
+	CHECK(failedAttempts == (std::vector<int>{1, 2, 3}));
+	CHECK_EQ(failureToastCount, 1);
+}
+
+TEST_CASE(AccountsWriteRetryFailureCompletesOnMainScheduler) {
+	using Main::details::WriteAccountsWithRetriesAsync;
+
+	struct StorageStub {
+		int *writeAttempts = nullptr;
+		int *leaseAttempts = nullptr;
+		bool beginWriteOperation() {
+			++*leaseAttempts;
+			return true;
+		}
+		bool writeAccounts(bool sync) {
+			CHECK(sync);
+			++*writeAttempts;
+			return false;
+		}
+	};
+	auto writeAttempts = 0;
+	auto leaseAttempts = 0;
+	auto failedAttempts = std::vector<int>();
+	auto worker = std::function<void()>();
+	auto main = std::function<void()>();
+	auto completed = false;
+	auto succeeded = false;
+
+	WriteAccountsWithRetriesAsync(
+		[&](auto task) { worker = std::move(task); },
+		[&](auto task) { main = std::move(task); },
+		StorageStub{&writeAttempts, &leaseAttempts},
+		[&](int attempt) { failedAttempts.push_back(attempt); },
+		[&](bool result) {
+			completed = true;
+			succeeded = result;
+		});
+
+	CHECK_EQ(writeAttempts, 0);
+	CHECK(!completed);
+	CHECK(static_cast<bool>(worker));
+	worker();
+
+	CHECK_EQ(writeAttempts, 3);
+	CHECK_EQ(leaseAttempts, 3);
+	CHECK(failedAttempts == (std::vector<int>{1, 2, 3}));
+	CHECK(!completed);
+	CHECK(static_cast<bool>(main));
+	main();
+
+	CHECK(completed);
+	CHECK(!succeeded);
+}
+
+TEST_CASE(AccountsWriteWorkerDoesNotWriteAfterStorageShutdown) {
+	using Main::details::WriteAccountsWithRetriesAsync;
+
+	auto gate = Storage::details::WriteOperationGate();
+	gate.stop([] {});
+	auto writeAttempts = 0;
+	auto leaseAttempts = 0;
+	struct StorageStub {
+		Storage::details::WriteOperationGate *gate = nullptr;
+		int *writeAttempts = nullptr;
+		int *leaseAttempts = nullptr;
+		Storage::details::WriteOperation beginWriteOperation() {
+			++*leaseAttempts;
+			return gate->begin();
+		}
+		bool writeAccounts(bool sync) {
+			CHECK(sync);
+			++*writeAttempts;
+			return false;
+		}
+	};
+	auto storage = StorageStub{&gate, &writeAttempts, &leaseAttempts};
+	auto worker = std::function<void()>();
+	auto main = std::function<void()>();
+	auto completed = false;
+	auto succeeded = true;
+
+	WriteAccountsWithRetriesAsync([&](auto task) { worker = std::move(task); },
+								  [&](auto task) { main = std::move(task); },
+								  std::move(storage), [](int) {},
+								  [&](bool result) {
+									  completed = true;
+									  succeeded = result;
+								  });
+
+	CHECK(static_cast<bool>(worker));
+	worker();
+	CHECK_EQ(leaseAttempts, 1);
+	CHECK_EQ(writeAttempts, 0);
+	CHECK(static_cast<bool>(main));
+	main();
+	CHECK(completed);
+	CHECK(!succeeded);
+}
+
+TEST_CASE(SupersededAccountWriteSnapshotDoesNotOverwriteNewerState) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	{
+		auto domain = Main::Domain(u"accounts-write-snapshot"_q);
+		domain.local().startFromScratch();
+		auto oldSnapshot = domain.local().prepareAccountsWrite();
+		domain.activateFromStorage(99);
+		auto newSnapshot = domain.local().prepareAccountsWrite();
+		CHECK(newSnapshot.writeAccounts(true));
+
+		const auto destination
+			= QDir(directory.path())
+				  .filePath(u"tdata/key_accounts-write-snapshots"_q);
+		auto read = [&] {
+			auto file = QFile(destination);
+			CHECK(file.open(QIODevice::ReadOnly));
+			return file.readAll();
+		};
+		const auto before = read();
+		CHECK(!before.isEmpty());
+
+		CHECK(oldSnapshot.writeAccounts(true));
+		CHECK_EQ(read(), before);
+	}
+	CHECK(QDir::setCurrent(originalPath));
+}
+
+TEST_CASE(AccountsWriteRetriesObserveARealDiskFailure) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	{
+		auto domain = Main::Domain(u"accounts-write-failure"_q);
+		domain.local().startFromScratch();
+		CHECK(!domain.accounts().empty());
+
+		const auto destination
+			= QDir(directory.path())
+				  .filePath(u"tdata/key_accounts-write-failure"_q);
+		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+			const auto blocked = destination + suffix;
+			QFile::remove(blocked);
+			CHECK(QDir().mkpath(blocked));
+		}
+		CHECK(!domain.local().writeAccounts(true));
+
+		struct StorageWriter {
+			Storage::Domain &domain;
+			int writeAttempts = 0;
+			bool beginWriteOperation() { return true; }
+			bool writeAccounts(bool sync) {
+				CHECK(sync);
+				++writeAttempts;
+				return domain.writeAccounts(sync);
+			}
+		};
+		auto storage = StorageWriter{domain.local()};
+		auto failedAttempts = std::vector<int>();
+		auto failureToastCount = 0;
+		const auto succeeded = Main::details::WriteAccountsWithRetries(
+			storage, [&](int attempt) { failedAttempts.push_back(attempt); },
+			[&] { ++failureToastCount; });
+
+		CHECK(!succeeded);
+		CHECK_EQ(storage.writeAttempts, 3);
+		CHECK(failedAttempts == (std::vector<int>{1, 2, 3}));
+		CHECK_EQ(failureToastCount, 1);
+		Storage::details::Sync();
+	}
+	CHECK(QDir::setCurrent(originalPath));
+}
+
+TEST_CASE(FailedLatestAccountWriteReschedulesAfterDelayedOlderWorker) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-write-reschedule"_q;
+	auto delayedOldWorker = std::function<void()>();
+	auto delayedOldCompletion = std::function<void()>();
+	auto delayedOldSucceeded = false;
+	auto retrySnapshot = std::optional<Storage::AccountsWriteSnapshot>();
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		const auto oldSnapshot = domain.local().prepareAccountsWrite();
+		Main::details::WriteAccountsWithRetriesAsync(
+			[&](auto task) { delayedOldWorker = std::move(task); },
+			[&](auto task) { delayedOldCompletion = std::move(task); },
+			oldSnapshot, [](int) {},
+			[&](bool succeeded) { delayedOldSucceeded = succeeded; });
+		auto added = std::make_unique<Main::Account>(&domain, dataName, 1);
+		domain.accountAddedInStorage({.index = 1, .account = std::move(added)});
+		auto latestSnapshot = domain.local().prepareAccountsWrite();
+		const auto keyPath
+			= QDir(directory.path())
+				  .filePath(u"tdata/key_accounts-write-reschedule"_q);
+		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+			const auto blocked = keyPath + suffix;
+			QFile::remove(blocked);
+			CHECK(QDir().mkpath(blocked));
+		}
+		CHECK(!latestSnapshot.writeAccounts(true));
+		Main::details::RetryAccountsWriteAfterFailure(false, [&] {
+			retrySnapshot = domain.local().prepareAccountsWrite();
+		});
+		CHECK(retrySnapshot.has_value());
+		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+			CHECK(QDir(keyPath + suffix).removeRecursively());
+		}
+		CHECK(static_cast<bool>(delayedOldWorker));
+		if (delayedOldWorker) {
+			delayedOldWorker();
+		}
+		CHECK(static_cast<bool>(delayedOldCompletion));
+		if (delayedOldCompletion) {
+			delayedOldCompletion();
+		}
+		CHECK(delayedOldSucceeded);
+		CHECK(retrySnapshot && retrySnapshot->writeAccounts(true));
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(QByteArray())
+			  == Storage::StartResult::Success);
+		CHECK_EQ(int(restarted.accounts().size()), 2);
+	}
+}
+
+TEST_CASE(AsyncPasscodeChangePublishesAfterAccountsWrite) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-async"_q;
+	const auto passcode = QByteArray("async-passcode");
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		auto passcodeSignals = 0;
+		auto lifetime = rpl::lifetime();
+		domain.local().localPasscodeChanged()
+			| rpl::on_next([&] { ++passcodeSignals; }, lifetime);
+		auto completed = false;
+		auto result = Storage::PasscodeChangeResult::WriteFailed;
+		auto loop = QEventLoop();
+		QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+		domain.local().setPasscodeAsync(
+			passcode, [&](Storage::PasscodeChangeResult changed) {
+				completed = true;
+				result = changed;
+				loop.quit();
+			});
+		CHECK(domain.local().checkPasscode(QByteArray()));
+		CHECK(!domain.local().checkPasscode(passcode));
+		CHECK_EQ(passcodeSignals, 0);
+		if (!completed) {
+			loop.exec();
+		}
+		CHECK(completed);
+		CHECK(result == Storage::PasscodeChangeResult::Saved);
+		CHECK_EQ(passcodeSignals, 1);
+		CHECK(domain.local().checkPasscode(passcode));
+		CHECK(!domain.local().checkPasscode(QByteArray()));
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(passcode)
+			  == Storage::StartResult::Success);
+		CHECK(restarted.local().checkPasscode(passcode));
+	}
+}
+
+TEST_CASE(AsyncPasscodeChangeSurvivesAccountSnapshotInterleavingAndRestart) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-interleaving"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode(oldPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+
+		auto workers = std::vector<Fn<void()>>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { workers.push_back(std::move(task)); });
+		const auto runWorker = [&](std::size_t index) {
+			auto task = std::move(workers[index]);
+			auto worker
+				= std::thread([task = std::move(task)]() mutable { task(); });
+			worker.join();
+		};
+
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		auto passcodeDone = false;
+		auto passcodeResult = Storage::PasscodeChangeResult::WriteFailed;
+		domain.local().setPasscodeAsync(
+			newPasscode, [&](Storage::PasscodeChangeResult result) {
+				passcodeDone = true;
+				passcodeResult = result;
+				loop.quit();
+			});
+		CHECK_EQ(int(workers.size()), 1);
+		if (!workers.empty()) {
+			runWorker(0);
+		}
+		// The first write is on disk, but its main-thread completion has not
+		// run. An account switch writes a newer snapshot in this window.
+		const auto accountSnapshot = domain.local().prepareAccountsWrite();
+		CHECK(accountSnapshot.writeAccountsResult(true)
+			  == Storage::AccountsWriteResult::Written);
+		if (!passcodeDone) {
+			timeout.start(5000);
+			loop.exec();
+		}
+		CHECK(passcodeDone);
+		CHECK(passcodeResult == Storage::PasscodeChangeResult::Saved);
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(newPasscode)
+			  == Storage::StartResult::Success);
+		CHECK(restarted.local().checkPasscode(newPasscode));
+		CHECK(!restarted.local().checkPasscode(oldPasscode));
+	}
+}
+
+TEST_CASE(AsyncPasscodeFailureInvalidatesPendingAccountSnapshot) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-failed-interleaving"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode(oldPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+
+		auto workers = std::vector<Fn<void()>>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { workers.push_back(std::move(task)); });
+		const auto runWorker = [&](std::size_t index) {
+			auto task = std::move(workers[index]);
+			auto worker
+				= std::thread([task = std::move(task)]() mutable { task(); });
+			worker.join();
+		};
+
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		auto passcodeDone = false;
+		auto passcodeResult = Storage::PasscodeChangeResult::Saved;
+		domain.local().setPasscodeAsync(
+			newPasscode, [&](Storage::PasscodeChangeResult result) {
+				passcodeDone = true;
+				passcodeResult = result;
+				loop.quit();
+			});
+		CHECK_EQ(int(workers.size()), 1);
+		const auto lateSnapshot = domain.local().prepareAccountsWrite();
+		auto lateWorker = Fn<void()>();
+		auto lateCompletion = Fn<void()>();
+		auto lateWriteSucceeded = false;
+		Main::details::WriteAccountsWithRetriesAsync(
+			[&](auto task) { lateWorker = std::move(task); },
+			[&](auto task) { lateCompletion = std::move(task); }, lateSnapshot,
+			[](int) {},
+			[&](bool succeeded) { lateWriteSucceeded = succeeded; });
+		if (!workers.empty()) {
+			runWorker(0);
+		}
+		if (!passcodeDone) {
+			timeout.start(5000);
+			loop.exec();
+		}
+		CHECK(passcodeDone);
+		CHECK(passcodeResult == Storage::PasscodeChangeResult::WriteFailed);
+		CHECK(domain.local().checkPasscode(oldPasscode));
+		CHECK(!domain.local().checkPasscode(newPasscode));
+		CHECK(static_cast<bool>(lateWorker));
+		if (lateWorker) {
+			lateWorker();
+		}
+		CHECK(static_cast<bool>(lateCompletion));
+		if (lateCompletion) {
+			lateCompletion();
+		}
+		CHECK(lateWriteSucceeded);
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(oldPasscode)
+			  == Storage::StartResult::Success);
+		CHECK(restarted.local().checkPasscode(oldPasscode));
+		CHECK(!restarted.local().checkPasscode(newPasscode));
+	}
+}
+
+TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"reenrollment-marker-reservation"_q;
+	const auto localKey
+		= std::make_shared<MTP::AuthKey>(MTP::AuthKey::Data{{gsl::byte{}}});
+	auto markerDone = false;
+	auto markerWritten = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	{
+		auto owner = Main::Domain(dataName);
+		auto account = std::make_unique<Main::Account>(&owner, dataName, 0);
+		account->local().setLocalKeyForTest(localKey);
+		account->local().reserveServerReenrollmentSlot();
+		auto delayedWorker = Fn<void()>();
+		account->local().setServerReenrollmentTombstoneWriteRunnerForTest(
+			[&](Fn<void()> task) { delayedWorker = std::move(task); });
+		account->local().writeServerReenrollmentTombstoneAsync(
+			[&](bool written) {
+				markerDone = true;
+				markerWritten = written;
+				loop.quit();
+			});
+		CHECK(bool(delayedWorker));
+		CHECK(!markerDone);
+		const auto reserved = account->local().serverReenrollmentSlotReserved();
+		// Closing the last window leaves a sessionless account eligible for
+		// removal unless the pending marker reserves its index.
+		CHECK(
+			!Main::details::CanReuseSessionlessAccount(false, true, reserved));
+		CHECK(!Main::details::CanRemoveRedundantAccount(false, false, false,
+														reserved));
+		CHECK(!Main::details::CanActivateAccount(reserved));
+		if (delayedWorker) {
+			auto worker = std::thread(
+				[task = std::move(delayedWorker)]() mutable { task(); });
+			worker.join();
+		}
+		if (!markerDone) {
+			timeout.start(5000);
+			loop.exec();
+		}
+		CHECK(markerDone);
+		CHECK(markerWritten);
+		CHECK(account->local().serverReenrollmentPending());
+	}
+	Storage::details::Sync();
+	{
+		auto reopenedOwner = Main::Domain(dataName);
+		auto reopened = Main::Account(&reopenedOwner, dataName, 0);
+		CHECK(reopened.local().serverReenrollmentPending());
+	}
+}
+
+TEST_CASE(FailedAsyncReenrollmentMarkerCachesWorkerObservedFileState) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"reenrollment-marker-failed-async"_q;
+	const auto localKey
+		= std::make_shared<MTP::AuthKey>(MTP::AuthKey::Data{{gsl::byte{}}});
+	auto owner = Main::Domain(dataName);
+	auto account = std::make_unique<Main::Account>(&owner, dataName, 0);
+	account->local().setLocalKeyForTest(localKey);
+	CHECK(account->local().writeServerReenrollmentTombstone());
+	account->local().failServerReenrollmentTombstoneWriteForTest();
+
+	auto delayedWorker = Fn<void()>();
+	account->local().setServerReenrollmentTombstoneWriteRunnerForTest(
+		[&](Fn<void()> task) { delayedWorker = std::move(task); });
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto done = false;
+	auto written = true;
+	account->local().writeServerReenrollmentTombstoneAsync([&](bool result) {
+		done = true;
+		written = result;
+		loop.quit();
+	});
+	CHECK(static_cast<bool>(delayedWorker));
+	if (!delayedWorker) {
+		return;
+	}
+	auto worker
+		= std::thread([task = std::move(delayedWorker)]() mutable { task(); });
+	worker.join();
+	const auto markerDirectory = QDir(directory.path() + u"/tdata"_q);
+	const auto markers
+		= markerDirectory.entryList({u"server_reenrollment_*"_q},
+									QDir::Files | QDir::Hidden | QDir::System);
+	CHECK(!markers.isEmpty());
+	for (const auto &name : markers) {
+		QFile::remove(markerDirectory.filePath(name));
+	}
+	if (!done) {
+		timeout.start(5000);
+		loop.exec();
+	}
+	CHECK(done);
+	CHECK(!written);
+	CHECK(account->local().serverReenrollmentPending());
+}
+
+TEST_CASE(ShutdownFlushesLatestAccountsBeforeDelayedWriteAndRestart) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-write-shutdown"_q;
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		auto delayedWorker = std::function<void()>();
+		auto delayedCompletion = std::function<void()>();
+		auto delayedWorkerSucceeded = false;
+		Main::details::WriteAccountsWithRetriesAsync(
+			[&](auto task) { delayedWorker = std::move(task); },
+			[&](auto task) { delayedCompletion = std::move(task); },
+			domain.local().prepareAccountsWrite(), [](int) {},
+			[&](bool succeeded) { delayedWorkerSucceeded = succeeded; });
+		auto linked = std::make_unique<Main::Account>(&domain, dataName, 1);
+		domain.accountAddedInStorage(
+			{.index = 1, .account = std::move(linked)});
+
+		CHECK(Main::details::FlushPendingAccountsWriteBeforeFinish(
+			true, domain.local(), [](int) {}));
+		CHECK(bool(delayedWorker));
+		delayedWorker();
+		CHECK(bool(delayedCompletion));
+		delayedCompletion();
+		CHECK(delayedWorkerSucceeded);
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(QByteArray())
+			  == Storage::StartResult::Success);
+		CHECK_EQ(int(restarted.accounts().size()), 2);
+	}
+}
+
+TEST_CASE(FailedPasscodeWriteKeepsPreviousPasscodeUntilRetry) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"passcode-write-retry"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	const auto keyPath
+		= QDir(directory.path()).filePath(u"tdata/key_passcode-write-retry"_q);
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(!domain.local().hasLocalPasscode());
+		CHECK(domain.local().setPasscode(oldPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+
+		auto changeSignals = 0;
+		auto lifetime = rpl::lifetime();
+		domain.local().localPasscodeChanged()
+			| rpl::on_next([&] { ++changeSignals; }, lifetime);
+
+		CHECK(QFile::rename(keyPath + u"s"_q, keyPath + u"1"_q));
+		for (const auto &suffix : {u"s"_q, u"0"_q}) {
+			const auto blocked = keyPath + suffix;
+			CHECK(QDir().mkpath(blocked));
+		}
+		CHECK(domain.local().setPasscode(newPasscode)
+			  == Storage::PasscodeChangeResult::WriteFailed);
+		CHECK(domain.local().checkPasscode(oldPasscode));
+		CHECK(!domain.local().checkPasscode(newPasscode));
+		CHECK(domain.local().hasLocalPasscode());
+		CHECK_EQ(changeSignals, 0);
+
+		for (const auto &suffix : {u"s"_q, u"0"_q}) {
+			CHECK(QDir(keyPath + suffix).removeRecursively());
+		}
+	}
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(oldPasscode)
+			  == Storage::StartResult::Success);
+		CHECK(restarted.local().checkPasscode(oldPasscode));
+		CHECK(!restarted.local().checkPasscode(newPasscode));
+
+		auto changeSignals = 0;
+		auto lifetime = rpl::lifetime();
+		restarted.local().localPasscodeChanged()
+			| rpl::on_next([&] { ++changeSignals; }, lifetime);
+		CHECK(restarted.local().setPasscode(newPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+		CHECK(restarted.local().checkPasscode(newPasscode));
+		CHECK(restarted.local().hasLocalPasscode());
+		CHECK_EQ(changeSignals, 1);
+	}
+}
+
+TEST_CASE(AsyncPasscodeFailureRejectsSnapshotsUntilUiCompletion) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-rejected-generation"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	auto domain = Main::Domain(dataName);
+	domain.local().startFromScratch();
+	CHECK(domain.local().setPasscode(oldPasscode)
+		  == Storage::PasscodeChangeResult::Saved);
+	auto workerTask = Fn<void()>();
+	domain.local().setAccountsWriteAsyncRunnerForTest(
+		[&](Fn<void()> task) { workerTask = std::move(task); });
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto done = false;
+	auto result = Storage::PasscodeChangeResult::Saved;
+	domain.local().setPasscodeAsync(newPasscode,
+									[&](Storage::PasscodeChangeResult value) {
+										done = true;
+										result = value;
+										loop.quit();
+									});
+	CHECK(static_cast<bool>(workerTask));
+	if (!workerTask) {
+		return;
+	}
+	const auto inFlight = domain.local().prepareAccountsWrite();
+	auto worker
+		= std::thread([task = std::move(workerTask)]() mutable { task(); });
+	worker.join();
+	const auto afterFailure = domain.local().prepareAccountsWrite();
+	CHECK(afterFailure.writeAccountsResult(true)
+		  == Storage::AccountsWriteResult::Superseded);
+	if (!done) {
+		timeout.start(5000);
+		loop.exec();
+	}
+	CHECK(done);
+	CHECK(result == Storage::PasscodeChangeResult::WriteFailed);
+	CHECK(domain.local().checkPasscode(oldPasscode));
+	CHECK(!domain.local().checkPasscode(newPasscode));
+	CHECK(domain.local().prepareAccountsWrite().writeAccountsResult(true)
+		  == Storage::AccountsWriteResult::Written);
+	static_cast<void>(inFlight);
+	Storage::details::Sync();
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start(oldPasscode)
+		  == Storage::StartResult::Success);
+	CHECK(restarted.local().checkPasscode(oldPasscode));
+	CHECK(!restarted.local().checkPasscode(newPasscode));
+}
+
+TEST_CASE(ShutdownFlushAfterRejectedPasscodeWriteKeepsNewAccount) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-shutdown-rejected"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode(oldPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+
+		auto workerTask = Fn<void()>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { workerTask = std::move(task); });
+		auto passcodeDone = false;
+		domain.local().setPasscodeAsync(
+			newPasscode,
+			[&](Storage::PasscodeChangeResult) { passcodeDone = true; });
+		CHECK(bool(workerTask));
+		if (!workerTask) {
+			return;
+		}
+
+		const auto inFlight = domain.local().prepareAccountsWrite();
+		auto worker
+			= std::thread([task = std::move(workerTask)]() mutable { task(); });
+		worker.join();
+		CHECK(!passcodeDone);
+
+		auto linked = std::make_unique<Main::Account>(&domain, dataName, 1);
+		domain.accountAddedInStorage(
+			{.index = 1, .account = std::move(linked)});
+		auto failedAttempts = 0;
+		CHECK(Main::details::FlushPendingAccountsWriteBeforeFinish(
+			true, domain.local(), [&](int) { ++failedAttempts; }));
+		CHECK_EQ(failedAttempts, 0);
+		CHECK(!passcodeDone);
+		static_cast<void>(inFlight);
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(oldPasscode)
+			  == Storage::StartResult::Success);
+		CHECK_EQ(int(restarted.accounts().size()), 2);
+	}
+}
+
+TEST_CASE(AsyncPasscodeWriteGateFailureDoesNotReenterCompletion) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-write-gate-failure"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	auto domain = Main::Domain(dataName);
+	domain.local().startFromScratch();
+	CHECK(domain.local().setPasscode(oldPasscode)
+		  == Storage::PasscodeChangeResult::Saved);
+
+	auto gate = Storage::details::WriteOperationGate();
+	gate.stop([] {});
+	auto result = Storage::PasscodeChangeResult::Saved;
+	auto completionCalls = 0;
+	auto inCompletion = false;
+	auto reentered = false;
+	{
+		auto stoppedGate
+			= Storage::details::ScopedWriteOperationGateForTest(gate);
+		domain.local().setPasscodeAsync(
+			newPasscode, [&](Storage::PasscodeChangeResult value) {
+				if (inCompletion) {
+					reentered = true;
+				}
+				inCompletion = true;
+				++completionCalls;
+				result = value;
+				inCompletion = false;
+			});
+	}
+	CHECK(result == Storage::PasscodeChangeResult::WriteFailed);
+	CHECK_EQ(completionCalls, 1);
+	CHECK(!reentered);
+	CHECK(domain.local().checkPasscode(oldPasscode));
+	CHECK(!domain.local().checkPasscode(newPasscode));
+}
+
+TEST_CASE(AsyncPasscodeSaveKeepsUiResponsiveDuringAccountCommit) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-ui-responsive"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	auto domain = Main::Domain(dataName);
+	domain.local().startFromScratch();
+	CHECK(domain.local().setPasscode(oldPasscode)
+		  == Storage::PasscodeChangeResult::Saved);
+
+	auto delayNextAccountWrite = std::atomic_bool(false);
+	auto commitMutex = QMutex();
+	auto commitCondition = QWaitCondition();
+	auto commitEntered = false;
+	auto commitReleased = false;
+	domain.local().setAccountsWriteBeforeCommitForTest([&] {
+		if (!delayNextAccountWrite.exchange(false)) {
+			return;
+		}
+		QMutexLocker lock(&commitMutex);
+		commitEntered = true;
+		commitCondition.wakeAll();
+		while (!commitReleased) {
+			commitCondition.wait(&commitMutex);
+		}
+	});
+
+	auto lateSnapshotState
+		= std::make_shared<std::optional<Storage::AccountsWriteSnapshot>>();
+	auto accountWriteResult = Storage::AccountsWriteResult::Failed;
+	auto accountWorkerMutex = QMutex();
+	auto accountWorker = std::thread();
+	domain.local().setAccountsWriteAsyncAfterWriteForTest([&] {
+		Expects(lateSnapshotState->has_value());
+		auto snapshot = std::move(**lateSnapshotState);
+		lateSnapshotState->reset();
+		delayNextAccountWrite.store(true);
+		{
+			QMutexLocker workerLock(&accountWorkerMutex);
+			accountWorker = std::thread([snapshot = std::move(snapshot),
+										 &accountWriteResult]() mutable {
+				accountWriteResult = snapshot.writeAccountsResult(true);
+			});
+		}
+		QMutexLocker lock(&commitMutex);
+		while (!commitEntered) {
+			commitCondition.wait(&commitMutex);
+		}
+	});
+
+	auto passcodeTask = Fn<void()>();
+	domain.local().setAccountsWriteAsyncRunnerForTest(
+		[&](Fn<void()> task) { passcodeTask = std::move(task); });
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto passcodeDone = false;
+	auto passcodeResult = Storage::PasscodeChangeResult::WriteFailed;
+	domain.local().setPasscodeAsync(newPasscode,
+									[&](Storage::PasscodeChangeResult result) {
+										passcodeDone = true;
+										passcodeResult = result;
+										loop.quit();
+									});
+	CHECK(static_cast<bool>(passcodeTask));
+	if (!passcodeTask) {
+		return;
+	}
+	*lateSnapshotState = domain.local().prepareAccountsWrite();
+	auto passcodeWorker
+		= std::thread([task = std::move(passcodeTask)]() mutable { task(); });
+	{
+		QMutexLocker lock(&commitMutex);
+		while (!commitEntered) {
+			commitCondition.wait(&commitMutex);
+		}
+	}
+	auto watchdog = std::thread([&] {
+		QMutexLocker lock(&commitMutex);
+		while (!commitReleased) {
+			if (!commitCondition.wait(&commitMutex, 5000)) {
+				commitReleased = true;
+				commitCondition.wakeAll();
+			}
+		}
+	});
+	auto responsive = false;
+	auto releasedByUi = false;
+	auto releaseTimer = QTimer();
+	releaseTimer.setSingleShot(true);
+	QObject::connect(&releaseTimer, &QTimer::timeout, &loop, [&] {
+		QMutexLocker lock(&commitMutex);
+		responsive = !commitReleased;
+		if (!commitReleased) {
+			releasedByUi = true;
+			commitReleased = true;
+			commitCondition.wakeAll();
+		}
+	});
+	releaseTimer.start(10);
+	timeout.start(5000);
+	loop.exec();
+	{
+		QMutexLocker lock(&commitMutex);
+		if (!commitReleased) {
+			commitReleased = true;
+			commitCondition.wakeAll();
+		}
+	}
+	{
+		QMutexLocker workerLock(&accountWorkerMutex);
+		if (accountWorker.joinable()) {
+			accountWorker.join();
+		}
+	}
+	passcodeWorker.join();
+	watchdog.join();
+	CHECK(passcodeDone);
+	CHECK(passcodeResult == Storage::PasscodeChangeResult::Saved);
+	CHECK(accountWriteResult == Storage::AccountsWriteResult::Written);
+	CHECK(responsive);
+	CHECK(releasedByUi);
+}
+
+TEST_CASE(LegacyAccountsOrderMigratesOnlyUnambiguousSessionIds) {
+	using Main::details::LegacyAccountOrderId;
+	using Main::details::MigrateLegacyAccountsOrder;
+	const auto oldOrder = std::vector<uint64>{102, 101};
+	const auto sessions = std::vector<LegacyAccountOrderId<uint64>>{
+		{101, 1001},
+		{102, 1002},
+	};
+	const auto restored = MigrateLegacyAccountsOrder(oldOrder, sessions);
+	CHECK(restored == (std::vector<uint64>{1002, 1001}));
+
+	const auto ambiguous = MigrateLegacyAccountsOrder(
+		std::vector<uint64>{101}, std::vector<LegacyAccountOrderId<uint64>>{
+									  {101, 1001},
+									  {101, 1002},
+								  });
+	CHECK(ambiguous == (std::vector<uint64>{101}));
+}
+
+TEST_CASE(LegacyAccountsOrderMigratesTestModeSessionIds) {
+	using Main::details::LegacySessionUniqueIdForOrder;
+	using Main::details::MigrateLegacyAccountsOrder;
+	constexpr auto userId = uint64(101);
+	const auto legacyId = LegacySessionUniqueIdForOrder(userId, true);
+	const auto currentId = MTP::ComposeSessionUniqueId(userId, 0, true);
+	const auto expectedLegacyId = userId | (uint64(1) << 56);
+	CHECK_EQ(legacyId, expectedLegacyId);
+	CHECK(legacyId != currentId);
+	const auto restored = MigrateLegacyAccountsOrder(
+		std::vector<uint64>{legacyId},
+		std::vector<Main::details::LegacyAccountOrderId<uint64>>{
+			{legacyId, currentId},
+		});
+	CHECK(restored == (std::vector<uint64>{currentId}));
 }

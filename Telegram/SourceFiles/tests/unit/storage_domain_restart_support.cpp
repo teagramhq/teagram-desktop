@@ -66,21 +66,16 @@ QString Account::storageDatabasePathForTest(
 		+ '/';
 }
 
-Account::Account(not_null<Domain*> domain, const QString &dataName, int index)
-: _domain(domain)
-, _local(std::make_unique<Storage::Account>(
-	storageBasePathForTest(dataName, index),
-	MTP::AuthKeyPtr(),
-	std::make_shared<MTP::Config>(MTP::Environment::Production),
-	false,
-	[] { return QByteArray(); },
-	nullptr,
-	nullptr,
-	storageTempPathForTest(dataName, index),
-	storageDatabasePathForTest(dataName, index),
-	Storage::FileKey(index + 1)))
-, _testIndex(index) {
-}
+Account::Account(not_null<Domain *> domain, const QString &dataName, int index)
+	: _domain(domain),
+	  _local(std::make_unique<Storage::Account>(
+		  storageBasePathForTest(dataName, index), MTP::AuthKeyPtr(),
+		  std::make_shared<MTP::Config>(MTP::Environment::Production), false,
+		  [] { return QByteArray(); }, nullptr, nullptr,
+		  storageTempPathForTest(dataName, index),
+		  storageDatabasePathForTest(dataName, index),
+		  Storage::FileKey(index + 1), false, this)),
+	  _testIndex(index) {}
 
 Account::~Account() {
 	_mtp.release();
@@ -115,7 +110,7 @@ void Account::start(std::unique_ptr<MTP::Config> config) {
 }
 
 uint64 Account::willHaveSessionUniqueId(MTP::Config *) const {
-	return (_testIndex == 0) ? uint64(42) : uint64(0);
+	return uint64(42 + _testIndex);
 }
 
 bool Account::startedUnenrolledForTest() const {

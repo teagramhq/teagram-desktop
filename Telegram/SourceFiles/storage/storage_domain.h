@@ -8,10 +8,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/flat_map.h"
+#include "storage/details/storage_file_utilities.h"
 
 #include <QtCore/QDataStream>
+#include <QtCore/QMutex>
 
+#include <atomic>
+#include <memory>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace MTP {
@@ -31,6 +37,54 @@ enum class StartResult : uchar {
 	Success,
 	IncorrectPasscode,
 	IncorrectPasscodeLegacy,
+};
+
+enum class PasscodeChangeResult : uchar {
+	Saved,
+	WriteFailed,
+};
+
+enum class AccountsWriteResult : uchar {
+	Written,
+	Superseded,
+	Failed,
+};
+
+class Domain;
+
+class AccountsWriteSnapshot final {
+  public:
+	[[nodiscard]] details::WriteOperation beginWriteOperation() const;
+	[[nodiscard]] bool writeAccounts(bool sync) const;
+	[[nodiscard]] AccountsWriteResult writeAccountsResult(bool sync) const;
+	[[nodiscard]] bool isLatest() const;
+
+  private:
+	AccountsWriteSnapshot() = default;
+	friend class Domain;
+	struct Coordinator final {
+		QMutex mutex;
+		std::atomic<quint64> latestVersion = 0;
+		std::atomic<quint64> persistedPasscodeVersion = 0;
+		std::atomic<quint64> rejectedPasscodeVersion = 0;
+#ifdef TDESKTOP_UNIT_TESTS
+		Fn<void()> beforeCommitForTest;
+#endif
+	};
+
+	QString _path;
+	QString _name;
+	QByteArray _passcodeKeySalt;
+	QByteArray _passcodeKeyEncrypted;
+	QByteArray _committedPasscodeKeySalt;
+	QByteArray _committedPasscodeKeyEncrypted;
+	MTP::AuthKeyPtr _localKey;
+	std::vector<int> _accountIndices;
+	int _activeIndex = 0;
+	std::shared_ptr<Coordinator> _coordinator;
+	quint64 _version = 0;
+	quint64 _passcodeVersion = 0;
+	quint64 _committedPasscodeVersion = 0;
 };
 
 namespace details {
@@ -97,31 +151,27 @@ struct AccountList final {
 
 class AccountStartupSelector final {
 public:
-	[[nodiscard]] bool keep(
-			uint64 sessionId,
-			bool pendingServerReenrollment,
-			bool isLastAccount) {
-		if (!ShouldKeepAccountOnStartup(
-				sessionId,
-				pendingServerReenrollment,
-				_sessions.empty(),
-				isLastAccount)) {
-			return false;
-		}
-		if (pendingServerReenrollment) {
-			_sessions.emplace(sessionId);
-		} else if (!_sessions.emplace(sessionId).second) {
-			return false;
-		}
-		return true;
-	}
+  [[nodiscard]] bool keep(uint64 sessionId, const std::string &serverIdentity,
+						  bool pendingServerReenrollment, bool isLastAccount) {
+	  if (!ShouldKeepAccountOnStartup(sessionId, pendingServerReenrollment,
+									  _sessions.empty(), isLastAccount)) {
+		  return false;
+	  }
+	  const auto key = std::make_pair(sessionId, serverIdentity);
+	  if (pendingServerReenrollment) {
+		  _sessions.emplace(key);
+	  } else if (!_sessions.emplace(key).second) {
+		  return false;
+	  }
+	  return true;
+  }
 
 	[[nodiscard]] bool empty() const {
 		return _sessions.empty();
 	}
 
 private:
-	base::flat_set<uint64> _sessions;
+  base::flat_set<std::pair<uint64, std::string>> _sessions;
 };
 
 } // namespace details
@@ -135,11 +185,15 @@ public:
 	void startAdded(
 		not_null<Main::Account*> account,
 		std::unique_ptr<MTP::Config> config);
-	void writeAccounts();
+	[[nodiscard]] AccountsWriteSnapshot prepareAccountsWrite() const;
+	[[nodiscard]] bool writeAccounts(bool sync = false);
+	void writeAccountsAsync(Fn<void(bool)> done);
 	void startFromScratch();
 
 	[[nodiscard]] bool checkPasscode(const QByteArray &passcode) const;
-	void setPasscode(const QByteArray &passcode);
+	[[nodiscard]] PasscodeChangeResult setPasscode(const QByteArray &passcode);
+	void setPasscodeAsync(const QByteArray &passcode,
+						  Fn<void(PasscodeChangeResult)> done);
 
 	[[nodiscard]] int oldVersion() const;
 	void clearOldVersion();
@@ -147,7 +201,18 @@ public:
 	[[nodiscard]] rpl::producer<> localPasscodeChanged() const;
 	[[nodiscard]] bool hasLocalPasscode() const;
 
-private:
+#ifdef TDESKTOP_UNIT_TESTS
+	void setAccountsWriteAsyncRunnerForTest(Fn<void(Fn<void()>)> runner);
+	void setAccountsWriteBeforeCommitForTest(Fn<void()> callback);
+	void setAccountsWriteAsyncAfterWriteForTest(Fn<void()> callback);
+#endif
+
+  private:
+	struct QueuedPasscodeChange final {
+		QByteArray passcode;
+		Fn<void(PasscodeChangeResult)> done;
+	};
+
 	enum class StartModernResult {
 		Success,
 		IncorrectPasscode,
@@ -161,19 +226,40 @@ private:
 		std::unique_ptr<Main::Account> account);
 	void generateLocalKey();
 	void encryptLocalKey(const QByteArray &passcode);
+	void writeAccountsAsync(AccountsWriteSnapshot snapshot,
+							Fn<void(AccountsWriteResult)> done);
+	void writePasscodeAccountsAsync(AccountsWriteSnapshot snapshot,
+									quint64 passcodeVersion,
+									Fn<void(bool)> done);
+	void writeQueuedAccountsAsync();
+	void startQueuedPasscodeChange();
 
 	const not_null<Main::Domain*> _owner;
 	const QString _dataName;
+	const std::shared_ptr<AccountsWriteSnapshot::Coordinator>
+		_accountsWriteCoordinator;
 
 	MTP::AuthKeyPtr _localKey;
 	MTP::AuthKeyPtr _passcodeKey;
 	QByteArray _passcodeKeySalt;
 	QByteArray _passcodeKeyEncrypted;
+	QByteArray _pendingPasscodeKeySalt;
+	QByteArray _pendingPasscodeKeyEncrypted;
 	int _oldVersion = 0;
+	quint64 _passcodeVersion = 0;
+	quint64 _pendingPasscodeVersion = 0;
+	quint64 _passcodeAttemptVersion = 0;
 
 	bool _hasLocalPasscode = false;
 	rpl::event_stream<> _passcodeKeyChanged;
-
+	bool _passcodeWriteInProgress = false;
+	bool _queuedAccountsWrite = false;
+	std::vector<Fn<void(bool)>> _queuedAccountsWriteCallbacks;
+	std::vector<QueuedPasscodeChange> _queuedPasscodeChanges;
+#ifdef TDESKTOP_UNIT_TESTS
+	Fn<void(Fn<void()>)> _accountsWriteAsyncRunnerForTest;
+	Fn<void()> _accountsWriteAsyncAfterWriteForTest;
+#endif
 };
 
 } // namespace Storage

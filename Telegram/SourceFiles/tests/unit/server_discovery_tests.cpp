@@ -1681,6 +1681,10 @@ TEST_CASE(SignupInviteBindingRejectsEnrollmentAtAnotherOrigin) {
 	const auto expected = DefaultTeagramServerDiscoveryOrigin();
 	CHECK(IsDefaultTeagramServer(pin));
 	CHECK(IsDefaultTeagramServerForOrigin(expected, pin));
+	pin.serverSelection = "server.teagram.io:443";
+	CHECK(IsDefaultTeagramServer(pin));
+	CHECK(IsDefaultTeagramServerForOrigin(expected, pin));
+	pin.serverSelection = "server.teagram.io";
 	pin.discoveryOrigin
 		= "https://server.teagram.io/.well-known/telegramd/client";
 	CHECK(IsDefaultTeagramServerForOrigin(expected, pin));
@@ -1741,6 +1745,42 @@ TEST_CASE(FragmentLinkV1DefaultOriginProfileClickDispatchSmoke) {
 				const Core::FragmentLinkV1::Link &) { called = true; }));
 		CHECK(!called);
 	}
+}
+
+TEST_CASE(FragmentLinkV1CrossServerClickUsesItsMatchingPinnedServer) {
+	auto pin = CustomServer();
+	pin.key = std::make_shared<details::RSAPublicKey>(TestKey());
+	pin.discoveryPolicy = ServerDiscoveryPolicy::PublicHttps;
+	pin.serverSelection = "other.example.com";
+	pin.discoveryOrigin
+		= "https://other.example.com/.well-known/teagramd/client";
+	const auto link = Core::FragmentLinkV1::Link{
+		.type = Core::FragmentLinkV1::Type::Profile,
+		.host = u"other.example.com"_q,
+		.username = u"alice"_q};
+	auto called = false;
+	auto receivedUsername = QString();
+	const auto routed = Core::FragmentLinkV1::RouteClick(
+		link, pin,
+		[&](Core::FragmentLinkV1::Type type,
+			const Core::FragmentLinkV1::Link &dispatched) {
+			called = type == Core::FragmentLinkV1::Type::Profile;
+			receivedUsername = dispatched.username;
+		});
+	CHECK(routed);
+	CHECK(called);
+	CHECK_EQ(receivedUsername, u"alice"_q);
+
+	const auto other = CheckServerSelection(u"different.example.com"_q);
+	pin.serverSelection = other.normalizedSelection.toStdString();
+	pin.discoveryOrigin = PublicDiscoveryUrl(other).toStdString();
+	called = false;
+	CHECK(!Core::FragmentLinkV1::RouteClick(
+		link, pin,
+		[&](Core::FragmentLinkV1::Type, const Core::FragmentLinkV1::Link &) {
+			called = true;
+		}));
+	CHECK(!called);
 }
 
 TEST_CASE(PublicDiscoveryRefreshRetainsTheStoredOriginPath) {

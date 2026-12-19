@@ -16,6 +16,7 @@ enum class StartResult : uchar;
 } // namespace Storage
 
 namespace MTP {
+class Config;
 enum class Environment : uchar;
 } // namespace MTP
 
@@ -23,6 +24,7 @@ namespace Main {
 
 class Account;
 class Session;
+class PendingLinkedServer;
 
 class Domain final : public base::has_weak_ptr {
 public:
@@ -70,6 +72,8 @@ public:
 	void notifyUnreadBadgeChanged();
 
 	[[nodiscard]] not_null<Main::Account*> add(MTP::Environment environment);
+	bool addLinkedServerActivated(MTP::Environment environment,
+								  PendingLinkedServer linkedServer);
 	void maybeActivate(not_null<Main::Account*> account);
 	void activate(not_null<Main::Account*> account);
 	bool addActivated(MTP::Environment environment, bool newWindow = false,
@@ -79,6 +83,7 @@ public:
 	// Drops session-less accounts that have no window open for them,
 	// except for the active account.
 	void removeRedundantAccounts();
+	void scheduleWriteAccounts();
 
 	// Interface for Storage::Domain.
 	void accountAddedInStorage(AccountWithIndex accountWithIndex);
@@ -86,38 +91,40 @@ public:
 	[[nodiscard]] int activeForStorage() const;
 
 private:
-	void activateAfterStarting();
-	void closeAccountWindows(not_null<Main::Account*> account);
-	bool removePasscodeIfEmpty();
-	void watchSession(not_null<Account*> account);
-	void scheduleWriteAccounts();
-	void checkForLastProductionConfig(not_null<Main::Account*> account);
-	void updateUnreadBadge();
-	void scheduleUpdateUnreadBadge();
-	void suggestExportIfNeeded();
+  friend class Storage::Domain;
+  [[nodiscard]] not_null<Main::Account *>
+  addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId);
+  void activateAfterStarting();
+  void closeAccountWindows(not_null<Main::Account *> account);
+  bool removePasscodeIfEmpty();
+  void watchSession(not_null<Account *> account);
+  void checkForLastProductionConfig(not_null<Main::Account *> account);
+  void updateUnreadBadge();
+  void scheduleUpdateUnreadBadge();
+  void suggestExportIfNeeded();
 
-	const QString _dataName;
-	const std::unique_ptr<Storage::Domain> _local;
+  const QString _dataName;
+  const std::unique_ptr<Storage::Domain> _local;
 
-	std::vector<AccountWithIndex> _accounts;
-	rpl::event_stream<> _accountsChanges;
-	rpl::variable<Account*> _active = nullptr;
-	int _accountToActivate = -1;
-	int _lastActiveIndex = -1;
-	bool _writeAccountsScheduled = false;
+  std::vector<AccountWithIndex> _accounts;
+  rpl::event_stream<> _accountsChanges;
+  rpl::variable<Account *> _active = nullptr;
+  int _accountToActivate = -1;
+  int _lastActiveIndex = -1;
+  bool _writeAccountsScheduled = false;
+  bool _writeAccountsAgain = false;
 
-	rpl::event_stream<Session*> _activeSessions;
+  rpl::event_stream<Session *> _activeSessions;
 
-	rpl::event_stream<> _unreadBadgeChanges;
-	int _unreadBadge = 0;
-	bool _unreadBadgeMuted = true;
-	bool _unreadBadgeUpdateScheduled = false;
+  rpl::event_stream<> _unreadBadgeChanges;
+  int _unreadBadge = 0;
+  bool _unreadBadgeMuted = true;
+  bool _unreadBadgeUpdateScheduled = false;
 
-	rpl::variable<int> _lastMaxAccounts;
+  rpl::variable<int> _lastMaxAccounts;
 
-	rpl::lifetime _activeLifetime;
-	rpl::lifetime _lifetime;
-
+  rpl::lifetime _activeLifetime;
+  rpl::lifetime _lifetime;
 };
 
 } // namespace Main

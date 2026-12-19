@@ -51,6 +51,29 @@ class ScopedExternalPathCheckerForTesting final {
 	ExternalPathChecker _checker;
 	const ExternalPathChecker *_previous = nullptr;
 };
+
+inline const ExternalPathChecker *&PathCheckerForTesting() {
+	static thread_local const ExternalPathChecker *checker = nullptr;
+	return checker;
+}
+
+class ScopedPathCheckerForTesting final {
+  public:
+	explicit ScopedPathCheckerForTesting(ExternalPathChecker checker)
+		: _checker(std::move(checker)), _previous(PathCheckerForTesting()) {
+		PathCheckerForTesting() = &_checker;
+	}
+
+	~ScopedPathCheckerForTesting() { PathCheckerForTesting() = _previous; }
+
+	ScopedPathCheckerForTesting(const ScopedPathCheckerForTesting &) = delete;
+	ScopedPathCheckerForTesting &operator=(const ScopedPathCheckerForTesting &)
+		= delete;
+
+  private:
+	ExternalPathChecker _checker;
+	const ExternalPathChecker *_previous = nullptr;
+};
 #endif // TDESKTOP_UNIT_TESTS
 
 [[nodiscard]] inline bool CheckExternalPathForUse(Operation operation,
@@ -62,6 +85,17 @@ class ScopedExternalPathCheckerForTesting final {
 	}
 #endif // TDESKTOP_UNIT_TESTS
 	return CheckExternalPath(operation, path, callsite);
+}
+
+[[nodiscard]] inline bool CheckPathForUse(Operation operation,
+										  const QString &path,
+										  const char *callsite) {
+#ifdef TDESKTOP_UNIT_TESTS
+	if (const auto checker = PathCheckerForTesting()) {
+		return (*checker)(operation, path, callsite);
+	}
+#endif // TDESKTOP_UNIT_TESTS
+	return CheckPath(operation, path, callsite);
 }
 
 [[nodiscard]] inline std::optional<QString>
