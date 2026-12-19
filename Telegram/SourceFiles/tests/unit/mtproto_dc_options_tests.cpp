@@ -1966,10 +1966,33 @@ void VerifyDeferredProxyCheckCancellation(bool deleted) {
 		CHECK(!settings.selected());
 		CHECK(!HasProxyCheckers(v4, v6));
 	} else {
-		const auto active = web;
-		const auto cancel = [&] { ResetProxyCheckers(v4, v6); };
-		CHECK(Main::details::cancelProxyConnectionCheckIfUnavailable(
-			proxy, active, options, false, cancel));
+		auto finished = false;
+		auto unavailable = false;
+		auto cancelled = false;
+		auto lifetime = rpl::lifetime();
+		settings.connectionTypeChanges()
+			| rpl::on_next(
+				[&] {
+					const auto active = settings.isEnabled()
+											? settings.selected()
+											: ProxyData();
+					cancelled = Main::details::
+						cancelProxyConnectionCheckOnSelectionChange(
+							proxy, active, options, finished,
+							HasProxyCheckers(v4, v6), [&] {
+								finished = true;
+								ResetProxyCheckers(v4, v6);
+								unavailable = true;
+							});
+				},
+				lifetime);
+		settings.setSelected(web);
+		settings.setSettings(ProxyData::Settings::Enabled);
+		settings.connectionTypeChangesNotify();
+		CHECK(cancelled);
+		CHECK(finished);
+		CHECK(unavailable);
+		CHECK(!HasProxyCheckers(v4, v6));
 	}
 	for (const auto &context : lookupContexts) {
 		CHECK(context.isNull());
@@ -2790,6 +2813,10 @@ TEST_CASE(ProxySelectionChangesRefreshAndCancelTheRightChecks) {
 }
 
 TEST_CASE(ProxySelectionChangeRefreshesBothSavedAndNewRows) {
+	struct Row final {
+		MTP::ProxyData proxy;
+		int refreshes = 0;
+	};
 	auto web = MTP::ProxyData();
 	web.type = MTP::ProxyData::Type::Web;
 	web.setWebAddress(u"proxy.example"_q);
@@ -2799,15 +2826,18 @@ TEST_CASE(ProxySelectionChangeRefreshesBothSavedAndNewRows) {
 	socks.type = MTP::ProxyData::Type::Socks5;
 	socks.host = u"socks.example"_q;
 	socks.port = 1080;
-	auto updated = std::vector<MTP::ProxyData>();
+	auto rows = std::vector<Row>{
+		{.proxy = web},
+		{.proxy = socks},
+	};
 
-	Main::details::forEachProxySelectionChange(
-		web, socks,
-		[&](const MTP::ProxyData &proxy) { updated.push_back(proxy); });
+	Main::details::updateProxySelectionRows(
+		web, socks, rows,
+		[](const Row &row) -> const MTP::ProxyData & { return row.proxy; },
+		[](Row &row) { ++row.refreshes; });
 
-	CHECK_EQ(int(updated.size()), 2);
-	CHECK(updated[0] == web);
-	CHECK(updated[1] == socks);
+	CHECK_EQ(rows[0].refreshes, 1);
+	CHECK_EQ(rows[1].refreshes, 1);
 }
 
 TEST_CASE(WebProxyTransportStopsWhenLastEligibleSessionCloses) {

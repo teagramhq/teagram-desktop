@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "tests/unit/unit_test.h"
 
 #include "core/core_settings_proxy.h"
+#include "main/session_feature_support.h"
 
 TEST_CASE(ProxyListChangesNotifyOpenSettingsViews) {
 	auto settings = Core::SettingsProxy();
@@ -119,22 +120,17 @@ TEST_CASE(ProxyListBatchNotifiesOpenViewsOnceForBulkEdits) {
 		proxy.host = QString::number(i);
 		proxies.push_back(std::move(proxy));
 	}
-	{
-		auto batch = settings.batchListChanges();
-		for (const auto &proxy : proxies) {
-			settings.addToList(proxy);
-		}
-	}
+	Main::details::forEachProxyListChangeBatch(
+		settings, proxies,
+		[&](const MTP::ProxyData &proxy) { settings.addToList(proxy); });
 	CHECK_EQ(first, 1);
 	CHECK_EQ(second, 1);
 	CHECK_EQ(int(settings.list().size()), 20);
 
-	{
-		auto batch = settings.batchListChanges();
-		for (const auto &proxy : proxies) {
+	Main::details::forEachProxyListChangeBatch(
+		settings, proxies, [&](const MTP::ProxyData &proxy) {
 			CHECK(settings.removeFromList(proxy));
-		}
-	}
+		});
 	CHECK_EQ(first, 2);
 	CHECK_EQ(second, 2);
 	CHECK(settings.list().empty());

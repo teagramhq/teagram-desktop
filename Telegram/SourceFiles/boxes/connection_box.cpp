@@ -470,9 +470,9 @@ void AddProxyFromClipboard(
 	};
 
 	auto success = Result::Failed;
-	{
-		auto batch = Core::App().settings().proxy().batchListChanges();
-		for (const auto &maybeUrl : maybeUrls) {
+	Main::details::forEachProxyListChangeBatch(
+		Core::App().settings().proxy(), maybeUrls,
+		[&](const QString &maybeUrl) {
 			const auto trimmed = maybeUrl.trimmed();
 			const auto local = Core::TryConvertUrlToLocal(trimmed);
 			const auto check = local.isEmpty() ? trimmed : local;
@@ -480,8 +480,7 @@ void AddProxyFromClipboard(
 			if (success != Result::Success) {
 				success = result;
 			}
-		}
-	}
+		});
 
 	if (success != Result::Success) {
 		if (success == Result::Failed) {
@@ -1869,14 +1868,12 @@ ProxiesBoxController::ProxiesBoxController(not_null<Main::Account*> account)
 			[=] {
 				_proxySettingsChanges.fire_copy(_settings.settings());
 				const auto savedSelection = _settings.selected();
-				Main::details::forEachProxySelectionChange(
-					_lastSavedSelection, savedSelection,
-					[=](const ProxyData &proxy) {
-						const auto i = findByProxy(proxy);
-						if (i != end(_list)) {
-							updateView(*i);
-						}
-					});
+				Main::details::updateProxySelectionRows(
+					_lastSavedSelection, savedSelection, _list,
+					[](const Item &item) -> const ProxyData & {
+						return item.data;
+					},
+					[=](Item &item) { updateView(item); });
 				_lastSavedSelection = savedSelection;
 				const auto active = _settings.isEnabled() ? _settings.selected()
 														  : ProxyData();
@@ -2131,8 +2128,7 @@ void ProxiesBoxController::ShowApplyConfirmation(
 			Core::App().settings().proxy().connectionTypeChanges()
 				| rpl::on_next(
 					[=] {
-						if (!weak || state->finished
-							|| !MTP::HasProxyCheckers(state->v4, state->v6)) {
+						if (!weak) {
 							return;
 						}
 						const auto account
@@ -2143,9 +2139,11 @@ void ProxiesBoxController::ShowApplyConfirmation(
 												? settings.selected()
 												: ProxyData();
 						if (Main::details::
-								cancelProxyConnectionCheckIfUnavailable(
+								cancelProxyConnectionCheckOnSelectionChange(
 									proxy, active, account->mtp().dcOptions(),
-									false, [=] {
+									state->finished,
+									MTP::HasProxyCheckers(state->v4, state->v6),
+									[=] {
 										state->finished = true;
 										MTP::ResetProxyCheckers(state->v4,
 																state->v6);
@@ -2160,8 +2158,8 @@ void ProxiesBoxController::ShowApplyConfirmation(
 					return;
 				}
 				const auto account = controller
-					? &controller->session().account()
-					: &Core::App().activeAccount();
+										 ? &controller->session().account()
+										 : &Core::App().activeAccount();
 				state->finished = false;
 				const auto &settings = Core::App().settings().proxy();
 				const auto active
@@ -2417,10 +2415,8 @@ void ProxiesBoxController::deleteItem(int id) {
 }
 
 void ProxiesBoxController::deleteItems() {
-	auto batch = _settings.batchListChanges();
-	for (const auto &item : _list) {
-		setDeleted(item.id, true);
-	}
+	Main::details::forEachProxyListChangeBatch(
+		_settings, _list, [&](const Item &item) { setDeleted(item.id, true); });
 }
 
 bool ProxiesBoxController::restoreItem(int id) {

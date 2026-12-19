@@ -3,6 +3,8 @@
 #include "mtproto/mtproto_dc_options.h"
 #include "mtproto/mtproto_proxy_data.h"
 
+#include <algorithm>
+#include <iterator>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -104,6 +106,18 @@ template <typename Cancel>
 	return true;
 }
 
+template <typename Cancel>
+[[nodiscard]] inline bool cancelProxyConnectionCheckOnSelectionChange(
+	const MTP::ProxyData &candidate, const MTP::ProxyData &active,
+	const MTP::DcOptions &options, bool finished, bool hasCheckers,
+	Cancel &&cancel) {
+	if (finished || !hasCheckers) {
+		return false;
+	}
+	return cancelProxyConnectionCheckIfUnavailable(
+		candidate, active, options, false, std::forward<Cancel>(cancel));
+}
+
 template <typename Update>
 inline void forEachProxySelectionChange(const MTP::ProxyData &previous,
 										const MTP::ProxyData &current,
@@ -112,6 +126,29 @@ inline void forEachProxySelectionChange(const MTP::ProxyData &previous,
 		update(previous);
 	}
 	update(current);
+}
+
+template <typename Rows, typename ProxyOf, typename Refresh>
+inline void updateProxySelectionRows(const MTP::ProxyData &previous,
+									 const MTP::ProxyData &current, Rows &rows,
+									 ProxyOf &&proxyOf, Refresh &&refresh) {
+	forEachProxySelectionChange(previous, current, [&](const auto &proxy) {
+		const auto row = std::find_if(
+			std::begin(rows), std::end(rows),
+			[&](const auto &value) { return proxyOf(value) == proxy; });
+		if (row != std::end(rows)) {
+			refresh(*row);
+		}
+	});
+}
+
+template <typename Settings, typename Values, typename Apply>
+inline void forEachProxyListChangeBatch(Settings &settings,
+										const Values &values, Apply &&apply) {
+	auto batch = settings.batchListChanges();
+	for (const auto &value : values) {
+		apply(value);
+	}
 }
 
 [[nodiscard]] inline bool webProxyTransportHasEligibleSession(
