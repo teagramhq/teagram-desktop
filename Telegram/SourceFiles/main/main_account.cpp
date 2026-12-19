@@ -722,9 +722,8 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 				 "rollback is pending or failed."));
 			return false;
 		}
-		const auto rollbackBinding
-			= _local->serverCacheBindingRollbackBinding();
-		if (!rollbackBinding) {
+		const auto rollback = _local->serverCacheBindingRollbackBinding();
+		if (!rollback) {
 			LOG((
 				"MTP Error: refused session creation because the failed server "
 				"cache-binding rollback has no recorded binding."));
@@ -746,7 +745,8 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		setPendingSessionCreation(reservation);
 		const auto weak = base::make_weak(this);
 		_local->rollbackServerCacheBindingAsync(
-			*rollbackBinding, [weak, reservation](bool rolledBack) {
+			rollback->binding,
+			[weak, reservation](bool rolledBack) {
 				const auto strong = weak.get();
 				const auto resumable
 					= strong && rolledBack
@@ -788,7 +788,8 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 					}
 					reservation->complete(false);
 				}
-			});
+			},
+			rollback->created);
 		return true;
 	}
 	if (cacheBinding == Storage::ServerCacheBindingStatus::Mismatch) {

@@ -22676,6 +22676,75 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"cache-binding retry fixture did not clear its session");
 	}
+	if (rollbackRetryAccount->local().checkServerCacheBinding(
+			originalFingerprint, 4242)
+		!= Storage::ServerCacheBindingStatus::Match) {
+		return failAccountLifecycle(
+			"cache-binding retry fixture lost its existing binding");
+	}
+	struct CancelledBindingRetryCompletion final {
+		bool completed = false;
+		bool result = true;
+	};
+	const auto cancelledBindingAttempt
+		= std::make_shared<CancelledBindingRetryCompletion>();
+	const auto cancelledBindingRetry
+		= std::make_shared<CancelledBindingRetryCompletion>();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto cancelledBindingRetryWritesPaused = true;
+	const auto resumeCancelledBindingRetryWrites = gsl::finally([&] {
+		if (cancelledBindingRetryWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	rollbackRetryAccount->createSessionAsync(
+		RegressionUser(UserId(4242), true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[cancelledBindingAttempt](bool created) {
+			cancelledBindingAttempt->result = created;
+			cancelledBindingAttempt->completed = true;
+		});
+	if (cancelledBindingAttempt->completed) {
+		return failAccountLifecycle(
+			"pre-existing binding attempt did not wait for its write");
+	}
+	rollbackRetryAccount->cancelPendingSessionCreation();
+	if (!cancelledBindingAttempt->completed
+		|| cancelledBindingAttempt->result) {
+		return failAccountLifecycle(
+			"pre-existing binding attempt did not cancel cleanly");
+	}
+	rollbackRetryAccount->createSessionAsync(
+		RegressionUser(UserId(4242), true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[cancelledBindingRetry](bool created) {
+			cancelledBindingRetry->result = created;
+			cancelledBindingRetry->completed = true;
+		});
+	if (cancelledBindingRetry->completed) {
+		return failAccountLifecycle(
+			"retry did not wait for the pending cache-binding rollback");
+	}
+	rollbackRetryAccount->cancelPendingSessionCreation();
+	if (!cancelledBindingRetry->completed || cancelledBindingRetry->result) {
+		return failAccountLifecycle(
+			"pending cache-binding retry did not cancel");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	cancelledBindingRetryWritesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			return !rollbackRetryAccount->local()
+						.serverCacheBindingRollbackBlocked();
+		})) {
+		return failAccountLifecycle(
+			"cancelled cache-binding retry did not finish its rollbacks");
+	}
+	if (rollbackRetryAccount->local().checkServerCacheBinding(
+			originalFingerprint, 4242)
+		!= Storage::ServerCacheBindingStatus::Match) {
+		return failAccountLifecycle(
+			"cancelled cache-binding retry removed its pre-existing binding");
+	}
 	domain.removeRedundantAccounts();
 	QCoreApplication::processEvents();
 	if (domain.accounts().size() != 1) {

@@ -2421,18 +2421,20 @@ TEST_CASE(CorruptServerCacheBindingMarkerRefusesWrite) {
 		|| !account->serverCacheBindingRollbackBlocked()) {
 		return false;
 	}
-	const auto rollbackBinding = account->serverCacheBindingRollbackBinding();
-	if (!rollbackBinding || rollbackBinding->fingerprint != stale.fingerprint
-		|| rollbackBinding->userId != stale.userId) {
+	const auto rollback = account->serverCacheBindingRollbackBinding();
+	if (!rollback || rollback->binding.fingerprint != stale.fingerprint
+		|| rollback->binding.userId != stale.userId) {
 		return false;
 	}
 	const auto retry = std::make_shared<EnrollmentAsyncResult>();
-	account->rollbackServerCacheBindingAsync(*rollbackBinding,
-											 [retry, loop](bool removed) {
-												 retry->result = removed;
-												 retry->completed = true;
-												 loop->quit();
-											 });
+	account->rollbackServerCacheBindingAsync(
+		rollback->binding,
+		[retry, loop](bool removed) {
+			retry->result = removed;
+			retry->completed = true;
+			loop->quit();
+		},
+		rollback->created);
 	if (!wait(retry)) {
 		return false;
 	}
@@ -2466,8 +2468,9 @@ TEST_CASE(CorruptServerCacheBindingMarkerRefusesWrite) {
 	if (retry->result || !account->serverCacheBindingRollbackBlocked()
 		|| account->checkServerCacheBinding(stale.fingerprint, stale.userId)
 			   != Storage::ServerCacheBindingStatus::Match
-		|| !failedBinding || failedBinding->fingerprint != stale.fingerprint
-		|| failedBinding->userId != stale.userId) {
+		|| !failedBinding
+		|| failedBinding->binding.fingerprint != stale.fingerprint
+		|| failedBinding->binding.userId != stale.userId) {
 		return false;
 	}
 	Storage::SetServerCacheBindingRollbackFailuresForTest(0);

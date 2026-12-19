@@ -99,14 +99,15 @@ const auto kServerForgetTombstonePrefix = u"server_forget_"_q;
 [[nodiscard]] bool SameServerCacheBinding(const ServerCacheBinding &left,
 										  const ServerCacheBinding &right);
 
-struct ServerCacheBindingRollback final {
+struct ServerCacheBindingRollbackEntry final {
 	QString path;
 	ServerCacheBinding binding;
+	std::shared_ptr<std::atomic_bool> created;
 };
 
 std::mutex PendingServerCacheBindingRollbacksMutex;
-std::vector<ServerCacheBindingRollback> PendingServerCacheBindingRollbacks;
-std::vector<ServerCacheBindingRollback> FailedServerCacheBindingRollbacks;
+std::vector<ServerCacheBindingRollbackEntry> PendingServerCacheBindingRollbacks;
+std::vector<ServerCacheBindingRollbackEntry> FailedServerCacheBindingRollbacks;
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 std::atomic<int> MtpConfigWriteFailuresForTest = 0;
 std::atomic<int> MtpDataCommitFailuresForTest = 0;
@@ -164,20 +165,22 @@ std::atomic<int> MtpAuthorizationClearFailuresForTest = 0;
 }
 #endif
 
-void MarkServerCacheBindingRollbackPending(const QString &path,
-										   ServerCacheBinding binding) {
+void MarkServerCacheBindingRollbackPending(
+	const QString &path, ServerCacheBinding binding,
+	std::shared_ptr<std::atomic_bool> created) {
 	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
-	PendingServerCacheBindingRollbacks.push_back({path, std::move(binding)});
+	PendingServerCacheBindingRollbacks.push_back(
+		{path, std::move(binding), std::move(created)});
 }
 
-void CompleteServerCacheBindingRollback(const QString &path,
-										const ServerCacheBinding &binding,
-										bool success) {
+void CompleteServerCacheBindingRollback(
+	const QString &path, const ServerCacheBinding &binding,
+	const std::shared_ptr<std::atomic_bool> &created, bool success) {
 	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
 	const auto i = std::find_if(
 		PendingServerCacheBindingRollbacks.begin(),
 		PendingServerCacheBindingRollbacks.end(),
-		[&](const ServerCacheBindingRollback &rollback) {
+		[&](const ServerCacheBindingRollbackEntry &rollback) {
 			return rollback.path == path
 				   && SameServerCacheBinding(rollback.binding, binding);
 		});
@@ -185,20 +188,21 @@ void CompleteServerCacheBindingRollback(const QString &path,
 	PendingServerCacheBindingRollbacks.erase(i);
 	if (success) {
 		std::erase_if(FailedServerCacheBindingRollbacks,
-					  [&](const ServerCacheBindingRollback &rollback) {
+					  [&](const ServerCacheBindingRollbackEntry &rollback) {
 						  return rollback.path == path
 								 && SameServerCacheBinding(rollback.binding,
 														   binding);
 					  });
-	} else if (std::find_if(FailedServerCacheBindingRollbacks.begin(),
-							FailedServerCacheBindingRollbacks.end(),
-							[&](const ServerCacheBindingRollback &rollback) {
-								return rollback.path == path
-									   && SameServerCacheBinding(
-										   rollback.binding, binding);
-							})
+	} else if (std::find_if(
+				   FailedServerCacheBindingRollbacks.begin(),
+				   FailedServerCacheBindingRollbacks.end(),
+				   [&](const ServerCacheBindingRollbackEntry &rollback) {
+					   return rollback.path == path
+							  && SameServerCacheBinding(rollback.binding,
+														binding);
+				   })
 			   == FailedServerCacheBindingRollbacks.end()) {
-		FailedServerCacheBindingRollbacks.push_back({path, binding});
+		FailedServerCacheBindingRollbacks.push_back({path, binding, created});
 	}
 }
 
@@ -206,7 +210,7 @@ void CompleteServerCacheBindingRollback(const QString &path,
 	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
 	return std::find_if(PendingServerCacheBindingRollbacks.begin(),
 						PendingServerCacheBindingRollbacks.end(),
-						[&](const ServerCacheBindingRollback &rollback) {
+						[&](const ServerCacheBindingRollbackEntry &rollback) {
 							return rollback.path == path;
 						})
 		   != PendingServerCacheBindingRollbacks.end();
@@ -216,33 +220,39 @@ void CompleteServerCacheBindingRollback(const QString &path,
 	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
 	return std::find_if(FailedServerCacheBindingRollbacks.begin(),
 						FailedServerCacheBindingRollbacks.end(),
-						[&](const ServerCacheBindingRollback &rollback) {
+						[&](const ServerCacheBindingRollbackEntry &rollback) {
 							return rollback.path == path;
 						})
 		   != FailedServerCacheBindingRollbacks.end();
 }
 
-[[nodiscard]] std::optional<ServerCacheBinding>
+[[nodiscard]] std::optional<ServerCacheBindingRollback>
 ServerCacheBindingRollbackToRetry(const QString &path) {
 	const auto lock = std::lock_guard(PendingServerCacheBindingRollbacksMutex);
 	const auto pending
 		= std::find_if(PendingServerCacheBindingRollbacks.begin(),
 					   PendingServerCacheBindingRollbacks.end(),
-					   [&](const ServerCacheBindingRollback &rollback) {
+					   [&](const ServerCacheBindingRollbackEntry &rollback) {
 						   return rollback.path == path;
 					   });
 	if (pending != PendingServerCacheBindingRollbacks.end()) {
-		return pending->binding;
+		return ServerCacheBindingRollback{
+			.binding = pending->binding,
+			.created = pending->created,
+		};
 	}
 	const auto failed
 		= std::find_if(FailedServerCacheBindingRollbacks.begin(),
 					   FailedServerCacheBindingRollbacks.end(),
-					   [&](const ServerCacheBindingRollback &rollback) {
+					   [&](const ServerCacheBindingRollbackEntry &rollback) {
 						   return rollback.path == path;
 					   });
 	return (failed == FailedServerCacheBindingRollbacks.end())
 			   ? std::nullopt
-			   : std::make_optional(failed->binding);
+			   : std::make_optional(ServerCacheBindingRollback{
+					 .binding = failed->binding,
+					 .created = failed->created,
+				 });
 }
 
 [[nodiscard]] QString BaseGlobalPath() {
@@ -1112,7 +1122,7 @@ void Account::rollbackServerCacheBindingAsync(
 	const auto basePath = _basePath;
 	const auto localKey = _localKey;
 	const auto operationPath = basePath + kServerCacheBindingFile;
-	MarkServerCacheBindingRollbackPending(operationPath, binding);
+	MarkServerCacheBindingRollbackPending(operationPath, binding, created);
 	auto batch = std::make_shared<details::WriteBatch>();
 	{
 		details::WriteBatchScope scope(batch, nullptr);
@@ -1129,7 +1139,8 @@ void Account::rollbackServerCacheBindingAsync(
 					basePath, localKey, binding);
 #endif
 			}
-			CompleteServerCacheBindingRollback(operationPath, binding, result);
+			CompleteServerCacheBindingRollback(operationPath, binding, created,
+											   result);
 			return result;
 		});
 	}
@@ -1167,7 +1178,7 @@ bool Account::serverCacheBindingRollbackBlocked() const {
 		   || ServerCacheBindingRollbackFailed(path);
 }
 
-std::optional<ServerCacheBinding>
+std::optional<ServerCacheBindingRollback>
 Account::serverCacheBindingRollbackBinding() const {
 	return ServerCacheBindingRollbackToRetry(_basePath
 											 + kServerCacheBindingFile);

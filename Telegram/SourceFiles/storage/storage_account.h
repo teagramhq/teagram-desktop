@@ -67,6 +67,11 @@ struct ServerCacheBinding {
 	uint64 userId = 0;
 };
 
+struct ServerCacheBindingRollback {
+	ServerCacheBinding binding;
+	std::shared_ptr<std::atomic_bool> created;
+};
+
 enum class ServerCacheBindingStatus {
 	None,
 	Match,
@@ -179,7 +184,7 @@ public:
 		uint64 fingerprint,
 		uint64 userId) const;
 	[[nodiscard]] bool serverCacheBindingRollbackBlocked() const;
-	[[nodiscard]] std::optional<ServerCacheBinding>
+	[[nodiscard]] std::optional<ServerCacheBindingRollback>
 	serverCacheBindingRollbackBinding() const;
 
 	void writeSessionSettings();
