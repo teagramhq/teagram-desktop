@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/telegram_sticker_import.h"
 #include "webview/webview_common.h"
 
+#include <atomic>
 #include <QtCore/QStringList>
 
 class History;
@@ -169,9 +170,11 @@ public:
 	void ensureServerCacheBindingAsync(
 		ServerCacheBinding binding,
 		std::shared_ptr<details::WriteCancellation> cancellation,
-		Fn<void(bool)> done);
-	void rollbackServerCacheBindingAsync(ServerCacheBinding binding,
-										 Fn<void(bool)> done = nullptr);
+		Fn<void(bool)> done,
+		std::shared_ptr<std::atomic_bool> created = nullptr);
+	void rollbackServerCacheBindingAsync(
+		ServerCacheBinding binding, Fn<void(bool)> done = nullptr,
+		std::shared_ptr<std::atomic_bool> created = nullptr);
 	[[nodiscard]] ServerCacheBindingStatus checkServerCacheBinding(
 		uint64 fingerprint,
 		uint64 userId) const;

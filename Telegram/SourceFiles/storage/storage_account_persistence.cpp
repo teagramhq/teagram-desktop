@@ -1049,7 +1049,7 @@ bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 void Account::ensureServerCacheBindingAsync(
 	ServerCacheBinding binding,
 	std::shared_ptr<details::WriteCancellation> cancellation,
-	Fn<void(bool)> done) {
+	Fn<void(bool)> done, std::shared_ptr<std::atomic_bool> created) {
 	Expects(_localKey != nullptr);
 	Expects(cancellation != nullptr);
 	Expects(bool(done));
@@ -1091,6 +1091,9 @@ void Account::ensureServerCacheBindingAsync(
 						.arg(bindingPath));
 				return false;
 			}
+			if (!current && created) {
+				created->store(true, std::memory_order_release);
+			}
 			return true;
 		});
 		accepted = file.finish();
@@ -1102,8 +1105,9 @@ void Account::ensureServerCacheBindingAsync(
 				  }));
 }
 
-void Account::rollbackServerCacheBindingAsync(ServerCacheBinding binding,
-											  Fn<void(bool)> done) {
+void Account::rollbackServerCacheBindingAsync(
+	ServerCacheBinding binding, Fn<void(bool)> done,
+	std::shared_ptr<std::atomic_bool> created) {
 	Expects(_localKey != nullptr);
 	const auto basePath = _basePath;
 	const auto localKey = _localKey;
@@ -1113,15 +1117,18 @@ void Account::rollbackServerCacheBindingAsync(ServerCacheBinding binding,
 	{
 		details::WriteBatchScope scope(batch, nullptr);
 		details::QueueFileOperation(kServerCacheBindingFile, basePath, [=] {
+			auto result = true;
+			if (!created || created->load(std::memory_order_acquire)) {
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
-			const auto result = !ShouldFailServerCacheBindingRollbackForTest()
-									? RemoveServerCacheBindingIfMatches(
-										  basePath, localKey, binding)
-									: false;
+				result = !ShouldFailServerCacheBindingRollbackForTest()
+							 ? RemoveServerCacheBindingIfMatches(
+								   basePath, localKey, binding)
+							 : false;
 #else
-			const auto result = RemoveServerCacheBindingIfMatches(
-				basePath, localKey, binding);
+				result = RemoveServerCacheBindingIfMatches(
+					basePath, localKey, binding);
 #endif
+			}
 			CompleteServerCacheBindingRollback(operationPath, binding, result);
 			return result;
 		});

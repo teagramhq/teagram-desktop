@@ -20800,6 +20800,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	const auto account = domain.add(MTP::Environment::Production);
 	const auto accountRef = base::make_weak(account.get());
+	const auto userId = UserId(54545);
 	auto fixtureCleanupDone = false;
 	auto fixtureCleanupSucceeded = false;
 	const auto cleanFixture = [&] {
@@ -20812,6 +20813,23 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		static_cast<void>(Storage::details::Sync());
 		QCoreApplication::processEvents();
 		if (const auto current = accountRef.get()) {
+			const auto binding = Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = RegressionServerKey()->fingerprint(),
+				.userIdKnown = true,
+				.userId = userId.bare,
+			};
+			auto bindingRemoved = false;
+			auto bindingRemovalSucceeded = false;
+			current->local().rollbackServerCacheBindingAsync(
+				binding, [&](bool removed) {
+					bindingRemovalSucceeded = removed;
+					bindingRemoved = true;
+				});
+			if (!WaitForRegressionCondition([&] { return bindingRemoved; })) {
+				fixtureCleanupDone = true;
+				return fixtureCleanupSucceeded = false;
+			}
 			auto cleared = false;
 			auto clearSucceeded = false;
 			current->local().clearMtpAuthorizationFailureAsync(
@@ -20824,8 +20842,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				return fixtureCleanupSucceeded = false;
 			}
 			fixtureCleanupSucceeded
-				= clearSucceeded
+				= bindingRemovalSucceeded
+				  && current->local().checkServerCacheBinding(
+						 RegressionServerKey()->fingerprint(), userId.bare)
+						 == Storage::ServerCacheBindingStatus::None
+				  && clearSucceeded
 				  && !current->local().mtpAuthorizationWriteFailed();
+			current->setSessionUserId(UserId());
 		} else {
 			fixtureCleanupSucceeded = true;
 		}
@@ -20841,7 +20864,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	};
 	const auto fixtureCleanup
 		= gsl::finally([&] { static_cast<void>(cleanFixture()); });
-	const auto userId = UserId(54545);
 	const auto user = RegressionUser(userId, true, QString());
 	account->mtp().stopForServerEnrollment();
 	if (!ConfigurePinnedServer(account, RegressionServerKey())
@@ -20998,6 +21020,68 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!Storage::details::Sync()) {
 		return false;
 	}
+	if (account->local().checkServerCacheBinding(
+			RegressionServerKey()->fingerprint(), userId.bare)
+		!= Storage::ServerCacheBindingStatus::Match) {
+		return false;
+	}
+	Storage::details::PauseWriteSchedulingForTest();
+	auto reloginWritesPaused = true;
+	const auto resumeReloginWrites = gsl::finally([&] {
+		if (reloginWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	account->forcedLogOut();
+	account->setSessionUserId(userId);
+	// Put the queued binding cleanup between logout and the immediate sign-in.
+	const auto bindingFiles
+		= account->local().serverCacheBindingFilesForRegressionTest();
+	auto bindingCleanupBatch = std::make_shared<Storage::details::WriteBatch>();
+	{
+		Storage::details::WriteBatchScope scope(bindingCleanupBatch, nullptr);
+		Storage::details::QueueFileRemovals(account->local().basePath(),
+											bindingFiles);
+	}
+	struct BindingCleanupCompletion final {
+		bool completed = false;
+		bool succeeded = false;
+	};
+	const auto bindingCleanup = std::make_shared<BindingCleanupCompletion>();
+	bindingCleanupBatch->finish(true, [bindingCleanup](bool removed) {
+		bindingCleanup->succeeded = removed;
+		bindingCleanup->completed = true;
+	});
+	struct ReloginCompletion final {
+		bool completed = false;
+		bool succeeded = false;
+	};
+	const auto relogin = std::make_shared<ReloginCompletion>();
+	account->createSessionAsync(RegressionUser(userId, true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[relogin](bool created) {
+									relogin->succeeded = created;
+									relogin->completed = true;
+								});
+	QCoreApplication::processEvents();
+	if (!account->sessionCreationPending() || account->sessionExists()
+		|| relogin->completed) {
+		return false;
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	reloginWritesPaused = false;
+	if (!WaitForRegressionCondition(
+			[&] { return relogin->completed && bindingCleanup->completed; })
+		|| !relogin->succeeded || !bindingCleanup->succeeded
+		|| !account->sessionExists()
+		|| account->local().checkServerCacheBinding(
+			   RegressionServerKey()->fingerprint(), userId.bare)
+			   != Storage::ServerCacheBindingStatus::Match) {
+		return false;
+	}
+	if (!Storage::details::Sync()) {
+		return false;
+	}
 	Storage::SetMtpDataCommitFailuresForTest(1);
 	const auto restoreDataFailure
 		= gsl::finally([] { Storage::SetMtpDataCommitFailuresForTest(0); });
@@ -21043,8 +21127,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Storage::details::PauseWriteSchedulingForTest();
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*redundant);
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*redundant);
-	Storage::details::ResumeWriteSchedulingForTest();
 	const auto resetSyncSucceeded = Storage::details::Sync();
+	Storage::details::ResumeWriteSchedulingForTest();
 	const auto resetSuccessHandled
 		= !resetSyncSucceeded
 		  && WaitForRegressionCondition([&] { return !redundantRef.get(); });
@@ -22507,6 +22591,28 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!ConfigurePinnedServer(rollbackRetryAccount, originalKey)) {
 		return failAccountLifecycle(
 			"could not pin the cache-binding retry fixture");
+	}
+	const auto preservedBinding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = originalFingerprint,
+		.userIdKnown = true,
+		.userId = 4242,
+	};
+	auto preservedBindingRemoved = false;
+	auto preservedBindingRemovalSucceeded = false;
+	rollbackRetryAccount->local().rollbackServerCacheBindingAsync(
+		preservedBinding, [&](bool removed) {
+			preservedBindingRemovalSucceeded = removed;
+			preservedBindingRemoved = true;
+		});
+	if (!WaitForRegressionCondition([&] { return preservedBindingRemoved; })
+		|| !preservedBindingRemovalSucceeded
+		|| rollbackRetryAccount->local().checkServerCacheBinding(
+			   originalFingerprint, 4242)
+			   != Storage::ServerCacheBindingStatus::None) {
+		return failAccountLifecycle(
+			"could not clear the preserved cache binding before seeding the "
+			"rollback fixture");
 	}
 	const auto staleRollbackBinding = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,

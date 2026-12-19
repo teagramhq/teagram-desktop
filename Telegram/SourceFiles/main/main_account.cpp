@@ -186,6 +186,8 @@ struct details::PendingSessionCreation final {
 		UserId userId;
 		bool provisionalCacheBinding = false;
 		Storage::ServerCacheBinding cacheBinding;
+		std::shared_ptr<std::atomic_bool> cacheBindingCreated
+			= std::make_shared<std::atomic_bool>(false);
 		MTPUser user;
 		QByteArray serialized;
 		int streamVersion = 0;
@@ -214,6 +216,7 @@ struct details::PendingSessionCreation final {
 		  markedAuthorized(params.markedAuthorized), userId(params.userId),
 		  provisionalCacheBinding(params.provisionalCacheBinding),
 		  cacheBinding(std::move(params.cacheBinding)),
+		  cacheBindingCreated(std::move(params.cacheBindingCreated)),
 		  user(std::move(params.user)),
 		  serialized(std::move(params.serialized)),
 		  streamVersion(params.streamVersion),
@@ -230,6 +233,7 @@ struct details::PendingSessionCreation final {
 	UserId userId;
 	bool provisionalCacheBinding = false;
 	Storage::ServerCacheBinding cacheBinding;
+	std::shared_ptr<std::atomic_bool> cacheBindingCreated;
 	bool cacheBindingRollbackQueued = false;
 	MTPUser user;
 	QByteArray serialized;
@@ -827,7 +831,7 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 				.previousOptions = previousOptions,
 				.markedAuthorized = markedAuthorized,
 				.userId = userId,
-				.provisionalCacheBinding = needsCacheBinding,
+				.provisionalCacheBinding = bool(customServer.key),
 				.cacheBinding = cacheBindingToWrite,
 				.user = user,
 				.serialized = std::move(serialized),
@@ -860,16 +864,21 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 							   pending->writeFailure = failure;
 						   }));
 		});
-		if (needsCacheBinding) {
+		if (customServer.key) {
+			// The GUI-thread snapshot can be stale behind queued logout
+			// cleanup.
 			_local->ensureServerCacheBindingAsync(
 				cacheBindingToWrite, pending->cancellation,
-				crl::guard(this, [=](bool written) {
-					if (written) {
-						beginAuthorizationWrite();
-					} else {
-						finishPendingSessionCreation(pending, false, true);
-					}
-				}));
+				crl::guard(this,
+						   [=](bool written) {
+							   if (written) {
+								   beginAuthorizationWrite();
+							   } else {
+								   finishPendingSessionCreation(pending, false,
+																true);
+							   }
+						   }),
+				pending->cacheBindingCreated);
 		} else {
 			beginAuthorizationWrite();
 		}
@@ -996,7 +1005,8 @@ void Account::rollbackPendingServerCacheBinding(
 		return;
 	}
 	pending->cacheBindingRollbackQueued = true;
-	_local->rollbackServerCacheBindingAsync(pending->cacheBinding);
+	_local->rollbackServerCacheBindingAsync(pending->cacheBinding, nullptr,
+											pending->cacheBindingCreated);
 }
 
 void Account::cancelPendingSessionCreation() {

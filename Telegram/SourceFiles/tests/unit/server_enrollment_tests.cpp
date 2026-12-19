@@ -4113,20 +4113,21 @@ TEST_CASE(MtpConfigAndDataAsyncReportsCommitFailure) {
 	Storage::SetMtpDataCommitFailuresForTest(1);
 	const auto restoreDataFailures
 		= gsl::finally([] { Storage::SetMtpDataCommitFailuresForTest(0); });
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
 	auto completed = false;
 	auto result = true;
 	account->writeMtpConfigAndDataAsync([&](bool written) {
 		result = written;
 		completed = true;
+		loop.quit();
 	});
 	CHECK(!completed);
 
 	Storage::details::ResumeWriteSchedulingForTest();
 	writesPaused = false;
-	auto loop = QEventLoop();
-	auto timeout = QTimer();
-	timeout.setSingleShot(true);
-	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
 	if (!completed) {
 		timeout.start(10'000);
 		loop.exec();
