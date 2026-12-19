@@ -180,6 +180,7 @@ public:
 		return _serverReenrollmentCleanupInProgress;
 	}
 #ifdef TDESKTOP_UNIT_TESTS
+	void setLocalKeyForTest(MTP::AuthKeyPtr localKey);
 	void readMtpDataForTest();
 	void readMtpAuthorizationFailureMarkerForTest();
 	void setServerReenrollmentTombstoneWriteRunnerForTest(

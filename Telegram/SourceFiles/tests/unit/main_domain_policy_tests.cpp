@@ -671,7 +671,7 @@ TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
 	{
 		auto owner = Main::Domain(dataName);
 		auto account = std::make_unique<Main::Account>(&owner, dataName, 0);
-		account->local().startAdded(localKey);
+		account->local().setLocalKeyForTest(localKey);
 		account->local().reserveServerReenrollmentSlot();
 		auto delayedWorker = Fn<void()>();
 		account->local().setServerReenrollmentTombstoneWriteRunnerForTest(

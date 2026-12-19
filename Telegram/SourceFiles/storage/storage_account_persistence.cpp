@@ -1088,6 +1088,11 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 
 #ifdef TDESKTOP_UNIT_TESTS
 
+void Account::setLocalKeyForTest(MTP::AuthKeyPtr localKey) {
+	Expects(localKey != nullptr);
+	_localKey = std::move(localKey);
+}
+
 std::unique_ptr<MTP::Config> Account::startServerReenrollmentForTest(
 		MTP::AuthKeyPtr localKey) {
 	_localKey = std::move(localKey);
