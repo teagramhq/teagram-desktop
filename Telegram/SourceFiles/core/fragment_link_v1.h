@@ -79,19 +79,18 @@ class ConfirmationGate final {
 		cancel();
 		const auto generation = ++_state->generation;
 		const auto awaiting = std::make_shared<bool>(true);
-		auto close = show(
-			link, [state = _state, generation, link, awaiting,
-				   confirmed = std::forward<Confirmed>(confirmed)]() mutable {
-				*awaiting = false;
-				if (generation != state->generation) {
-					return;
-				}
-				if (state->pending
-					&& state->pending->generation == generation) {
-					state->pending.reset();
-				}
-				confirmed(link);
-			});
+		auto close = show(link, [state = _state, generation, link, awaiting,
+								 confirmed = std::forward<Confirmed>(
+									 confirmed)]() mutable {
+			*awaiting = false;
+			if (generation != state->generation) {
+				return;
+			}
+			if (state->pending && state->pending->generation == generation) {
+				state->pending.reset();
+			}
+			confirmed(link);
+		});
 		if (generation == _state->generation && *awaiting) {
 			_state->pending = Pending{generation, std::move(close)};
 		} else if (close) {
