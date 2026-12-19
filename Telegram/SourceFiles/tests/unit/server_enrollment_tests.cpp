@@ -2942,7 +2942,7 @@ TEST_CASE(WriteBatchFailureDoesNotLeakIntoLaterSync) {
 	auto laterBatchResult = false;
 	auto afterFailureAcknowledged = false;
 	auto afterFailureResult = false;
-	const auto maybeQuit = [&] {
+	const auto maybeQuitAfterFailure = [&] {
 		if (laterBatchDone && afterFailureAcknowledged) {
 			loop.quit();
 		}
@@ -2950,12 +2950,12 @@ TEST_CASE(WriteBatchFailureDoesNotLeakIntoLaterSync) {
 	laterBatch->finish(true, [&](bool written) {
 		laterBatchResult = written;
 		laterBatchDone = true;
-		maybeQuit();
+		maybeQuitAfterFailure();
 	});
 	Storage::details::SyncAsync([&](bool written) {
 		afterFailureResult = written;
 		afterFailureAcknowledged = true;
-		maybeQuit();
+		maybeQuitAfterFailure();
 	});
 	if (!laterBatchDone || !afterFailureAcknowledged) {
 		timeout.start(10'000);
