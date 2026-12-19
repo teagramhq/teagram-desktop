@@ -303,6 +303,14 @@ void Domain::writeQueuedAccountsAsync() {
 void Domain::setAccountsWriteAsyncRunnerForTest(Fn<void(Fn<void()>)> runner) {
 	_accountsWriteAsyncRunnerForTest = std::move(runner);
 }
+
+void Domain::setAccountsWriteBeforeCommitForTest(Fn<void()> callback) {
+	_accountsWriteCoordinator->beforeCommitForTest = std::move(callback);
+}
+
+void Domain::setAccountsWriteAsyncAfterWriteForTest(Fn<void()> callback) {
+	_accountsWriteAsyncAfterWriteForTest = std::move(callback);
+}
 #endif
 
 void Domain::writeAccountsAsync(AccountsWriteSnapshot snapshot,
@@ -315,17 +323,82 @@ void Domain::writeAccountsAsync(AccountsWriteSnapshot snapshot,
 		return;
 	}
 	const auto weak = base::make_weak(_owner);
+	auto afterWriteForTest = Fn<void()>();
+#ifdef TDESKTOP_UNIT_TESTS
+	afterWriteForTest = base::take(_accountsWriteAsyncAfterWriteForTest);
+#endif
 	auto task
 		= [weak, snapshot = std::move(snapshot),
-		   operation = std::move(operation), done = std::move(done)]() mutable {
+		   operation = std::move(operation),
+		   afterWriteForTest = std::move(afterWriteForTest),
+		   done = std::move(done)]() mutable {
 			  Expects(operation != nullptr);
 			  const auto result = snapshot.writeAccountsResult(true);
+			  if (afterWriteForTest) {
+				  afterWriteForTest();
+			  }
 			  crl::on_main(weak, [result, done = std::move(done)]() mutable {
 				  if (done) {
 					  done(result);
 				  }
 			  });
 		  };
+#ifdef TDESKTOP_UNIT_TESTS
+	if (_accountsWriteAsyncRunnerForTest) {
+		_accountsWriteAsyncRunnerForTest(std::move(task));
+		return;
+	}
+#endif
+	crl::async(std::move(task));
+}
+
+void Domain::writePasscodeAccountsAsync(AccountsWriteSnapshot snapshot,
+										quint64 passcodeVersion,
+										Fn<void(bool)> done) {
+	const auto operation = snapshot.beginWriteOperation();
+	if (!operation) {
+		if (done) {
+			done(false);
+		}
+		return;
+	}
+	const auto weak = base::make_weak(_owner);
+	const auto coordinator = _accountsWriteCoordinator;
+	auto afterWriteForTest = Fn<void()>();
+#ifdef TDESKTOP_UNIT_TESTS
+	afterWriteForTest = base::take(_accountsWriteAsyncAfterWriteForTest);
+#endif
+	auto task = [weak, coordinator, snapshot = std::move(snapshot),
+				 passcodeVersion, operation = std::move(operation),
+				 afterWriteForTest = std::move(afterWriteForTest),
+				 done = std::move(done)]() mutable {
+		Expects(operation != nullptr);
+		const auto result = snapshot.writeAccountsResult(true);
+		if (afterWriteForTest) {
+			afterWriteForTest();
+		}
+		auto saved = false;
+		{
+			// Decide the passcode transaction on the writer thread. Other
+			// account snapshots use this same lock while committing to disk.
+			QMutexLocker lock(&coordinator->mutex);
+			saved = (result == AccountsWriteResult::Written)
+					|| (coordinator->persistedPasscodeVersion.load(
+							std::memory_order_acquire)
+						== passcodeVersion);
+			if (!saved) {
+				coordinator->rejectedPasscodeVersion.store(
+					passcodeVersion, std::memory_order_release);
+				coordinator->latestVersion.fetch_add(1,
+													 std::memory_order_relaxed);
+			}
+		}
+		crl::on_main(weak, [saved, done = std::move(done)]() mutable {
+			if (done) {
+				done(saved);
+			}
+		});
+	};
 #ifdef TDESKTOP_UNIT_TESTS
 	if (_accountsWriteAsyncRunnerForTest) {
 		_accountsWriteAsyncRunnerForTest(std::move(task));
@@ -349,10 +422,21 @@ AccountsWriteResult
 AccountsWriteSnapshot::writeAccountsResult(bool sync) const {
 	Expects(_coordinator != nullptr);
 	QMutexLocker lock(&_coordinator->mutex);
+	const auto rejectedPasscodeVersion
+		= _coordinator->rejectedPasscodeVersion.load(std::memory_order_acquire);
+	if (rejectedPasscodeVersion
+		&& (_passcodeVersion == rejectedPasscodeVersion)) {
+		return AccountsWriteResult::Superseded;
+	}
 	if (_coordinator->latestVersion.load(std::memory_order_relaxed)
 		!= _version) {
 		return AccountsWriteResult::Superseded;
 	}
+#ifdef TDESKTOP_UNIT_TESTS
+	if (_coordinator->beforeCommitForTest) {
+		_coordinator->beforeCommitForTest();
+	}
+#endif
 	const auto &path = _path;
 	if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)) {
 		LOG(("App Error: could not stat accounts path: %1").arg(path));
@@ -413,7 +497,7 @@ PasscodeChangeResult Domain::setPasscode(const QByteArray &passcode) {
 	const auto oldPasscodeKeyEncrypted = _passcodeKeyEncrypted;
 	const auto oldHasLocalPasscode = _hasLocalPasscode;
 	const auto oldPasscodeVersion = _passcodeVersion;
-	const auto passcodeVersion = oldPasscodeVersion + 1;
+	const auto passcodeVersion = ++_passcodeAttemptVersion;
 	encryptLocalKey(passcode);
 	const auto passcodeKey = _passcodeKey;
 	const auto passcodeKeySalt = _passcodeKeySalt;
@@ -475,70 +559,55 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 	_hasLocalPasscode = oldHasLocalPasscode;
 	_pendingPasscodeKeySalt = passcodeKeySalt;
 	_pendingPasscodeKeyEncrypted = passcodeKeyEncrypted;
-	_pendingPasscodeVersion = _passcodeVersion + 1;
+	_pendingPasscodeVersion = ++_passcodeAttemptVersion;
 	_passcodeWriteInProgress = true;
 	const auto passcodeVersion = _pendingPasscodeVersion;
 	const auto snapshot = prepareAccountsWrite();
 
 	const auto weak = base::make_weak(_owner);
-	writeAccountsAsync(snapshot, [=, done = std::move(done)](
-									 AccountsWriteResult result) mutable {
-		if (!weak) {
-			return;
-		}
-		auto saved = false;
-		{
-			// Snapshot writers share this lock. Decide the transaction result
-			// before releasing snapshots captured with the pending passcode.
-			QMutexLocker lock(&_accountsWriteCoordinator->mutex);
-			saved
-				= (result == AccountsWriteResult::Written)
-				  || (_accountsWriteCoordinator->persistedPasscodeVersion.load(
-						  std::memory_order_acquire)
-					  == passcodeVersion);
+	writePasscodeAccountsAsync(
+		snapshot, passcodeVersion,
+		[=, done = std::move(done)](bool saved) mutable {
+			if (!weak) {
+				return;
+			}
 			if (saved) {
 				_passcodeKey = passcodeKey;
 				_passcodeKeySalt = passcodeKeySalt;
 				_passcodeKeyEncrypted = passcodeKeyEncrypted;
 				_hasLocalPasscode = hasLocalPasscode;
 				_passcodeVersion = passcodeVersion;
-			} else {
-				// Invalidate pending-passcode snapshots that have not written
-				// yet.
-				_accountsWriteCoordinator->latestVersion.fetch_add(
-					1, std::memory_order_relaxed);
 			}
 			_pendingPasscodeKeySalt.clear();
 			_pendingPasscodeKeyEncrypted.clear();
 			_pendingPasscodeVersion = 0;
 			_passcodeWriteInProgress = false;
-		}
-		if (saved) {
-			_passcodeKeyChanged.fire({});
+			if (saved) {
+				_passcodeKeyChanged.fire({});
+				if (!weak) {
+					return;
+				}
+				if (!snapshot.isLatest()) {
+					_owner->scheduleWriteAccounts();
+				}
+			} else {
+				LOG(("App Error: could not write accounts list after passcode "
+					 "change."));
+				_owner->scheduleWriteAccounts();
+			}
+			startQueuedPasscodeChange();
 			if (!weak) {
 				return;
 			}
-			if (!snapshot.isLatest()) {
-				_owner->scheduleWriteAccounts();
+			writeQueuedAccountsAsync();
+			if (!weak) {
+				return;
 			}
-		} else {
-			LOG(("App Error: could not write accounts list after passcode "
-				 "change."));
-			_owner->scheduleWriteAccounts();
-		}
-		startQueuedPasscodeChange();
-		if (!weak) {
-			return;
-		}
-		writeQueuedAccountsAsync();
-		if (!weak) {
-			return;
-		}
-		if (done) {
-			done(saved ? PasscodeChangeResult::Saved
-					   : PasscodeChangeResult::WriteFailed);
-		}
-	});
+			if (done) {
+				done(saved ? PasscodeChangeResult::Saved
+						   : PasscodeChangeResult::WriteFailed);
+			}
+		});
 }
 
 void Domain::startQueuedPasscodeChange() {

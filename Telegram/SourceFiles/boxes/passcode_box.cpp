@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_domain.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
+#include "ui/toast/toast.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/fields/password_input.h"
@@ -719,6 +720,9 @@ void PasscodeBox::save(bool force) {
 					Core::App().localPasscodeChanged();
 				}
 				if (!weak) {
+					if (result != Storage::PasscodeChangeResult::Saved) {
+						Ui::Toast::Show(tr::lng_passcode_save_failed(tr::now));
+					}
 					return;
 				}
 				weak->_localPasscodeSavePending = false;

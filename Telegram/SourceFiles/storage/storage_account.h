@@ -185,6 +185,7 @@ public:
 	void readMtpAuthorizationFailureMarkerForTest();
 	void setServerReenrollmentTombstoneWriteRunnerForTest(
 		Fn<void(Fn<void()>)> runner);
+	void setServerReenrollmentCleanupRunnerForTest(Fn<void(Fn<void()>)> runner);
 	[[nodiscard]] std::unique_ptr<MTP::Config> startServerReenrollmentForTest(
 		MTP::AuthKeyPtr localKey);
 	[[nodiscard]] bool completeServerForgetForTest(
@@ -484,6 +485,7 @@ private:
 #ifdef TDESKTOP_UNIT_TESTS
 	Fn<bool()> _writeMtpAuthorizationOverride;
 	Fn<void(Fn<void()>)> _serverReenrollmentTombstoneWriteRunnerForTest;
+	Fn<void(Fn<void()>)> _serverReenrollmentCleanupRunnerForTest;
 	int _serverReenrollmentInterruptionForTest = 0;
 	int _serverForgetInterruptionForTest = 0;
 #endif

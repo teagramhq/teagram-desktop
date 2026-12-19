@@ -644,28 +644,38 @@ TEST_CASE(FragmentLinkV1OsStartUrlCancelsPendingConsent) {
 	}
 	auto firstConsent = std::function<void()>();
 	auto closedBoxes = 0;
-	auto opened = 0;
-	CHECK(DispatchUrl(u"https://web.teagram.io/"_q + *code,
-					  UrlDispatchHandlers{
-						  .showOtherServerConfirmation =
-							  [&](const Link &, ConfirmationPrompt,
-								  std::function<void()> consent) {
-								  firstConsent = std::move(consent);
-								  return std::function<void()>(
-									  [&] { ++closedBoxes; });
-							  },
-						  .openOtherServer = [&](const Link &) { ++opened; },
-						  .openDefaultServer = [&](const Link &) { ++opened; },
-						  .openSourceAccount = [](const Link &) {},
-					  }));
-	CHECK_EQ(closedBoxes, 0);
-	CancelPendingConsentForStartUrls(
-		QList<QUrl>{QUrl(u"tg://resolve?domain=bob"_q)});
+	auto openedForeign = 0;
+	auto openedTonSite = 0;
+	auto pending = QList<QUrl>{
+		QUrl(u"https://web.teagram.io/"_q + *code),
+		QUrl(u"tonsite://second.example"_q),
+	};
+	Core::ProcessStartUrlBatch(pending, [&](const QUrl &candidate) {
+		if (candidate.scheme() == u"tonsite"_q) {
+			++openedTonSite;
+			return false;
+		}
+		const auto handled = DispatchUrl(
+			candidate.toString(),
+			UrlDispatchHandlers{
+				.showOtherServerConfirmation =
+					[&](const Link &, ConfirmationPrompt,
+						std::function<void()> consent) {
+						firstConsent = std::move(consent);
+						return std::function<void()>([&] { ++closedBoxes; });
+					},
+				.openOtherServer = [&](const Link &) { ++openedForeign; },
+				.openDefaultServer = [&](const Link &) { ++openedForeign; },
+				.openSourceAccount = [](const Link &) {},
+			});
+		return !handled;
+	});
 	CHECK_EQ(closedBoxes, 1);
 	if (firstConsent) {
 		firstConsent();
 	}
-	CHECK_EQ(opened, 0);
+	CHECK_EQ(openedForeign, 0);
+	CHECK_EQ(openedTonSite, 1);
 }
 
 TEST_CASE(FragmentLinkV1UrlGateRejectsMalformedAndHostedUrls) {

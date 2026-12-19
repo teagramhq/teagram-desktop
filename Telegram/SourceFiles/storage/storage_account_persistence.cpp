@@ -97,6 +97,19 @@ const auto kServerForgetTombstonePrefix = u"server_forget_"_q;
 	return kServerReenrollmentTombstonePrefix + ToFilePart(dataNameKey);
 }
 
+[[nodiscard]] bool ServerReenrollmentMarkerExists(FileKey dataNameKey,
+												  const QString &globalPath) {
+	const auto base = globalPath + ServerReenrollmentTombstoneName(dataNameKey);
+	for (const auto suffix : {'s', '0', '1'}) {
+		const auto path = base + suffix;
+		if (!CheckPersistencePath(Operation::Stat, path, Q_FUNC_INFO)
+			|| QFileInfo::exists(path)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 [[nodiscard]] QString ServerForgetTombstoneName(FileKey dataNameKey) {
 	return kServerForgetTombstonePrefix + ToFilePart(dataNameKey);
 }
@@ -774,17 +787,17 @@ void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
 		const auto written = WriteServerReenrollmentTombstone(
 			dataNameKey, globalPath, databasePath, webviewBots, webviewOther,
 			localKey, failWrite);
-		crl::on_main(weak, [this, written, done = std::move(done)]() mutable {
-			if (written) {
-				setServerReenrollmentPendingCache(true);
-			} else {
-				static_cast<void>(readServerReenrollmentPending());
-			}
-			_serverReenrollmentWritePending = false;
-			if (done) {
-				done(written);
-			}
-		});
+		const auto pending
+			= written
+			  || ServerReenrollmentMarkerExists(dataNameKey, globalPath);
+		crl::on_main(
+			weak, [this, written, pending, done = std::move(done)]() mutable {
+				setServerReenrollmentPendingCache(pending);
+				_serverReenrollmentWritePending = false;
+				if (done) {
+					done(written);
+				}
+			});
 	};
 #ifdef TDESKTOP_UNIT_TESTS
 	if (const auto runner
@@ -797,17 +810,8 @@ void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
 }
 
 bool Account::readServerReenrollmentPending() {
-	const auto name = ServerReenrollmentTombstoneName(_dataNameKey);
-	const auto base = BaseGlobalPath() + name;
-	auto pending = false;
-	for (const auto suffix : {'s', '0', '1'}) {
-		const auto path = base + suffix;
-		if (!CheckPersistencePath(Operation::Stat, path, Q_FUNC_INFO)
-			|| QFileInfo::exists(path)) {
-			pending = true;
-			break;
-		}
-	}
+	const auto pending
+		= ServerReenrollmentMarkerExists(_dataNameKey, BaseGlobalPath());
 	setServerReenrollmentPendingCache(pending);
 	return pending;
 }
@@ -1014,23 +1018,6 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 			done(false);
 		}
 	};
-	const auto tombstone = ReadServerReenrollmentTombstone(
-		_dataNameKey, BaseGlobalPath(), _localKey);
-	if (!tombstone) {
-		fail(u"tombstone read"_q,
-			 BaseGlobalPath() + ServerReenrollmentTombstoneName(_dataNameKey));
-		return;
-	}
-	if (!IsKnownWebviewPath(tombstone->first, _databasePath,
-							BaseGlobalPath())) {
-		fail(u"webview bot path validation"_q, tombstone->first);
-		return;
-	}
-	if (!IsKnownWebviewPath(tombstone->second, _databasePath,
-							BaseGlobalPath())) {
-		fail(u"webview storage path validation"_q, tombstone->second);
-		return;
-	}
 	const auto writeOperation = details::BeginWriteOperation();
 	if (!writeOperation) {
 		fail(u"write lease acquisition"_q, _basePath);
@@ -1057,18 +1044,38 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 	failCleanup = _failServerReenrollmentCleanupForRegressionTest;
 	_failServerReenrollmentCleanupForRegressionTest = false;
 #endif
-	crl::async([this, weak, dataNameKey, globalPath, basePath, databasePath,
-				tempPath, localKey, tombstone = *tombstone, failCleanup,
-				writeOperation = std::move(writeOperation),
-				beforeFinalSync = std::move(beforeFinalSync),
-				afterWorker = std::move(afterWorker),
-				done = std::move(done)]() mutable {
+	auto task = [this, weak, dataNameKey, globalPath, basePath, databasePath,
+				 tempPath, localKey, failCleanup,
+				 writeOperation = std::move(writeOperation),
+				 beforeFinalSync = std::move(beforeFinalSync),
+				 afterWorker = std::move(afterWorker),
+				 done = std::move(done)]() mutable {
 		Expects(writeOperation != nullptr);
-		const auto completed
-			= !failCleanup
-			  && CompleteServerReenrollmentFiles(
-				  dataNameKey, globalPath, basePath, databasePath, tempPath,
-				  localKey, tombstone, beforeFinalSync);
+		const auto logFailure = [](const QString &step, const QString &path) {
+			LOG(("Storage Error: server re-enrollment cleanup failed during %1 "
+				 "at "
+				 "'%2'.")
+					.arg(step, path));
+		};
+		const auto tombstone = ReadServerReenrollmentTombstone(
+			dataNameKey, globalPath, localKey);
+		auto completed = false;
+		if (!tombstone) {
+			logFailure(u"tombstone read"_q,
+					   globalPath
+						   + ServerReenrollmentTombstoneName(dataNameKey));
+		} else if (!IsKnownWebviewPath(tombstone->first, databasePath,
+									   globalPath)) {
+			logFailure(u"webview bot path validation"_q, tombstone->first);
+		} else if (!IsKnownWebviewPath(tombstone->second, databasePath,
+									   globalPath)) {
+			logFailure(u"webview storage path validation"_q, tombstone->second);
+		} else {
+			completed = !failCleanup
+						&& CompleteServerReenrollmentFiles(
+							dataNameKey, globalPath, basePath, databasePath,
+							tempPath, localKey, *tombstone, beforeFinalSync);
+		}
 		if (afterWorker) {
 			afterWorker();
 		}
@@ -1083,7 +1090,15 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 				done(completed);
 			}
 		});
-	});
+	};
+#ifdef TDESKTOP_UNIT_TESTS
+	if (const auto runner
+		= base::take(_serverReenrollmentCleanupRunnerForTest)) {
+		runner(std::move(task));
+		return;
+	}
+#endif
+	crl::async(std::move(task));
 }
 
 #ifdef TDESKTOP_UNIT_TESTS
@@ -1091,6 +1106,11 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 void Account::setLocalKeyForTest(MTP::AuthKeyPtr localKey) {
 	Expects(localKey != nullptr);
 	_localKey = std::move(localKey);
+}
+
+void Account::setServerReenrollmentCleanupRunnerForTest(
+	Fn<void(Fn<void()>)> runner) {
+	_serverReenrollmentCleanupRunnerForTest = std::move(runner);
 }
 
 std::unique_ptr<MTP::Config> Account::startServerReenrollmentForTest(

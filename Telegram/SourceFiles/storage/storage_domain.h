@@ -66,6 +66,10 @@ class AccountsWriteSnapshot final {
 		QMutex mutex;
 		std::atomic<quint64> latestVersion = 0;
 		std::atomic<quint64> persistedPasscodeVersion = 0;
+		std::atomic<quint64> rejectedPasscodeVersion = 0;
+#ifdef TDESKTOP_UNIT_TESTS
+		Fn<void()> beforeCommitForTest;
+#endif
 	};
 
 	QString _path;
@@ -196,6 +200,8 @@ public:
 
 #ifdef TDESKTOP_UNIT_TESTS
 	void setAccountsWriteAsyncRunnerForTest(Fn<void(Fn<void()>)> runner);
+	void setAccountsWriteBeforeCommitForTest(Fn<void()> callback);
+	void setAccountsWriteAsyncAfterWriteForTest(Fn<void()> callback);
 #endif
 
   private:
@@ -219,6 +225,9 @@ public:
 	void encryptLocalKey(const QByteArray &passcode);
 	void writeAccountsAsync(AccountsWriteSnapshot snapshot,
 							Fn<void(AccountsWriteResult)> done);
+	void writePasscodeAccountsAsync(AccountsWriteSnapshot snapshot,
+									quint64 passcodeVersion,
+									Fn<void(bool)> done);
 	void writeQueuedAccountsAsync();
 	void startQueuedPasscodeChange();
 
@@ -236,6 +245,7 @@ public:
 	int _oldVersion = 0;
 	quint64 _passcodeVersion = 0;
 	quint64 _pendingPasscodeVersion = 0;
+	quint64 _passcodeAttemptVersion = 0;
 
 	bool _hasLocalPasscode = false;
 	rpl::event_stream<> _passcodeKeyChanged;
@@ -245,6 +255,7 @@ public:
 	std::vector<QueuedPasscodeChange> _queuedPasscodeChanges;
 #ifdef TDESKTOP_UNIT_TESTS
 	Fn<void(Fn<void()>)> _accountsWriteAsyncRunnerForTest;
+	Fn<void()> _accountsWriteAsyncAfterWriteForTest;
 #endif
 };
 

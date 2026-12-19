@@ -1740,6 +1740,66 @@ TEST_CASE(AsyncServerReenrollmentSuccessFailureAndRetryCompleteOnce) {
 	CHECK(!account->readServerReenrollmentPending());
 }
 
+TEST_CASE(AsyncServerReenrollmentReadsTombstoneOnWorker) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto dataName = u"async-reenrollment-worker-read"_q;
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	const auto basePath = tdataPath + u"account/"_q;
+	const auto tempPath = tdataPath + u"temp/"_q;
+	const auto databasePath = tdataPath + u"database/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto domain = std::make_unique<Main::Domain>(dataName);
+	auto owner = std::make_unique<Main::Account>(domain.get(), dataName, 0);
+	auto account = std::make_unique<Storage::Account>(
+		basePath, key, MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
+		tempPath, databasePath, quint64(31), false, owner.get());
+	CHECK(account->writeServerReenrollmentTombstone());
+
+	auto delayedWorker = Fn<void()>();
+	account->setServerReenrollmentCleanupRunnerForTest(
+		[&](Fn<void()> task) { delayedWorker = std::move(task); });
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto done = false;
+	auto completed = true;
+	account->completeServerReenrollmentAsync([&](bool result) {
+		done = true;
+		completed = result;
+		loop.quit();
+	});
+	CHECK(static_cast<bool>(delayedWorker));
+	if (!delayedWorker) {
+		return;
+	}
+	const auto markerDirectory = QDir(tdataPath);
+	const auto markers
+		= markerDirectory.entryList({u"server_reenrollment_*"_q},
+									QDir::Files | QDir::Hidden | QDir::System);
+	CHECK(!markers.isEmpty());
+	for (const auto &name : markers) {
+		QFile::remove(markerDirectory.filePath(name));
+	}
+	auto worker
+		= std::thread([task = std::move(delayedWorker)]() mutable { task(); });
+	worker.join();
+	if (!done) {
+		timeout.start(5000);
+		loop.exec();
+	}
+	CHECK(done);
+	CHECK(!completed);
+	CHECK(!account->serverReenrollmentCleanupInProgress());
+}
+
 TEST_CASE(StorageWriteOperationGateRejectsAndWaitsForStop) {
 	auto gate = Storage::details::WriteOperationGate();
 	auto lease = gate.begin();

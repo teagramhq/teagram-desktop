@@ -272,6 +272,11 @@ void LocalPasscodeEnter::setupContent() {
 							Core::App().saveSettingsDelayed();
 						}
 						if (!weak) {
+							if (result
+								!= Storage::PasscodeChangeResult::Saved) {
+								Ui::Toast::Show(
+									tr::lng_passcode_save_failed(tr::now));
+							}
 							return;
 						}
 						*saving = false;

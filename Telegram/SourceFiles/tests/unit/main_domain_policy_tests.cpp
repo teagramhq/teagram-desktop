@@ -19,11 +19,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QEventLoop>
+#include <QtCore/QMutex>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
+#include <QtCore/QWaitCondition>
 
+#include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -798,6 +802,66 @@ TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
 	}
 }
 
+TEST_CASE(FailedAsyncReenrollmentMarkerCachesWorkerObservedFileState) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"reenrollment-marker-failed-async"_q;
+	const auto localKey
+		= std::make_shared<MTP::AuthKey>(MTP::AuthKey::Data{{gsl::byte{}}});
+	auto owner = Main::Domain(dataName);
+	auto account = std::make_unique<Main::Account>(&owner, dataName, 0);
+	account->local().setLocalKeyForTest(localKey);
+	CHECK(account->local().writeServerReenrollmentTombstone());
+	account->local().failServerReenrollmentTombstoneWriteForTest();
+
+	auto delayedWorker = Fn<void()>();
+	account->local().setServerReenrollmentTombstoneWriteRunnerForTest(
+		[&](Fn<void()> task) { delayedWorker = std::move(task); });
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto done = false;
+	auto written = true;
+	account->local().writeServerReenrollmentTombstoneAsync([&](bool result) {
+		done = true;
+		written = result;
+		loop.quit();
+	});
+	CHECK(static_cast<bool>(delayedWorker));
+	if (!delayedWorker) {
+		return;
+	}
+	auto worker
+		= std::thread([task = std::move(delayedWorker)]() mutable { task(); });
+	worker.join();
+	const auto markerDirectory = QDir(directory.path() + u"/tdata"_q);
+	const auto markers
+		= markerDirectory.entryList({u"server_reenrollment_*"_q},
+									QDir::Files | QDir::Hidden | QDir::System);
+	CHECK(!markers.isEmpty());
+	for (const auto &name : markers) {
+		QFile::remove(markerDirectory.filePath(name));
+	}
+	if (!done) {
+		timeout.start(5000);
+		loop.exec();
+	}
+	CHECK(done);
+	CHECK(!written);
+	CHECK(account->local().serverReenrollmentPending());
+}
+
 TEST_CASE(ShutdownFlushesLatestAccountsBeforeDelayedWriteAndRestart) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();
@@ -907,6 +971,199 @@ TEST_CASE(FailedPasscodeWriteKeepsPreviousPasscodeUntilRetry) {
 		CHECK(restarted.local().hasLocalPasscode());
 		CHECK_EQ(changeSignals, 1);
 	}
+}
+
+TEST_CASE(AsyncPasscodeFailureRejectsSnapshotsUntilUiCompletion) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-rejected-generation"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	auto domain = Main::Domain(dataName);
+	domain.local().startFromScratch();
+	CHECK(domain.local().setPasscode(oldPasscode)
+		  == Storage::PasscodeChangeResult::Saved);
+	auto workerTask = Fn<void()>();
+	domain.local().setAccountsWriteAsyncRunnerForTest(
+		[&](Fn<void()> task) { workerTask = std::move(task); });
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto done = false;
+	auto result = Storage::PasscodeChangeResult::Saved;
+	domain.local().setPasscodeAsync(newPasscode,
+									[&](Storage::PasscodeChangeResult value) {
+										done = true;
+										result = value;
+										loop.quit();
+									});
+	CHECK(static_cast<bool>(workerTask));
+	if (!workerTask) {
+		return;
+	}
+	const auto inFlight = domain.local().prepareAccountsWrite();
+	auto worker
+		= std::thread([task = std::move(workerTask)]() mutable { task(); });
+	worker.join();
+	const auto afterFailure = domain.local().prepareAccountsWrite();
+	CHECK(afterFailure.writeAccountsResult(true)
+		  == Storage::AccountsWriteResult::Superseded);
+	if (!done) {
+		timeout.start(5000);
+		loop.exec();
+	}
+	CHECK(done);
+	CHECK(result == Storage::PasscodeChangeResult::WriteFailed);
+	CHECK(domain.local().checkPasscode(oldPasscode));
+	CHECK(!domain.local().checkPasscode(newPasscode));
+	static_cast<void>(inFlight);
+}
+
+TEST_CASE(AsyncPasscodeSaveKeepsUiResponsiveDuringAccountCommit) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-ui-responsive"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	auto domain = Main::Domain(dataName);
+	domain.local().startFromScratch();
+	CHECK(domain.local().setPasscode(oldPasscode)
+		  == Storage::PasscodeChangeResult::Saved);
+
+	auto delayNextAccountWrite = std::atomic_bool(false);
+	auto commitMutex = QMutex();
+	auto commitCondition = QWaitCondition();
+	auto commitEntered = false;
+	auto commitReleased = false;
+	domain.local().setAccountsWriteBeforeCommitForTest([&] {
+		if (!delayNextAccountWrite.exchange(false)) {
+			return;
+		}
+		QMutexLocker lock(&commitMutex);
+		commitEntered = true;
+		commitCondition.wakeAll();
+		while (!commitReleased) {
+			commitCondition.wait(&commitMutex);
+		}
+	});
+
+	auto lateSnapshotState
+		= std::make_shared<std::optional<Storage::AccountsWriteSnapshot>>();
+	auto accountWriteResult = Storage::AccountsWriteResult::Failed;
+	auto accountWorkerMutex = QMutex();
+	auto accountWorker = std::thread();
+	domain.local().setAccountsWriteAsyncAfterWriteForTest([&] {
+		Expects(lateSnapshotState->has_value());
+		auto snapshot = std::move(**lateSnapshotState);
+		lateSnapshotState->reset();
+		delayNextAccountWrite.store(true);
+		{
+			QMutexLocker workerLock(&accountWorkerMutex);
+			accountWorker = std::thread([snapshot = std::move(snapshot),
+										 &accountWriteResult]() mutable {
+				accountWriteResult = snapshot.writeAccountsResult(true);
+			});
+		}
+		QMutexLocker lock(&commitMutex);
+		while (!commitEntered) {
+			commitCondition.wait(&commitMutex);
+		}
+	});
+
+	auto passcodeTask = Fn<void()>();
+	domain.local().setAccountsWriteAsyncRunnerForTest(
+		[&](Fn<void()> task) { passcodeTask = std::move(task); });
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto passcodeDone = false;
+	auto passcodeResult = Storage::PasscodeChangeResult::WriteFailed;
+	domain.local().setPasscodeAsync(newPasscode,
+									[&](Storage::PasscodeChangeResult result) {
+										passcodeDone = true;
+										passcodeResult = result;
+										loop.quit();
+									});
+	CHECK(static_cast<bool>(passcodeTask));
+	if (!passcodeTask) {
+		return;
+	}
+	*lateSnapshotState = domain.local().prepareAccountsWrite();
+	const auto passcodeWorker
+		= std::thread([task = std::move(passcodeTask)]() mutable { task(); });
+	{
+		QMutexLocker lock(&commitMutex);
+		while (!commitEntered) {
+			commitCondition.wait(&commitMutex);
+		}
+	}
+	auto watchdog = std::thread([&] {
+		QMutexLocker lock(&commitMutex);
+		while (!commitReleased) {
+			if (!commitCondition.wait(&commitMutex, 500)) {
+				commitReleased = true;
+				commitCondition.wakeAll();
+			}
+		}
+	});
+	auto responsive = false;
+	auto releasedByUi = false;
+	auto releaseTimer = QTimer();
+	releaseTimer.setSingleShot(true);
+	QObject::connect(&releaseTimer, &QTimer::timeout, &loop, [&] {
+		QMutexLocker lock(&commitMutex);
+		responsive = !commitReleased;
+		if (!commitReleased) {
+			releasedByUi = true;
+			commitReleased = true;
+			commitCondition.wakeAll();
+		}
+	});
+	releaseTimer.start(10);
+	timeout.start(5000);
+	loop.exec();
+	{
+		QMutexLocker lock(&commitMutex);
+		if (!commitReleased) {
+			commitReleased = true;
+			commitCondition.wakeAll();
+		}
+	}
+	{
+		QMutexLocker workerLock(&accountWorkerMutex);
+		if (accountWorker.joinable()) {
+			accountWorker.join();
+		}
+	}
+	passcodeWorker.join();
+	watchdog.join();
+	CHECK(passcodeDone);
+	CHECK(passcodeResult == Storage::PasscodeChangeResult::Saved);
+	CHECK(accountWriteResult == Storage::AccountsWriteResult::Written);
+	CHECK(responsive);
+	CHECK(releasedByUi);
 }
 
 TEST_CASE(LegacyAccountsOrderMigratesOnlyUnambiguousSessionIds) {
