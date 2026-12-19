@@ -1650,44 +1650,43 @@ bool Account::startMtp(
 		checkForUpdates(message) || checkForNewSession(message);
 	});
 	const auto globalFailGeneration = _mtpGeneration;
-	_mtp->setGlobalFailHandler(
-		[=](const MTP::Error &error, const MTP::Response &) {
-			const auto errorType = error.type();
-			const auto attemptGeneration
-				= _sessionCreationAttemptGeneration.load(
-					std::memory_order_acquire);
-			crl::on_main(this, [=] {
-				if (_mtpGeneration != globalFailGeneration) {
-					LOG(("MTP Error: ignored global failure %1 from a replaced "
-						 "MTP instance.")
+	_mtp->setGlobalFailHandler([=](const MTP::Error &error,
+								   const MTP::Response &) {
+		const auto errorType = error.type();
+		const auto attemptGeneration
+			= _sessionCreationAttemptGeneration.load(std::memory_order_acquire);
+		crl::on_main(this, [=] {
+			if (_mtpGeneration != globalFailGeneration) {
+				LOG(("MTP Error: ignored global failure %1 from a replaced "
+					 "MTP instance.")
+						.arg(errorType));
+				return;
+			}
+			if (_sessionCreationAttemptGeneration.load(
+					std::memory_order_acquire)
+				!= attemptGeneration) {
+				LOG(("MTP Error: ignored global failure %1 from a stale "
+					 "session-creation attempt.")
+						.arg(errorType));
+				return;
+			}
+			if (const auto pending = _pendingSessionCreation;
+				pending && pending->recordAuthorizationFailure()) {
+				if (!handlePendingAuthorizationFailure(pending)) {
+					LOG(("MTP Error: global failure %1 ignored for a "
+						 "replaced or stale session creation.")
 							.arg(errorType));
 					return;
 				}
-				if (_sessionCreationAttemptGeneration.load(
-						std::memory_order_acquire)
-					!= attemptGeneration) {
-					LOG(("MTP Error: ignored global failure %1 from a stale "
-						 "session-creation attempt.")
-							.arg(errorType));
-					return;
-				}
-				if (const auto pending = _pendingSessionCreation;
-					pending && pending->recordAuthorizationFailure()) {
-					if (!handlePendingAuthorizationFailure(pending)) {
-						LOG(("MTP Error: global failure %1 ignored for a "
-							 "replaced or stale session creation.")
-								.arg(errorType));
-						return;
-					}
-					LOG(("MTP Error: global failure forced logout: %1")
-							.arg(errorType));
-				} else if (const auto session = maybeSession()) {
-					LOG(("MTP Error: global failure forced logout: %1")
-							.arg(errorType));
-					logOut();
-				}
-			});
+				LOG(("MTP Error: global failure forced logout: %1")
+						.arg(errorType));
+			} else if (const auto session = maybeSession()) {
+				LOG(("MTP Error: global failure forced logout: %1")
+						.arg(errorType));
+				logOut();
+			}
 		});
+	});
 	const auto mainDcConnection
 		= _mtp->lifetime().make_state<Api::details::UpdateConnectionState>(
 			_mtp->dcstate(_mtp->mainDcId()) == MTP::ConnectedState);
