@@ -875,7 +875,8 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		}
 		return true;
 	}
-	const auto restoreOptions = [this, instance = _mtp.get(), previousOptions] {
+	const auto instance = _mtp.get();
+	const auto restoreOptions = [this, instance, previousOptions] {
 		if (_mtp.get() != instance) {
 			return;
 		}
@@ -909,11 +910,15 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 				if (!local().writeMtpConfig(true)) {
 					LOG(("MTP Error: could not persist the restored config; "
 						 "the account is not guaranteed closed on restart."));
-					_mtp->dcOptions().constructBlocked();
+					if (_mtp.get() == instance) {
+						instance->dcOptions().constructBlocked();
+					}
 				}
 			} else {
-				static_cast<void>(pending->mtp->dcOptions().clearAuthorized());
-				pending->mtp->dcOptions().constructBlocked();
+				if (_mtp.get() == instance) {
+					static_cast<void>(instance->dcOptions().clearAuthorized());
+					instance->dcOptions().constructBlocked();
+				}
 			}
 			_session.reset();
 		});
@@ -1208,7 +1213,8 @@ void Account::finishPendingSessionCreation(
 				_mtp->dcOptions().constructBlocked();
 			}
 		} else {
-			_mtp->dcOptions().constructBlocked();
+			static_cast<void>(pending->mtp->dcOptions().clearAuthorized());
+			pending->mtp->dcOptions().constructBlocked();
 		}
 	}
 	_session.reset();
