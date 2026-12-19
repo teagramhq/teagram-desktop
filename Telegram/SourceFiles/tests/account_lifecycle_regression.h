@@ -110,6 +110,11 @@ struct SettingsDeepLinkRequestCaptureForRegressionTest {
 	SettingsDeepLinkRequestCountsForRegressionTest counts;
 };
 
+struct StartupUrlResolveRequestCaptureForRegressionTest {
+	int requests = 0;
+	bool allRequestsAdmitted = true;
+};
+
 enum class SettingsDeepLinkRouteForRegressionTest {
 	MyProfile,
 	StarsTopUp,
@@ -132,15 +137,25 @@ SetSettingsDeepLinkRequestCaptureForRegressionTest(
 void RecordSettingsDeepLinkRequestForRegressionTest(
 	not_null<MTP::Instance *> instance,
 	const MTP::details::SerializedRequest &request);
+[[nodiscard]] StartupUrlResolveRequestCaptureForRegressionTest *
+SetStartupUrlResolveRequestCaptureForRegressionTest(
+	StartupUrlResolveRequestCaptureForRegressionTest *capture);
+void RecordStartupUrlResolveRequestForRegressionTest(
+	not_null<MTP::Instance *> instance,
+	const MTP::details::SerializedRequest &request);
 
 enum class LifecycleWriteForRegressionTest {
 	AuthorizationSnapshot,
+	AuthorizationFailureFixtureConfig,
 	AuthorizationFailureMarker,
 	CustomServerBlockMarker,
+	AuthorizationReplacementConfig,
+	AuthorizationReplacementData,
 };
 
 struct LifecycleWriteCountsForRegressionTest {
 	int authorizationSnapshot = 0;
+	int authorizationFailureFixtureConfig = 0;
 	int authorizationFailureMarker = 0;
 	int customServerBlockMarker = 0;
 };
@@ -185,6 +200,8 @@ void RecordLifecycleWriteForRegressionTest(
 void ResetLifecycleWriteCountsForRegressionTest();
 [[nodiscard]] LifecycleWriteCountsForRegressionTest
 GetLifecycleWriteCountsForRegressionTest();
+[[nodiscard]] std::vector<LifecycleWriteForRegressionTest>
+GetLifecycleWriteOrderForRegressionTest();
 void RecordAiComposeApplyRegressionEvent(AiComposeApplyRegressionEvent event);
 void ResetAiComposeApplyRegressionCounts();
 [[nodiscard]] AiComposeApplyRegressionCounts

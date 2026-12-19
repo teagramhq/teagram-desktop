@@ -84,6 +84,11 @@ public:
 	void activate() override;
 	void cancelled() override;
 	void submit() override;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void
+	commitBindingForRegressionTest(const MTP::ServerSelectionCheck &selection,
+								   const MTP::ServerDiscoveryResult &result);
+#endif
 
 	[[nodiscard]] rpl::producer<QString> nextButtonText() const override;
 	[[nodiscard]] QWidget *firstTabWidget() const override;

@@ -464,6 +464,9 @@ public:
 	void setUpdatesHandler(Fn<void(const Response&)> handler);
 	void setGlobalFailHandler(
 		Fn<void(const Error&, const Response&)> handler);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void triggerGlobalFailHandlerForRegressionTest();
+#endif
 	void setStateChangedHandler(
 		Fn<void(ShiftedDcId shiftedDcId, int32 state)> handler);
 	void setSessionResetHandler(Fn<void(ShiftedDcId shiftedDcId)> handler);

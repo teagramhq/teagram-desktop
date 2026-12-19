@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_server_forget_startup.h"
 #include "tests/unit/server_endpoint_refresh_test_support.h"
 
+#include <crl/crl_on_main.h>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDataStream>
 #include <QtCore/QDir>
@@ -46,7 +47,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <vector>
@@ -73,6 +77,13 @@ struct AccountTestPeer {
 	}
 	static bool TokenClearPending(const Account &account) {
 		return account._telegramStickerBotTokenClearPending;
+	}
+	static void MarkMapChanged(Account &account) { account._mapChanged = true; }
+	static bool MapChanged(const Account &account) {
+		return account._mapChanged;
+	}
+	static bool PrefsChanged(const Account &account) {
+		return account._prefsChanged;
 	}
 };
 
@@ -118,6 +129,11 @@ MakeEnrollmentServerKey() {
 	}));
 	return result;
 }
+
+struct EnrollmentAsyncResult final {
+	bool completed = false;
+	bool result = false;
+};
 
 [[nodiscard]] CustomServer MakeEndpointRefreshPin(const char *ip) {
 	return CustomServer{
@@ -1704,14 +1720,36 @@ TEST_CASE(MtpAuthorizationLifecycleWriteSurvivesCleanAccountRestart) {
 			std::move(config),
 			false,
 			[serialized] { return serialized; });
-		// This is the mandatory synchronous seam used by Main::Account's
-		// post-auth and clean-teardown paths.
-		auto published = false;
-		CHECK(Main::details::CommitPostAuthMtpAuthorization(
-			account.get(),
-			[&] { published = true; },
-			[] {}));
-		CHECK(published);
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		auto written = false;
+		auto writeCompleted = false;
+		account->writeMtpAuthorizationAsync(
+			std::make_shared<Storage::details::WriteCancellation>(),
+			[&](bool result) {
+				written = result;
+				writeCompleted = true;
+				loop.quit();
+			});
+		timeout.start(10'000);
+		loop.exec();
+		CHECK(writeCompleted);
+		CHECK(written);
+		CHECK(account->mtpAuthorizationWriteFailed());
+		auto cleared = false;
+		auto clearCompleted = false;
+		account->clearMtpAuthorizationFailureAsync([&](bool result) {
+			cleared = result;
+			clearCompleted = true;
+			loop.quit();
+		});
+		timeout.start(10'000);
+		loop.exec();
+		CHECK(clearCompleted);
+		CHECK(cleared);
+		CHECK(!account->mtpAuthorizationWriteFailed());
 	}
 
 	const auto restoredConfig = ReadEnrollmentConfig(basePath, key);
@@ -1733,35 +1771,1587 @@ TEST_CASE(MtpAuthorizationLifecycleWriteSurvivesCleanAccountRestart) {
 	CHECK_EQ(restored, serialized);
 }
 
+TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto config = MakeEnrollmentConfig();
+	CHECK(config->dcOptions().markAuthorized(2));
+	auto serializedAuthorization = QByteArray();
+	{
+		QDataStream stream(&serializedAuthorization, QIODevice::WriteOnly);
+		stream.setVersion(QDataStream::Qt_5_1);
+		stream << ~uint64(0) << uint64(4242) << qint32(2) << qint32(0)
+			   << qint32(0);
+	}
+	auto restoredAuthorization = QByteArray();
+	auto intentWasDurableBeforeSnapshot = false;
+	Storage::Account *accountPointer = nullptr;
+	auto account = std::make_unique<Storage::Account>(
+		basePath, key, std::move(config), false,
+		[serializedAuthorization] { return serializedAuthorization; },
+		[&](const QByteArray &value) { restoredAuthorization = value; },
+		[&] {
+			Storage::details::FileReadDescriptor marker;
+			intentWasDurableBeforeSnapshot
+				= accountPointer->mtpAuthorizationWriteFailed()
+				  && Storage::details::ReadEncryptedFile(
+					  marker, u"mtp_authorization_write_failed"_q, basePath,
+					  key);
+			return intentWasDurableBeforeSnapshot
+				   && accountPointer->writeMtpConfig(true)
+				   && accountPointer->writeMtpData(true);
+		});
+	accountPointer = account.get();
+	auto result = false;
+	auto completed = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(result);
+	CHECK(intentWasDurableBeforeSnapshot);
+	CHECK(account->mtpAuthorizationWriteFailed());
+	Storage::details::FileReadDescriptor marker;
+	CHECK(Storage::details::ReadEncryptedFile(
+		marker, u"mtp_authorization_write_failed"_q, basePath, key));
+	CHECK(ReadEnrollmentPrefsKey(basePath, key).has_value());
+	auto cleared = false;
+	auto clearCompleted = false;
+	account->clearMtpAuthorizationFailureAsync([&](bool result) {
+		cleared = result;
+		clearCompleted = true;
+		loop.quit();
+	});
+	timeout.start(10'000);
+	loop.exec();
+	CHECK(clearCompleted);
+	CHECK(cleared);
+	CHECK(!account->mtpAuthorizationWriteFailed());
+	CHECK(!Storage::details::ReadEncryptedFile(
+		marker, u"mtp_authorization_write_failed"_q, basePath, key));
+	account.reset();
+	{
+		auto fromPrefs = MakeEnrollmentStorageAccount(basePath, key);
+		const auto prefsKey = ReadEnrollmentPrefsKey(basePath, key);
+		CHECK(prefsKey.has_value());
+		if (prefsKey) {
+			Storage::AccountTestPeer::ReadPrefs(*fromPrefs, *prefsKey);
+		}
+		CHECK(!fromPrefs->mtpAuthorizationWriteFailed());
+	}
+	auto restarted = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray(); },
+		[&](const QByteArray &value) { restoredAuthorization = value; });
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(!restarted->mtpAuthorizationWriteFailed());
+	const auto restoredConfig = ReadEnrollmentConfig(basePath, key);
+	CHECK(restoredConfig != nullptr);
+	CHECK(restoredConfig && restoredConfig->dcOptions().isAuthorized(2));
+	restarted->readMtpDataForTest();
+	auto authorizationStream = QDataStream(restoredAuthorization);
+	authorizationStream.setVersion(QDataStream::Qt_5_1);
+	auto tag = uint64(0);
+	auto userId = uint64(0);
+	authorizationStream >> tag >> userId;
+	CHECK_EQ(authorizationStream.status(), QDataStream::Ok);
+	CHECK_EQ(tag, ~uint64(0));
+	CHECK_EQ(userId, uint64(4242));
+}
+
+TEST_CASE(PostAuthAuthorizationAsyncFailureBlocksRestart) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto account = MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr,
+												[] { return false; });
+	auto result = true;
+	auto completed = false;
+	auto failure = std::optional<Storage::MtpAuthorizationWriteFailure>();
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		Fn<std::optional<QByteArray>()>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		},
+		[&](Storage::MtpAuthorizationWriteFailure stage) { failure = stage; });
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(failure == Storage::MtpAuthorizationWriteFailure::Snapshot);
+	CHECK(account->mtpAuthorizationWriteFailed());
+	account.reset();
+
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
+}
+
+TEST_CASE(PostAuthIntentFailureReportsIntentStage) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto blockerPath = directory.path() + u"not-a-directory"_q;
+	QFile blocker(blockerPath);
+	CHECK(blocker.open(QIODevice::WriteOnly));
+	blocker.close();
+
+	const auto basePath = blockerPath + u"/account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+	auto result = true;
+	auto completed = false;
+	auto failure = std::optional<Storage::MtpAuthorizationWriteFailure>();
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		Fn<std::optional<QByteArray>()>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		},
+		[&](Storage::MtpAuthorizationWriteFailure stage) { failure = stage; });
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(failure == Storage::MtpAuthorizationWriteFailure::Intent);
+}
+
+TEST_CASE(ClearCanceledBeforeRemovalKeepsMarker) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(account->writeMtpAuthorizationFailure());
+	CHECK(account->mtpAuthorizationFailureMarkerPresent());
+
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	auto completed = false;
+	auto cleared = true;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	account->clearMtpAuthorizationFailureAsync(cancellation, [&](bool result) {
+		cleared = result;
+		completed = true;
+		loop.quit();
+	});
+	const auto markerObserved = cancellation->cancelAndObserve(
+		[&] { return account->mtpAuthorizationFailureMarkerPresent(); });
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(markerObserved);
+	CHECK(completed);
+	CHECK(!cleared);
+	CHECK(account->mtpAuthorizationFailureMarkerPresent());
+}
+
+TEST_CASE(ClearCompletedBeforeCancelObservesMarkerAbsent) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(account->writeMtpAuthorizationFailure());
+
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	auto completed = false;
+	auto cleared = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->clearMtpAuthorizationFailureAsync(cancellation, [&](bool result) {
+		cleared = result;
+		completed = true;
+		loop.quit();
+	});
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(cleared);
+	CHECK(!cancellation->cancelAndObserve(
+		[&] { return account->mtpAuthorizationFailureMarkerPresent(); }));
+	CHECK(!account->mtpAuthorizationFailureMarkerPresent());
+}
+
+TEST_CASE(PostAuthAuthorizationSerializationFailureBlocksRestart) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto config = MakeEnrollmentConfig();
+	CHECK(config->dcOptions().markAuthorized(2));
+	auto account = std::make_unique<Storage::Account>(basePath, key,
+													  std::move(config), false);
+	auto result = true;
+	auto completed = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		[] { return std::optional<QByteArray>(); },
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(account->mtpAuthorizationWriteFailed());
+	account.reset();
+
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
+}
+
+TEST_CASE(PostAuthIntentFailureRetriesPrefsAndMapBeforeSnapshot) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto snapshotWrites = 0;
+	auto durableIntentSeenAtSnapshot = false;
+	const auto intentIsDurable = [&] {
+		const auto prefsKey = ReadEnrollmentPrefsKey(basePath, key);
+		if (!prefsKey) {
+			return false;
+		}
+		auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+		Storage::AccountTestPeer::ReadPrefs(*restarted, *prefsKey);
+		return restarted->readPref<bool>("mtp_authorization_write_failed");
+	};
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
+			  ++snapshotWrites;
+			  durableIntentSeenAtSnapshot = intentIsDurable();
+			  return true;
+		  });
+	const auto firstCancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	auto firstCompleted = false;
+	auto firstResult = true;
+	auto secondCompleted = false;
+	auto secondResult = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	account->writeMtpAuthorizationAsync(firstCancellation, [&](bool written) {
+		firstResult = written;
+		firstCompleted = true;
+	});
+	firstCancellation->cancel();
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool retried) {
+			secondResult = retried;
+			secondCompleted = true;
+			loop.quit();
+		});
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(firstCompleted);
+	CHECK(!firstResult);
+	CHECK(secondCompleted);
+	CHECK(secondResult);
+	CHECK_EQ(snapshotWrites, 1);
+	CHECK(durableIntentSeenAtSnapshot);
+}
+
+TEST_CASE(ExistingServerCacheBindingAcceptsUnknownIdentity) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(account->ensureServerCacheBinding(binding));
+
+	CHECK(account->ensureServerCacheBinding(Storage::ServerCacheBinding()));
+	CHECK(account->checkServerCacheBinding(binding.fingerprint, binding.userId)
+		  == Storage::ServerCacheBindingStatus::Match);
+}
+
+TEST_CASE(QueuedLoginDoesNotReplacePreservedServerCacheBinding) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto preserved = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	const auto staleRollback = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 303,
+		.userIdKnown = true,
+		.userId = 404,
+	};
+	const auto queuedLogin = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 505,
+		.userIdKnown = true,
+		.userId = 606,
+	};
+	auto original = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(original->ensureServerCacheBinding(preserved));
+
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	original->rollbackServerCacheBindingAsync(staleRollback);
+	auto reused = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(reused->serverCacheBindingRollbackBlocked());
+
+	auto completed = false;
+	auto result = true;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	reused->ensureServerCacheBindingAsync(
+		queuedLogin, std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(
+		reused->checkServerCacheBinding(preserved.fingerprint, preserved.userId)
+		== Storage::ServerCacheBindingStatus::Match);
+	CHECK(reused->checkServerCacheBinding(queuedLogin.fingerprint,
+										  queuedLogin.userId)
+		  == Storage::ServerCacheBindingStatus::Mismatch);
+}
+
+TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	auto original = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(original->ensureServerCacheBinding(binding));
+	QFile corrupt(basePath + u"server_cache_bindings"_q);
+	CHECK(corrupt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+	CHECK(corrupt.write("bad", 3) == 3);
+	corrupt.close();
+
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	original->rollbackServerCacheBindingAsync(binding);
+	auto reused = MakeEnrollmentStorageAccount(basePath, key);
+	auto completed = false;
+	auto result = true;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	reused->ensureServerCacheBindingAsync(
+		binding, std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(reused->serverCacheBindingRollbackBlocked());
+}
+
+TEST_CASE(CorruptServerCacheBindingMarkerRefusesWrite) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	const auto other = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 303,
+		.userIdKnown = true,
+		.userId = 404,
+	};
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(account->ensureServerCacheBinding(binding));
+	const auto marker = basePath + u"server_cache_binding"_q;
+	auto corruptedFiles = 0;
+	for (const auto suffix : {'s', '0', '1'}) {
+		const auto path = marker + suffix;
+		if (!QFileInfo::exists(path)) {
+			continue;
+		}
+		QFile file(path);
+		CHECK(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+		CHECK(file.write("bad", 3) == 3);
+		file.close();
+		++corruptedFiles;
+	}
+	CHECK(corruptedFiles > 0);
+
+	auto completed = false;
+	auto result = true;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->ensureServerCacheBindingAsync(
+		other, std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
+	if (!completed) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(completed);
+	CHECK(!result);
+	for (const auto suffix : {'s', '0', '1'}) {
+		const auto path = marker + suffix;
+		if (!QFileInfo::exists(path)) {
+			continue;
+		}
+		QFile file(path);
+		CHECK(file.open(QIODevice::ReadOnly));
+		CHECK(file.readAll() == "bad");
+	}
+}
+
+[[nodiscard]] bool RunServerCacheBindingRollbackRetry(int rollbackFailures,
+													  bool expectSuccess) {
+	QTemporaryDir directory;
+	if (!directory.isValid()) {
+		return false;
+	}
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto account
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey());
+	const auto stale = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	if (!account->ensureServerCacheBinding(stale)) {
+		return false;
+	}
+
+	Storage::SetServerCacheBindingRollbackFailuresForTest(rollbackFailures);
+	const auto resetRollbackFailures = gsl::finally(
+		[] { Storage::SetServerCacheBindingRollbackFailuresForTest(0); });
+	const auto loop = std::make_shared<QEventLoop>();
+	const auto timeout = std::make_shared<QTimer>();
+	timeout->setSingleShot(true);
+	QObject::connect(timeout.get(), &QTimer::timeout, loop.get(),
+					 &QEventLoop::quit);
+	const auto wait =
+		[loop, timeout](const std::shared_ptr<EnrollmentAsyncResult> &result) {
+			if (!result->completed) {
+				timeout->start(10'000);
+				loop->exec();
+			}
+			return result->completed;
+		};
+	const auto first = std::make_shared<EnrollmentAsyncResult>();
+	account->rollbackServerCacheBindingAsync(stale,
+											 [first, loop](bool removed) {
+												 first->result = removed;
+												 first->completed = true;
+												 loop->quit();
+											 });
+	if (!wait(first) || first->result
+		|| !account->serverCacheBindingRollbackBlocked()) {
+		return false;
+	}
+	const auto rollbackBinding = account->serverCacheBindingRollbackBinding();
+	if (!rollbackBinding || rollbackBinding->fingerprint != stale.fingerprint
+		|| rollbackBinding->userId != stale.userId) {
+		return false;
+	}
+	const auto retry = std::make_shared<EnrollmentAsyncResult>();
+	account->rollbackServerCacheBindingAsync(*rollbackBinding,
+											 [retry, loop](bool removed) {
+												 retry->result = removed;
+												 retry->completed = true;
+												 loop->quit();
+											 });
+	if (!wait(retry)) {
+		return false;
+	}
+	if (expectSuccess) {
+		const auto replacement = Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = stale.fingerprint,
+			.userIdKnown = true,
+			.userId = 404,
+		};
+		if (!retry->result || account->serverCacheBindingRollbackBlocked()
+			|| account->checkServerCacheBinding(stale.fingerprint, stale.userId)
+				   != Storage::ServerCacheBindingStatus::None) {
+			return false;
+		}
+		const auto login = std::make_shared<EnrollmentAsyncResult>();
+		account->ensureServerCacheBindingAsync(
+			replacement,
+			std::make_shared<Storage::details::WriteCancellation>(),
+			[login, loop](bool written) {
+				login->result = written;
+				login->completed = true;
+				loop->quit();
+			});
+		return wait(login) && login->result
+			   && account->checkServerCacheBinding(replacement.fingerprint,
+												   replacement.userId)
+					  == Storage::ServerCacheBindingStatus::Match;
+	}
+	const auto failedBinding = account->serverCacheBindingRollbackBinding();
+	if (retry->result || !account->serverCacheBindingRollbackBlocked()
+		|| account->checkServerCacheBinding(stale.fingerprint, stale.userId)
+			   != Storage::ServerCacheBindingStatus::Match
+		|| !failedBinding || failedBinding->fingerprint != stale.fingerprint
+		|| failedBinding->userId != stale.userId) {
+		return false;
+	}
+	Storage::SetServerCacheBindingRollbackFailuresForTest(0);
+	const auto cleanup = std::make_shared<EnrollmentAsyncResult>();
+	account->rollbackServerCacheBindingAsync(stale,
+											 [cleanup, loop](bool removed) {
+												 cleanup->result = removed;
+												 cleanup->completed = true;
+												 loop->quit();
+											 });
+	return wait(cleanup) && cleanup->result
+		   && !account->serverCacheBindingRollbackBlocked();
+}
+
+TEST_CASE(FailedServerCacheBindingRollbackRetriesOriginalBinding) {
+	CHECK(RunServerCacheBindingRollbackRetry(1, true));
+}
+
+TEST_CASE(FailedServerCacheBindingRollbackRetryRemainsBlocked) {
+	CHECK(RunServerCacheBindingRollbackRetry(2, false));
+}
+
+TEST_CASE(ProvisionalServerCacheBindingRollbackPrecedesSlotReuse) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto oldBinding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	const auto replacement = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 303,
+		.userIdKnown = true,
+		.userId = 404,
+	};
+	auto original = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(original->ensureServerCacheBinding(oldBinding));
+
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	original->rollbackServerCacheBindingAsync(oldBinding);
+	auto reused = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(reused->serverCacheBindingRollbackBlocked());
+	auto completed = false;
+	auto result = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	reused->ensureServerCacheBindingAsync(
+		replacement, std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(result);
+	CHECK(reused->checkServerCacheBinding(303, 404)
+		  == Storage::ServerCacheBindingStatus::Match);
+}
+
+TEST_CASE(PostAuthAuthorizationCancellationStopsSnapshot) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	auto snapshotWrites = 0;
+	auto account = MakeEnrollmentStorageAccount(
+		directory.path() + u"account/"_q, MakeEnrollmentStorageKey(), nullptr,
+		nullptr, [&] {
+			++snapshotWrites;
+			return true;
+		});
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	auto result = true;
+	auto completed = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	cancellation->cancel();
+	account->writeMtpAuthorizationAsync(cancellation, [&](bool written) {
+		result = written;
+		completed = true;
+		loop.quit();
+	});
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK_EQ(snapshotWrites, 0);
+}
+
+TEST_CASE(PostAuthAuthorizationCancellationKeepsRestartBlocked) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	auto snapshotWrites = 0;
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
+			  ++snapshotWrites;
+			  cancellation->cancel();
+			  return true;
+		  });
+	auto result = true;
+	auto completed = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->writeMtpAuthorizationAsync(cancellation, [&](bool written) {
+		result = written;
+		completed = true;
+		loop.quit();
+	});
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(completed);
+	CHECK(!result);
+	CHECK_EQ(snapshotWrites, 1);
+	CHECK(account->mtpAuthorizationWriteFailed());
+	account.reset();
+
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
+}
+
+TEST_CASE(PostAuthAuthorizationTeardownBeforeCompletionKeepsRestartBlocked) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto snapshotWrites = 0;
+	auto account = std::unique_ptr<Storage::Account>();
+	auto destroyed = false;
+	auto completed = std::make_shared<bool>(false);
+	account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
+			  ++snapshotWrites;
+			  crl::on_main([&] {
+				  account.reset();
+				  destroyed = true;
+				  loop.quit();
+			  });
+			  return false;
+		  });
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		crl::guard(account.get(), [completed](bool) { *completed = true; }));
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(destroyed);
+	CHECK(!account);
+	CHECK_EQ(snapshotWrites, 1);
+	auto barrierReached = false;
+	crl::on_main([&] {
+		barrierReached = true;
+		loop.quit();
+	});
+	if (!barrierReached) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+
+	CHECK(barrierReached);
+	CHECK(!*completed);
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
+}
+
+[[nodiscard]] bool RunAuthorizationWrite(
+	Storage::Account &account,
+	std::shared_ptr<Storage::details::WriteCancellation> cancellation) {
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto completed = false;
+	auto result = false;
+	account.writeMtpAuthorizationAsync(std::move(cancellation),
+									   [&](bool written) {
+										   result = written;
+										   completed = true;
+										   loop.quit();
+									   });
+	if (!completed) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	return completed && result;
+}
+
+[[nodiscard]] bool RunAuthorizationClear(Storage::Account &account) {
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto completed = false;
+	auto result = false;
+	account.clearMtpAuthorizationFailureAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool cleared) {
+			result = cleared;
+			completed = true;
+			loop.quit();
+		});
+	if (!completed) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	return completed && result;
+}
+
+[[nodiscard]] bool WriteMapSentinel(const QString &basePath) {
+	Storage::details::FileWriteDescriptor file(u"map"_q, basePath, true);
+	file.writeData(QByteArray("sentinel"));
+	return file.finish();
+}
+
+[[nodiscard]] bool MapIsSentinel(const QString &basePath) {
+	Storage::details::FileReadDescriptor stored;
+	if (!Storage::details::ReadFile(stored, u"map"_q, basePath)) {
+		return false;
+	}
+	auto persisted = QByteArray();
+	stored.stream >> persisted;
+	return persisted == QByteArray("sentinel");
+}
+
+TEST_CASE(WritePrefsAndMapDelayedMarksBothChanged) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto basePath = directory.path() + u"account/"_q;
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey());
+
+	account->writePrefsAndMapDelayed();
+
+	CHECK(Storage::AccountTestPeer::PrefsChanged(*account));
+	CHECK(Storage::AccountTestPeer::MapChanged(*account));
+}
+
+TEST_CASE(PostAuthCurrentMapIsNotRewrittenByIntentOrClear) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
+									   nullptr, nullptr, [] { return true; });
+
+	Storage::AccountTestPeer::MarkMapChanged(*account);
+	CHECK(RunAuthorizationWrite(
+		*account, std::make_shared<Storage::details::WriteCancellation>()));
+	CHECK(!Storage::AccountTestPeer::MapChanged(*account));
+
+	CHECK(WriteMapSentinel(basePath));
+	CHECK(RunAuthorizationWrite(
+		*account, std::make_shared<Storage::details::WriteCancellation>()));
+	CHECK(MapIsSentinel(basePath));
+	CHECK(RunAuthorizationClear(*account));
+	CHECK(MapIsSentinel(basePath));
+}
+
+TEST_CASE(PostAuthCanceledEarlierMapWriteIsIncludedInNextIntent) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
+									   nullptr, nullptr, [] { return true; });
+	Storage::AccountTestPeer::MarkMapChanged(*account);
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto canceled
+		= std::make_shared<Storage::details::WriteCancellation>();
+	auto canceledCompleted = false;
+	auto canceledResult = true;
+	account->writeMtpAuthorizationAsync(canceled, [&](bool written) {
+		canceledResult = written;
+		canceledCompleted = true;
+		loop.quit();
+	});
+	canceled->cancel();
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	timeout.start(10'000);
+	loop.exec();
+	timeout.stop();
+
+	CHECK(canceledCompleted);
+	CHECK(!canceledResult);
+	static_cast<void>(Storage::details::Sync());
+
+	CHECK(WriteMapSentinel(basePath));
+	CHECK(MapIsSentinel(basePath));
+	CHECK(RunAuthorizationWrite(
+		*account, std::make_shared<Storage::details::WriteCancellation>()));
+	CHECK(!MapIsSentinel(basePath));
+}
+
+TEST_CASE(PostAuthFailedEarlierMapWriteIsIncludedInNextIntent) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	CHECK(QDir().mkpath(basePath + u"maps"_q));
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
+									   nullptr, nullptr, [] { return true; });
+	Storage::AccountTestPeer::MarkMapChanged(*account);
+
+	CHECK(!RunAuthorizationWrite(
+		*account, std::make_shared<Storage::details::WriteCancellation>()));
+	static_cast<void>(Storage::details::Sync());
+	CHECK(QDir(basePath + u"maps"_q).removeRecursively());
+
+	CHECK(WriteMapSentinel(basePath));
+	CHECK(MapIsSentinel(basePath));
+	CHECK(RunAuthorizationWrite(
+		*account, std::make_shared<Storage::details::WriteCancellation>()));
+	CHECK(!MapIsSentinel(basePath));
+}
+
+TEST_CASE(WriteBatchFailureDoesNotLeakIntoLaterSync) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	Storage::details::ClearWriteFailuresForTest();
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+
+	const auto blockerPath = directory.path() + u"not-a-directory"_q;
+	const auto basePath = blockerPath + QDir::separator();
+	QFile blocker(blockerPath);
+	CHECK(blocker.open(QIODevice::WriteOnly));
+	blocker.close();
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	auto accepted = true;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	{
+		Storage::details::WriteBatchScope scope(batch, cancellation);
+		Storage::details::FileWriteDescriptor file(u"authorization"_q, basePath,
+												   false);
+		file.writeData(QByteArray("authorization"));
+		accepted = file.finish();
+	}
+	auto batchDone = false;
+	auto batchResult = true;
+	auto batchSyncDone = false;
+	auto batchSyncResult = true;
+	const auto maybeQuit = [&] {
+		if (batchDone && batchSyncDone) {
+			loop.quit();
+		}
+	};
+	batch->finish(accepted, [&](bool written) {
+		batchResult = written;
+		batchDone = true;
+		maybeQuit();
+	});
+	Storage::details::SyncAsync(
+		[&](bool written) {
+			batchSyncResult = written;
+			batchSyncDone = true;
+			maybeQuit();
+		},
+		basePath);
+	if (!batchDone || !batchSyncDone) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(batchDone);
+	CHECK(batchSyncDone);
+	CHECK(!batchResult);
+	CHECK(!batchSyncResult);
+	CHECK(Storage::details::HasWriteFailure(basePath));
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(blocker.remove());
+
+	const auto laterBatch = std::make_shared<Storage::details::WriteBatch>();
+	{
+		Storage::details::WriteBatchScope scope(laterBatch, nullptr);
+		Storage::details::FileWriteDescriptor file(u"later-authorization"_q,
+												   basePath, false);
+		file.writeData(QByteArray("later-authorization"));
+		CHECK(file.finish());
+	}
+	auto laterBatchDone = false;
+	auto laterBatchResult = false;
+	auto afterFailureAcknowledged = false;
+	auto afterFailureResult = false;
+	const auto maybeQuitAfterFailure = [&] {
+		if (laterBatchDone && afterFailureAcknowledged) {
+			loop.quit();
+		}
+	};
+	laterBatch->finish(true, [&](bool written) {
+		laterBatchResult = written;
+		laterBatchDone = true;
+		maybeQuitAfterFailure();
+	});
+	Storage::details::SyncAsync([&](bool written) {
+		afterFailureResult = written;
+		afterFailureAcknowledged = true;
+		maybeQuitAfterFailure();
+	});
+	if (!laterBatchDone || !afterFailureAcknowledged) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(laterBatchDone);
+	CHECK(laterBatchResult);
+	CHECK(afterFailureAcknowledged);
+	CHECK(afterFailureResult);
+	CHECK(Storage::details::HasWriteFailure(basePath));
+	CHECK(Storage::details::Sync());
+	CHECK(Storage::details::Sync(basePath));
+
+	Storage::details::FileWriteDescriptor retry(
+		u"authorization"_q, blockerPath + QDir::separator(), false);
+	retry.writeData(QByteArray("authorization-retry"));
+	CHECK(retry.finish());
+	CHECK(Storage::details::Sync());
+	CHECK(Storage::details::Sync());
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(!Storage::details::HasWriteFailure(basePath));
+	CHECK(!batchResult);
+}
+
+TEST_CASE(CanceledBatchWriteDoesNotPoisonSync) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::ClearWriteFailuresForTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+
+	const auto basePath = directory.path() + QDir::separator();
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	{
+		Storage::details::WriteBatchScope scope(batch, cancellation);
+		Storage::details::FileWriteDescriptor file(u"canceled-write"_q,
+												   basePath, false);
+		file.writeData(QByteArray("canceled"));
+		CHECK(file.finish());
+	}
+	cancellation->cancel();
+
+	CHECK(Storage::details::Sync(basePath));
+	Storage::details::ClearWriteFailuresForTest();
+}
+
+TEST_CASE(BatchWriteFailureDrainedByBarrierDoesNotLeakIntoSync) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::ClearWriteFailuresForTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+
+	const auto blockerPath = directory.path() + u"not-a-directory"_q;
+	const auto baseA = blockerPath + QDir::separator();
+	QFile blocker(blockerPath);
+	CHECK(blocker.open(QIODevice::WriteOnly));
+	blocker.close();
+	const auto baseB = directory.path() + u"other"_q + QDir::separator();
+	CHECK(QDir().mkpath(baseB));
+
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	{
+		Storage::details::WriteBatchScope scope(batch, nullptr);
+		Storage::details::FileWriteDescriptor queued(u"authorization"_q, baseA,
+													 false);
+		queued.writeData(QByteArray("authorization"));
+		CHECK(queued.finish());
+	}
+
+	Test::Unit::ClearCapturedLogs();
+	Storage::details::FileWriteDescriptor barrier(u"barrier"_q, baseB, true);
+	barrier.writeData(QByteArray("barrier"));
+	CHECK(barrier.finish());
+	const auto logs = Test::Unit::TakeCapturedLogs();
+	CHECK(logs.contains(u"marking it unsynced"_q));
+	CHECK(logs.contains(baseA));
+	CHECK(logs.contains(u"authorization"_q));
+	CHECK(Storage::details::Sync(baseA));
+	CHECK(Storage::details::HasWriteFailure(baseA));
+	Storage::details::ClearWriteFailuresForTest();
+}
+
+TEST_CASE(OperationFailureDrainedBySameBaseWriteDoesNotLeakIntoSync) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::ClearWriteFailuresForTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+
+	const auto basePath = directory.path() + QDir::separator();
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	{
+		Storage::details::WriteBatchScope scope(batch, nullptr);
+		Storage::details::QueueFileOperation(u"failing-operation"_q, basePath,
+											 [] { return false; });
+	}
+
+	Storage::details::FileWriteDescriptor barrier(u"barrier"_q, basePath, true);
+	barrier.writeData(QByteArray("barrier"));
+	CHECK(barrier.finish());
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(Storage::details::HasWriteFailure(basePath));
+	Storage::details::ClearWriteFailuresForTest();
+}
+
+TEST_CASE(PlainWriteFailureDoesNotLeakIntoLaterSync) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	const auto basePath = directory.path() + QDir::separator();
+	static_cast<void>(Storage::details::Sync(basePath));
+
+	auto failed = QSemaphore();
+	Storage::details::FileWriteDescriptor file(u"plain-failure"_q, basePath);
+	file.setCondition([&] {
+		failed.release();
+		return false;
+	});
+	file.writeData(QByteArray("queued-write"));
+	CHECK(file.finish());
+	CHECK(failed.tryAcquire(1, 10'000));
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(Storage::details::HasWriteFailure(basePath));
+
+	Storage::details::FileWriteDescriptor retry(u"plain-failure"_q, basePath);
+	retry.writeData(QByteArray("retry"));
+	CHECK(retry.finish());
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(!Storage::details::HasWriteFailure(basePath));
+}
+
+TEST_CASE(SynchronousWriteFailureDoesNotLeakIntoLaterSync) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	const auto basePath = directory.path() + QDir::separator();
+	static_cast<void>(Storage::details::Sync(basePath));
+
+	Storage::details::FileWriteDescriptor file(u"sync-failure"_q, basePath,
+											   true);
+	file.setCondition([] { return false; });
+	file.writeData(QByteArray("failed-write"));
+	CHECK(!file.finish());
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(Storage::details::HasWriteFailure(basePath));
+
+	Storage::details::FileWriteDescriptor retry(u"sync-failure"_q, basePath,
+												true);
+	retry.writeData(QByteArray("retry"));
+	CHECK(retry.finish());
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(!Storage::details::HasWriteFailure(basePath));
+}
+
+TEST_CASE(NonBatchWriteDoesNotMoveAheadOfBatchForSameBase) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	static_cast<void>(Storage::details::Sync());
+
+	const auto basePath = directory.path() + u"/"_q;
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto writeValue = [&](const QByteArray &value) {
+		Storage::details::FileWriteDescriptor file(u"map"_q, basePath, false);
+		file.writeData(value);
+		return file.finish();
+	};
+	CHECK(writeValue(QByteArray("first")));
+
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	auto accepted = true;
+	{
+		Storage::details::WriteBatchScope scope(batch, nullptr);
+		accepted = writeValue(QByteArray("batch"));
+	}
+	auto batchDone = false;
+	auto batchResult = false;
+	batch->finish(accepted, [&](bool written) {
+		batchResult = written;
+		batchDone = true;
+	});
+	CHECK(writeValue(QByteArray("latest")));
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+
+	auto syncDone = false;
+	auto syncResult = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	const auto maybeQuit = [&] {
+		if (batchDone && syncDone) {
+			loop.quit();
+		}
+	};
+	Storage::details::SyncAsync([&](bool written) {
+		syncResult = written;
+		syncDone = true;
+		maybeQuit();
+	});
+	if (!batchDone || !syncDone) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+
+	CHECK(batchDone);
+	CHECK(batchResult);
+	CHECK(syncDone);
+	CHECK(syncResult);
+	Storage::details::FileReadDescriptor stored;
+	CHECK(Storage::details::ReadFile(stored, u"map"_q, basePath));
+	auto persisted = QByteArray();
+	stored.stream >> persisted;
+	CHECK_EQ(persisted, QByteArray("latest"));
+}
+
+TEST_CASE(SyncWriteRemovesInterleavedQueuedWritesForSameBase) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	static_cast<void>(Storage::details::Sync());
+
+	const auto basePath = directory.path() + u"/"_q;
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto writeValue = [&](const QByteArray &value, bool sync = false) {
+		Storage::details::FileWriteDescriptor file(u"map"_q, basePath, sync);
+		file.writeData(value);
+		return file.finish();
+	};
+	CHECK(writeValue(QByteArray("first")));
+
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	auto accepted = true;
+	{
+		Storage::details::WriteBatchScope scope(batch, nullptr);
+		accepted = writeValue(QByteArray("batch"));
+	}
+	auto batchDone = false;
+	auto batchResult = true;
+	auto syncDone = false;
+	auto syncResult = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	const auto maybeQuit = [&] {
+		if (batchDone && syncDone) {
+			loop.quit();
+		}
+	};
+	batch->finish(accepted, [&](bool written) {
+		batchResult = written;
+		batchDone = true;
+		maybeQuit();
+	});
+	CHECK(writeValue(QByteArray("later")));
+	CHECK(writeValue(QByteArray("synchronous"), true));
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+
+	Storage::details::SyncAsync([&](bool written) {
+		syncResult = written;
+		syncDone = true;
+		maybeQuit();
+	});
+	if (!batchDone || !syncDone) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+
+	CHECK(batchDone);
+	CHECK(!batchResult);
+	CHECK(syncDone);
+	CHECK(syncResult);
+	Storage::details::FileReadDescriptor stored;
+	CHECK(Storage::details::ReadFile(stored, u"map"_q, basePath));
+	auto persisted = QByteArray();
+	stored.stream >> persisted;
+	CHECK_EQ(persisted, QByteArray("synchronous"));
+}
+
+TEST_CASE(CancelDuringCommitDoesNotBlockAndSkipsWrite) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	static_cast<void>(Storage::details::Sync());
+
+	const auto basePath = directory.path() + u"/"_q;
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	const auto batch = std::make_shared<Storage::details::WriteBatch>();
+	auto hookMutex = std::mutex();
+	auto hookCondition = std::condition_variable();
+	auto beforeCommit = false;
+	auto allowCommit = false;
+	Storage::details::SetWriteBeforeCommitForTest([&] {
+		auto lock = std::unique_lock(hookMutex);
+		beforeCommit = true;
+		hookCondition.notify_all();
+		hookCondition.wait(lock, [&] { return allowCommit; });
+	});
+	auto resetHook = gsl::finally(
+		[] { Storage::details::SetWriteBeforeCommitForTest({}); });
+	auto accepted = true;
+	{
+		Storage::details::WriteBatchScope scope(batch, cancellation);
+		Storage::details::FileWriteDescriptor file(u"map"_q, basePath, false);
+		file.writeData(QByteArray("stale"));
+		accepted = file.finish();
+	}
+	auto batchDone = false;
+	auto batchWritten = true;
+	batch->finish(accepted, [&](bool written) {
+		batchWritten = written;
+		batchDone = true;
+	});
+	{
+		auto lock = std::unique_lock(hookMutex);
+		const auto reached = hookCondition.wait_for(
+			lock, std::chrono::seconds(10), [&] { return beforeCommit; });
+		CHECK(reached);
+	}
+	auto cancelReturned = false;
+	auto cancelThread = std::thread([&] {
+		cancellation->cancel();
+		const auto lock = std::lock_guard(hookMutex);
+		cancelReturned = true;
+		hookCondition.notify_all();
+	});
+	{
+		auto lock = std::unique_lock(hookMutex);
+		const auto returned = hookCondition.wait_for(
+			lock, std::chrono::seconds(1), [&] { return cancelReturned; });
+		CHECK(returned);
+	}
+	Storage::details::FileWriteDescriptor replacement(u"map"_q, basePath,
+													  false);
+	replacement.writeData(QByteArray("replacement"));
+	CHECK(replacement.finish());
+	{
+		const auto lock = std::lock_guard(hookMutex);
+		allowCommit = true;
+		hookCondition.notify_all();
+	}
+	cancelThread.join();
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::SetWriteBeforeCommitForTest({});
+	QCoreApplication::processEvents();
+	CHECK(batchDone);
+	CHECK(!batchWritten);
+	Storage::details::FileReadDescriptor stored;
+	CHECK(Storage::details::ReadFile(stored, u"map"_q, basePath));
+	auto persisted = QByteArray();
+	stored.stream >> persisted;
+	CHECK_EQ(persisted, QByteArray("replacement"));
+}
+
 TEST_CASE(PostAuthAuthorizationCommitFailureKeepsSessionClosed) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
 	auto writes = 0;
 	auto account = MakeEnrollmentStorageAccount(
-		basePath,
-		MakeEnrollmentStorageKey(),
-		nullptr,
-		nullptr,
-		[&] {
+		basePath, MakeEnrollmentStorageKey(), nullptr, nullptr, [&] {
 			++writes;
 			return false;
 		});
 	auto published = false;
 	auto failed = false;
 	const auto result = Main::details::CommitPostAuthMtpAuthorization(
-		account.get(),
-		[&] { published = true; },
-		[&] {
-			failed = account->writeMtpAuthorizationFailure();
-		});
+		account.get(), [&] { published = true; },
+		[&] { failed = account->writeMtpAuthorizationFailure(); });
 
 	CHECK(!result);
 	CHECK_EQ(writes, 1);
@@ -1770,9 +3360,8 @@ TEST_CASE(PostAuthAuthorizationCommitFailureKeepsSessionClosed) {
 	CHECK(account->mtpAuthorizationWriteFailed());
 	account.reset();
 
-	auto restarted = MakeEnrollmentStorageAccount(
-		basePath,
-		MakeEnrollmentStorageKey());
+	auto restarted
+		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey());
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
@@ -1783,18 +3372,14 @@ TEST_CASE(CleanTeardownAuthorizationCommitFailureKeepsLastState) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
 	const auto serialized = QByteArray("last-durable-auth-key");
 	auto account = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		[serialized] { return serialized; },
-		nullptr,
+		basePath, key, [serialized] { return serialized; }, nullptr,
 		[] { return false; });
 	CHECK(account->writeMtpConfig(true));
 	CHECK(account->writeMtpData(true));
@@ -1802,8 +3387,7 @@ TEST_CASE(CleanTeardownAuthorizationCommitFailureKeepsLastState) {
 	auto published = false;
 	auto blocked = false;
 	const auto result = Main::details::CommitTeardownMtpAuthorization(
-		account.get(),
-		[&] { published = true; },
+		account.get(), [&] { published = true; },
 		[&] {
 			blocked = account->writeMtpAuthorizationFailure();
 			published = false;
@@ -1817,9 +3401,7 @@ TEST_CASE(CleanTeardownAuthorizationCommitFailureKeepsLastState) {
 
 	auto restored = QByteArray();
 	auto restarted = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		[] { return QByteArray(); },
+		basePath, key, [] { return QByteArray(); },
 		[&](const QByteArray &value) { restored = value; });
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(restarted->mtpAuthorizationWriteFailed());
@@ -1836,9 +3418,8 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"account/"_q;
 	const auto databasePath = directory.path() + u"database/"_q;
@@ -1863,14 +3444,8 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 		CHECK(config->dcOptions().markAuthorized(2));
 		fingerprint = config->dcOptions().customServer().key->fingerprint();
 		auto account = std::make_unique<Storage::Account>(
-			basePath,
-			key,
-			std::move(config),
-			false,
-			[serialized] { return serialized; },
-			nullptr,
-			nullptr,
-			QString(),
+			basePath, key, std::move(config), false,
+			[serialized] { return serialized; }, nullptr, nullptr, QString(),
 			databasePath);
 		CHECK(account->writeMtpConfig(true));
 		CHECK(account->writeMtpData(true));
@@ -1885,12 +3460,8 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 
 	auto restored = QByteArray();
 	auto restarted = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		[] { return QByteArray(); },
-		[&](const QByteArray &value) { restored = value; },
-		nullptr,
-		QString(),
+		basePath, key, [] { return QByteArray(); },
+		[&](const QByteArray &value) { restored = value; }, nullptr, QString(),
 		databasePath);
 	auto cleanupCompleted = false;
 	auto skippedMtpData = true;
@@ -1908,9 +3479,7 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 				restarted->readMtpDataForTest();
 			}
 		},
-		[&] {
-			cleanupCompleted = QFile::remove(cleanupCanaryPath);
-		},
+		[&] { cleanupCompleted = QFile::remove(cleanupCanaryPath); },
 		[] { return true; },
 		[&] {
 			Storage::AccountTestPeer::ReadStoredCustomServerPin(*restarted);
@@ -2052,6 +3621,522 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 		== Storage::ServerCacheBindingStatus::Match);
 }
 
+TEST_CASE(ForgetServerKeepsTombstoneAfterEarlierFailedWrite) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto databasePath = directory.path() + u"database/"_q;
+	CHECK(QDir().mkpath(basePath));
+	CHECK(QDir().mkpath(databasePath));
+
+	const auto key = MakeEnrollmentStorageKey();
+	const auto fingerprint
+		= MakeEnrollmentConfig()->dcOptions().customServer().key->fingerprint();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = fingerprint,
+		.userIdKnown = true,
+		.userId = 4242,
+	};
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
+									   QString(), databasePath, true);
+	account->setServerForgetInterruptionForTest(1);
+	CHECK(!account->beginServerForget(binding));
+	CHECK(account->serverForgetPending());
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+	{
+		auto failing = Storage::details::FileWriteDescriptor(u"forget-probe"_q,
+															 basePath);
+		failing.setCondition([] { return false; });
+		failing.writeData(QByteArray("queued-write"));
+	}
+	const auto tombstone = directory.path() + u"/tdata/server_forget_"_q
+						   + Storage::details::ToFilePart(Storage::FileKey(0));
+	CHECK(QFile::exists(tombstone + 's'));
+	{
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		auto reported = false;
+		auto reportedResult = true;
+		Storage::details::SyncAsync(
+			[&](bool written) {
+				reportedResult = written;
+				reported = true;
+				loop.quit();
+			},
+			basePath);
+		if (!reported) {
+			timeout.start(10'000);
+			loop.exec();
+		}
+		CHECK(reported);
+		CHECK(!reportedResult);
+		CHECK(!account->completeServerForgetForTest(key));
+		CHECK(account->serverForgetPending());
+		CHECK(QFile::exists(tombstone + 's'));
+		CHECK(Storage::details::HasWriteFailure(basePath));
+	}
+	account.reset();
+
+	auto restarted
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
+									   QString(), databasePath, true);
+	CHECK(restarted->serverForgetPending());
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(Storage::details::HasWriteFailure(basePath));
+	Storage::details::FileWriteDescriptor retry(u"forget-probe"_q, basePath);
+	retry.writeData(QByteArray("forget-probe-retry"));
+	CHECK(retry.finish());
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(!Storage::details::HasWriteFailure(basePath));
+}
+
+TEST_CASE(ServerReenrollmentKeepsTombstoneAfterEarlierFailedWrite) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto databasePath = directory.path() + u"database/"_q;
+	CHECK(QDir().mkpath(basePath));
+	CHECK(QDir().mkpath(databasePath));
+
+	const auto key = MakeEnrollmentStorageKey();
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
+									   QString(), databasePath, true);
+	CHECK(account->writeServerReenrollmentTombstone());
+	CHECK(account->serverReenrollmentPending());
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWriteScheduling = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	{
+		auto failing = Storage::details::FileWriteDescriptor(
+			u"reenrollment-probe"_q, basePath);
+		failing.setCondition([] { return false; });
+		failing.writeData(QByteArray("queued-write"));
+	}
+	CHECK(!Storage::details::Sync(basePath));
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(Storage::details::HasWriteFailure(basePath));
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+
+	const auto enrollment = account->startServerReenrollmentForTest(key);
+	CHECK(enrollment != nullptr);
+	if (enrollment) {
+		CHECK(enrollment->dcOptions().blocked());
+		CHECK(!enrollment->hasCustomServer());
+	}
+	CHECK(account->serverReenrollmentPending());
+	const auto tombstone = directory.path() + u"/tdata/server_reenrollment_"_q
+						   + Storage::details::ToFilePart(Storage::FileKey(0));
+	CHECK(QFile::exists(tombstone + 's'));
+	account.reset();
+	Storage::details::FileWriteDescriptor retry(u"reenrollment-probe"_q,
+												basePath);
+	retry.writeData(QByteArray("reenrollment-probe-retry"));
+	CHECK(retry.finish());
+	CHECK(Storage::details::Sync(basePath));
+	CHECK(!Storage::details::HasWriteFailure(basePath));
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto reported = false;
+	auto reportedResult = true;
+	Storage::details::SyncAsync(
+		[&](bool written) {
+			reportedResult = written;
+			reported = true;
+			loop.quit();
+		},
+		basePath);
+	if (!reported) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(reported);
+	CHECK(reportedResult);
+	CHECK(Storage::details::Sync(basePath));
+}
+
+TEST_CASE(ServerCleanupKeepsTombstonesWhenQueuedWriteFails) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto key = MakeEnrollmentStorageKey();
+	const auto reenrollmentBasePath = directory.path() + u"reenrollment/"_q;
+	const auto reenrollmentDatabasePath
+		= directory.path() + u"reenrollment-database/"_q;
+	CHECK(QDir().mkpath(reenrollmentBasePath));
+	CHECK(QDir().mkpath(reenrollmentDatabasePath));
+	auto reenrollment = MakeEnrollmentStorageAccount(
+		reenrollmentBasePath, key, nullptr, nullptr, nullptr, QString(),
+		reenrollmentDatabasePath, true);
+	CHECK(reenrollment->writeServerReenrollmentTombstone());
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWriteScheduling = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	{
+		auto failing = Storage::details::FileWriteDescriptor(
+			u"reenrollment-probe"_q, reenrollmentBasePath);
+		failing.setCondition([] { return false; });
+		failing.writeData(QByteArray("queued-write"));
+	}
+	CHECK(!reenrollment->completeServerReenrollment());
+	CHECK(reenrollment->serverReenrollmentPending());
+	const auto reenrollmentTombstone
+		= directory.path() + u"/tdata/server_reenrollment_"_q
+		  + Storage::details::ToFilePart(Storage::FileKey(0));
+	CHECK(QFile::exists(reenrollmentTombstone + 's'));
+
+	const auto forgetBasePath = directory.path() + u"forget/"_q;
+	const auto forgetDatabasePath = directory.path() + u"forget-database/"_q;
+	CHECK(QDir().mkpath(forgetBasePath));
+	CHECK(QDir().mkpath(forgetDatabasePath));
+	auto forget = MakeEnrollmentStorageAccount(forgetBasePath, key, nullptr,
+											   nullptr, nullptr, QString(),
+											   forgetDatabasePath, true);
+	const auto fingerprint
+		= MakeEnrollmentConfig()->dcOptions().customServer().key->fingerprint();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = fingerprint,
+		.userIdKnown = true,
+		.userId = 4242,
+	};
+	forget->setServerForgetInterruptionForTest(1);
+	CHECK(!forget->beginServerForget(binding));
+	{
+		auto failing = Storage::details::FileWriteDescriptor(u"forget-probe"_q,
+															 forgetBasePath);
+		failing.setCondition([] { return false; });
+		failing.writeData(QByteArray("queued-write"));
+	}
+	CHECK(!forget->completeServerForgetForTest(key));
+	CHECK(forget->serverForgetPending());
+	const auto forgetTombstone
+		= directory.path() + u"/tdata/server_forget_"_q
+		  + Storage::details::ToFilePart(Storage::FileKey(0));
+	CHECK(QFile::exists(forgetTombstone + 's'));
+
+	const auto syncReportsSuccess = [](const QString &basePath) {
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		auto reported = false;
+		auto result = true;
+		Storage::details::SyncAsync(
+			[&](bool written) {
+				result = written;
+				reported = true;
+				loop.quit();
+			},
+			basePath);
+		if (!reported) {
+			timeout.start(10'000);
+			loop.exec();
+		}
+		return reported && result;
+	};
+	CHECK(syncReportsSuccess(reenrollmentBasePath));
+	CHECK(Storage::details::Sync(reenrollmentBasePath));
+	CHECK(Storage::details::HasWriteFailure(reenrollmentBasePath));
+	CHECK(syncReportsSuccess(forgetBasePath));
+	CHECK(Storage::details::Sync(forgetBasePath));
+	CHECK(Storage::details::HasWriteFailure(forgetBasePath));
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	Storage::details::FileWriteDescriptor reenrollmentRetry(
+		u"reenrollment-probe"_q, reenrollmentBasePath);
+	reenrollmentRetry.writeData(QByteArray("reenrollment-probe-retry"));
+	CHECK(reenrollmentRetry.finish());
+	CHECK(Storage::details::Sync(reenrollmentBasePath));
+	CHECK(!Storage::details::HasWriteFailure(reenrollmentBasePath));
+	Storage::details::FileWriteDescriptor forgetRetry(u"forget-probe"_q,
+													  forgetBasePath);
+	forgetRetry.writeData(QByteArray("forget-probe-retry"));
+	CHECK(forgetRetry.finish());
+	CHECK(Storage::details::Sync(forgetBasePath));
+	CHECK(!Storage::details::HasWriteFailure(forgetBasePath));
+}
+
+TEST_CASE(ForgetServerIgnoresFailedWriteOfAnotherAccount) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto failingBasePath = directory.path() + u"failing/"_q;
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto databasePath = directory.path() + u"database/"_q;
+	CHECK(QDir().mkpath(failingBasePath));
+	CHECK(QDir().mkpath(basePath));
+	CHECK(QDir().mkpath(databasePath));
+
+	const auto key = MakeEnrollmentStorageKey();
+	const auto fingerprint
+		= MakeEnrollmentConfig()->dcOptions().customServer().key->fingerprint();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = fingerprint,
+		.userIdKnown = true,
+		.userId = 4242,
+	};
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWriteScheduling = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+	{
+		auto failing = Storage::details::FileWriteDescriptor(u"forget-probe"_q,
+															 failingBasePath);
+		failing.setCondition([] { return false; });
+		failing.writeData(QByteArray("queued-write"));
+	}
+	CHECK(!Storage::details::Sync());
+	CHECK(Storage::details::HasWriteFailure(failingBasePath));
+
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, nullptr,
+									   QString(), databasePath, true);
+	CHECK(account->beginServerForget(binding));
+	CHECK(!account->serverForgetPending());
+	account.reset();
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto reported = false;
+	auto reportedResult = true;
+	Storage::details::SyncAsync(
+		[&](bool written) {
+			reportedResult = written;
+			reported = true;
+			loop.quit();
+		},
+		failingBasePath);
+	if (!reported) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(reported);
+	CHECK(reportedResult);
+	CHECK(Storage::details::Sync(failingBasePath));
+	CHECK(Storage::details::HasWriteFailure(failingBasePath));
+	Storage::details::FileWriteDescriptor retry(u"forget-probe"_q,
+												failingBasePath);
+	retry.writeData(QByteArray("forget-probe-retry"));
+	CHECK(retry.finish());
+	CHECK(Storage::details::Sync(failingBasePath));
+	CHECK(!Storage::details::HasWriteFailure(failingBasePath));
+}
+
+TEST_CASE(AuthorizationFailureMarkerRemovalIsAccountScoped) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	Storage::details::ClearWriteFailuresForTest();
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto accountABasePath = directory.path() + u"account-a/"_q;
+	const auto accountBBasePath = directory.path() + u"account-b/"_q;
+	CHECK(QDir().mkpath(accountABasePath));
+	CHECK(QDir().mkpath(accountBBasePath));
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	const auto syncAsync = [&](const QString &basePath) {
+		auto completed = false;
+		auto result = false;
+		Storage::details::SyncAsync(
+			[&](bool written) {
+				result = written;
+				completed = true;
+				loop.quit();
+			},
+			basePath);
+		if (!completed) {
+			timeout.start(10'000);
+			loop.exec();
+		}
+		CHECK(completed);
+		return completed && result;
+	};
+	static_cast<void>(syncAsync(QString()));
+
+	auto accountB = MakeEnrollmentStorageAccount(accountBBasePath,
+												 MakeEnrollmentStorageKey());
+	CHECK(accountB->writeMtpAuthorizationFailure());
+	const auto markerPath
+		= accountBBasePath + u"mtp_authorization_write_faileds"_q;
+	CHECK(QFile::remove(markerPath));
+	CHECK(QDir().mkpath(markerPath));
+
+	auto clearCompleted = false;
+	auto clearResult = true;
+	accountB->clearMtpAuthorizationFailureAsync([&](bool cleared) {
+		clearResult = cleared;
+		clearCompleted = true;
+		loop.quit();
+	});
+	if (!clearCompleted) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(clearCompleted);
+	CHECK(!clearResult);
+
+	CHECK(syncAsync(accountABasePath));
+	CHECK(syncAsync(accountBBasePath));
+	CHECK(!Storage::details::HasWriteFailure(accountABasePath));
+	CHECK(Storage::details::HasWriteFailure(accountBBasePath));
+	Storage::details::ClearWriteFailuresForTest();
+}
+
+TEST_CASE(LogoutConfigWriteFailureKeepsAccountClosedAfterRestart) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	CHECK(QDir().mkpath(basePath));
+	const auto key = MakeEnrollmentStorageKey();
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+
+	Storage::SetMtpConfigWriteFailuresForTest(1);
+	const auto restoreConfigFailures
+		= gsl::finally([] { Storage::SetMtpConfigWriteFailuresForTest(0); });
+
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto reported = false;
+	auto reportedResult = true;
+	account->writeMtpConfigAsync([&](bool written) {
+		reportedResult = written;
+		reported = true;
+		loop.quit();
+	});
+	if (!reported) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(reported);
+	CHECK(!reportedResult);
+	CHECK(account->writeMtpAuthorizationFailure());
+	CHECK(account->mtpAuthorizationWriteFailed());
+	account.reset();
+
+	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
+}
+
+TEST_CASE(MtpConfigAndDataAsyncReportsCommitFailure) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.filePath(u"account"_q) + QDir::separator();
+	const auto dataPath = directory.filePath(u"tdata"_q) + QDir::separator();
+	CHECK(QDir().mkpath(basePath));
+	CHECK(QDir().mkpath(dataPath));
+	auto account = MakeEnrollmentStorageAccount(
+		basePath, MakeEnrollmentStorageKey(),
+		[] { return QByteArray("authorization"); });
+
+	Storage::details::ClearWriteFailuresForTest();
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto clearWriteFailures = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+			writesPaused = false;
+		}
+		static_cast<void>(Storage::details::Sync());
+		Storage::details::ClearWriteFailuresForTest();
+	});
+	Storage::SetMtpDataCommitFailuresForTest(1);
+	const auto restoreDataFailures
+		= gsl::finally([] { Storage::SetMtpDataCommitFailuresForTest(0); });
+	auto completed = false;
+	auto result = true;
+	account->writeMtpConfigAndDataAsync([&](bool written) {
+		result = written;
+		completed = true;
+	});
+	CHECK(!completed);
+
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	if (!completed) {
+		timeout.start(10'000);
+		loop.exec();
+	}
+	CHECK(completed);
+	CHECK(!result);
+	CHECK(Storage::details::Sync(dataPath));
+	CHECK(Storage::details::HasWriteFailure(dataPath));
+}
+
 TEST_CASE(ForgetServerTransitionReplaysAfterInterruption) {
 	for (const auto interruption : { 1, 2, 3, 4, 5, 6 }) {
 		QTemporaryDir directory;
@@ -2120,6 +4205,76 @@ TEST_CASE(ForgetServerTransitionReplaysAfterInterruption) {
 		CHECK(restarted->checkServerCacheBinding(fingerprint, 4242)
 			== Storage::ServerCacheBindingStatus::Match);
 	}
+}
+
+TEST_CASE(ForgetServerPreservesCacheBindingWhenConfigIsMissing) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto databasePath = directory.path() + u"database/"_q;
+	CHECK(QDir().mkpath(basePath));
+	CHECK(QDir().mkpath(databasePath));
+	const auto key = MakeEnrollmentStorageKey();
+	auto fingerprint = uint64(0);
+	{
+		auto config = MakeEnrollmentConfig();
+		CHECK(config->dcOptions().markAuthorized(2));
+		fingerprint = config->dcOptions().customServer().key->fingerprint();
+		auto account = std::make_unique<Storage::Account>(
+			basePath, key, std::move(config), false,
+			[] { return QByteArray("old-server-auth-key"); }, nullptr, nullptr,
+			QString(), databasePath);
+		CHECK(account->writeMtpConfig(true));
+		CHECK(account->writeMtpData(true));
+		CHECK(account->ensureServerCacheBinding(Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = fingerprint,
+			.userIdKnown = true,
+			.userId = 4242,
+		}));
+	}
+	for (const auto postfix : {'s', '0', '1'}) {
+		QFile::remove(basePath + u"config"_q + QChar(postfix));
+	}
+
+	auto restarted = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray(); }, {}, nullptr, QString(),
+		databasePath);
+	const auto prefsKey = ReadEnrollmentPrefsKey(basePath, key);
+	CHECK(prefsKey.has_value());
+	if (prefsKey) {
+		Storage::AccountTestPeer::ReadPrefs(*restarted, *prefsKey);
+	}
+	Storage::AccountTestPeer::ReadStoredCustomServerPin(*restarted);
+	CHECK(restarted->hasStoredCustomServer());
+	CHECK(ReadEnrollmentConfig(basePath, key) == nullptr);
+	CHECK(restarted->checkServerCacheBinding(fingerprint, 4242)
+		  == Storage::ServerCacheBindingStatus::Match);
+
+	CHECK(restarted->beginServerForget(Storage::ServerCacheBinding{
+		.fingerprintKnown = false,
+		.fingerprint = 0,
+		.userIdKnown = true,
+		.userId = 4242,
+	}));
+	CHECK(!restarted->serverForgetPending());
+	CHECK(!restarted->hasStoredCustomServer());
+	CHECK(restarted->checkServerCacheBinding(fingerprint, 4242)
+		  == Storage::ServerCacheBindingStatus::Match);
+	restarted.reset();
+
+	auto nextRestart = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray(); }, {}, nullptr, QString(),
+		databasePath);
+	CHECK(!nextRestart->serverForgetPending());
+	CHECK(nextRestart->checkServerCacheBinding(fingerprint, 4242)
+		  == Storage::ServerCacheBindingStatus::Match);
 }
 
 TEST_CASE(EnrollmentDoesNotResumeWhenProductionMapStorageFails) {
@@ -2452,6 +4607,62 @@ TEST_CASE(TelegramStickerBotTokenRetriesFailedPreferenceWrites) {
 	CHECK(QDir().mkpath(freshPath));
 	CHECK(fresh->clearTelegramStickerBotToken());
 	CHECK(!Storage::AccountTestPeer::TokenClearPending(*fresh));
+}
+
+TEST_CASE(QueuedMarkerRestoreIsNotCoalescedWithLaterReplacement) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	const auto basePath = directory.path() + QDir::separator();
+	auto order = std::vector<int>();
+	const auto record = [&](int step) {
+		return [&order, step] {
+			order.push_back(step);
+			return true;
+		};
+	};
+
+	Storage::details::PauseWriteSchedulingForTest();
+	Storage::details::FileWriteDescriptor older(u"replacement"_q, basePath,
+												false);
+	older.setCondition(record(1));
+	older.writeData(QByteArray("older"));
+	CHECK(older.finish());
+
+	auto batch = std::make_shared<Storage::details::WriteBatch>();
+	auto cancellation = std::make_shared<Storage::details::WriteCancellation>();
+	{
+		Storage::details::WriteBatchScope scope(batch, cancellation);
+		Storage::details::QueueFileOperation(u"marker"_q, basePath, record(2));
+	}
+	batch->finish(true, [](bool) {});
+
+	Storage::details::FileWriteDescriptor newer(u"replacement"_q, basePath,
+												false);
+	newer.setCondition(record(3));
+	newer.writeData(QByteArray("newer"));
+	CHECK(newer.finish());
+
+	Storage::details::ResumeWriteSchedulingForTest();
+	static_cast<void>(Storage::details::Sync());
+	const auto expected = std::vector<int>{1, 2, 3};
+	CHECK(order == expected);
+}
+
+TEST_CASE(ReplacementSyncWriteLandsAfterQueuedMarkerRestore) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	const auto basePath = directory.path() + QDir::separator();
+	const auto key = MakeEnrollmentStorageKey();
+	auto account = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray("replacement-authorization"); });
+	CHECK(!account->mtpAuthorizationFailureMarkerPresent());
+
+	Storage::details::PauseWriteSchedulingForTest();
+	account->writeMtpAuthorizationFailureAsync([](bool) {});
+	CHECK(account->writeMtpData(true));
+	CHECK(account->mtpAuthorizationFailureMarkerPresent());
+	Storage::details::ResumeWriteSchedulingForTest();
+	static_cast<void>(Storage::details::Sync());
 }
 
 } // namespace

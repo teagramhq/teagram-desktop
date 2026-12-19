@@ -285,6 +285,13 @@ void PasscodeLockWidget::submit() {
 	Core::App().unlockPasscode(); // Destroys this widget.
 }
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void PasscodeLockWidget::submitForRegressionTest(const QString &passcode) {
+	_passcode->setText(passcode);
+	submit();
+}
+#endif
+
 void PasscodeLockWidget::error() {
 	_error = tr::lng_passcode_wrong(tr::now);
 	_passcode->selectAll();

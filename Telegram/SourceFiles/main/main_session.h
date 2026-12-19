@@ -249,6 +249,11 @@ public:
 	void saveSettings();
 	void saveSettingsDelayed(crl::time delay = kDefaultSaveDelay);
 	void saveSettingsNowIfNeeded();
+#if defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	[[nodiscard]] bool settingsSaveScheduledForRegressionTest() const {
+		return _saveSettingsTimer.isActive();
+	}
+#endif
 
 	void addWindow(not_null<Window::SessionController*> controller);
 	[[nodiscard]] auto windows() const

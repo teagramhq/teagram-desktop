@@ -49,6 +49,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/themes/window_theme.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtCore/QFileInfo>
 #include <QtCore/QMetaObject>
 
 #include <memory>
@@ -76,6 +77,8 @@ using Database = Cache::Database;
 constexpr auto kDelayedWriteTimeout = crl::time(1000);
 constexpr auto kWriteSearchSuggestionsDelay = 5 * crl::time(1000);
 constexpr auto kMaxSavedPlaybackPositions = 256;
+const auto kMtpAuthorizationWriteFailedFilePrefix
+	= u"mtp_authorization_write_failed"_q;
 
 constexpr auto kStickersVersionTag = quint32(-1);
 constexpr auto kStickersSerializeVersion = 4;
@@ -917,52 +920,123 @@ void Account::reset() {
 	wvclear(_webviewStorageIdOther, wvother);
 
 	_mapChanged = true;
-	writeMap();
-	writeMtpData();
 
-	crl::async([
-		base = _basePath,
-		temp = _tempPath,
-		names = std::move(names),
-		wvbots,
-		wvother
-	] {
+	const auto cleanup = [base = _basePath, temp = _tempPath,
+						  names = std::move(names), wvbots, wvother] {
+		auto success = true;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		const auto failFileRemovalPath
+			= qEnvironmentVariable("TDESKTOP_FAIL_ACCOUNT_RESET_CLEANUP_PATH");
+#endif
 		for (const auto &name : names) {
-			if (!name.endsWith(u"map0"_q)
-				&& !name.endsWith(u"map1"_q)
-				&& !name.endsWith(u"maps"_q)
-				&& !name.endsWith(u"configs"_q)) {
+			if (name.startsWith(kMtpAuthorizationWriteFailedFilePrefix)) {
+				continue;
+			}
+			if (!name.endsWith(u"map0"_q) && !name.endsWith(u"map1"_q)
+				&& !name.endsWith(u"maps"_q) && !name.endsWith(u"configs"_q)) {
 				const auto path = base + name;
-				if (CheckAccountPath(Operation::Unlink, path,
-									 "Storage::Account::remove")) {
-					QFile::remove(path);
+				if (!CheckAccountPath(Operation::Stat, path,
+									  "Storage::Account::remove")) {
+					LOG(("Local Storage Error: account reset could not inspect "
+						 "'%1'.")
+							.arg(path));
+					success = false;
+					continue;
+				}
+				const auto info = QFileInfo(path);
+				if (!info.exists() && !info.isSymLink()) {
+					continue;
+				}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+				if (path == failFileRemovalPath) {
+					LOG(("Local Storage Error: account reset could not remove "
+						 "'%1': "
+						 "injected failure.")
+							.arg(path));
+					success = false;
+					continue;
+				}
+#endif
+				if (!CheckAccountPath(Operation::Unlink, path,
+									  "Storage::Account::remove")) {
+					LOG(("Local Storage Error: account reset could not remove "
+						 "'%1': "
+						 "unlink denied.")
+							.arg(path));
+					success = false;
+				} else {
+					QFile file(path);
+					if (file.remove()) {
+						continue;
+					}
+					const auto remaining = QFileInfo(path);
+					if (remaining.exists() || remaining.isSymLink()) {
+						LOG(("Local Storage Error: account reset could not "
+							 "remove "
+							 "'%1': %2")
+								.arg(path, file.errorString()));
+						success = false;
+					}
 				}
 			}
 		}
+		const auto removeDirectory = [&](const QString &path) {
+			if (path.isEmpty()) {
+				return true;
+			}
+			if (!CheckAccountPath(Operation::Stat, path,
+								  "Storage::Account::remove")) {
+				LOG(("Local Storage Error: account reset could not inspect "
+					 "directory "
+					 "'%1'.")
+						.arg(path));
+				return false;
+			}
+			const auto info = QFileInfo(path);
+			if (!info.exists() && !info.isSymLink()) {
+				return true;
+			}
+			if (!CheckAccountPath(Operation::RecursiveDelete, path,
+								  "Storage::Account::remove")) {
+				LOG(("Local Storage Error: account reset could not recursively "
+					 "remove directory '%1': deletion denied.")
+						.arg(path));
+				return false;
+			}
+			if (QDir(path).removeRecursively()) {
+				return true;
+			}
+			const auto remaining = QFileInfo(path);
+			if (remaining.exists() || remaining.isSymLink()) {
+				LOG(("Local Storage Error: account reset could not recursively "
+					 "remove directory '%1'.")
+						.arg(path));
+				return false;
+			}
+			return true;
+		};
 		const auto legacyTemp = LegacyTempDirectory();
-		if (CheckAccountPath(Operation::RecursiveDelete, legacyTemp,
-							 "Storage::Account::remove")) {
-			QDir(legacyTemp).removeRecursively();
-		}
-		if (!wvbots.isEmpty()) {
-			if (CheckAccountPath(Operation::RecursiveDelete, wvbots,
-								 "Storage::Account::remove")) {
-				QDir(wvbots).removeRecursively();
-			}
-		}
-		if (!wvother.isEmpty()) {
-			if (CheckAccountPath(Operation::RecursiveDelete, wvother,
-								 "Storage::Account::remove")) {
-				QDir(wvother).removeRecursively();
-			}
-		}
-		if (CheckAccountPath(Operation::RecursiveDelete, temp,
-							 "Storage::Account::remove")) {
-			QDir(temp).removeRecursively();
+		success = removeDirectory(legacyTemp) && success;
+		success = removeDirectory(wvbots) && success;
+		success = removeDirectory(wvother) && success;
+		success = removeDirectory(temp) && success;
+		return success;
+	};
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = true;
+	{
+		details::WriteBatchScope scope(batch, nullptr);
+		accepted = writeMap() && accepted;
+		accepted = writeMtpData() && accepted;
+		details::QueueFileOperation(u"account-reset-cleanup"_q, _basePath,
+									cleanup);
+	}
+	batch->finish(accepted, [](bool written) {
+		if (!written) {
+			LOG(("Local Storage Error: could not flush account reset "
+				 "writes."));
 		}
 	});
-
-	Local::sync();
 }
 
 void Account::writeLocations() {
@@ -1345,6 +1419,12 @@ std::unique_ptr<MTP::Config> Account::readMtpConfig() {
 	}
 	return MTP::Config::FromSerialized(serialized);
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+std::unique_ptr<MTP::Config> Account::readMtpConfigForRegressionTest() {
+	return readMtpConfig();
+}
+#endif
 
 template <typename Callback>
 void EnumerateDrafts(

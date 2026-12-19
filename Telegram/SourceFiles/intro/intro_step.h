@@ -37,6 +37,10 @@ class TurnstileChallenge;
 enum class StackAction;
 enum class Animate;
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void SetPostAuthBatchWriteForRegressionTest(Fn<void()> callback);
+#endif
+
 class Step : public Ui::RpWidget {
 public:
 	Step(
@@ -133,8 +137,13 @@ public:
 	void hideError() {
 		showError(rpl::single(QString()));
 	}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] QString errorTextForRegressionTest() {
+		return _errorText.current();
+	}
+#endif
 
-protected:
+  protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 
@@ -152,6 +161,7 @@ protected:
 	}
 	void finish(const MTPauth_Authorization &auth, QImage &&photo = {});
 	void finish(const MTPUser &user, QImage &&photo = {});
+	virtual void sessionCreationFailed() {}
 	void createSession(
 		const MTPUser &user,
 		QImage photo,

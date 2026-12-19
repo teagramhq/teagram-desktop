@@ -1054,6 +1054,7 @@ void ServerWidget::commitBinding(
 	if (state.browserOnlyServerRefused) {
 		previousMainDcId = account().mtp().mainDcId();
 	}
+	account().cancelPendingSessionCreation();
 	const auto previousOptions = account().mtp().dcOptions().serialize();
 	const auto previousWasBlocked = account().mtp().dcOptions().blocked();
 	const auto previousWasUnenrolled = account().mtp().dcOptions().unenrolled();
@@ -1118,6 +1119,15 @@ void ServerWidget::commitBinding(
 	switchToBound();
 	goNext<UsernameWidget>();
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void ServerWidget::commitBindingForRegressionTest(
+	const MTP::ServerSelectionCheck &selection,
+	const MTP::ServerDiscoveryResult &result) {
+	_selection = selection;
+	commitBinding(result);
+}
+#endif
 
 } // namespace details
 } // namespace Intro

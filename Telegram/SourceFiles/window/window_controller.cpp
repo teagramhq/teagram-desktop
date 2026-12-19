@@ -287,11 +287,29 @@ void Controller::showAccount(
 #endif
 		} else {
 			sideBarChanged();
-			setupIntro(accountBeforeIntro, std::move(oldContentCache));
+			if (account->storedSessionRestorePending()) {
+				_widget.clearWidgets();
+			} else {
+				setupIntro(accountBeforeIntro, std::move(oldContentCache));
+			}
 			_widget.updateGlobalMenu();
 		}
 
 	}, _accountLifetime);
+
+	account->sessionRestoreFailed()
+		| rpl::on_next(
+			[=] {
+				if (account->sessionExists()) {
+					return;
+				}
+				sideBarChanged();
+				const auto oldContentCache = _widget.grabForSlideAnimation();
+				_widget.updateWindowIcon();
+				setupIntro(accountBeforeIntro, std::move(oldContentCache));
+				_widget.updateGlobalMenu();
+			},
+			_accountLifetime);
 
 	account->mtp().pinnedServerFailure(
 	) | rpl::on_next([=](
