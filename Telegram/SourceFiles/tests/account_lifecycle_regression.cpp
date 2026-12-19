@@ -23603,15 +23603,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("forced-logout fixture did not enter the "
 									"stored-session placeholder");
 	}
-	auto restoreFailureSignals = 0;
+	auto forcedRestoreFailureSignals = 0;
 	auto restoreFailureLifetime = rpl::lifetime();
 	account->sessionRestoreFailed()
-		| rpl::on_next([&] { ++restoreFailureSignals; },
+		| rpl::on_next([&] { ++forcedRestoreFailureSignals; },
 					   restoreFailureLifetime);
 	auto *const mtpBeforeForcedLogout = &account->mtp();
 	account->forcedLogOut();
-	if (&account->mtp() == mtpBeforeForcedLogout || restoreFailureSignals != 1
-		|| account->sessionExists() || account->storedSessionRestorePending()
+	if (&account->mtp() == mtpBeforeForcedLogout
+		|| forcedRestoreFailureSignals != 1 || account->sessionExists()
+		|| account->storedSessionRestorePending()
 		|| !forcedRestoreWindow->widget()->hasIntro()) {
 		return failAccountLifecycle(
 			"forced logout during a paused restore did not replace the MTP "
@@ -23621,7 +23622,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	forcedRestoreWritesPaused = false;
 	if (!WaitForRegressionCondition(
 			[&] { return !account->sessionCreationPending(); })
-		|| restoreFailureSignals != 1
+		|| forcedRestoreFailureSignals != 1
 		|| !forcedRestoreWindow->widget()->hasIntro()
 		|| forcedRestoreWindow->isLayerShown()) {
 		return failAccountLifecycle("the canceled stored-restore callback "
