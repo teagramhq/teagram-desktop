@@ -23604,10 +23604,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"stored-session placeholder");
 	}
 	auto forcedRestoreFailureSignals = 0;
-	auto restoreFailureLifetime = rpl::lifetime();
+	auto forcedRestoreFailureLifetime = rpl::lifetime();
 	account->sessionRestoreFailed()
 		| rpl::on_next([&] { ++forcedRestoreFailureSignals; },
-					   restoreFailureLifetime);
+					   forcedRestoreFailureLifetime);
 	auto *const mtpBeforeForcedLogout = &account->mtp();
 	account->forcedLogOut();
 	if (&account->mtp() == mtpBeforeForcedLogout
