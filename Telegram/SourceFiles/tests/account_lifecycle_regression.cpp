@@ -24374,14 +24374,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	staleFailureAccount->mtp().stopForServerEnrollment();
 	const auto staleFailureUser = UserId(4254);
 	if (!ConfigurePinnedServer(
-			not_null<Main::Account *>(staleFailureAccount.get()), originalKey)
-		|| !staleFailureAccount->local().ensureServerCacheBinding(
-			Storage::ServerCacheBinding{
-				.fingerprintKnown = true,
-				.fingerprint = originalFingerprint,
-				.userIdKnown = true,
-				.userId = staleFailureUser.bare,
-			})) {
+			not_null<Main::Account *>(staleFailureAccount.get()),
+			originalKey)) {
 		return failAccountLifecycle("could not prepare the stale failure "
 									"token fixture");
 	}
@@ -24423,28 +24417,29 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("stale failure attempt A did not stay "
 									"pending before its write");
 	}
+	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFailFromWorker(
+		*staleFailureAccount);
 	staleFailureAccount->cancelPendingSessionCreation();
-	if (staleAttemptA->calls != 0
+	if (staleAttemptA->calls != 1 || staleAttemptA->result
+		|| staleAttemptB->calls != 0
 		|| !staleFailureAccount->sessionCreationPending()) {
-		return failAccountLifecycle("canceled attempt A completed before its "
-									"failure marker was durable");
+		return failAccountLifecycle(
+			"canceling attempt A did not start retry attempt B "
+			"while its global failure was queued");
+	}
+	QCoreApplication::processEvents();
+	if (staleAttemptB->calls != 0
+		|| !staleFailureAccount->sessionCreationPending()
+		|| Tests::AccountLifecycleRegressionAccess::
+			pendingAuthorizationFailureObserved(*staleFailureAccount)
+		|| staleFailureAccount->loggingOut()
+		|| staleFailureAccount->sessionExists()) {
+		return failAccountLifecycle("queued failure for canceled attempt A "
+									"rejected retry attempt B");
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	staleWritesPaused = false;
 	static_cast<void>(Storage::details::Sync());
-	if (staleAttemptA->calls != 0
-		|| !staleFailureAccount->sessionCreationPending()) {
-		return failAccountLifecycle("canceled attempt A ran its completion "
-									"before the event loop");
-	}
-	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFail(
-		*staleFailureAccount);
-	QCoreApplication::processEvents();
-	if (staleAttemptA->calls != 1 || staleAttemptA->result
-		|| staleAttemptB->calls != 0) {
-		return failAccountLifecycle("canceled attempt A did not complete false "
-									"and start retry attempt B");
-	}
 	if (!WaitForRegressionCondition([&] { return staleAttemptB->calls >= 1; })
 		|| !staleAttemptB->result || !staleFailureAccount->sessionExists()
 		|| staleFailureAccount->loggingOut()) {

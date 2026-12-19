@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #endif
 
+#include <atomic>
 #include <optional>
 
 class QTimer;
@@ -276,6 +277,7 @@ private:
 
 	std::unique_ptr<MTP::Instance> _mtp;
 	uint64 _mtpGeneration = 0;
+	std::atomic<uint64> _sessionCreationAttemptGeneration = 0;
 	rpl::variable<MTP::Instance*> _mtpValue;
 	std::unique_ptr<MTP::Instance> _mtpForKeysDestroy;
 	std::unique_ptr<MTP::Instance> _mtpForEndpointVerification;

@@ -689,6 +689,10 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 		}
 		return false;
 	}
+	if (retryCacheBindingRollback) {
+		_sessionCreationAttemptGeneration.fetch_add(1,
+													std::memory_order_acq_rel);
+	}
 
 	const auto userId = UserId(user.c_user().vid());
 	const auto customServer = _mtp->dcOptions().customServer();
@@ -964,6 +968,7 @@ void Account::cancelPendingSessionCreation() {
 		|| pending->state() == PendingSessionCreation::State::Completed) {
 		return;
 	}
+	_sessionCreationAttemptGeneration.fetch_add(1, std::memory_order_acq_rel);
 	if (_storedSessionRestorePending) {
 		_storedSessionRestoreCancelled = true;
 	}
@@ -1648,10 +1653,21 @@ bool Account::startMtp(
 	_mtp->setGlobalFailHandler(
 		[=](const MTP::Error &error, const MTP::Response &) {
 			const auto errorType = error.type();
+			const auto attemptGeneration
+				= _sessionCreationAttemptGeneration.load(
+					std::memory_order_acquire);
 			crl::on_main(this, [=] {
 				if (_mtpGeneration != globalFailGeneration) {
 					LOG(("MTP Error: ignored global failure %1 from a replaced "
 						 "MTP instance.")
+							.arg(errorType));
+					return;
+				}
+				if (_sessionCreationAttemptGeneration.load(
+						std::memory_order_acquire)
+					!= attemptGeneration) {
+					LOG(("MTP Error: ignored global failure %1 from a stale "
+						 "session-creation attempt.")
 							.arg(errorType));
 					return;
 				}
