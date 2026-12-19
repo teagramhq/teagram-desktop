@@ -14,7 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/const_string.h"
 #include "main/main_account.h"
 #include "mtproto/mtproto_config.h"
-#include "core/mac_protected_path_runtime.h"
+#include "core/mac_protected_path_access.h"
 #include "storage/details/storage_file_utilities.h"
 #include "storage/details/storage_settings_scheme.h"
 #include "storage/serialize_common.h"
@@ -34,7 +34,7 @@ using Core::MacProtectedPath::Operation;
 [[nodiscard]] bool CheckPersistencePath(Operation operation,
 										const QString &path,
 										const char *callsite) {
-	return Core::MacProtectedPath::CheckPath(operation, path, callsite);
+	return Core::MacProtectedPath::CheckPathForUse(operation, path, callsite);
 }
 
 constexpr auto kDelayedWriteTimeout = crl::time(1000);

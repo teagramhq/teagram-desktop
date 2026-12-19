@@ -1027,7 +1027,63 @@ TEST_CASE(AsyncPasscodeFailureRejectsSnapshotsUntilUiCompletion) {
 	CHECK(result == Storage::PasscodeChangeResult::WriteFailed);
 	CHECK(domain.local().checkPasscode(oldPasscode));
 	CHECK(!domain.local().checkPasscode(newPasscode));
+	CHECK(domain.local().prepareAccountsWrite().writeAccountsResult(true)
+		  == Storage::AccountsWriteResult::Written);
 	static_cast<void>(inFlight);
+	Storage::details::Sync();
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start(oldPasscode)
+		  == Storage::StartResult::Success);
+	CHECK(restarted.local().checkPasscode(oldPasscode));
+	CHECK(!restarted.local().checkPasscode(newPasscode));
+}
+
+TEST_CASE(AsyncPasscodeWriteGateFailureDoesNotReenterCompletion) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-write-gate-failure"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	auto domain = Main::Domain(dataName);
+	domain.local().startFromScratch();
+	CHECK(domain.local().setPasscode(oldPasscode)
+		  == Storage::PasscodeChangeResult::Saved);
+
+	auto gate = Storage::details::WriteOperationGate();
+	gate.stop([] {});
+	auto result = Storage::PasscodeChangeResult::Saved;
+	auto completionCalls = 0;
+	auto inCompletion = false;
+	auto reentered = false;
+	{
+		auto stoppedGate
+			= Storage::details::ScopedWriteOperationGateForTest(gate);
+		domain.local().setPasscodeAsync(
+			newPasscode, [&](Storage::PasscodeChangeResult value) {
+				if (inCompletion) {
+					reentered = true;
+				}
+				inCompletion = true;
+				++completionCalls;
+				result = value;
+				inCompletion = false;
+			});
+	}
+	CHECK(result == Storage::PasscodeChangeResult::WriteFailed);
+	CHECK_EQ(completionCalls, 1);
+	CHECK(!reentered);
+	CHECK(domain.local().checkPasscode(oldPasscode));
+	CHECK(!domain.local().checkPasscode(newPasscode));
 }
 
 TEST_CASE(AsyncPasscodeSaveKeepsUiResponsiveDuringAccountCommit) {
@@ -1122,7 +1178,7 @@ TEST_CASE(AsyncPasscodeSaveKeepsUiResponsiveDuringAccountCommit) {
 	auto watchdog = std::thread([&] {
 		QMutexLocker lock(&commitMutex);
 		while (!commitReleased) {
-			if (!commitCondition.wait(&commitMutex, 500)) {
+			if (!commitCondition.wait(&commitMutex, 5000)) {
 				commitReleased = true;
 				commitCondition.wakeAll();
 			}

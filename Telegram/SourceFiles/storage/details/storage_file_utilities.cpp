@@ -377,7 +377,14 @@ void WriteOperationGate::stop(Fn<void()> stopAction) {
 	state->changed.notify_all();
 }
 
-WriteOperation BeginWriteOperation() { return WriteOperationState().begin(); }
+WriteOperation BeginWriteOperation() {
+#ifdef TDESKTOP_UNIT_TESTS
+	if (const auto gate = WriteOperationGateForTest()) {
+		return gate->begin();
+	}
+#endif
+	return WriteOperationState().begin();
+}
 
 QString ToFilePart(FileKey val) {
 	QString result;

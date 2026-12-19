@@ -49,6 +49,33 @@ class WriteOperationGate final {
 
 using WriteOperation = WriteOperationGate::Operation;
 
+#ifdef TDESKTOP_UNIT_TESTS
+inline WriteOperationGate *&WriteOperationGateForTest() {
+	static thread_local auto gate = static_cast<WriteOperationGate *>(nullptr);
+	return gate;
+}
+
+class ScopedWriteOperationGateForTest final {
+  public:
+	explicit ScopedWriteOperationGateForTest(WriteOperationGate &gate)
+		: _previous(WriteOperationGateForTest()) {
+		WriteOperationGateForTest() = &gate;
+	}
+
+	~ScopedWriteOperationGateForTest() {
+		WriteOperationGateForTest() = _previous;
+	}
+
+	ScopedWriteOperationGateForTest(const ScopedWriteOperationGateForTest &)
+		= delete;
+	ScopedWriteOperationGateForTest &
+	operator=(const ScopedWriteOperationGateForTest &) = delete;
+
+  private:
+	WriteOperationGate *_previous = nullptr;
+};
+#endif // TDESKTOP_UNIT_TESTS
+
 [[nodiscard]] WriteOperation BeginWriteOperation();
 
 [[nodiscard]] QString ToFilePart(FileKey val);

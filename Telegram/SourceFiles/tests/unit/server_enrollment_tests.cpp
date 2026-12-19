@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "tests/unit/unit_test.h"
 
 #include "config.h"
+#include "core/mac_protected_path_access.h"
 #include "intro/intro_server_discovery.h"
 #include "main/main_account.h"
 #include "main/main_account_persistence.h"
@@ -22,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_server_discovery.h"
 #include "mtproto/session.h"
 #include "storage/details/storage_file_utilities.h"
+#include "storage/serialize_common.h"
 #include "storage/storage_account.h"
 #include "storage/storage_domain.h"
 #include "storage/storage_server_forget_startup.h"
@@ -139,6 +141,21 @@ MakeEnrollmentServerKey() {
 [[nodiscard]] MTP::AuthKeyPtr MakeEnrollmentStorageKey() {
 	return std::make_shared<MTP::AuthKey>(
 		MTP::AuthKey::Data{ { gsl::byte{} } });
+}
+
+[[nodiscard]] bool WriteReenrollmentTombstoneForTest(
+	Storage::FileKey dataNameKey, const QString &globalPath,
+	const MTP::AuthKeyPtr &localKey, const QString &webviewBots,
+	const QString &webviewOther) {
+	auto marker = Storage::details::EncryptedDescriptor(
+		sizeof(quint32) + Storage::Serialize::stringSize(webviewBots)
+		+ Storage::Serialize::stringSize(webviewOther));
+	marker.stream << quint32(2) << webviewBots << webviewOther;
+	auto file = Storage::details::FileWriteDescriptor(
+		u"server_reenrollment_"_q + Storage::details::ToFilePart(dataNameKey),
+		globalPath, true);
+	file.writeEncrypted(marker, localKey);
+	return file.finish();
 }
 
 [[nodiscard]] MTP::AuthKeyPtr MakeEndpointRefreshAuthKey(int value) {
@@ -1674,6 +1691,44 @@ TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 	CHECK(restored.isEmpty());
 }
 
+TEST_CASE(ServerReenrollmentMarkerStatDenialKeepsPending) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto dataName = u"reenrollment-marker-stat-denial"_q;
+	auto owner = Main::Domain(dataName);
+	auto account = std::make_unique<Main::Account>(&owner, dataName, 0);
+	const auto markerPrefix
+		= QDir::currentPath() + u"/tdata/server_reenrollment_"_q;
+	auto deniedChecks = 0;
+	{
+		Core::MacProtectedPath::ScopedPathCheckerForTesting checker(
+			[&](Core::MacProtectedPath::Operation operation,
+				const QString &path, const char *) {
+				if (operation == Core::MacProtectedPath::Operation::Stat
+					&& path.startsWith(markerPrefix)) {
+					++deniedChecks;
+					return false;
+				}
+				return true;
+			});
+		CHECK(account->local().readServerReenrollmentPending());
+	}
+	CHECK_EQ(deniedChecks, 1);
+	CHECK(account->local().serverReenrollmentPending());
+}
+
 TEST_CASE(AsyncServerReenrollmentSuccessFailureAndRetryCompleteOnce) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
@@ -1738,6 +1793,76 @@ TEST_CASE(AsyncServerReenrollmentSuccessFailureAndRetryCompleteOnce) {
 	CHECK_EQ(totalCalls, 3);
 	CHECK(!account->serverReenrollmentCleanupInProgress());
 	CHECK(!account->readServerReenrollmentPending());
+}
+
+TEST_CASE(AsyncServerReenrollmentRejectsOutOfTreeWebviewPath) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto dataName = u"async-reenrollment-outside-webview"_q;
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	const auto basePath = tdataPath + u"account/"_q;
+	const auto tempPath = tdataPath + u"temp/"_q;
+	const auto databasePath = tdataPath + u"database/"_q;
+	const auto dataNameKey = Storage::FileKey(31);
+	const auto key = MakeEnrollmentStorageKey();
+	auto domain = std::make_unique<Main::Domain>(dataName);
+	auto owner = std::make_unique<Main::Account>(domain.get(), dataName, 0);
+	auto account = std::make_unique<Storage::Account>(
+		basePath, key, MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
+		tempPath, databasePath, dataNameKey, false, owner.get());
+	const auto outsideWebview = directory.path() + u"/outside-webview"_q;
+	CHECK(QDir().mkpath(outsideWebview));
+	auto sentinel = QFile(outsideWebview + u"/keep"_q);
+	CHECK(sentinel.open(QIODevice::WriteOnly));
+	sentinel.write("server data");
+	sentinel.close();
+
+	CHECK(WriteReenrollmentTombstoneForTest(dataNameKey, tdataPath, key,
+											outsideWebview, QString()));
+	CHECK(account->readServerReenrollmentPending());
+
+	auto cleanup = Fn<void()>();
+	account->setServerReenrollmentCleanupRunnerForTest(
+		[&](Fn<void()> task) { cleanup = std::move(task); });
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	auto done = false;
+	auto completed = true;
+	account->completeServerReenrollmentAsync([&](bool result) {
+		done = true;
+		completed = result;
+		loop.quit();
+	});
+	CHECK(static_cast<bool>(cleanup));
+	if (!cleanup) {
+		return;
+	}
+	cleanup();
+	if (!done) {
+		timeout.start(5000);
+		loop.exec();
+	}
+	CHECK(done);
+	CHECK(!completed);
+	CHECK(QFile::exists(sentinel.fileName()));
+	CHECK(account->serverReenrollmentPending());
+	CHECK(
+		!account->completeServerReenrollmentFilesForTest([] { return false; }));
+	CHECK(QFile::exists(sentinel.fileName()));
 }
 
 TEST_CASE(AsyncServerReenrollmentReadsTombstoneOnWorker) {
