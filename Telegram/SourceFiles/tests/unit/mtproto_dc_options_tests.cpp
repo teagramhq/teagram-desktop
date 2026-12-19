@@ -1864,8 +1864,7 @@ TEST_CASE(StartProxyCheckRejectsFailedHostnameResolution) {
 	details::UnitProxyCheckOptions = nullptr;
 }
 
-void VerifyDeferredProxyCheckCancellation(bool deleted,
-										  bool switchToRefusedWebSelection) {
+void VerifyDeferredProxyCheckCancellation(bool deleted) {
 	auto options = DcOptions(Environment::Production);
 	auto server = MakeCustomServer();
 	server.hostname = "proxy-check-cancel.tailaa4918.ts.net";
@@ -1938,17 +1937,27 @@ void VerifyDeferredProxyCheckCancellation(bool deleted,
 		CHECK(!context.isNull());
 	}
 
-	const auto cancel = [&] { ResetProxyCheckers(v4, v6); };
-	if (deleted) {
+	auto active = proxy;
+	active.host = u"127.0.0.2"_q;
+	CHECK(active != proxy);
+	auto webSelected = false;
+	auto cancellationBeforeWebSelection = false;
+	const auto cancel = [&] {
+		cancellationBeforeWebSelection = !webSelected;
 		ResetProxyCheckers(v4, v6);
-		CHECK(!HasProxyCheckers(v4, v6));
-		if (switchToRefusedWebSelection) {
-			CHECK(Main::details::cancelProxyConnectionCheckIfUnavailable(
-				proxy, web, options, true, cancel));
-		}
-	} else {
+	};
+	if (deleted) {
 		CHECK(Main::details::cancelProxyConnectionCheckIfUnavailable(
-			proxy, web, options, false, cancel));
+			proxy, active, options, true, cancel));
+		CHECK(cancellationBeforeWebSelection);
+		CHECK(!HasProxyCheckers(v4, v6));
+		active = web;
+		webSelected = true;
+	} else {
+		active = web;
+		webSelected = true;
+		CHECK(Main::details::cancelProxyConnectionCheckIfUnavailable(
+			proxy, active, options, false, cancel));
 	}
 	for (const auto &context : lookupContexts) {
 		CHECK(context.isNull());
@@ -1965,11 +1974,11 @@ void VerifyDeferredProxyCheckCancellation(bool deleted,
 }
 
 TEST_CASE(RefusedWebSelectionCancelsStatusCheckBeforeDelayedDnsConnects) {
-	VerifyDeferredProxyCheckCancellation(false, false);
+	VerifyDeferredProxyCheckCancellation(false);
 }
 
 TEST_CASE(DeletingProxyCancelsPendingCheckBeforeWebSelection) {
-	VerifyDeferredProxyCheckCancellation(true, true);
+	VerifyDeferredProxyCheckCancellation(true);
 }
 
 TEST_CASE(HostnameConnectionRetriesWithFreshResolution) {
