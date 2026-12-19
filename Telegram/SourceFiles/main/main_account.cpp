@@ -884,14 +884,20 @@ bool Account::createSession(const MTPUser &user, QByteArray serialized,
 						PendingSessionCreation::State::ResumingAfterRollback)) {
 					LOG(("MTP Error: refused to resume the session "
 						 "reservation."));
-					reservation->finish(false);
+					if (!reservation->finish(false)) {
+						LOG(("MTP Error: refused to complete the rejected "
+							 "session reservation."));
+					}
 					return;
 				}
 				const auto resumed = strong->createSession(
 					reservation->user(), reservation->serialized(),
 					reservation->streamVersion(), reservation->takeSettings(),
 					[reservation](bool committed) {
-						reservation->finish(committed);
+						if (!reservation->finish(committed)) {
+							LOG(("MTP Error: refused to complete the resumed "
+								 "session reservation."));
+						}
 					},
 					false);
 				if (!resumed) {
@@ -1266,13 +1272,19 @@ void Account::finishPendingSessionCreation(
 					strong->clearPendingSessionCreation(pending);
 				}
 				if (pending->authorizationFailureObserved()) {
-					pending->finish(false);
+					if (!pending->finish(false)) {
+						LOG(("MTP Error: refused to complete the rejected "
+							 "session creation after authorization failure."));
+					}
 					return;
 				}
 				if (!strong->_loggingOut && strong->sessionExists()) {
 					strong->destroySession(DestroyReason::Quitting);
 				}
-				pending->finish(false);
+				if (!pending->finish(false)) {
+					LOG(("MTP Error: refused to complete the rejected session "
+						 "creation."));
+				}
 				return;
 			}
 			strong->clearPendingSessionCreation(pending);
@@ -1283,7 +1295,10 @@ void Account::finishPendingSessionCreation(
 			if (pending->writeMtpConfigOnCompletion()) {
 				strong->_local->writeMtpConfig();
 			}
-			pending->finish(true);
+			if (!pending->finish(true)) {
+				LOG(("MTP Error: refused to complete the published session "
+					 "creation."));
+			}
 			return;
 		}
 		LOG(("MTP Error: discarded the durable authorization because the "
@@ -1754,7 +1769,7 @@ bool Account::startMtp(
 		*writingKeys = true;
 		Ui::PostponeCall(_mtp.get(), [=] {
 			if (_pendingSessionCreation) {
-				_pendingSessionCreation->writeMtpDataOnCompletion = true;
+				_pendingSessionCreation->setWriteMtpDataOnCompletion(true);
 			} else {
 				local().writeMtpData();
 			}
@@ -1772,7 +1787,7 @@ bool Account::startMtp(
 		*writingConfig = true;
 		Ui::PostponeCall(_mtp.get(), [=] {
 			if (_pendingSessionCreation) {
-				_pendingSessionCreation->writeMtpConfigOnCompletion = true;
+				_pendingSessionCreation->setWriteMtpConfigOnCompletion(true);
 			} else {
 				local().writeMtpConfig();
 			}
@@ -2063,7 +2078,8 @@ void Account::loggedOut(UserId sessionUserId) {
 	if (const auto window = Core::App().activePrimaryWindow()) {
 		local().reset(crl::guard(window, [=](bool cleaned) {
 			if (!cleaned) {
-				window->showBox(Ui::MakeInformBox(Lang::Hard::ServerError()));
+				window->showBox(Ui::MakeInformBox(Lang::Hard::ServerError()),
+								Ui::LayerOption::KeepOther, anim::type::normal);
 			}
 		}));
 	} else {
