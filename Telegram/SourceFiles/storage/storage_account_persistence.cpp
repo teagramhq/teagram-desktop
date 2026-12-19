@@ -780,25 +780,25 @@ void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
 		return;
 	}
 	const auto weak = base::make_weak(_owner);
-	auto task = [this, weak, dataNameKey, globalPath, databasePath, webviewBots,
-				 webviewOther, localKey, failWrite,
-				 operation = std::move(operation),
-				 done = std::move(done)]() mutable {
-		const auto written = WriteServerReenrollmentTombstone(
-			dataNameKey, globalPath, databasePath, webviewBots, webviewOther,
-			localKey, failWrite);
-		const auto pending
-			= written
-			  || ServerReenrollmentMarkerExists(dataNameKey, globalPath);
-		crl::on_main(
-			weak, [this, written, pending, done = std::move(done)]() mutable {
-				setServerReenrollmentPendingCache(pending);
-				_serverReenrollmentWritePending = false;
-				if (done) {
-					done(written);
-				}
-			});
-	};
+	auto task
+		= [this, weak, dataNameKey, globalPath, databasePath, webviewBots,
+		   webviewOther, localKey, failWrite, operation = std::move(operation),
+		   done = std::move(done)]() mutable {
+			  const auto written = WriteServerReenrollmentTombstone(
+				  dataNameKey, globalPath, databasePath, webviewBots,
+				  webviewOther, localKey, failWrite);
+			  const auto pending
+				  = written
+					|| ServerReenrollmentMarkerExists(dataNameKey, globalPath);
+			  crl::on_main(weak, [this, written, pending,
+								  done = std::move(done)]() mutable {
+				  setServerReenrollmentPendingCache(pending);
+				  _serverReenrollmentWritePending = false;
+				  if (done) {
+					  done(written);
+				  }
+			  });
+		  };
 #ifdef TDESKTOP_UNIT_TESTS
 	if (const auto runner
 		= base::take(_serverReenrollmentTombstoneWriteRunnerForTest)) {

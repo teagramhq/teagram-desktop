@@ -1111,7 +1111,7 @@ TEST_CASE(AsyncPasscodeSaveKeepsUiResponsiveDuringAccountCommit) {
 		return;
 	}
 	*lateSnapshotState = domain.local().prepareAccountsWrite();
-	const auto passcodeWorker
+	auto passcodeWorker
 		= std::thread([task = std::move(passcodeTask)]() mutable { task(); });
 	{
 		QMutexLocker lock(&commitMutex);
