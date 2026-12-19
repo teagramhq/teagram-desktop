@@ -600,7 +600,7 @@ QString ServerWidget::selectionError(MTP::ServerSelectionStatus status) const {
 }
 
 void ServerWidget::submitSelection() {
-	if (serverStepState().serverReenrollmentPending) {
+	if (serverStepState() == ServerStepMode::ReenrollmentPending) {
 		refreshMode();
 		return;
 	}

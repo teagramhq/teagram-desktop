@@ -130,6 +130,32 @@ inline constexpr auto kAccountsWriteAttempts = 3;
 	return failedAttempts < kAccountsWriteAttempts;
 }
 
+template <typename Storage, typename Snapshot>
+class AccountsWriteSnapshotAdapter final {
+  public:
+	AccountsWriteSnapshotAdapter(Storage &storage, Snapshot snapshot)
+		: _storage(&storage), _snapshot(std::move(snapshot)) {}
+
+	[[nodiscard]] auto beginWriteOperation() const {
+		return _snapshot.beginWriteOperation();
+	}
+
+	[[nodiscard]] bool writeAccounts(bool sync) {
+		return _storage->writeAccounts(_snapshot, sync);
+	}
+
+  private:
+	Storage *_storage = nullptr;
+	Snapshot _snapshot;
+};
+
+template <typename Storage, typename Snapshot>
+[[nodiscard]] auto MakeAccountsWriteSnapshotAdapter(Storage &storage,
+													Snapshot snapshot) {
+	return AccountsWriteSnapshotAdapter<Storage, Snapshot>(storage,
+														   std::move(snapshot));
+}
+
 template <typename AccountStorage, typename OnAttemptFailed,
 		  typename ShowFailureToast>
 [[nodiscard]] bool
@@ -200,9 +226,11 @@ FlushPendingAccountsWriteBeforeFinish(bool pending, Storage &storage,
 	if (!pending) {
 		return true;
 	}
-	const auto snapshot = storage.prepareAccountsWrite();
+	auto snapshot = storage.prepareAccountsWrite();
+	auto writer
+		= MakeAccountsWriteSnapshotAdapter(storage, std::move(snapshot));
 	return WriteAccountsWithRetries(
-		snapshot, std::forward<OnAttemptFailed>(onAttemptFailed), [] {});
+		writer, std::forward<OnAttemptFailed>(onAttemptFailed), [] {});
 }
 
 template <typename RunAsync, typename RunOnMain, typename AccountStorage,

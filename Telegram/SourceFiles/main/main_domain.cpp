@@ -707,7 +707,8 @@ void Domain::scheduleWriteAccounts() {
 		Main::details::WriteAccountsWithRetriesAsync(
 			[](auto task) { crl::async(std::move(task)); },
 			[=](auto task) { crl::on_main(this, std::move(task)); },
-			_local->prepareAccountsWrite(),
+			Main::details::MakeAccountsWriteSnapshotAdapter(
+				*_local, _local->prepareAccountsWrite()),
 			[=](int attempt) {
 				LOG(("App Error: could not write accounts list (attempt "
 					 "%1).")

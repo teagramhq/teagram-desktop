@@ -516,7 +516,9 @@ TEST_CASE(FailedLatestAccountWriteReschedulesAfterDelayedOlderWorker) {
 		Main::details::WriteAccountsWithRetriesAsync(
 			[&](auto task) { delayedOldWorker = std::move(task); },
 			[&](auto task) { delayedOldCompletion = std::move(task); },
-			oldSnapshot, [](int) {},
+			Main::details::MakeAccountsWriteSnapshotAdapter(domain.local(),
+															oldSnapshot),
+			[](int) {},
 			[&](bool succeeded) { delayedOldSucceeded = succeeded; });
 		auto added = std::make_unique<Main::Account>(&domain, dataName, 1);
 		domain.accountAddedInStorage({.index = 1, .account = std::move(added)});
@@ -732,7 +734,9 @@ TEST_CASE(AsyncPasscodeFailureInvalidatesPendingAccountSnapshot) {
 		auto lateWriteSucceeded = false;
 		Main::details::WriteAccountsWithRetriesAsync(
 			[&](auto task) { lateWorker = std::move(task); },
-			[&](auto task) { lateCompletion = std::move(task); }, lateSnapshot,
+			[&](auto task) { lateCompletion = std::move(task); },
+			Main::details::MakeAccountsWriteSnapshotAdapter(domain.local(),
+															lateSnapshot),
 			[](int) {},
 			[&](bool succeeded) { lateWriteSucceeded = succeeded; });
 		if (!workers.empty()) {
@@ -916,7 +920,9 @@ TEST_CASE(ShutdownFlushesLatestAccountsBeforeDelayedWriteAndRestart) {
 		Main::details::WriteAccountsWithRetriesAsync(
 			[&](auto task) { delayedWorker = std::move(task); },
 			[&](auto task) { delayedCompletion = std::move(task); },
-			domain.local().prepareAccountsWrite(), [](int) {},
+			Main::details::MakeAccountsWriteSnapshotAdapter(
+				domain.local(), domain.local().prepareAccountsWrite()),
+			[](int) {},
 			[&](bool succeeded) { delayedWorkerSucceeded = succeeded; });
 		auto linked = std::make_unique<Main::Account>(&domain, dataName, 1);
 		domain.accountAddedInStorage(
