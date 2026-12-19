@@ -232,11 +232,21 @@ TEST_CASE(PendingConfirmedLinkWaitsForAnUnlockedMainWindow) {
 }
 
 TEST_CASE(AppConfigRefreshWaitsForReenrollmentResumeBeforeSignup) {
+	struct InstanceStub {
+		MTP::ServerEnrollmentGate *gate = nullptr;
+
+		[[nodiscard]] bool isServerEnrollmentNetworkAllowed() const {
+			return gate->networkAllowed();
+		}
+		[[nodiscard]] auto resumed() const { return gate->resumed(); }
+	};
+
 	auto gate = MTP::ServerEnrollmentGate(true);
+	const auto instance = InstanceStub{.gate = &gate};
 	auto lifetime = rpl::lifetime();
 	auto events = std::vector<QString>();
 	Main::details::RefreshAppConfigWhenServerReady(
-		&gate, [&] { events.push_back(u"config"_q); }, lifetime);
+		&instance, [&] { events.push_back(u"config"_q); }, lifetime);
 	CHECK(events.empty());
 
 	const auto committed = MTP::CommitServerEnrollment(
