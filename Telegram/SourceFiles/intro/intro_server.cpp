@@ -1173,10 +1173,6 @@ void ServerWidget::commitBinding(
 						QString::number(qint64(server->key->fingerprint())));
 		_fingerprintBox = getData()->controller->show(Ui::MakeConfirmBox({
 			.text = text,
-			.confirmText
-			= immediateNewKeyAcceptance
-				  ? tr::lng_intro_server_identity_accept_new_key_now()
-				  : tr::lng_intro_server_identity_continue(),
 			.confirmed =
 				[weak, attempt, confirmed = server->key,
 				 result](Fn<void()> &&close) {
@@ -1198,6 +1194,10 @@ void ServerWidget::commitBinding(
 						weak->cancelDiscovery();
 					}
 				},
+			.confirmText
+			= immediateNewKeyAcceptance
+				  ? tr::lng_intro_server_identity_accept_new_key_now()
+				  : tr::lng_intro_server_identity_continue(),
 		}));
 		return;
 	}
