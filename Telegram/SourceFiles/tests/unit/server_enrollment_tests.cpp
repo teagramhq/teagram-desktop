@@ -2929,6 +2929,7 @@ TEST_CASE(WriteBatchFailureDoesNotLeakIntoLaterSync) {
 	CHECK(!batchSyncResult);
 	CHECK(Storage::details::HasWriteFailure(basePath));
 	CHECK(Storage::details::Sync(basePath));
+	CHECK(blocker.remove());
 
 	const auto laterBatch = std::make_shared<Storage::details::WriteBatch>();
 	{
@@ -2969,7 +2970,6 @@ TEST_CASE(WriteBatchFailureDoesNotLeakIntoLaterSync) {
 	CHECK(Storage::details::Sync());
 	CHECK(Storage::details::Sync(basePath));
 
-	CHECK(blocker.remove());
 	Storage::details::FileWriteDescriptor retry(
 		u"authorization"_q, blockerPath + QDir::separator(), false);
 	retry.writeData(QByteArray("authorization-retry"));
