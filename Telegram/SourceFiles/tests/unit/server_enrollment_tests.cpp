@@ -148,8 +148,8 @@ MakeEnrollmentServerKey() {
 	const MTP::AuthKeyPtr &localKey, const QString &webviewBots,
 	const QString &webviewOther) {
 	auto marker = Storage::details::EncryptedDescriptor(
-		sizeof(quint32) + Storage::Serialize::stringSize(webviewBots)
-		+ Storage::Serialize::stringSize(webviewOther));
+		sizeof(quint32) + Serialize::stringSize(webviewBots)
+		+ Serialize::stringSize(webviewOther));
 	marker.stream << quint32(2) << webviewBots << webviewOther;
 	auto file = Storage::details::FileWriteDescriptor(
 		u"server_reenrollment_"_q + Storage::details::ToFilePart(dataNameKey),
