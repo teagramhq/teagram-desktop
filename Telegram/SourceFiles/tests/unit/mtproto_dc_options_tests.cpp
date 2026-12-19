@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "calls/calls_instance.h"
 #include "lang/translate_provider_selection.h"
+#include "main/proxy_deletion.h"
 #include "main/session_feature_support.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/details/mtproto_websocket_socket.h"
@@ -1878,6 +1879,7 @@ void VerifyDeferredProxyCheckCancellation(bool deleted) {
 	details::UnitProxyCheckOptions = &options;
 
 	const auto fakeInstance = reinterpret_cast<Instance *>(quintptr(1));
+	auto settings = Core::SettingsProxy();
 	auto proxy = ProxyData();
 	proxy.type = ProxyData::Type::Socks5;
 	proxy.host = u"127.0.0.1"_q;
@@ -1937,25 +1939,35 @@ void VerifyDeferredProxyCheckCancellation(bool deleted) {
 		CHECK(!context.isNull());
 	}
 
-	auto active = proxy;
-	active.host = u"127.0.0.2"_q;
-	CHECK(active != proxy);
-	auto webSelected = false;
-	auto cancellationBeforeWebSelection = false;
-	const auto cancel = [&] {
-		cancellationBeforeWebSelection = !webSelected;
-		ResetProxyCheckers(v4, v6);
-	};
 	if (deleted) {
-		CHECK(Main::details::cancelProxyConnectionCheckIfUnavailable(
-			proxy, active, options, true, cancel));
-		CHECK(cancellationBeforeWebSelection);
+		settings.addToList(proxy);
+		settings.setSelected(proxy);
+		auto itemDeleted = false;
+		auto status = 1;
+		auto ping = 123;
+		auto cancellationsBeforeSelectionChange = 0;
+		for (const auto &context : lookupContexts) {
+			QObject::connect(context.data(), &QObject::destroyed, [&] {
+				if (settings.selected() == proxy) {
+					++cancellationsBeforeSelectionChange;
+				}
+			});
+		}
+		const auto result = Main::details::deleteProxyFromSettings(
+			itemDeleted, proxy, settings, v4, v6, status, 0, ping);
+		CHECK(itemDeleted);
+		CHECK(result.removed);
+		CHECK(result.selectionCleared);
+		CHECK(result.previousSelection == proxy);
+		CHECK_EQ(cancellationsBeforeSelectionChange, 2);
+		CHECK_EQ(status, 0);
+		CHECK_EQ(ping, 0);
+		CHECK(settings.list().empty());
+		CHECK(!settings.selected());
 		CHECK(!HasProxyCheckers(v4, v6));
-		active = web;
-		webSelected = true;
 	} else {
-		active = web;
-		webSelected = true;
+		const auto active = web;
+		const auto cancel = [&] { ResetProxyCheckers(v4, v6); };
 		CHECK(Main::details::cancelProxyConnectionCheckIfUnavailable(
 			proxy, active, options, false, cancel));
 	}
@@ -1977,7 +1989,7 @@ TEST_CASE(RefusedWebSelectionCancelsStatusCheckBeforeDelayedDnsConnects) {
 	VerifyDeferredProxyCheckCancellation(false);
 }
 
-TEST_CASE(DeletingProxyCancelsPendingCheckBeforeWebSelection) {
+TEST_CASE(DeletingSelectedProxyCancelsPendingCheckBeforeClearingSelection) {
 	VerifyDeferredProxyCheckCancellation(true);
 }
 

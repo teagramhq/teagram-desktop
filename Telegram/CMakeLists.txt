@@ -1578,6 +1578,7 @@ PRIVATE
     main/main_domain.h
     main/main_session.cpp
     main/main_session.h
+    main/proxy_deletion.h
     main/session_feature_support.h
     main/main_session_settings.cpp
     main/main_session_settings.h

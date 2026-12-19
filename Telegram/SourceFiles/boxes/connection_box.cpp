@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
 #include "main/main_session.h"
+#include "main/proxy_deletion.h"
 #include "main/session_feature_support.h"
 #include "mtproto/facade.h"
 #include "mtproto/mtproto_config.h"
@@ -2347,9 +2348,8 @@ void ProxiesBoxController::refreshChecker(Item &item) {
 }
 
 void ProxiesBoxController::resetChecker(Item &item) {
-	MTP::ResetProxyCheckers(item.checker, item.checkerv6);
-	item.state = ItemState::NotTested;
-	item.ping = 0;
+	Main::details::resetProxyCheckers(item.checker, item.checkerv6, item.state,
+									  ItemState::NotTested, item.ping);
 }
 
 void ProxiesBoxController::synchronizeList() {
@@ -2499,39 +2499,38 @@ void ProxiesBoxController::setDeleted(int id, bool deleted) {
 	if (item->deleted == deleted) {
 		return;
 	}
-	item->deleted = deleted;
 
 	if (deleted) {
-		resetChecker(*item);
-		const auto removed = _settings.removeFromList(item->data);
-		Assert(removed);
+		const auto result = Main::details::deleteProxyFromSettings(
+			item->deleted, item->data, _settings, item->checker,
+			item->checkerv6, item->state, ItemState::NotTested, item->ping);
+		Assert(result.removed);
 
-		if (item->data == _settings.selected()) {
-			_lastSelectedProxy = _settings.selected();
-			_settings.setSelected(MTP::ProxyData());
-			if (_settings.isEnabled()) {
+		if (result.selectionCleared) {
+			_lastSelectedProxy = result.previousSelection;
+			if (result.selectionWasEnabled) {
 				_lastSelectedProxyUsed = true;
-				Core::App().setCurrentProxy(
-					ProxyData(),
-					ProxyData::Settings::System);
+				Core::App().setCurrentProxy(ProxyData(),
+											ProxyData::Settings::System);
 				saveDelayed();
 			} else {
 				_lastSelectedProxyUsed = false;
 			}
 		}
 	} else {
+		item->deleted = false;
 		if (_settings.indexInList(item->data) < 0) {
 			const auto &proxies = _settings.list();
 			auto insertBefore = item + 1;
 			while (insertBefore != end(_list) && insertBefore->deleted) {
 				++insertBefore;
 			}
-			const auto foundIndex = (insertBefore == end(_list))
-				? int(proxies.size())
-				: _settings.indexInList(insertBefore->data);
-			const auto insertIndex = (foundIndex >= 0)
-				? foundIndex
-				: int(proxies.size());
+			const auto foundIndex
+				= (insertBefore == end(_list))
+					  ? int(proxies.size())
+					  : _settings.indexInList(insertBefore->data);
+			const auto insertIndex
+				= (foundIndex >= 0) ? foundIndex : int(proxies.size());
 			_settings.insertToList(insertIndex, item->data);
 		}
 
