@@ -486,17 +486,34 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 		if (!weak) {
 			return;
 		}
-		const auto saved
-			= (result == AccountsWriteResult::Written)
-			  || (_accountsWriteCoordinator->persistedPasscodeVersion.load(
-					  std::memory_order_acquire)
-				  == passcodeVersion);
+		auto saved = false;
+		{
+			// Snapshot writers share this lock. Decide the transaction result
+			// before releasing snapshots captured with the pending passcode.
+			QMutexLocker lock(&_accountsWriteCoordinator->mutex);
+			saved
+				= (result == AccountsWriteResult::Written)
+				  || (_accountsWriteCoordinator->persistedPasscodeVersion.load(
+						  std::memory_order_acquire)
+					  == passcodeVersion);
+			if (saved) {
+				_passcodeKey = passcodeKey;
+				_passcodeKeySalt = passcodeKeySalt;
+				_passcodeKeyEncrypted = passcodeKeyEncrypted;
+				_hasLocalPasscode = hasLocalPasscode;
+				_passcodeVersion = passcodeVersion;
+			} else {
+				// Invalidate pending-passcode snapshots that have not written
+				// yet.
+				_accountsWriteCoordinator->latestVersion.fetch_add(
+					1, std::memory_order_relaxed);
+			}
+			_pendingPasscodeKeySalt.clear();
+			_pendingPasscodeKeyEncrypted.clear();
+			_pendingPasscodeVersion = 0;
+			_passcodeWriteInProgress = false;
+		}
 		if (saved) {
-			_passcodeKey = passcodeKey;
-			_passcodeKeySalt = passcodeKeySalt;
-			_passcodeKeyEncrypted = passcodeKeyEncrypted;
-			_hasLocalPasscode = hasLocalPasscode;
-			_passcodeVersion = passcodeVersion;
 			_passcodeKeyChanged.fire({});
 			if (!weak) {
 				return;
@@ -509,10 +526,6 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 				 "change."));
 			_owner->scheduleWriteAccounts();
 		}
-		_pendingPasscodeKeySalt.clear();
-		_pendingPasscodeKeyEncrypted.clear();
-		_pendingPasscodeVersion = 0;
-		_passcodeWriteInProgress = false;
 		startQueuedPasscodeChange();
 		if (!weak) {
 			return;

@@ -646,6 +646,91 @@ TEST_CASE(AsyncPasscodeChangeSurvivesAccountSnapshotInterleavingAndRestart) {
 	}
 }
 
+TEST_CASE(AsyncPasscodeFailureInvalidatesPendingAccountSnapshot) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-failed-interleaving"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode(oldPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+
+		auto workers = std::vector<Fn<void()>>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { workers.push_back(std::move(task)); });
+		const auto runWorker = [&](std::size_t index) {
+			auto task = std::move(workers[index]);
+			auto worker
+				= std::thread([task = std::move(task)]() mutable { task(); });
+			worker.join();
+		};
+
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		auto passcodeDone = false;
+		auto passcodeResult = Storage::PasscodeChangeResult::Saved;
+		domain.local().setPasscodeAsync(
+			newPasscode, [&](Storage::PasscodeChangeResult result) {
+				passcodeDone = true;
+				passcodeResult = result;
+				loop.quit();
+			});
+		CHECK_EQ(int(workers.size()), 1);
+		const auto lateSnapshot = domain.local().prepareAccountsWrite();
+		auto lateWorker = Fn<void()>();
+		auto lateCompletion = Fn<void()>();
+		auto lateWriteSucceeded = false;
+		Main::details::WriteAccountsWithRetriesAsync(
+			[&](auto task) { lateWorker = std::move(task); },
+			[&](auto task) { lateCompletion = std::move(task); }, lateSnapshot,
+			[](int) {},
+			[&](bool succeeded) { lateWriteSucceeded = succeeded; });
+		if (!workers.empty()) {
+			runWorker(0);
+		}
+		if (!passcodeDone) {
+			timeout.start(5000);
+			loop.exec();
+		}
+		CHECK(passcodeDone);
+		CHECK(passcodeResult == Storage::PasscodeChangeResult::WriteFailed);
+		CHECK(domain.local().checkPasscode(oldPasscode));
+		CHECK(!domain.local().checkPasscode(newPasscode));
+		CHECK(static_cast<bool>(lateWorker));
+		if (lateWorker) {
+			lateWorker();
+		}
+		CHECK(static_cast<bool>(lateCompletion));
+		if (lateCompletion) {
+			lateCompletion();
+		}
+		CHECK(lateWriteSucceeded);
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(oldPasscode)
+			  == Storage::StartResult::Success);
+		CHECK(restarted.local().checkPasscode(oldPasscode));
+		CHECK(!restarted.local().checkPasscode(newPasscode));
+	}
+}
+
 TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();
