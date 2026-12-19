@@ -1010,7 +1010,7 @@ TEST_CASE(FailedPasscodeWriteKeepsPreviousPasscodeUntilRetry) {
 	}
 }
 
-TEST_CASE(AsyncPasscodeFailureRejectsSnapshotsUntilUiCompletion) {
+TEST_CASE(AsyncPasscodeFailureRetriesCurrentSnapshotWithCommittedPasscode) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();
 	CHECK(directory.isValid());
@@ -1053,9 +1053,6 @@ TEST_CASE(AsyncPasscodeFailureRejectsSnapshotsUntilUiCompletion) {
 	auto worker
 		= std::thread([task = std::move(workerTask)]() mutable { task(); });
 	worker.join();
-	const auto afterFailure = domain.local().prepareAccountsWrite();
-	CHECK(afterFailure.writeAccountsResult(true)
-		  == Storage::AccountsWriteResult::Superseded);
 	if (!done) {
 		timeout.start(5000);
 		loop.exec();
@@ -1066,6 +1063,9 @@ TEST_CASE(AsyncPasscodeFailureRejectsSnapshotsUntilUiCompletion) {
 	CHECK(!domain.local().checkPasscode(newPasscode));
 	CHECK(domain.local().writeAccounts(inFlight, true));
 	CHECK(inFlight.isLatest());
+	const auto afterFailure = domain.local().prepareAccountsWrite();
+	CHECK(afterFailure.writeAccountsResult(true)
+		  == Storage::AccountsWriteResult::Superseded);
 	Storage::details::Sync();
 	auto restarted = Main::Domain(dataName);
 	CHECK(restarted.local().start(oldPasscode)
@@ -1108,7 +1108,7 @@ TEST_CASE(ShutdownFlushAfterRejectedPasscodeWriteKeepsNewAccount) {
 			return;
 		}
 
-		const auto inFlight = domain.local().prepareAccountsWrite();
+		auto inFlight = domain.local().prepareAccountsWrite();
 		auto worker
 			= std::thread([task = std::move(workerTask)]() mutable { task(); });
 		worker.join();
@@ -1122,7 +1122,8 @@ TEST_CASE(ShutdownFlushAfterRejectedPasscodeWriteKeepsNewAccount) {
 			true, domain.local(), [&](int) { ++failedAttempts; }));
 		CHECK_EQ(failedAttempts, 0);
 		CHECK(!passcodeDone);
-		static_cast<void>(inFlight);
+		CHECK(domain.local().writeAccounts(inFlight, true));
+		CHECK(!inFlight.isLatest());
 	}
 	Storage::details::Sync();
 	{
@@ -1130,6 +1131,7 @@ TEST_CASE(ShutdownFlushAfterRejectedPasscodeWriteKeepsNewAccount) {
 		CHECK(restarted.local().start(oldPasscode)
 			  == Storage::StartResult::Success);
 		CHECK_EQ(int(restarted.accounts().size()), 2);
+		CHECK(!restarted.local().checkPasscode(newPasscode));
 	}
 }
 

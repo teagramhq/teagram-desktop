@@ -277,6 +277,10 @@ bool Domain::writeAccounts(AccountsWriteSnapshot &snapshot, bool sync) {
 	auto committed = snapshot;
 	{
 		QMutexLocker lock(&snapshot._coordinator->mutex);
+		if (snapshot._coordinator->latestVersion.load(std::memory_order_relaxed)
+			!= snapshot._version) {
+			return true;
+		}
 		if (snapshot._coordinator->rejectedPasscodeVersion.load(
 				std::memory_order_acquire)
 			!= snapshot._passcodeVersion) {
@@ -418,8 +422,6 @@ void Domain::writePasscodeAccountsAsync(AccountsWriteSnapshot snapshot,
 			if (!saved) {
 				coordinator->rejectedPasscodeVersion.store(
 					passcodeVersion, std::memory_order_release);
-				coordinator->latestVersion.fetch_add(1,
-													 std::memory_order_relaxed);
 			}
 		}
 		crl::on_main(weak, [saved, done = std::move(done)]() mutable {

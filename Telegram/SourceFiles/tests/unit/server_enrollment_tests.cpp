@@ -116,6 +116,13 @@ MakeEnrollmentServerKey() {
 		sizeof(kEnrollmentServerKey) - 1));
 }
 
+[[nodiscard]] std::shared_ptr<details::RSAPublicKey>
+MakeDifferentEnrollmentServerKey() {
+	return std::make_shared<details::RSAPublicKey>(
+		bytes::make_span(kDifferentEnrollmentServerKey,
+						 sizeof(kDifferentEnrollmentServerKey) - 1));
+}
+
 [[nodiscard]] std::shared_ptr<MTP::Config> MakeEnrollmentConfig() {
 	auto result = std::make_shared<MTP::Config>(MTP::Environment::Production);
 	Expects(result->dcOptions().setCustomServer(CustomServer{
@@ -125,6 +132,118 @@ MakeEnrollmentServerKey() {
 		.key = MakeEnrollmentServerKey(),
 	}));
 	return result;
+}
+
+void CheckEnrollmentDcPersistenceAndResume(bool copiedPin,
+										   const QString &dataName) {
+	const auto previousWorkingDir = QDir::currentPath();
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK_EQ(int(domain.accounts().size()), 1);
+		if (domain.accounts().empty()) {
+			return;
+		}
+		auto &account = *domain.accounts().front().account;
+		CHECK_EQ(account.mtp().mainDcId(), MTP::DcId(2));
+		CHECK(!account.mtp().isServerEnrollmentNetworkAllowed());
+
+		if (copiedPin) {
+			CHECK(account.mtp().dcOptions().setCustomServerFromExistingAccount(
+				CustomServer{
+					.dcId = 2,
+					.ip = "127.0.0.1",
+					.port = 1,
+					.key = MakeEnrollmentServerKey(),
+				}));
+			CHECK(account.local().writeMtpData(true));
+			CHECK(account.local().writeMtpConfig(true));
+		}
+
+		const auto previousMainDcId = account.mtp().mainDcId();
+		const auto previousOptions = account.mtp().dcOptions().serialize();
+		const auto previousWasBlocked = account.mtp().dcOptions().blocked();
+		const auto previousWasUnenrolled
+			= account.mtp().dcOptions().unenrolled();
+		const auto candidate = CustomServer{
+			.dcId = 3,
+			.ip = "127.0.0.1",
+			.port = 1,
+			.key = copiedPin ? MakeDifferentEnrollmentServerKey()
+							 : MakeEnrollmentServerKey(),
+		};
+		const auto committed = CommitServerEnrollment(
+			[&] {
+				if (!account.mtp().dcOptions().setCustomServer(candidate)) {
+					return false;
+				}
+				ReinitializeMainDcAfterServerReplacement(
+					{
+						.browserOnlyServerRefused = false,
+						.hasAuthenticatedSession = false,
+						.currentMainDcId = previousMainDcId,
+						.replacementDcId = candidate.dcId,
+					},
+					[&](MTP::DcId dcId) { account.mtp().setMainDcId(dcId); });
+				return true;
+			},
+			[&] {
+				CHECK(!account.mtp().isServerEnrollmentNetworkAllowed());
+				return account.local().writeMtpData(true)
+					   && account.local().writeMtpConfig(true);
+			},
+			[&] { account.mtp().resume(); },
+			[&] {
+				if (previousWasBlocked) {
+					account.mtp().dcOptions().constructBlocked();
+				} else if (previousWasUnenrolled) {
+					account.mtp().dcOptions().constructUnenrolled();
+				} else if (!account.mtp().dcOptions().constructFromSerialized(
+							   previousOptions)) {
+					account.mtp().dcOptions().constructBlocked();
+				}
+				if (account.mtp().mainDcId() != previousMainDcId) {
+					account.mtp().setMainDcId(previousMainDcId);
+				}
+			});
+		CHECK(committed);
+		CHECK_EQ(account.mtp().mainDcId(), MTP::DcId(3));
+		CHECK_EQ(account.mtp().dcOptions().customServer().dcId, MTP::DcId(3));
+		CHECK(account.mtp().isServerEnrollmentNetworkAllowed());
+		CHECK(account.local().writeMtpData(true));
+		CHECK(account.local().writeMtpConfig(true));
+		domain.finish();
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(QByteArray())
+			  == Storage::StartResult::Success);
+		CHECK_EQ(int(restarted.accounts().size()), 1);
+		if (restarted.accounts().empty()) {
+			return;
+		}
+		auto &account = *restarted.accounts().front().account;
+		CHECK_EQ(account.mtp().mainDcId(), MTP::DcId(3));
+		CHECK_EQ(account.mtp().dcOptions().customServer().dcId, MTP::DcId(3));
+		CHECK(!account.mtp().isServerEnrollmentNetworkAllowed());
+		account.mtp().resume();
+		CHECK_EQ(account.mtp().mainDcId(), MTP::DcId(3));
+		CHECK(account.mtp().isServerEnrollmentNetworkAllowed());
+		restarted.finish();
+	}
+	Storage::details::Sync();
 }
 
 [[nodiscard]] CustomServer MakeEndpointRefreshPin(const char *ip) {
@@ -1324,77 +1443,12 @@ TEST_CASE(RefusedServerReplacementPersistsAdvertisedDcBeforeResume) {
 }
 
 TEST_CASE(FreshEnrollmentPersistsConfirmedMainDcBeforeResume) {
-	const auto originalDc = DcId(2);
-	const auto confirmedDc = DcId(3);
-	auto mainDc = originalDc;
-	auto gate = ServerEnrollmentGate(true);
-	auto pinPersisted = false;
-	auto resumed = false;
-	const auto committed = CommitServerEnrollment(
-		[&] {
-			ReinitializeMainDcAfterServerReplacement(
-				{
-					.browserOnlyServerRefused = false,
-					.hasAuthenticatedSession = false,
-					.currentMainDcId = mainDc,
-					.replacementDcId = confirmedDc,
-				},
-				[&](DcId dcId) { mainDc = dcId; });
-			return true;
-		},
-		[&] {
-			CHECK(!gate.networkAllowed());
-			CHECK_EQ(mainDc, confirmedDc);
-			pinPersisted = true;
-			return true;
-		},
-		[&] {
-			CHECK(pinPersisted);
-			CHECK_EQ(mainDc, confirmedDc);
-			gate.resumeIf(true, [&] { CHECK(gate.start()); }, [] {});
-			CHECK(gate.networkAllowed());
-			resumed = true;
-		});
-
-	CHECK(committed);
-	CHECK(resumed);
+	CheckEnrollmentDcPersistenceAndResume(false,
+										  u"fresh-enrollment-confirmed-dc"_q);
 }
 
 TEST_CASE(CopiedPinReenrollmentPersistsConfirmedMainDcBeforeResume) {
-	const auto originalDc = DcId(2);
-	const auto confirmedDc = DcId(3);
-	auto mainDc = originalDc;
-	auto gate = ServerEnrollmentGate(true);
-	auto pinPersisted = false;
-	auto resumed = false;
-	const auto committed = CommitServerEnrollment(
-		[&] {
-			ReinitializeMainDcAfterServerReplacement(
-				{
-					.browserOnlyServerRefused = false,
-					.hasAuthenticatedSession = false,
-					.currentMainDcId = mainDc,
-					.replacementDcId = confirmedDc,
-				},
-				[&](DcId dcId) { mainDc = dcId; });
-			return true;
-		},
-		[&] {
-			CHECK(!gate.networkAllowed());
-			CHECK_EQ(mainDc, confirmedDc);
-			pinPersisted = true;
-			return true;
-		},
-		[&] {
-			CHECK(pinPersisted);
-			CHECK_EQ(mainDc, confirmedDc);
-			gate.resumeIf(true, [&] { CHECK(gate.start()); }, [] {});
-			CHECK(gate.networkAllowed());
-			resumed = true;
-		});
-
-	CHECK(committed);
-	CHECK(resumed);
+	CheckEnrollmentDcPersistenceAndResume(true, u"copied-pin-confirmed-dc"_q);
 }
 
 TEST_CASE(ServerEnrollmentRestoresMainDcFromPinnedServerAfterCrash) {
