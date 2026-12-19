@@ -1671,8 +1671,7 @@ bool Account::startMtp(
 			&_pendingSessionCreationFailureTarget, std::memory_order_acquire);
 		if (pending && pending->mtpGeneration == globalFailGeneration
 			&& _sessionCreationAttemptGeneration.load(std::memory_order_acquire)
-				   == attemptGeneration
-			&& !pending->cancellation->cancelled()) {
+				   == attemptGeneration) {
 			pending->recordAuthorizationFailure();
 		}
 		crl::on_main(this, [=] {

@@ -20826,6 +20826,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			fixtureCleanupSucceeded
 				= clearSucceeded
 				  && !current->local().mtpAuthorizationWriteFailed();
+		} else {
+			fixtureCleanupSucceeded = true;
 		}
 		domain.removeRedundantAccounts();
 		QCoreApplication::processEvents();
@@ -20963,21 +20965,25 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return false;
 		}
 		auto retryBatch = std::make_shared<Storage::details::WriteBatch>();
-		auto retryCompleted = false;
-		auto retrySucceeded = false;
+		struct RetryCompletion final {
+			bool completed = false;
+			bool succeeded = false;
+		};
+		const auto retryCompletion = std::make_shared<RetryCompletion>();
 		{
 			Storage::details::WriteBatchScope scope(retryBatch, nullptr);
 			Storage::details::QueueFileOperation(u"post_auth_flush_failure"_q,
 												 account->local().basePath(),
 												 [] { return true; });
 		}
-		retryBatch->finish(true, [&](bool written) {
-			retrySucceeded = written;
-			retryCompleted = true;
+		retryBatch->finish(true, [retryCompletion](bool written) {
+			retryCompletion->succeeded = written;
+			retryCompletion->completed = true;
 		});
 		if (!Storage::details::Sync(account->local().basePath())
-			|| !WaitForRegressionCondition([&] { return retryCompleted; })
-			|| !retrySucceeded
+			|| !WaitForRegressionCondition(
+				[&] { return retryCompletion->completed; })
+			|| !retryCompletion->succeeded
 			|| Storage::details::HasWriteFailure(account->local().basePath())) {
 			return false;
 		}
@@ -21021,7 +21027,20 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (primary->isLayerShown()) {
 		primary->hideLayer(anim::type::instant);
 	}
-	return resetFailureHandled && cleanFixture();
+	if (!resetFailureHandled) {
+		return false;
+	}
+	Storage::SetMtpDataCommitFailuresForTest(0);
+	domain.removeRedundantAccounts();
+	QCoreApplication::processEvents();
+	const auto redundant = domain.add(MTP::Environment::Production);
+	const auto redundantRef = base::make_weak(redundant.get());
+	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
+	const auto resetSuccessHandled
+		= Storage::details::Sync()
+		  && WaitForRegressionCondition([&] { return !redundantRef.get(); });
+	const auto cleanupSucceeded = cleanFixture();
+	return resetSuccessHandled && cleanupSucceeded;
 }
 
 [[nodiscard]] bool PendingLoginSiblingLogoutPreservesPasscode() {
@@ -21534,21 +21553,25 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				&domain, u"lifecycle-reset-cleanup-failure"_q, 0);
 			laterLogin->prepareToStartAdded(
 				account->local().peekLegacyLocalKey());
-			auto writeCompleted = false;
-			auto writeSucceeded = true;
+			struct BindingWriteCompletion final {
+				bool completed = false;
+				bool succeeded = true;
+			};
+			const auto writeCompletion
+				= std::make_shared<BindingWriteCompletion>();
 			laterLogin->local().ensureServerCacheBindingAsync(
 				newBinding,
 				std::make_shared<Storage::details::WriteCancellation>(),
-				[&](bool written) {
-					writeSucceeded = written;
-					writeCompleted = true;
+				[writeCompletion](bool written) {
+					writeCompletion->succeeded = written;
+					writeCompletion->completed = true;
 				});
 			const auto resetWritten = Storage::details::Sync();
 			Storage::details::ResumeWriteSchedulingForTest();
 			writesPaused = false;
 			qunsetenv(failCleanupVariable.constData());
 			const auto writeFinished = WaitForRegressionCondition(
-				[&] { return writeCompleted; }, 10'000);
+				[&] { return writeCompletion->completed; }, 10'000);
 			const auto oldBindingRetained
 				= laterLogin->local().checkServerCacheBinding(11, 12)
 				  == Storage::ServerCacheBindingStatus::Match;
@@ -21560,8 +21583,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					  .removeMtpAuthorizationDataForRegressionTest();
 			auto cleanupRetryBatch
 				= std::make_shared<Storage::details::WriteBatch>();
-			auto cleanupRetryCompleted = false;
-			auto cleanupRetrySucceeded = false;
+			struct CleanupRetryCompletion final {
+				bool completed = false;
+				bool succeeded = false;
+			};
+			const auto cleanupRetryCompletion
+				= std::make_shared<CleanupRetryCompletion>();
 			{
 				Storage::details::WriteBatchScope scope(cleanupRetryBatch,
 														nullptr);
@@ -21569,18 +21596,19 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					u"account-reset-cleanup"_q, laterLogin->local().basePath(),
 					[] { return true; });
 			}
-			cleanupRetryBatch->finish(true, [&](bool written) {
-				cleanupRetrySucceeded = written;
-				cleanupRetryCompleted = true;
-			});
+			cleanupRetryBatch->finish(
+				true, [cleanupRetryCompletion](bool written) {
+					cleanupRetryCompletion->succeeded = written;
+					cleanupRetryCompletion->completed = true;
+				});
 			const auto cleanupFailureRetried
 				= Storage::details::Sync(laterLogin->local().basePath())
 				  && WaitForRegressionCondition(
-					  [&] { return cleanupRetryCompleted; })
-				  && cleanupRetrySucceeded
+					  [&] { return cleanupRetryCompletion->completed; })
+				  && cleanupRetryCompletion->succeeded
 				  && !Storage::details::HasWriteFailure(
 					  laterLogin->local().basePath());
-			return !resetWritten && writeFinished && !writeSucceeded
+			return !resetWritten && writeFinished && !writeCompletion->succeeded
 				   && oldBindingRetained && !newBindingMatches
 				   && authorizationDataRemoved && cleanupFailureRetried;
 		}();
@@ -22495,12 +22523,21 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"pending intent-clear state");
 	}
 	account->cancelPendingSessionCreation();
+	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFailFromWorker(
+		*account);
+	if (!Tests::AccountLifecycleRegressionAccess::
+			pendingAuthorizationFailureObserved(*account)) {
+		return failAccountLifecycle(
+			"global failure after cancellation was not recorded on the pending "
+			"attempt");
+	}
 	QCoreApplication::processEvents();
 	const auto writesAfterCancellation
 		= GetLifecycleWriteCountsForRegressionTest();
 	if (cancellationCompletion->completed || account->sessionExists()
 		|| writesAfterCancellation.authorizationSnapshot != 1
-		|| writesAfterCancellation.authorizationFailureMarker != 2) {
+		|| writesAfterCancellation.authorizationFailureMarker != 2
+		|| !account->authorizationResetPending()) {
 		return failAccountLifecycle(
 			"cancellation completed before its failure marker was durable");
 	}
@@ -23023,6 +23060,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	const auto failedRestoreWindow = Core::App().activePrimaryWindow();
+	auto restoreFailureSignals = std::make_shared<int>(0);
+	auto restoreFailureLifetime = rpl::lifetime();
+	account->sessionRestoreFailed()
+		| rpl::on_next([restoreFailureSignals] { ++*restoreFailureSignals; },
+					   restoreFailureLifetime);
 	if (!failedRestoreWindow || failedRestoreWindow->id().account != account
 		|| !account->storedSessionRestorePending()
 		|| failedRestoreWindow->widget()->hasIntro()) {
@@ -23036,12 +23078,32 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return !account->storedSessionRestorePending()
 				   && !account->sessionCreationPending();
 		})
-		|| account->sessionExists()
+		|| *restoreFailureSignals != 1 || account->sessionExists()
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| !account->local().mtpAuthorizationFailureMarkerPresent()
+		|| !account->mtp().dcOptions().blocked()
+		|| account->mtp().dcOptions().isAuthorized(2)
 		|| !failedRestoreWindow->widget()->hasIntro()) {
 		return failAccountLifecycle(
 			"asynchronous restore failure did not finish and reveal the intro");
 	}
 	Storage::SetMtpAuthorizationClearFailuresForTest(0);
+	if (!Storage::details::Sync() || !RestartDomain(domain)) {
+		return failAccountLifecycle(
+			"could not restart after a failed stored-session restore");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	const auto closedRestoreWindow = Core::App().activePrimaryWindow();
+	if (account->sessionExists() || account->storedSessionRestorePending()
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| !account->mtp().dcOptions().blocked()
+		|| account->mtp().dcOptions().isAuthorized(2) || !closedRestoreWindow
+		|| closedRestoreWindow->id().account != account
+		|| !closedRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle("failed stored-session restore did not "
+									"remain closed after restart");
+	}
 	if (!Main::details::CommitServerForget(&account->local(), originalBinding,
 										   [] {})
 		|| !RestartDomain(domain)) {
