@@ -1201,10 +1201,7 @@ void ServerWidget::commitBinding(
 		}));
 		return;
 	}
-	auto previousMainDcId = server->dcId;
-	if (state.browserOnlyServerRefused) {
-		previousMainDcId = account().mtp().mainDcId();
-	}
+	const auto previousMainDcId = account().mtp().mainDcId();
 	const auto previousOptions = account().mtp().dcOptions().serialize();
 	const auto previousWasBlocked = account().mtp().dcOptions().blocked();
 	const auto previousWasUnenrolled = account().mtp().dcOptions().unenrolled();
@@ -1217,6 +1214,7 @@ void ServerWidget::commitBinding(
 					{
 						.browserOnlyServerRefused
 						= state.browserOnlyServerRefused,
+						.hasAuthenticatedSession = account().sessionExists(),
 						.currentMainDcId = previousMainDcId,
 						.replacementDcId = server->dcId,
 					},
@@ -1237,7 +1235,7 @@ void ServerWidget::commitBinding(
 							   previousOptions)) {
 					account().mtp().dcOptions().constructBlocked();
 				}
-				if (state.browserOnlyServerRefused) {
+				if (account().mtp().mainDcId() != previousMainDcId) {
 					account().mtp().setMainDcId(previousMainDcId);
 				}
 			})) {

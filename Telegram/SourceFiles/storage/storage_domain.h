@@ -76,12 +76,15 @@ class AccountsWriteSnapshot final {
 	QString _name;
 	QByteArray _passcodeKeySalt;
 	QByteArray _passcodeKeyEncrypted;
+	QByteArray _committedPasscodeKeySalt;
+	QByteArray _committedPasscodeKeyEncrypted;
 	MTP::AuthKeyPtr _localKey;
 	std::vector<int> _accountIndices;
 	int _activeIndex = 0;
 	std::shared_ptr<Coordinator> _coordinator;
 	quint64 _version = 0;
 	quint64 _passcodeVersion = 0;
+	quint64 _committedPasscodeVersion = 0;
 };
 
 namespace details {

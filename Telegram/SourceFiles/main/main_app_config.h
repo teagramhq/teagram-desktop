@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/sender.h"
 #include "base/algorithm.h"
 
+#include <utility>
+
 namespace Ui {
 struct ColorIndicesCompressed;
 } // namespace Ui
@@ -20,6 +22,21 @@ struct StarsColoring;
 } // namespace Calls::Group::Ui
 
 namespace Main {
+
+namespace details {
+
+template <typename Instance, typename Refresh, typename Lifetime>
+void RefreshAppConfigWhenServerReady(const Instance &instance,
+									 Refresh &&refresh, Lifetime &lifetime) {
+	if (instance->isServerEnrollmentNetworkAllowed()) {
+		std::forward<Refresh>(refresh)();
+	} else {
+		instance->resumed()
+			| rpl::on_next(std::forward<Refresh>(refresh), lifetime);
+	}
+}
+
+} // namespace details
 
 class Account;
 
@@ -214,6 +231,7 @@ private:
 
 	crl::time _lastFrozenRefresh = 0;
 	rpl::lifetime _frozenTrackLifetime;
+	rpl::lifetime _resumeRefreshLifetime;
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	bool _senderReleasedBeforeMtpDestroyForRegressionTest = false;

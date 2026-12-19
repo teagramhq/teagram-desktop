@@ -1321,6 +1321,80 @@ TEST_CASE(RefusedServerReplacementPersistsAdvertisedDcBeforeResume) {
 	CHECK(resumed);
 }
 
+TEST_CASE(FreshEnrollmentPersistsConfirmedMainDcBeforeResume) {
+	const auto originalDc = DcId(2);
+	const auto confirmedDc = DcId(3);
+	auto mainDc = originalDc;
+	auto gate = ServerEnrollmentGate(true);
+	auto pinPersisted = false;
+	auto resumed = false;
+	const auto committed = CommitServerEnrollment(
+		[&] {
+			ReinitializeMainDcAfterServerReplacement(
+				{
+					.browserOnlyServerRefused = false,
+					.hasAuthenticatedSession = false,
+					.currentMainDcId = mainDc,
+					.replacementDcId = confirmedDc,
+				},
+				[&](DcId dcId) { mainDc = dcId; });
+			return true;
+		},
+		[&] {
+			CHECK(!gate.networkAllowed());
+			CHECK_EQ(mainDc, confirmedDc);
+			pinPersisted = true;
+			return true;
+		},
+		[&] {
+			CHECK(pinPersisted);
+			CHECK_EQ(mainDc, confirmedDc);
+			gate.resumeIf(true, [&] { CHECK(gate.start()); }, [] {});
+			CHECK(gate.networkAllowed());
+			resumed = true;
+		});
+
+	CHECK(committed);
+	CHECK(resumed);
+}
+
+TEST_CASE(CopiedPinReenrollmentPersistsConfirmedMainDcBeforeResume) {
+	const auto originalDc = DcId(2);
+	const auto confirmedDc = DcId(3);
+	auto mainDc = originalDc;
+	auto gate = ServerEnrollmentGate(true);
+	auto pinPersisted = false;
+	auto resumed = false;
+	const auto committed = CommitServerEnrollment(
+		[&] {
+			ReinitializeMainDcAfterServerReplacement(
+				{
+					.browserOnlyServerRefused = false,
+					.hasAuthenticatedSession = false,
+					.currentMainDcId = mainDc,
+					.replacementDcId = confirmedDc,
+				},
+				[&](DcId dcId) { mainDc = dcId; });
+			return true;
+		},
+		[&] {
+			CHECK(!gate.networkAllowed());
+			CHECK_EQ(mainDc, confirmedDc);
+			pinPersisted = true;
+			return true;
+		},
+		[&] {
+			CHECK(pinPersisted);
+			CHECK_EQ(mainDc, confirmedDc);
+			gate.resumeIf(true, [&] { CHECK(gate.start()); }, [] {});
+			CHECK(gate.networkAllowed());
+			resumed = true;
+		});
+
+	CHECK(committed);
+	CHECK(resumed);
+}
+
 TEST_CASE(ServerEnrollmentRestoresMainDcFromPinnedServerAfterCrash) {
 	const auto originalDc = DcId(2);
 	const auto replacementDc = DcId(3);

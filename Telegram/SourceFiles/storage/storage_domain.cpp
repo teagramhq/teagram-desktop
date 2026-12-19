@@ -235,6 +235,9 @@ AccountsWriteSnapshot Domain::prepareAccountsWrite() const {
 	auto result = AccountsWriteSnapshot();
 	result._path = BaseGlobalPath();
 	result._name = ComputeKeyName(_dataName);
+	result._committedPasscodeKeySalt = _passcodeKeySalt;
+	result._committedPasscodeKeyEncrypted = _passcodeKeyEncrypted;
+	result._committedPasscodeVersion = _passcodeVersion;
 	result._passcodeKeySalt
 		= _passcodeWriteInProgress ? _pendingPasscodeKeySalt : _passcodeKeySalt;
 	result._passcodeKeyEncrypted = _passcodeWriteInProgress
@@ -408,7 +411,27 @@ void Domain::writePasscodeAccountsAsync(AccountsWriteSnapshot snapshot,
 }
 
 bool AccountsWriteSnapshot::writeAccounts(bool sync) const {
-	return writeAccountsResult(sync) != AccountsWriteResult::Failed;
+	const auto result = writeAccountsResult(sync);
+	if (result != AccountsWriteResult::Superseded
+		|| (_passcodeVersion == _committedPasscodeVersion)) {
+		return result != AccountsWriteResult::Failed;
+	}
+	auto committed = *this;
+	{
+		QMutexLocker lock(&_coordinator->mutex);
+		if (_coordinator->rejectedPasscodeVersion.load(
+				std::memory_order_acquire)
+			!= _passcodeVersion) {
+			return true;
+		}
+		committed._version = _coordinator->latestVersion.fetch_add(
+								 1, std::memory_order_relaxed)
+							 + 1;
+	}
+	committed._passcodeKeySalt = _committedPasscodeKeySalt;
+	committed._passcodeKeyEncrypted = _committedPasscodeKeyEncrypted;
+	committed._passcodeVersion = _committedPasscodeVersion;
+	return committed.writeAccountsResult(sync) == AccountsWriteResult::Written;
 }
 
 bool AccountsWriteSnapshot::isLatest() const {

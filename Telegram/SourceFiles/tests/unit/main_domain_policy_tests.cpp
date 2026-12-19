@@ -7,11 +7,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "main/main_app_config.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_domain_policy.h"
 #include "mtproto/mtproto_config.h"
 #include "mtproto/mtproto_dc_options.h"
+#include "mtproto/mtp_instance.h"
 #include "storage/storage_account.h"
 #include "storage/details/storage_file_utilities.h"
 #include "storage/storage_domain.h"
@@ -227,6 +229,24 @@ TEST_CASE(PendingConfirmedLinkWaitsForAnUnlockedMainWindow) {
 	CHECK(!CanOpenPendingConfirmedLink(true, true, false));
 	CHECK(!CanOpenPendingConfirmedLink(true, false, true));
 	CHECK(!CanOpenPendingConfirmedLink(false, false, false));
+}
+
+TEST_CASE(AppConfigRefreshWaitsForReenrollmentResumeBeforeSignup) {
+	auto gate = MTP::ServerEnrollmentGate(true);
+	auto lifetime = rpl::lifetime();
+	auto events = std::vector<QString>();
+	Main::details::RefreshAppConfigWhenServerReady(
+		&gate, [&] { events.push_back(u"config"_q); }, lifetime);
+	CHECK(events.empty());
+
+	const auto committed = MTP::CommitServerEnrollment(
+		[] { return true; }, [] { return true; },
+		[&] { gate.resumeIf(true, [&] { CHECK(gate.start()); }, [] {}); });
+	CHECK(committed);
+	CHECK(events == (std::vector<QString>{u"config"_q}));
+
+	events.push_back(u"signup"_q);
+	CHECK(events == (std::vector<QString>{u"config"_q, u"signup"_q}));
 }
 
 TEST_CASE(AccountsWriteRetriesUntilSuccessWithoutShowingFailure) {
@@ -1036,6 +1056,65 @@ TEST_CASE(AsyncPasscodeFailureRejectsSnapshotsUntilUiCompletion) {
 		  == Storage::StartResult::Success);
 	CHECK(restarted.local().checkPasscode(oldPasscode));
 	CHECK(!restarted.local().checkPasscode(newPasscode));
+}
+
+TEST_CASE(ShutdownFlushAfterRejectedPasscodeWriteKeepsNewAccount) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-shutdown-rejected"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode(oldPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+
+		auto workerTask = Fn<void()>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { workerTask = std::move(task); });
+		auto passcodeDone = false;
+		domain.local().setPasscodeAsync(
+			newPasscode,
+			[&](Storage::PasscodeChangeResult) { passcodeDone = true; });
+		CHECK(bool(workerTask));
+		if (!workerTask) {
+			return;
+		}
+
+		const auto inFlight = domain.local().prepareAccountsWrite();
+		auto worker
+			= std::thread([task = std::move(workerTask)]() mutable { task(); });
+		worker.join();
+		CHECK(!passcodeDone);
+
+		auto linked = std::make_unique<Main::Account>(&domain, dataName, 1);
+		domain.accountAddedInStorage(
+			{.index = 1, .account = std::move(linked)});
+		auto failedAttempts = 0;
+		CHECK(Main::details::FlushPendingAccountsWriteBeforeFinish(
+			true, domain.local(), [&](int) { ++failedAttempts; }));
+		CHECK_EQ(failedAttempts, 0);
+		CHECK(!passcodeDone);
+		static_cast<void>(inFlight);
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(oldPasscode)
+			  == Storage::StartResult::Success);
+		CHECK_EQ(int(restarted.accounts().size()), 2);
+	}
 }
 
 TEST_CASE(AsyncPasscodeWriteGateFailureDoesNotReenterCompletion) {

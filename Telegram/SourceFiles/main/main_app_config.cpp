@@ -40,33 +40,47 @@ void AppConfig::start() {
 		return;
 	}
 	_started = true;
-	_account->mtpMainSessionValue(
-	) | rpl::on_next([=](not_null<MTP::Instance*> instance) {
-		_api.emplace(instance);
-		_requestId = 0;
-		refresh();
+	_account->mtpMainSessionValue()
+		| rpl::on_next(
+			[=](not_null<MTP::Instance *> instance) {
+				_resumeRefreshLifetime.destroy();
+				_api.emplace(instance);
+				_requestId = 0;
+				details::RefreshAppConfigWhenServerReady(
+					instance, [=] { refresh(); }, _resumeRefreshLifetime);
 
-		_frozenTrackLifetime = instance->frozenErrorReceived(
-		) | rpl::on_next([=] {
-			if (!get<int>(u"freeze_since_date"_q, 0)) {
-				const auto now = crl::now();
-				if (!_lastFrozenRefresh
-					|| now > _lastFrozenRefresh + kRefreshTimeout) {
-					_lastFrozenRefresh = now;
-					refresh();
-				}
-			}
-		});
-	}, _lifetime);
+				_frozenTrackLifetime
+					= instance->frozenErrorReceived() | rpl::on_next([=] {
+						  if (!get<int>(u"freeze_since_date"_q, 0)) {
+							  const auto now = crl::now();
+							  if (!_lastFrozenRefresh
+								  || now > _lastFrozenRefresh
+											   + kRefreshTimeout) {
+								  _lastFrozenRefresh = now;
+								  refresh();
+							  }
+						  }
+					  });
+			},
+			_lifetime);
 }
 
 void AppConfig::beforeMtpDestroy() {
 	_frozenTrackLifetime.destroy();
+	_resumeRefreshLifetime.destroy();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	const auto hadSender = _api.has_value();
 #endif
 	_api.reset();
 	_requestId = 0;
+	_pendingRefresh = false;
+	_hash = 0;
+	auto was = base::take(_ignoreRestrictionReasons);
+	_data.clear();
+	_startRefPrefixes.clear();
+	_groupCallColorings = {};
+	_lastFrozenRefresh = 0;
+	updateIgnoredRestrictionReasons(std::move(was));
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	_senderReleasedBeforeMtpDestroyForRegressionTest
 		= hadSender && !_api.has_value();
@@ -341,7 +355,8 @@ std::vector<int64> AppConfig::stakeDiceNanoTonSuggested() const {
 }
 
 void AppConfig::refresh(bool force) {
-	if (_requestId || !_api) {
+	if (_requestId || !_api
+		|| !_account->mtp().isServerEnrollmentNetworkAllowed()) {
 		if (force) {
 			_pendingRefresh = true;
 		}
