@@ -71,6 +71,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
 #include "window/window_controller.h"
+#include "window/window_saved_windows.h"
 #include "window/window_session_controller.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
@@ -116,8 +117,15 @@ void BuildDataStorageSection(SectionBuilder &builder) {
 	});
 
 	const auto connectionType = [=] {
+		const auto &proxy = Core::App().settings().proxy();
+		const auto active
+			= proxy.isEnabled() ? proxy.selected() : MTP::ProxyData();
+		if (Main::details::webProxyRefused(active,
+										   account->mtp().dcOptions())) {
+			return tr::lng_proxy_type_unavailable_on_server(tr::now);
+		}
 		const auto transport = account->mtp().dctransport();
-		if (!Core::App().settings().proxy().isEnabled()) {
+		if (!proxy.isEnabled()) {
 			return transport.isEmpty()
 				? tr::lng_connection_auto_connecting(tr::now)
 				: tr::lng_connection_auto(tr::now, lt_transport, transport);
@@ -765,6 +773,28 @@ void BuildSystemIntegrationSection(SectionBuilder &builder) {
 				minimized->setChecked(minimizedToggled());
 			}, minimized->lifetime());
 		}
+	}
+
+	const auto restoreWindows = builder.addCheckbox({
+		.id = u"advanced/restore_windows"_q,
+		.title = tr::lng_settings_restore_windows(),
+		.checked = Core::App().savedWindows()->restoreOnLaunch(),
+		.keywords = {
+			u"restore"_q,
+			u"windows"_q,
+			u"launch"_q,
+			u"startup"_q,
+			u"reopen"_q,
+			u"session"_q,
+		},
+	});
+	if (restoreWindows) {
+		restoreWindows->checkedChanges(
+		) | rpl::filter([=](bool checked) {
+			return (checked != Core::App().savedWindows()->restoreOnLaunch());
+		}) | rpl::on_next([=](bool checked) {
+			Core::App().savedWindows()->setRestoreOnLaunch(checked);
+		}, restoreWindows->lifetime());
 	}
 
 	if (Platform::IsWindows() && !Platform::IsWindowsStoreBuild()) {
@@ -1829,8 +1859,15 @@ void SetupConnectionType(
 		not_null<::Main::Account*> account,
 		not_null<Ui::VerticalLayout*> container) {
 	const auto connectionType = [=] {
+		const auto &proxy = Core::App().settings().proxy();
+		const auto active
+			= proxy.isEnabled() ? proxy.selected() : MTP::ProxyData();
+		if (Main::details::webProxyRefused(active,
+										   account->mtp().dcOptions())) {
+			return tr::lng_proxy_type_unavailable_on_server(tr::now);
+		}
 		const auto transport = account->mtp().dctransport();
-		if (!Core::App().settings().proxy().isEnabled()) {
+		if (!proxy.isEnabled()) {
 			return transport.isEmpty()
 				? tr::lng_connection_auto_connecting(tr::now)
 				: tr::lng_connection_auto(tr::now, lt_transport, transport);

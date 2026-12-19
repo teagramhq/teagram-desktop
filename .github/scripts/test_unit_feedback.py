@@ -415,7 +415,7 @@ assert metadata_size <= 1024 * 1024
 assert [call for call in calls if call[0] == "test_unit"] == [
     ["test_unit", "--case", "PassingCase"], ["test_unit", "--case", "AnotherCase"]
 ], "Focused feedback must run only the requested exact cases."
-assert ["configure.sh", "-D", "CMAKE_CONFIGURATION_TYPES=Debug", "-D", "TDESKTOP_API_TEST=ON"] in calls
+assert ["configure.sh", "-D", "CMAKE_CONFIGURATION_TYPES=Debug", "-D", "TDESKTOP_API_TEST=ON", "-D", "DESKTOP_APP_USE_PANGO=OFF"] in calls
 assert ["cmake", "--build", "../out", "--config", "Debug", "--target", "test_unit"] in calls
 assert "- Cases: 2" in summary
 assert "a63240c199f4902ec2a867342c2c6627174e5045" in summary

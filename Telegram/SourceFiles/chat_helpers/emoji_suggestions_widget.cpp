@@ -9,7 +9,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "chat_helpers/emoji_keywords.h"
 #include "core/core_settings.h"
-#include "core/application.h"
 #include "emoji_suggestions_helper.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/widgets/shadow.h"
@@ -55,6 +54,7 @@ public:
 	void showWithQuery(SuggestionsQuery query, bool force = false);
 	void selectFirstResult();
 	bool handleKeyEvent(int key);
+	[[nodiscard]] bool consumesEnter() const;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] int customEmojiScansForRegressionTest() const {
 		return _customEmojiScansForRegressionTest;
@@ -698,6 +698,10 @@ void SuggestionsWidget::mouseReleaseEvent(QMouseEvent *e) {
 	}
 }
 
+bool SuggestionsWidget::consumesEnter() const {
+	return (_selected >= 0) && (_selected < int(_rows.size()));
+}
+
 bool SuggestionsWidget::triggerSelectedRow() const {
 	if (_selected >= 0) {
 		triggerRow(_rows[_selected]);
@@ -902,6 +906,10 @@ void SuggestionsController::handleTextChange() {
 			_suggestions->selectFirstResult();
 		}
 	}
+}
+
+bool SuggestionsController::consumesEnter() const {
+	return shown() && _suggestions && _suggestions->consumesEnter();
 }
 
 void SuggestionsController::showWithQuery(SuggestionsQuery query) {
