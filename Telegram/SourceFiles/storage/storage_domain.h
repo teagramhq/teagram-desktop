@@ -68,6 +68,7 @@ class AccountsWriteSnapshot final {
 		std::atomic<quint64> rejectedPasscodeVersion = 0;
 #ifdef TDESKTOP_UNIT_TESTS
 		Fn<void()> beforeCommitForTest;
+		Fn<void()> beforePasscodeFallbackForTest;
 #endif
 	};
 
@@ -207,6 +208,7 @@ public:
 #ifdef TDESKTOP_UNIT_TESTS
 	void setAccountsWriteAsyncRunnerForTest(Fn<void(Fn<void()>)> runner);
 	void setAccountsWriteBeforeCommitForTest(Fn<void()> callback);
+	void setAccountsWriteBeforePasscodeFallbackForTest(Fn<void()> callback);
 	void setAccountsWriteAsyncAfterWriteForTest(Fn<void()> callback);
 #endif
 

@@ -581,7 +581,11 @@ bool Domain::removePasscodeIfEmpty() {
 	Local::reset();
 
 	// We completely logged out, remove the passcode if it was there.
-	if (!_local->hasLocalPasscode()) {
+	if (!details::PreparePasscodeRemovalAfterLogout(
+			_local->hasLocalPasscode(), Core::App().passcodeLocked(),
+			[] { Core::App().unlockPasscode(); },
+			[] { Core::App().settings().setSystemUnlockEnabled(false); },
+			[] { Core::App().saveSettingsDelayed(); })) {
 		return false;
 	}
 	const auto weak = base::make_weak(this);

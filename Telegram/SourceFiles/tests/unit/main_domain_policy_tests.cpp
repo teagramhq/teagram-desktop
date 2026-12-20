@@ -770,6 +770,85 @@ TEST_CASE(AsyncPasscodeFailureInvalidatesPendingAccountSnapshot) {
 	}
 }
 
+TEST_CASE(RejectedPasscodeFallbackKeepsShutdownAccountSnapshot) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-passcode-shutdown-race"_q;
+	const auto oldPasscode = QByteArray("old passcode");
+	const auto newPasscode = QByteArray("new passcode");
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode(oldPasscode)
+			  == Storage::PasscodeChangeResult::Saved);
+
+		auto workers = std::vector<Fn<void()>>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { workers.push_back(std::move(task)); });
+		domain.local().setPasscodeAsync(newPasscode,
+										[](Storage::PasscodeChangeResult) {});
+		CHECK_EQ(int(workers.size()), 1);
+		const auto pendingSnapshot = domain.local().prepareAccountsWrite();
+		if (!workers.empty()) {
+			auto worker = std::thread(
+				[task = std::move(workers.front())]() mutable { task(); });
+			worker.join();
+		}
+
+		auto reserveNewerSnapshot = true;
+		auto shutdownSnapshot = std::optional<Storage::AccountsWriteSnapshot>();
+		domain.local().setAccountsWriteBeforePasscodeFallbackForTest([&] {
+			if (!std::exchange(reserveNewerSnapshot, false)) {
+				return;
+			}
+			auto added = std::make_unique<Main::Account>(&domain, dataName, 1);
+			domain.accountAddedInStorage({
+				.index = 1,
+				.account = std::move(added),
+			});
+			shutdownSnapshot = domain.local().prepareAccountsWrite();
+		});
+
+		CHECK(domain.local().writeAccounts(pendingSnapshot, true));
+		CHECK(shutdownSnapshot.has_value());
+		if (shutdownSnapshot) {
+			CHECK(domain.local().writeAccounts(*shutdownSnapshot, true));
+		}
+	}
+	Storage::details::Sync();
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(oldPasscode)
+			  == Storage::StartResult::Success);
+		CHECK_EQ(int(restarted.accounts().size()), 2);
+		CHECK(!restarted.local().checkPasscode(newPasscode));
+	}
+}
+
+TEST_CASE(StartupLogoutClearsPasscodeLockWithoutRestart) {
+	auto locked = true;
+	auto systemUnlockEnabled = true;
+	auto settingsSaves = 0;
+	const auto writePasscodeRemoval
+		= Main::details::PreparePasscodeRemovalAfterLogout(
+			false, locked, [&] { locked = false; },
+			[&] { systemUnlockEnabled = false; }, [&] { ++settingsSaves; });
+	CHECK(!writePasscodeRemoval);
+	CHECK(!locked);
+	CHECK(!systemUnlockEnabled);
+	CHECK_EQ(settingsSaves, 1);
+}
+
 TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();

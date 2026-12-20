@@ -326,4 +326,20 @@ CanOpenPendingConfirmedLink(bool hasMainWindow, bool passcodeLocked,
 	return hasMainWindow && !passcodeLocked && !setupEmailLocked;
 }
 
+template <typename UnlockPasscode, typename DisableSystemUnlock,
+		  typename SaveSettings>
+[[nodiscard]] bool PreparePasscodeRemovalAfterLogout(
+	bool hasLocalPasscode, bool passcodeLocked, UnlockPasscode &&unlockPasscode,
+	DisableSystemUnlock &&disableSystemUnlock, SaveSettings &&saveSettings) {
+	if (hasLocalPasscode) {
+		return true;
+	}
+	if (passcodeLocked) {
+		std::forward<UnlockPasscode>(unlockPasscode)();
+	}
+	std::forward<DisableSystemUnlock>(disableSystemUnlock)();
+	std::forward<SaveSettings>(saveSettings)();
+	return false;
+}
+
 } // namespace Main::details

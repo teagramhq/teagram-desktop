@@ -327,9 +327,18 @@ bool Domain::writeAccounts(AccountsWriteSnapshot &snapshot, bool sync) {
 			!= snapshot._passcodeVersion) {
 			return true;
 		}
-		snapshot._version = snapshot._coordinator->latestVersion.fetch_add(
-								1, std::memory_order_relaxed)
-							+ 1;
+#ifdef TDESKTOP_UNIT_TESTS
+		if (snapshot._coordinator->beforePasscodeFallbackForTest) {
+			snapshot._coordinator->beforePasscodeFallbackForTest();
+		}
+#endif
+		auto expected = snapshot._version;
+		const auto replacement = snapshot._version + 1;
+		if (!snapshot._coordinator->latestVersion.compare_exchange_strong(
+				expected, replacement, std::memory_order_relaxed)) {
+			return true;
+		}
+		snapshot._version = replacement;
 		committed._version = snapshot._version;
 	}
 	committed._passcodeKeySalt = snapshot._committedPasscodeKeySalt;
@@ -381,6 +390,12 @@ void Domain::setAccountsWriteAsyncRunnerForTest(Fn<void(Fn<void()>)> runner) {
 
 void Domain::setAccountsWriteBeforeCommitForTest(Fn<void()> callback) {
 	_accountsWriteCoordinator->beforeCommitForTest = std::move(callback);
+}
+
+void Domain::setAccountsWriteBeforePasscodeFallbackForTest(
+	Fn<void()> callback) {
+	_accountsWriteCoordinator->beforePasscodeFallbackForTest
+		= std::move(callback);
 }
 
 void Domain::setAccountsWriteAsyncAfterWriteForTest(Fn<void()> callback) {
