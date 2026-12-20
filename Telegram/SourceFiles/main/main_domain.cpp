@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "main/main_domain.h"
+#include "main/main_domain_passcode.h"
 #include "main/main_domain_policy.h"
 
 #include "core/application.h"
@@ -21,7 +22,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_dc_options.h"
 #include "storage/storage_domain.h"
 #include "storage/storage_account.h"
-#include "storage/localstorage.h"
 #include "export/export_settings.h"
 #include "window/notifications_manager.h"
 #include "window/window_controller.h"
@@ -193,7 +193,7 @@ void Domain::activateAfterStarting() {
 	}
 
 	activate(toActivate);
-	removePasscodeIfEmpty();
+	removePasscodeIfEmpty(Core::App());
 }
 
 const std::vector<Domain::AccountWithIndex> &Domain::accounts() const {
@@ -582,37 +582,8 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 	}
 }
 
-bool Domain::removePasscodeIfEmpty() {
-	if (_accounts.size() != 1 || _active.current()->sessionExists()) {
-		return false;
-	}
-	Local::reset();
-
-	// We completely logged out, remove the passcode if it was there.
-	if (!details::PreparePasscodeRemovalAfterLogout(
-			_local->hasLocalPasscode(), Core::App().passcodeLocked(),
-			[] { Core::App().unlockPasscode(); },
-			[] { Core::App().settings().setSystemUnlockEnabled(false); },
-			[] { Core::App().saveSettingsDelayed(); })) {
-		return false;
-	}
-	const auto weak = base::make_weak(this);
-	_local->setPasscodeAsync(
-		QByteArray(), [weak](Storage::PasscodeChangeResult result) {
-			if (!weak) {
-				return;
-			}
-			if (result != Storage::PasscodeChangeResult::Saved) {
-				Ui::Toast::Show(tr::lng_passcode_save_failed(tr::now));
-				return;
-			}
-			if (Core::App().passcodeLocked()) {
-				Core::App().unlockPasscode();
-			}
-			Core::App().settings().setSystemUnlockEnabled(false);
-			Core::App().saveSettingsDelayed();
-		});
-	return true;
+void Domain::showPasscodeSaveFailure() {
+	Ui::Toast::Show(tr::lng_passcode_save_failed(tr::now));
 }
 
 void Domain::removeRedundantAccounts() {
@@ -636,7 +607,7 @@ void Domain::removeRedundantAccounts() {
 	}
 
 	const auto removed = (_accounts.size() != was);
-	const auto passcodeWrite = removePasscodeIfEmpty();
+	const auto passcodeWrite = removePasscodeIfEmpty(Core::App());
 	if (removed) {
 		if (!passcodeWrite) {
 			scheduleWriteAccounts();
@@ -727,7 +698,7 @@ void Domain::scheduleWriteAccounts() {
 		Main::details::WriteAccountsWithRetriesAsync(
 			[](auto task) { crl::async(std::move(task)); },
 			[=](auto task) { crl::on_main(this, std::move(task)); },
-			Main::details::MakeAccountsWriteSnapshotAdapter(
+			Main::details::MakeAsyncAccountsWriteSnapshotAdapter(
 				*_local, _local->prepareAccountsWrite()),
 			[=](int attempt) {
 				LOG(("App Error: could not write accounts list (attempt "

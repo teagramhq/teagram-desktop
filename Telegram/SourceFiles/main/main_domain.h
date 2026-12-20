@@ -92,11 +92,15 @@ public:
 
 private:
   friend class Storage::Domain;
+#ifdef TDESKTOP_UNIT_TESTS
+  friend struct DomainTestAccess;
+#endif
   [[nodiscard]] not_null<Main::Account *>
   addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId);
   void activateAfterStarting();
   void closeAccountWindows(not_null<Main::Account *> account);
-  bool removePasscodeIfEmpty();
+  template <typename Application> bool removePasscodeIfEmpty(Application &app);
+  static void showPasscodeSaveFailure();
   void watchSession(not_null<Account *> account);
   void checkForLastProductionConfig(not_null<Main::Account *> account);
   void updateUnreadBadge();

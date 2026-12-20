@@ -16,6 +16,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDir>
 #include <QtCore/QTimer>
 
+namespace Local {
+
+void reset() {}
+
+} // namespace Local
+
 namespace MTP {
 
 Instance::Fields::Fields() = default;
@@ -85,6 +91,10 @@ Account::~Account() {
 	_storedSessionSettings.release();
 }
 
+bool Account::sessionExists() const {
+	return _sessionValue.current() != nullptr;
+}
+
 Storage::Domain &Account::domainLocal() const {
 	return _domain->local();
 }
@@ -123,6 +133,8 @@ Domain::Domain(const QString &dataName)
 }
 
 Domain::~Domain() = default;
+
+void Domain::showPasscodeSaveFailure() {}
 
 const std::vector<Domain::AccountWithIndex> &Domain::accounts() const {
 	return _accounts;

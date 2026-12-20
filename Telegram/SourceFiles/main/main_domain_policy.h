@@ -132,17 +132,18 @@ inline constexpr auto kAccountsWriteAttempts = 3;
 }
 
 template <typename Storage, typename Snapshot>
-class AccountsWriteSnapshotAdapter final {
+class AsyncAccountsWriteSnapshotAdapter final {
   public:
-	AccountsWriteSnapshotAdapter(Storage &storage, Snapshot snapshot)
+	AsyncAccountsWriteSnapshotAdapter(Storage &storage, Snapshot snapshot)
 		: _storage(&storage), _snapshot(std::move(snapshot)) {}
 
 	[[nodiscard]] auto beginWriteOperation() const {
-		return _snapshot.beginWriteOperation();
+		return Storage::beginWriteOperation();
 	}
 
 	[[nodiscard]] bool writeAccounts(bool sync) {
-		return _storage->writeAccounts(_snapshot, sync);
+		return _storage->writeAccounts(_snapshot, sync)
+			   || !_snapshot.isLatest();
 	}
 
   private:
@@ -151,10 +152,10 @@ class AccountsWriteSnapshotAdapter final {
 };
 
 template <typename Storage, typename Snapshot>
-[[nodiscard]] auto MakeAccountsWriteSnapshotAdapter(Storage &storage,
-													Snapshot snapshot) {
-	return AccountsWriteSnapshotAdapter<Storage, Snapshot>(storage,
-														   std::move(snapshot));
+[[nodiscard]] auto MakeAsyncAccountsWriteSnapshotAdapter(Storage &storage,
+														 Snapshot snapshot) {
+	return AsyncAccountsWriteSnapshotAdapter<Storage, Snapshot>(
+		storage, std::move(snapshot));
 }
 
 template <typename AccountStorage, typename OnAttemptFailed,
@@ -228,11 +229,8 @@ template <typename Storage, typename OnAttemptFailed,
 	if (!pending) {
 		return true;
 	}
-	auto snapshot = storage.prepareAccountsWrite();
-	auto writer
-		= MakeAccountsWriteSnapshotAdapter(storage, std::move(snapshot));
 	const auto flushed = WriteAccountsWithRetries(
-		writer, std::forward<OnAttemptFailed>(onAttemptFailed), [] {});
+		storage, std::forward<OnAttemptFailed>(onAttemptFailed), [] {});
 	if (!flushed && !storage.writeAccountsSaveFailureMarker()) {
 		std::forward<OnFailureMarkerWriteFailed>(onFailureMarkerWriteFailed)();
 	}
@@ -330,22 +328,6 @@ SelectSignupInviteSlot(const std::vector<SignupInviteSlot> &slots) {
 CanOpenPendingConfirmedLink(bool hasMainWindow, bool passcodeLocked,
 							bool setupEmailLocked) {
 	return hasMainWindow && !passcodeLocked && !setupEmailLocked;
-}
-
-template <typename UnlockPasscode, typename DisableSystemUnlock,
-		  typename SaveSettings>
-[[nodiscard]] bool PreparePasscodeRemovalAfterLogout(
-	bool hasLocalPasscode, bool passcodeLocked, UnlockPasscode &&unlockPasscode,
-	DisableSystemUnlock &&disableSystemUnlock, SaveSettings &&saveSettings) {
-	if (hasLocalPasscode) {
-		return true;
-	}
-	if (passcodeLocked) {
-		std::forward<UnlockPasscode>(unlockPasscode)();
-	}
-	std::forward<DisableSystemUnlock>(disableSystemUnlock)();
-	std::forward<SaveSettings>(saveSettings)();
-	return false;
 }
 
 } // namespace Main::details

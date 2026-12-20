@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_app_config.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
+#include "main/main_domain_passcode.h"
 #include "main/main_domain_policy.h"
 #include "mtproto/mtproto_config.h"
 #include "mtproto/mtproto_dc_options.h"
@@ -460,7 +461,7 @@ TEST_CASE(SupersededAccountWriteSnapshotDoesNotOverwriteNewerState) {
 		const auto before = read();
 		CHECK(!before.isEmpty());
 
-		CHECK(domain.local().writeAccounts(oldSnapshot, true));
+		CHECK(!domain.local().writeAccounts(oldSnapshot, true));
 		CHECK_EQ(read(), before);
 	}
 	CHECK(QDir::setCurrent(originalPath));
@@ -543,8 +544,8 @@ TEST_CASE(FailedLatestAccountWriteReschedulesAfterDelayedOlderWorker) {
 		Main::details::WriteAccountsWithRetriesAsync(
 			[&](auto task) { delayedOldWorker = std::move(task); },
 			[&](auto task) { delayedOldCompletion = std::move(task); },
-			Main::details::MakeAccountsWriteSnapshotAdapter(domain.local(),
-															oldSnapshot),
+			Main::details::MakeAsyncAccountsWriteSnapshotAdapter(domain.local(),
+																 oldSnapshot),
 			[](int) {},
 			[&](bool succeeded) { delayedOldSucceeded = succeeded; });
 		auto added = std::make_unique<Main::Account>(&domain, dataName, 1);
@@ -762,8 +763,8 @@ TEST_CASE(AsyncPasscodeFailureInvalidatesPendingAccountSnapshot) {
 		Main::details::WriteAccountsWithRetriesAsync(
 			[&](auto task) { lateWorker = std::move(task); },
 			[&](auto task) { lateCompletion = std::move(task); },
-			Main::details::MakeAccountsWriteSnapshotAdapter(domain.local(),
-															lateSnapshot),
+			Main::details::MakeAsyncAccountsWriteSnapshotAdapter(domain.local(),
+																 lateSnapshot),
 			[](int) {},
 			[&](bool succeeded) { lateWriteSucceeded = succeeded; });
 		if (!workers.empty()) {
@@ -846,7 +847,9 @@ TEST_CASE(RejectedPasscodeFallbackKeepsShutdownAccountSnapshot) {
 			shutdownSnapshot = domain.local().prepareAccountsWrite();
 		});
 
-		CHECK(domain.local().writeAccounts(pendingSnapshot, true));
+		Test::Unit::ClearCapturedLogs();
+		CHECK(!domain.local().writeAccounts(pendingSnapshot, true));
+		CHECK(Test::Unit::TakeCapturedLogs().contains(u"superseded"_q));
 		CHECK(shutdownSnapshot.has_value());
 		if (shutdownSnapshot) {
 			CHECK(domain.local().writeAccounts(*shutdownSnapshot, true));
@@ -862,18 +865,48 @@ TEST_CASE(RejectedPasscodeFallbackKeepsShutdownAccountSnapshot) {
 	}
 }
 
+namespace Main {
+
+struct DomainTestAccess {
+	template <typename App>
+	static bool removePasscodeIfEmpty(Domain &domain, App &app) {
+		domain._active = domain.accounts().front().account.get();
+		return domain.removePasscodeIfEmpty(app);
+	}
+};
+
+} // namespace Main
+
 TEST_CASE(StartupLogoutClearsPasscodeLockWithoutRestart) {
-	auto locked = true;
-	auto systemUnlockEnabled = true;
-	auto settingsSaves = 0;
-	const auto writePasscodeRemoval
-		= Main::details::PreparePasscodeRemovalAfterLogout(
-			false, locked, [&] { locked = false; },
-			[&] { systemUnlockEnabled = false; }, [&] { ++settingsSaves; });
-	CHECK(!writePasscodeRemoval);
-	CHECK(!locked);
-	CHECK(!systemUnlockEnabled);
-	CHECK_EQ(settingsSaves, 1);
+	struct AppStub {
+		bool locked = true;
+		bool systemUnlockEnabled = true;
+		int settingsSaves = 0;
+
+		bool passcodeLocked() const { return locked; }
+		void unlockPasscode() { locked = false; }
+		AppStub &settings() { return *this; }
+		void setSystemUnlockEnabled(bool enabled) {
+			systemUnlockEnabled = enabled;
+		}
+		void saveSettingsDelayed() { ++settingsSaves; }
+	};
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	auto app = AppStub();
+	auto domain = Main::Domain(u"startup-logout"_q);
+	domain.local().startFromScratch();
+	CHECK(!domain.local().hasLocalPasscode());
+	CHECK(!Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
+	CHECK(!app.locked);
+	CHECK(!app.systemUnlockEnabled);
+	CHECK_EQ(app.settingsSaves, 1);
 }
 
 TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
@@ -1026,7 +1059,7 @@ TEST_CASE(ShutdownFlushesLatestAccountsBeforeDelayedWriteAndRestart) {
 		Main::details::WriteAccountsWithRetriesAsync(
 			[&](auto task) { delayedWorker = std::move(task); },
 			[&](auto task) { delayedCompletion = std::move(task); },
-			Main::details::MakeAccountsWriteSnapshotAdapter(
+			Main::details::MakeAsyncAccountsWriteSnapshotAdapter(
 				domain.local(), domain.local().prepareAccountsWrite()),
 			[](int) {},
 			[&](bool succeeded) { delayedWorkerSucceeded = succeeded; });
@@ -1269,12 +1302,22 @@ TEST_CASE(ShutdownFlushAfterRejectedPasscodeWriteKeepsNewAccount) {
 		auto linked = std::make_unique<Main::Account>(&domain, dataName, 1);
 		domain.accountAddedInStorage(
 			{.index = 1, .account = std::move(linked)});
+		auto supersede = true;
+		domain.local().setAccountsWriteBeforePasscodeFallbackForTest([&] {
+			if (std::exchange(supersede, false)) {
+				auto added
+					= std::make_unique<Main::Account>(&domain, dataName, 2);
+				domain.accountAddedInStorage(
+					{.index = 2, .account = std::move(added)});
+				static_cast<void>(domain.local().prepareAccountsWrite());
+			}
+		});
 		auto failedAttempts = 0;
 		CHECK(Main::details::FlushPendingAccountsWriteBeforeFinish(
 			true, domain.local(), [&](int) { ++failedAttempts; }, [] {}));
-		CHECK_EQ(failedAttempts, 0);
+		CHECK_EQ(failedAttempts, 1);
 		CHECK(!passcodeDone);
-		CHECK(domain.local().writeAccounts(inFlight, true));
+		CHECK(!domain.local().writeAccounts(inFlight, true));
 		CHECK(!inFlight.isLatest());
 	}
 	Storage::details::Sync();
@@ -1282,7 +1325,7 @@ TEST_CASE(ShutdownFlushAfterRejectedPasscodeWriteKeepsNewAccount) {
 		auto restarted = Main::Domain(dataName);
 		CHECK(restarted.local().start(oldPasscode)
 			  == Storage::StartResult::Success);
-		CHECK_EQ(int(restarted.accounts().size()), 2);
+		CHECK_EQ(int(restarted.accounts().size()), 3);
 		CHECK(!restarted.local().checkPasscode(newPasscode));
 	}
 }

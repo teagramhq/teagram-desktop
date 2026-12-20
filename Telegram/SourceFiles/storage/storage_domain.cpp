@@ -299,7 +299,7 @@ AccountsWriteSnapshot Domain::prepareAccountsWrite() const {
 	return result;
 }
 
-details::WriteOperation AccountsWriteSnapshot::beginWriteOperation() const {
+details::WriteOperation Domain::beginWriteOperation() {
 	return details::BeginWriteOperation();
 }
 
@@ -310,22 +310,28 @@ bool Domain::writeAccounts(bool sync) {
 
 bool Domain::writeAccounts(AccountsWriteSnapshot &snapshot, bool sync) {
 	Expects(snapshot._coordinator == _accountsWriteCoordinator);
+	const auto superseded = [] {
+		LOG(("App Warning: accounts write superseded before commit."));
+		return false;
+	};
 	const auto result = snapshot.writeAccountsResult(sync);
-	if (result != AccountsWriteResult::Superseded
-		|| (snapshot._passcodeVersion == snapshot._committedPasscodeVersion)) {
-		return result != AccountsWriteResult::Failed;
+	if (result != AccountsWriteResult::Superseded) {
+		return result == AccountsWriteResult::Written;
+	}
+	if (snapshot._passcodeVersion == snapshot._committedPasscodeVersion) {
+		return superseded();
 	}
 	auto committed = snapshot;
 	{
 		QMutexLocker lock(&snapshot._coordinator->mutex);
 		if (snapshot._coordinator->latestVersion.load(std::memory_order_relaxed)
 			!= snapshot._version) {
-			return true;
+			return superseded();
 		}
 		if (snapshot._coordinator->rejectedPasscodeVersion.load(
 				std::memory_order_acquire)
 			!= snapshot._passcodeVersion) {
-			return true;
+			return superseded();
 		}
 #ifdef TDESKTOP_UNIT_TESTS
 		if (snapshot._coordinator->beforePasscodeFallbackForTest) {
@@ -336,7 +342,7 @@ bool Domain::writeAccounts(AccountsWriteSnapshot &snapshot, bool sync) {
 		const auto replacement = snapshot._version + 1;
 		if (!snapshot._coordinator->latestVersion.compare_exchange_strong(
 				expected, replacement, std::memory_order_relaxed)) {
-			return true;
+			return superseded();
 		}
 		snapshot._version = replacement;
 		committed._version = snapshot._version;
@@ -344,7 +350,10 @@ bool Domain::writeAccounts(AccountsWriteSnapshot &snapshot, bool sync) {
 	committed._passcodeKeySalt = snapshot._committedPasscodeKeySalt;
 	committed._passcodeKeyEncrypted = snapshot._committedPasscodeKeyEncrypted;
 	committed._passcodeVersion = snapshot._committedPasscodeVersion;
-	return committed.writeAccountsResult(sync) == AccountsWriteResult::Written;
+	const auto fallback = committed.writeAccountsResult(sync);
+	return (fallback == AccountsWriteResult::Superseded)
+			   ? superseded()
+			   : (fallback == AccountsWriteResult::Written);
 }
 
 void Domain::writeAccountsAsync(Fn<void(bool)> done) {
@@ -405,7 +414,7 @@ void Domain::setAccountsWriteAsyncAfterWriteForTest(Fn<void()> callback) {
 
 void Domain::writeAccountsAsync(AccountsWriteSnapshot snapshot,
 								Fn<void(AccountsWriteResult)> done) {
-	const auto operation = snapshot.beginWriteOperation();
+	const auto operation = beginWriteOperation();
 	if (!operation) {
 		if (done) {
 			done(AccountsWriteResult::Failed);
@@ -444,7 +453,7 @@ void Domain::writeAccountsAsync(AccountsWriteSnapshot snapshot,
 void Domain::writePasscodeAccountsAsync(AccountsWriteSnapshot snapshot,
 										quint64 passcodeVersion,
 										Fn<void(bool)> done) {
-	const auto operation = snapshot.beginWriteOperation();
+	const auto operation = beginWriteOperation();
 	if (!operation) {
 		if (done) {
 			done(false);

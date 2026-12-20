@@ -878,21 +878,23 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 							weak->setEnabled(true);
 							QMessageBox::critical(
 								weak.get(),
-								tr::lng_intro_server_identity_title(tr::now),
-								tr::lng_intro_server_reenrollment_failed(
+								tr::lng_intro_server_cleanup_failed_title(
+									tr::now),
+								tr::lng_intro_server_cleanup_failed_restart(
 									tr::now));
 							acknowledge();
 							return;
 						}
 						show->show(Box([=](not_null<Ui::GenericBox *> box) {
 							box->setTitle(
-								tr::lng_intro_server_identity_title(tr::now));
+								tr::lng_intro_server_cleanup_failed_title(
+									tr::now));
 							box->setCloseByEscape(false);
 							box->setCloseByOutsideClick(false);
 							box->addRow(
 								object_ptr<Ui::FlatLabel>(
 									box.get(),
-									tr::lng_intro_server_reenrollment_failed(),
+									tr::lng_intro_server_cleanup_failed_restart(),
 									st::boxLabel),
 								st::boxPadding);
 							box->addButton(tr::lng_box_ok(), [=] {
