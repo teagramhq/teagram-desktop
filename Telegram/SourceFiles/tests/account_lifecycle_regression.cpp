@@ -24742,7 +24742,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	auto changingKeyAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-main-key-removal"_q, 0);
 	changingKeyAccount->prepareToStartAdded(
-		restoredBlocked->local().peekLegacyLocalKey());
+		observerReenrollmentAccount->local().peekLegacyLocalKey());
 	changingKeyAccount->start(
 		std::make_unique<MTP::Config>(MTP::Environment::Production));
 	changingKeyAccount->mtp().stopForServerEnrollment();
@@ -24823,7 +24823,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	auto changedKeyRestart = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-main-key-removal"_q, 0);
 	auto changedKeyConfig = changedKeyRestart->prepareToStart(
-		restoredBlocked->local().peekLegacyLocalKey());
+		observerReenrollmentAccount->local().peekLegacyLocalKey());
 	if (!changedKeyConfig) {
 		changedKeyConfig
 			= std::make_unique<MTP::Config>(MTP::Environment::Production);

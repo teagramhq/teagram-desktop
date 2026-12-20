@@ -1792,7 +1792,7 @@ TEST_CASE(AccountMtpAuthorizationSnapshotPersistsUserIdWithKeys) {
 	auto domain = Main::Domain(dataName);
 	auto account = std::make_unique<Main::Account>(&domain, dataName, 0);
 	account->prepareToStartAdded(MakeEnrollmentStorageKey());
-	account->start(MakeEnrollmentConfig());
+	account->start(std::make_unique<MTP::Config>(*MakeEnrollmentConfig()));
 	CHECK(account->mtp().dcOptions().markAuthorized(2));
 
 	const auto userId = UserId(4242);
