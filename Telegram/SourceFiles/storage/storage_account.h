@@ -46,6 +46,7 @@ namespace Storage {
 namespace details {
 struct ReadSettingsContext;
 struct FileReadDescriptor;
+class WriteBatch;
 class WriteCancellation;
 
 void QueueAccountResetWrites(const QString &basePath, Fn<bool()> writeMap,
@@ -414,6 +415,8 @@ public:
 	void writeMapQueued();
 	bool writeMap(bool sync = false);
 	bool writeMtpData(bool sync, const QByteArray &serialized);
+	void finishMtpConfigBatch(const std::shared_ptr<details::WriteBatch> &batch,
+							  bool accepted, Fn<void(bool)> done);
 
 	void readLocations();
 	void writeLocations();
@@ -498,6 +501,8 @@ public:
 	bool _prefsReadFailed = false;
 	bool _telegramStickerBotTokenClearPending = false;
 	bool _hasStoredCustomServer = false;
+	bool _customServerPinWritePending = false;
+	uint64 _customServerPinWriteSerial = 0;
 	bool _customServerPinUnknown = false;
 	bool _mtpAuthorizationWriteFailed = false;
 	bool _serverForgetBlocked = false;

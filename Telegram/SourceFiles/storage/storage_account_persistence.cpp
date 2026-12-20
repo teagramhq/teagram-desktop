@@ -685,18 +685,18 @@ void Account::writeMtpAuthorizationAsync(
 				details::WriteBatchScope scope(batch, cancellation);
 				accepted = writeMtpConfig(false);
 			}
-			batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
-							  if (written) {
-								  Tests::RecordLifecycleWriteForRegressionTest(
-									  Tests::LifecycleWriteForRegressionTest::
-										  AuthorizationFailureFixtureConfig);
-							  }
-							  if (!cancellation->cancelled() && failed) {
-								  failed(
-									  MtpAuthorizationWriteFailure::Snapshot);
-							  }
-							  finish(false);
-						  }));
+			finishMtpConfigBatch(
+				batch, accepted, crl::guard(this, [=](bool written) mutable {
+					if (written) {
+						Tests::RecordLifecycleWriteForRegressionTest(
+							Tests::LifecycleWriteForRegressionTest::
+								AuthorizationFailureFixtureConfig);
+					}
+					if (!cancellation->cancelled() && failed) {
+						failed(MtpAuthorizationWriteFailure::Snapshot);
+					}
+					finish(false);
+				}));
 			return;
 		}
 		if (qEnvironmentVariableIsSet(
@@ -735,17 +735,17 @@ void Account::writeMtpAuthorizationAsync(
 				}
 			}
 		}
-		batch->finish(accepted, crl::guard(this, [=](bool written) mutable {
-						  if (!written || cancellation->cancelled()) {
-							  if (!cancellation->cancelled() && failed) {
-								  failed(
-									  MtpAuthorizationWriteFailure::Snapshot);
-							  }
-							  finish(false);
-						  } else {
-							  finish(true);
-						  }
-					  }));
+		finishMtpConfigBatch(
+			batch, accepted, crl::guard(this, [=](bool written) mutable {
+				if (!written || cancellation->cancelled()) {
+					if (!cancellation->cancelled() && failed) {
+						failed(MtpAuthorizationWriteFailure::Snapshot);
+					}
+					finish(false);
+				} else {
+					finish(true);
+				}
+			}));
 	});
 	Expects(_localKey != nullptr);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
@@ -972,6 +972,28 @@ void Account::writeMtpAuthorizationFailureAsync(Fn<void(bool)> done) {
 				  });
 }
 
+void Account::finishMtpConfigBatch(
+	const std::shared_ptr<details::WriteBatch> &batch, bool accepted,
+	Fn<void(bool)> done) {
+	if (!accepted || !_customServerPinWritePending) {
+		batch->finish(accepted, std::move(done));
+		return;
+	}
+	const auto weak = base::make_weak(this);
+	const auto serial = _customServerPinWriteSerial;
+	const auto pinned = readPref<bool>(kCustomServerPinnedPref);
+	batch->finish(accepted, [weak, serial, pinned,
+							 done = std::move(done)](bool written) mutable {
+		if (const auto strong = weak.get();
+			written && strong && strong->_customServerPinWritePending
+			&& strong->_customServerPinWriteSerial == serial) {
+			strong->_hasStoredCustomServer = pinned;
+			strong->_customServerPinWritePending = false;
+		}
+		done(written);
+	});
+}
+
 void Account::writeMtpConfigAsync(Fn<void(bool)> done) {
 	Expects(_localKey != nullptr);
 	Expects(bool(done));
@@ -982,9 +1004,7 @@ void Account::writeMtpConfigAsync(Fn<void(bool)> done) {
 		details::WriteBatchScope scope(batch, nullptr);
 		accepted = writeMtpConfig(false);
 	}
-	batch->finish(accepted, [done = std::move(done)](bool written) mutable {
-		done(written);
-	});
+	finishMtpConfigBatch(batch, accepted, std::move(done));
 }
 
 void Account::writeMtpConfigAndDataAsync(Fn<void(bool)> done) {
@@ -998,9 +1018,7 @@ void Account::writeMtpConfigAndDataAsync(Fn<void(bool)> done) {
 		accepted = writeMtpConfig(false);
 		accepted = writeMtpData(false) && accepted;
 	}
-	batch->finish(accepted, [done = std::move(done)](bool written) mutable {
-		done(written);
-	});
+	finishMtpConfigBatch(batch, accepted, std::move(done));
 }
 
 bool Account::writeMtpData(bool sync) {
@@ -1319,6 +1337,7 @@ bool Account::completeServerForget() {
 	clearPref(kCustomServerPinUnknownPref);
 	clearPref(kMtpAuthorizationWriteFailedPref);
 	_hasStoredCustomServer = false;
+	_customServerPinWritePending = false;
 	_customServerPinUnknown = false;
 	_mtpAuthorizationWriteFailed = false;
 	if (interrupted(5) || !writePrefs(true)) {
@@ -1525,6 +1544,7 @@ bool Account::completeServerReenrollment() {
 	_oldMapVersion = 0;
 	_prefsReadFailed = false;
 	_hasStoredCustomServer = false;
+	_customServerPinWritePending = false;
 	_customServerPinUnknown = false;
 	_mtpAuthorizationWriteFailed = false;
 	_mapChanged = true;
@@ -1888,12 +1908,32 @@ bool Account::writeMtpConfig(bool sync) {
 	// config blob is written, so a crash between the two leaves the
 	// marker set (fail closed) rather than cleared (fail open).
 	const auto pinned = config.hasCustomServer();
-	if (pinned != _hasStoredCustomServer) {
+	if (pinned != _hasStoredCustomServer || _customServerPinWritePending) {
+		// A failed or superseded write can leave the same value in memory.
+		// Force the retry even when writePref sees no change.
+		++_customServerPinWriteSerial;
+		_customServerPinWritePending = true;
+		_prefsChanged = true;
 		writePref<bool>(kCustomServerPinnedPref, pinned);
-		if (!writePrefs(sync)) {
+		if (!sync && !details::HasActiveWriteBatch()) {
+			auto batch = std::make_shared<details::WriteBatch>();
+			details::WriteBatchScope scope(batch, nullptr);
+			const auto accepted = writePrefs(false);
+			finishMtpConfigBatch(batch, accepted, [](bool written) {
+				if (!written) {
+					LOG((
+						"Storage Error: Could not persist custom server pin."));
+				}
+			});
+			if (!accepted) {
+				return false;
+			}
+		} else if (!writePrefs(sync)) {
 			return false;
+		} else if (sync) {
+			_hasStoredCustomServer = pinned;
+			_customServerPinWritePending = false;
 		}
-		_hasStoredCustomServer = pinned;
 	}
 
 	const auto serialized = config.serialize();

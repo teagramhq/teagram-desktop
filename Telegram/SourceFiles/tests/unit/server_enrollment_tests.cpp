@@ -2196,12 +2196,92 @@ TEST_CASE(PostAuthAuthorizationSerializationFailureBlocksRestart) {
 
 	CHECK(completed);
 	CHECK(!result);
+	CHECK(!account->hasStoredCustomServer());
 	CHECK(account->mtpAuthorizationWriteFailed());
 	account.reset();
 
 	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(restarted->mtpAuthorizationWriteFailed());
+}
+
+TEST_CASE(PostAuthCanceledSnapshotRetriesPinOnConfigWrite) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.filePath(u"account"_q) + QDir::separator();
+	const auto key = MakeEnrollmentStorageKey();
+	const auto cancellation
+		= std::make_shared<Storage::details::WriteCancellation>();
+	auto account = MakeEnrollmentStorageAccount(basePath, key, [&] {
+		// The snapshot has queued the pin but the writer is paused.
+		cancellation->cancel();
+		return QByteArray("authorization");
+	});
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWrites = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+	auto result = std::optional<bool>();
+	account->writeMtpAuthorizationAsync(
+		cancellation, [&](bool written) { result = written; });
+	CHECK(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	CHECK(cancellation->cancelled());
+	CHECK(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	CHECK(result == false);
+	CHECK(!account->hasStoredCustomServer());
+
+	// Retry just the config. Clearing the intent would rewrite all prefs.
+	auto retry = std::optional<bool>();
+	account->writeMtpConfigAsync([&](bool written) { retry = written; });
+	CHECK(!account->hasStoredCustomServer());
+	CHECK(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	CHECK(retry == true);
+	CHECK(account->hasStoredCustomServer());
+	const auto prefsKey = ReadEnrollmentPrefsKey(basePath, key);
+	CHECK(prefsKey.has_value());
+	if (prefsKey) {
+		auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+		Storage::AccountTestPeer::ReadPrefs(*restarted, *prefsKey);
+		Storage::AccountTestPeer::ReadStoredCustomServerPin(*restarted);
+		CHECK(restarted->hasStoredCustomServer());
+	}
+}
+
+TEST_CASE(LatePinConfirmationRespectsNewerConfig) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto basePath = directory.filePath(u"account"_q) + QDir::separator();
+	const auto key = MakeEnrollmentStorageKey();
+	auto config = MakeEnrollmentConfig();
+	Storage::Account account(basePath, key, config, false);
+	auto result = std::optional<bool>();
+	account.writeMtpConfigAsync([&](bool written) { result = written; });
+	CHECK(Storage::details::Sync());
+	CHECK(!result.has_value());
+	CHECK(!account.hasStoredCustomServer());
+
+	config->dcOptions().constructUnenrolled();
+	CHECK(account.writeMtpConfig(true));
+	QCoreApplication::processEvents();
+	CHECK(result == true);
+	CHECK(!account.hasStoredCustomServer());
+	const auto prefsKey = ReadEnrollmentPrefsKey(basePath, key);
+	CHECK(prefsKey.has_value());
+	if (prefsKey) {
+		auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+		Storage::AccountTestPeer::ReadPrefs(*restarted, *prefsKey);
+		Storage::AccountTestPeer::ReadStoredCustomServerPin(*restarted);
+		CHECK(!restarted->hasStoredCustomServer());
+	}
 }
 
 TEST_CASE(PostAuthIntentFailureRetriesPrefsAndMapBeforeSnapshot) {
@@ -4283,6 +4363,7 @@ TEST_CASE(MtpConfigAndDataAsyncReportsCommitFailure) {
 	}
 	CHECK(completed);
 	CHECK(!result);
+	CHECK(!account->hasStoredCustomServer());
 	CHECK(Storage::details::Sync(dataPath));
 	CHECK(Storage::details::HasWriteFailure(dataPath));
 }
