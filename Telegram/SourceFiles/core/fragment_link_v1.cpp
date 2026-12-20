@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/fragment_link_v1.h"
 
 #include "core/sticker_import.h"
+#include "logs.h"
 #include "mtproto/mtproto_dc_options.h"
 
 #include <QtCore/QUrl>
@@ -682,6 +683,8 @@ bool DispatchUrl(ConfirmationGate &gate, const QString &url,
 	if (result.status == UrlStatus::NotV1) {
 		return false;
 	} else if (result.status == UrlStatus::Invalid) {
+		LOG(("Fragment Link Error: invalid v1 URL."));
+		handlers._showUnsupported();
 		return true;
 	}
 	const auto sameHost = originatingPin && !result.link.host.isEmpty()

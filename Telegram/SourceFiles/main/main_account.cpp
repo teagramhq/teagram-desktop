@@ -914,20 +914,20 @@ void Account::completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
 			done(false);
 		}
 	};
-	if (!_mtp) {
-		skip(u"no MTP instance"_q);
-		return;
-	}
-	if (sessionExists() || _sessionUserId) {
-		skip(u"an account session is active"_q);
-		return;
-	}
-	if (!_mtp->dcOptions().hasInheritedPinTrust()) {
-		skip(u"no inherited pin trust"_q);
-		return;
-	}
-	if (!_local->serverReenrollmentPending()) {
-		skip(u"no re-enrollment pending"_q);
+	const auto hasMtp = bool(_mtp);
+	const auto hasSession = hasMtp && (sessionExists() || bool(_sessionUserId));
+	const auto hasInheritedPinTrust
+		= hasMtp && !hasSession && _mtp->dcOptions().hasInheritedPinTrust();
+	const auto hasPendingMarker
+		= hasInheritedPinTrust && _local->serverReenrollmentPending();
+	if (!details::CanCompleteServerReenrollmentInPlace(
+			hasMtp, hasSession, hasInheritedPinTrust, hasPendingMarker,
+			[&](bool) {
+				skip(!hasMtp				 ? u"no MTP instance"_q
+					 : hasSession			 ? u"an account session is active"_q
+					 : !hasInheritedPinTrust ? u"no inherited pin trust"_q
+											 : u"no re-enrollment pending"_q);
+			})) {
 		return;
 	}
 	const auto environment = _mtp->environment();

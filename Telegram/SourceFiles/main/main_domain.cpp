@@ -72,6 +72,9 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 	const auto result = _local->start(passcode);
 	if (result == Storage::StartResult::Success) {
 		activateAfterStarting();
+		if (_local->consumeAccountsSaveFailureMarker()) {
+			Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
+		}
 		crl::on_main(&Core::App(), [=] { suggestExportIfNeeded(); });
 	} else {
 		Assert(!started());
@@ -100,6 +103,10 @@ void Domain::finish() {
 			LOG(("App Error: could not flush accounts list before "
 				 "shutdown; account indexes in the failed snapshot: %1.")
 					.arg(indexes));
+			if (!_local->writeAccountsSaveFailureMarker()) {
+				LOG(("App Error: could not persist accounts save failure "
+					 "marker."));
+			}
 		}
 	}
 	_writeAccountsScheduled = false;

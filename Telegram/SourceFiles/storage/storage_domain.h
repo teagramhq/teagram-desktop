@@ -189,6 +189,8 @@ public:
 	[[nodiscard]] bool writeAccounts(AccountsWriteSnapshot &snapshot,
 									 bool sync);
 	void writeAccountsAsync(Fn<void(bool)> done);
+	[[nodiscard]] bool writeAccountsSaveFailureMarker();
+	[[nodiscard]] bool consumeAccountsSaveFailureMarker();
 	void startFromScratch();
 
 	[[nodiscard]] bool checkPasscode(const QByteArray &passcode) const;

@@ -623,6 +623,12 @@ TEST_CASE(ExistingServerPinTrustPersistsIndependentlyOfAuthorization) {
 
 TEST_CASE(ConfirmedCopiedPinReplacementLeavesTheSourcePinUnchanged) {
 	const auto server = MakeCustomServer();
+	auto replacement = server;
+	auto replacementModulus = server.key->getN();
+	replacementModulus.back() = bytes::type(
+		gsl::to_integer<unsigned char>(replacementModulus.back()) ^ 0x02);
+	replacement.key = std::make_shared<details::RSAPublicKey>(
+		replacementModulus, server.key->getE());
 	auto source = DcOptions(Environment::Production);
 	CHECK(source.setCustomServer(server));
 
@@ -633,6 +639,9 @@ TEST_CASE(ConfirmedCopiedPinReplacementLeavesTheSourcePinUnchanged) {
 	linked.constructUnenrolled();
 	CHECK(!linked.hasCustomServer());
 	CHECK(!linked.hasInheritedPinTrust());
+	CHECK(linked.setCustomServer(replacement));
+	CHECK(!linked.hasInheritedPinTrust());
+	CHECK(MTP::SameCustomServerPin(linked.customServer(), replacement));
 
 	CHECK(source.hasCustomServer());
 	CHECK(MTP::SameCustomServerPin(source.customServer(), server));

@@ -1571,6 +1571,45 @@ TEST_CASE(InheritedPinTrustAllowsReenrollmentWithoutSessionAuthorization) {
 	CHECK(!Main::details::CanReenrollServerPin(false, false, true));
 }
 
+TEST_CASE(InPlaceReenrollmentWithoutInheritedTrustKeepsTheTombstone) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	auto config = MakeEnrollmentConfig();
+	CHECK(!config->dcOptions().hasInheritedPinTrust());
+	auto account = std::make_unique<Storage::Account>(
+		basePath, key, std::move(config), false,
+		[] { return QByteArray("old-server-auth-key"); });
+	CHECK(account->writeMtpConfig(true));
+	CHECK(account->writeServerReenrollmentTombstone());
+
+	auto done = true;
+	auto cleanup = false;
+	const auto allowed = Main::details::CanCompleteServerReenrollmentInPlace(
+		true, false, false, account->serverReenrollmentPending(),
+		[&](bool completed) { done = completed; });
+	if (allowed) {
+		cleanup = account->completeServerReenrollment();
+	}
+
+	CHECK(!allowed);
+	CHECK(!done);
+	CHECK(!cleanup);
+	CHECK(account->serverReenrollmentPending());
+	CHECK(QDir().exists(basePath));
+}
+
 // Confirming a copied pin's identity change runs the account-local operations
 // the confirm box runs: the destructive gate, the durable tombstone and the
 // in-place completion. The presented key is then enrolled on the new account
@@ -1692,6 +1731,17 @@ TEST_CASE(AccountReuseRequiresMatchingEnvironmentUserAndServerPin) {
 	CHECK(!Intro::details::CanReuseExistingAccount(
 		MTP::Environment::Production, uint64(42), pinIdentity,
 		MTP::Environment::Production, uint64(42), changedPinIdentity));
+	auto mineKeyless = MTP::CustomServer();
+	mineKeyless.serverSelection = "first.example";
+	auto theirsKeyless = MTP::CustomServer();
+	theirsKeyless.serverSelection = "second.example";
+	const auto mineKeylessIdentity = MTP::CustomServerIdentity(mineKeyless);
+	const auto theirsKeylessIdentity = MTP::CustomServerIdentity(theirsKeyless);
+	CHECK(mineKeylessIdentity.empty());
+	CHECK(theirsKeylessIdentity.empty());
+	CHECK(!Intro::details::CanReuseExistingAccount(
+		MTP::Environment::Production, uint64(42), mineKeylessIdentity,
+		MTP::Environment::Production, uint64(42), theirsKeylessIdentity));
 }
 
 TEST_CASE(LinkedServerPinSelectionRequiresMatchingHostAndValidKey) {

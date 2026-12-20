@@ -128,18 +128,30 @@ class UrlDispatchHandlers final {
 	using ShowConfirmation = std::function<ConfirmationCloser(
 		const Link &, ConfirmationPrompt, ConsentResult)>;
 	using OpenLink = std::function<void(const Link &)>;
+	using ShowUnsupported = std::function<void()>;
 
 	UrlDispatchHandlers(ShowConfirmation showOtherServerConfirmation,
 						OpenLink openOtherServer, OpenLink openDefaultServer,
 						OpenLink openSourceAccount)
+		: UrlDispatchHandlers(std::move(showOtherServerConfirmation),
+							  std::move(openOtherServer),
+							  std::move(openDefaultServer),
+							  std::move(openSourceAccount), [] {}) {}
+
+	UrlDispatchHandlers(ShowConfirmation showOtherServerConfirmation,
+						OpenLink openOtherServer, OpenLink openDefaultServer,
+						OpenLink openSourceAccount,
+						ShowUnsupported showUnsupported)
 		: _showOtherServerConfirmation(std::move(showOtherServerConfirmation)),
 		  _openOtherServer(std::move(openOtherServer)),
 		  _openDefaultServer(std::move(openDefaultServer)),
-		  _openSourceAccount(std::move(openSourceAccount)) {
+		  _openSourceAccount(std::move(openSourceAccount)),
+		  _showUnsupported(std::move(showUnsupported)) {
 		Expects(_showOtherServerConfirmation != nullptr);
 		Expects(_openOtherServer != nullptr);
 		Expects(_openDefaultServer != nullptr);
 		Expects(_openSourceAccount != nullptr);
+		Expects(_showUnsupported != nullptr);
 	}
 
   private:
@@ -151,6 +163,7 @@ class UrlDispatchHandlers final {
 	OpenLink _openOtherServer;
 	OpenLink _openDefaultServer;
 	OpenLink _openSourceAccount;
+	ShowUnsupported _showUnsupported;
 };
 
 [[nodiscard]] std::optional<Link> Decode(const QString &fragment);

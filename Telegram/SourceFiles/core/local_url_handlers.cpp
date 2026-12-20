@@ -2044,7 +2044,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 						.arg(link.host)
 						.arg(int(link.type)));
 				Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
-			}),
+			},
+			[] { Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now)); }),
 		controller ? &originatingPin : nullptr);
 }
 

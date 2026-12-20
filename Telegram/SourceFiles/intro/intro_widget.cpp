@@ -877,6 +877,7 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 							weak->setEnabled(true);
 							weak->getStep()->showError(
 								tr::lng_intro_server_reenrollment_failed());
+							Core::Restart();
 							return;
 						}
 						show->show(Box([=](not_null<Ui::GenericBox *> box) {

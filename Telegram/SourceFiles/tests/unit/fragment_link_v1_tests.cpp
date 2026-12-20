@@ -688,6 +688,27 @@ TEST_CASE(FragmentLinkV1UrlGateRejectsMalformedAndHostedUrls) {
 		  == UrlStatus::NotV1);
 }
 
+TEST_CASE(FragmentLinkV1InvalidDispatchShowsUnsupportedHandler) {
+	auto gate = ConfirmationGate();
+	auto unsupported = 0;
+	auto confirmationShown = 0;
+	auto opened = 0;
+	const auto handled = DispatchUrl(
+		gate, u"https://web.teagram.io:8443/#~QQHDpNc"_q,
+		UrlDispatchHandlers(
+			[&](const Link &, ConfirmationPrompt, auto) {
+				++confirmationShown;
+				return std::function<void()>([] {});
+			},
+			[&](const Link &) { ++opened; }, [&](const Link &) { ++opened; },
+			[&](const Link &) { ++opened; }, [&] { ++unsupported; }));
+
+	CHECK(handled);
+	CHECK_EQ(unsupported, 1);
+	CHECK_EQ(confirmationShown, 0);
+	CHECK_EQ(opened, 0);
+}
+
 TEST_CASE(FragmentLinkV1InvalidHiddenLinkIsGatedBeforeLegacyConversion) {
 	const auto url = u"https://web.teagram.io/alice#~invalid"_q;
 	CHECK(DecodeUrl(url).status == UrlStatus::Invalid);

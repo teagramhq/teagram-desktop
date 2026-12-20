@@ -19,7 +19,8 @@ template <typename UserIdentity>
 	const std::string &currentServerIdentity,
 	MTP::Environment existingEnvironment, const UserIdentity &existingUser,
 	const std::string &existingServerIdentity) {
-	return (currentEnvironment == existingEnvironment)
+	return !currentServerIdentity.empty()
+		   && (currentEnvironment == existingEnvironment)
 		   && (currentUser == existingUser)
 		   && (currentServerIdentity == existingServerIdentity);
 }

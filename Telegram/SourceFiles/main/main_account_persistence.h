@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/basic_types.h"
 
+#include <utility>
+
 namespace Storage {
 class Account;
 struct ServerCacheBinding;
@@ -31,6 +33,17 @@ enum class ServerReenrollmentPrompt {
 
 [[nodiscard]] bool CanReenrollServerPin(bool hasPinnedKey, bool pinAuthorized,
 										bool inheritedPinTrust);
+
+template <typename OnRejected>
+[[nodiscard]] bool CanCompleteServerReenrollmentInPlace(
+	bool hasMtp, bool hasSession, bool hasInheritedPinTrust,
+	bool hasPendingMarker, OnRejected &&onRejected) {
+	if (hasMtp && !hasSession && hasInheritedPinTrust && hasPendingMarker) {
+		return true;
+	}
+	std::forward<OnRejected>(onRejected)(false);
+	return false;
+}
 
 [[nodiscard]] bool ShouldBlockRestoredSessionWithoutServerPin(
 	bool hasRestoredUserId,

@@ -19,7 +19,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <crl/crl.h>
 
 #include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QMutexLocker>
+#include <QtCore/QSaveFile>
 
 namespace Storage {
 namespace {
@@ -40,6 +43,10 @@ using Core::MacProtectedPath::Operation;
 #endif
 }
 
+[[nodiscard]] QString AccountsSaveFailureMarkerPath() {
+	return BaseGlobalPath() + u"accounts_save_failed"_q;
+}
+
 [[nodiscard]] QString ComputeKeyName(const QString &dataName) {
 	// We dropped old test authorizations when migrated to multi auth.
 	//return "key_" + dataName + (cTestMode() ? "[test]" : "");
@@ -54,6 +61,40 @@ Domain::Domain(not_null<Main::Domain *> owner, const QString &dataName)
 		  std::make_shared<AccountsWriteSnapshot::Coordinator>()) {}
 
 Domain::~Domain() = default;
+
+bool Domain::writeAccountsSaveFailureMarker() {
+	const auto directory = BaseGlobalPath();
+	const auto path = AccountsSaveFailureMarkerPath();
+	if (!CheckDomainPath(Operation::Stat, directory, Q_FUNC_INFO)) {
+		return false;
+	} else if (!QDir().exists(directory)
+			   && (!CheckDomainPath(Operation::Mkdir, directory, Q_FUNC_INFO)
+				   || !QDir().mkpath(directory))) {
+		return false;
+	} else if (!CheckDomainPath(Operation::Write, path, Q_FUNC_INFO)) {
+		return false;
+	}
+	auto marker = QSaveFile(path);
+	if (!marker.open(QIODevice::WriteOnly) || marker.write("1") != 1) {
+		return false;
+	} else if (!CheckDomainPath(Operation::Rename, path, Q_FUNC_INFO)) {
+		return false;
+	}
+	return marker.commit();
+}
+
+bool Domain::consumeAccountsSaveFailureMarker() {
+	const auto path = AccountsSaveFailureMarkerPath();
+	if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)
+		|| !QFileInfo::exists(path)) {
+		return false;
+	}
+	if (CheckDomainPath(Operation::Unlink, path, Q_FUNC_INFO)
+		&& !QFile::remove(path)) {
+		LOG(("Storage Error: could not remove accounts save failure marker."));
+	}
+	return true;
+}
 
 StartResult Domain::start(const QByteArray &passcode) {
 	const auto modern = startModern(passcode);

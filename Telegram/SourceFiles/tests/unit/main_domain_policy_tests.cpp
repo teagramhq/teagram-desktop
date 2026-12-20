@@ -945,6 +945,45 @@ TEST_CASE(ShutdownFlushesLatestAccountsBeforeDelayedWriteAndRestart) {
 	}
 }
 
+TEST_CASE(ShutdownAccountsFlushFailurePersistsAMarker) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-write-shutdown-failed"_q;
+	const auto keyPath
+		= QDir(directory.path()).filePath(u"tdata/key_"_q + dataName);
+	for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+		CHECK(QDir().mkpath(keyPath + suffix));
+	}
+	auto delayedWorker = Fn<void()>();
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { delayedWorker = std::move(task); });
+		domain.local().startFromScratch();
+		CHECK(bool(delayedWorker));
+		domain.finish();
+	}
+	const auto markerPath
+		= QDir(directory.path()).filePath(u"tdata/accounts_save_failed"_q);
+	CHECK(QFile::exists(markerPath));
+	{
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().consumeAccountsSaveFailureMarker());
+		CHECK(!restarted.local().consumeAccountsSaveFailureMarker());
+	}
+	CHECK(!QFile::exists(markerPath));
+}
+
 TEST_CASE(FailedPasscodeWriteKeepsPreviousPasscodeUntilRetry) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();
