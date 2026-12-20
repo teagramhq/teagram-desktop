@@ -296,6 +296,12 @@ class AccountLifecycleRegressionAccess {
 			account.recordPendingAuthorizationFailureForRegressionTest();
 		};
 	}
+	static void failBeforePendingSessionRollbackResume(Main::Account &account) {
+		account._beforePendingSessionRollbackResumeForRegressionTest
+			= [&account] {
+				  account.recordPendingAuthorizationFailureForRegressionTest();
+			  };
+	}
 	static void queuePendingSessionCreationFinish(Main::Account &account,
 												  bool committed) {
 		const auto weak = base::make_weak(&account);
@@ -22753,6 +22759,46 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"could not record the failed stale cache-binding rollback");
 	}
 	rollbackRetryAccount->setSessionUserId(UserId(4242));
+	const auto rejectedRollbackResume
+		= std::make_shared<RollbackRetryCompletion>();
+	auto rejectedRollbackPublished = false;
+	auto rejectedRollbackSessionLifetime = rpl::lifetime();
+	rollbackRetryAccount->sessionValue()
+		| rpl::on_next(
+			[&](Main::Session *session) {
+				rejectedRollbackPublished
+					= rejectedRollbackPublished || (session != nullptr);
+			},
+			rejectedRollbackSessionLifetime);
+	Tests::AccountLifecycleRegressionAccess::
+		failBeforePendingSessionRollbackResume(*rollbackRetryAccount);
+	rollbackRetryAccount->createSessionAsync(
+		RegressionUser(UserId(4242), true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[rejectedRollbackResume](bool created) {
+			rejectedRollbackResume->result = created;
+			rejectedRollbackResume->completed = true;
+		});
+	if (!WaitForRegressionCondition(
+			[&] { return rejectedRollbackResume->completed; })
+		|| rejectedRollbackResume->result || rejectedRollbackPublished
+		|| rollbackRetryAccount->sessionExists()
+		|| rollbackRetryAccount->sessionCreationPending()) {
+		return failAccountLifecycle(
+			"authorization failure during cache-binding rollback published a "
+			"session or left the login callback pending");
+	}
+	if (!WaitForRegressionCondition([&] {
+			return !rollbackRetryAccount->local()
+						.serverCacheBindingRollbackBlocked();
+		})
+		|| rollbackRetryAccount->local().checkServerCacheBinding(
+			   originalFingerprint, 4242)
+			   != Storage::ServerCacheBindingStatus::None) {
+		return failAccountLifecycle(
+			"rejected cache-binding retry did not roll back its provisional "
+			"binding");
+	}
 	const auto retriedLogin = std::make_shared<RollbackRetryCompletion>();
 	rollbackRetryAccount->createSessionAsync(
 		RegressionUser(UserId(4242), true, QString()),

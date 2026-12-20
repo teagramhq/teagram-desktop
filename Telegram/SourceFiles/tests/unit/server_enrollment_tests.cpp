@@ -3624,6 +3624,46 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 		== Storage::ServerCacheBindingStatus::Match);
 }
 
+TEST_CASE(ForgetServerCompletesWithMismatchedCacheBinding) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	CHECK(QDir().mkpath(basePath));
+	const auto key = MakeEnrollmentStorageKey();
+	const auto pinFingerprint
+		= MakeEnrollmentConfig()->dcOptions().customServer().key->fingerprint();
+	const auto pinBinding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = pinFingerprint,
+		.userIdKnown = true,
+		.userId = 4242,
+	};
+	const auto cachedBinding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = pinFingerprint ^ 1,
+		.userIdKnown = true,
+		.userId = 5252,
+	};
+	auto account = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray("old-server-auth-key"); });
+	CHECK(account->writeMtpConfig(true));
+	CHECK(account->writeMtpData(true));
+	CHECK(account->ensureServerCacheBinding(cachedBinding));
+
+	CHECK(account->beginServerForget(pinBinding));
+	CHECK(!account->serverForgetPending());
+	CHECK(account->checkServerCacheBinding(cachedBinding.fingerprint,
+										   cachedBinding.userId)
+		  == Storage::ServerCacheBindingStatus::Match);
+	CHECK(ReadEnrollmentConfig(basePath, key) == nullptr);
+}
+
 TEST_CASE(ForgetServerKeepsTombstoneAfterEarlierFailedWrite) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

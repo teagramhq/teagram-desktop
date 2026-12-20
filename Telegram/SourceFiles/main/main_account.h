@@ -224,11 +224,12 @@ private:
 		QByteArray serialized,
 		int streamVersion,
 		std::unique_ptr<SessionSettings> settings);
-	bool createSession(const MTPUser &user, QByteArray serialized,
-					   int streamVersion,
-					   std::unique_ptr<SessionSettings> settings,
-					   Fn<void(bool)> done,
-					   bool retryCacheBindingRollback = true);
+	bool createSession(
+		const MTPUser &user, QByteArray serialized, int streamVersion,
+		std::unique_ptr<SessionSettings> settings, Fn<void(bool)> done,
+		bool retryCacheBindingRollback = true,
+		std::shared_ptr<details::PendingSessionCreation> replacingPending
+		= nullptr);
 	void watchProxyChanges();
 	void watchSessionChanges();
 	bool checkForUpdates(const MTP::Response &message);
@@ -269,7 +270,8 @@ private:
 		const std::shared_ptr<details::PendingSessionCreation> &pending,
 		int retriesLeft);
 	void setPendingSessionCreation(
-		std::shared_ptr<details::PendingSessionCreation> pending);
+		std::shared_ptr<details::PendingSessionCreation> pending,
+		std::shared_ptr<details::PendingSessionCreation> replacing = nullptr);
 	void clearPendingSessionCreation(
 		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	void finishPendingSessionCreationAfterFailureMarker(
@@ -340,6 +342,7 @@ private:
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	std::optional<Storage::ServerCacheBinding> _forgetBindingForRegressionTest;
 	Fn<void()> _beforePendingSessionPublicationForRegressionTest;
+	Fn<void()> _beforePendingSessionRollbackResumeForRegressionTest;
 #endif
 	bool _restoredSession = false;
 	bool _serverCacheBindingMismatchPending = false;

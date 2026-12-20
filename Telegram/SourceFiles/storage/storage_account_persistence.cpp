@@ -1256,16 +1256,9 @@ bool Account::completeServerForget() {
 
 	auto bindingToEnsure = *binding;
 	if (const auto current = readServerCacheBinding()) {
-		const auto knownIdentityMatches
-			= (!binding->fingerprintKnown
-			   || (current->fingerprintKnown
-				   && current->fingerprint == binding->fingerprint))
-			  && (!binding->userIdKnown
-				  || (current->userIdKnown
-					  && current->userId == binding->userId));
-		if (knownIdentityMatches) {
-			bindingToEnsure = *current;
-		}
+		// Forget keeps the cache's existing identity even when it differs
+		// from the pin being cleared.
+		bindingToEnsure = *current;
 	}
 	if (interrupted(2) || !ensureServerCacheBinding(bindingToEnsure)) {
 		return false;
