@@ -145,6 +145,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_active_sessions.h"
 #include "settings/sections/settings_calls.h"
 #include "settings/sections/settings_information.h"
+#include "settings/sections/settings_main.h"
 #include "settings/sections/settings_premium.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_privacy_policy.h"
@@ -1032,6 +1033,7 @@ bool CaptureChannelSaveRequestForRegressionTest(
 	const auto constructor = static_cast<uint32>(body.front());
 	if (capture->observeRestoreRequests) {
 		if (constructor == mtpc_users_getFullUser
+			|| constructor == mtpc_account_updateStatus
 			|| constructor == mtpc_account_getNotifySettings) {
 			capture->requests.push_back({
 				.id = requestId,
@@ -23430,6 +23432,17 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"placeholder");
 	}
 	{
+		restoringWindow->firstShow();
+		restoringWindow->widget()->forceActiveForRegressionTest(true);
+		const auto resetActive = gsl::finally([&] {
+			restoringWindow->widget()->forceActiveForRegressionTest(false);
+		});
+		// The -tosettings launch action runs before the writer completes.
+		restoringWindow->showSettings();
+		if (restoringWindow->isLayerShown()) {
+			return failAccountLifecycle(
+				"startup opened signed-out Settings during restore");
+		}
 		// An upgrade leaves the map dirty before the intent is written.
 		account->local().writePrefsAndMapDelayed();
 		const auto restart
@@ -23454,6 +23467,17 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (!*restart) {
 			return failAccountLifecycle(
 				"dirty map lost the stored login before publication");
+		}
+		const auto status
+			= ranges::find_if(capture.requests, [](const auto &request) {
+				  return uint32(request.body.front())
+						 == mtpc_account_updateStatus;
+			  });
+		if (status == capture.requests.end() || status->body.size() != 2
+			|| uint32(status->body[1]) != mtpc_boolFalse
+			|| !account->mtp().hasCallback(status->id)) {
+			return failAccountLifecycle(
+				"restored MTP did not admit the first online status request");
 		}
 		const auto admitted = [&](uint32 method, uint32 peer) {
 			return ranges::any_of(capture.requests, [&](const auto &request) {
@@ -23482,6 +23506,18 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"published stored session did not replace the startup placeholder "
 			"with main");
 	}
+	if (!WaitForRegressionCondition([&] {
+			return ShownInfoSectionMatches(
+				restoringWindow->sessionController(),
+				[](const Info::Section &section) {
+					return section.type() == Info::Section::Type::Settings
+						   && section.settingsType() == Settings::MainId();
+				});
+		})) {
+		return failAccountLifecycle(
+			"startup Settings did not stay open after session publication");
+	}
+	restoringWindow->hideSettingsAndLayer(anim::type::instant);
 	if (account->session().data().exportAvailableAtForRegressionTest()
 		!= expectedExportAvailableAt) {
 		return failAccountLifecycle("delayed stored-session publication "

@@ -290,6 +290,9 @@ Updates::Updates(not_null<Main::Session *> session)
 	session->account().mtp().resumed(
 	) | rpl::on_next([=] {
 		recoverAfterEnrollment();
+		if (const auto lastNonIdleTime = base::take(_pendingOnlineUpdate)) {
+			updateOnline(*lastNonIdleTime);
+		}
 	}, _lifetime);
 
 	requestState();
@@ -1287,6 +1290,12 @@ void Updates::recordDeferredOnlineUpdateExecutedForRegressionTest(
 
 void Updates::updateOnlineImpl(crl::time lastNonIdleTime,
 							   UpdateOnlineReason reason) {
+	// Publication can activate the window before MTP admits requests.
+	// Don't start the online refresh interval for a refused request.
+	if (session().account().storedSessionRestorePending()) {
+		_pendingOnlineUpdate = lastNonIdleTime;
+		return;
+	}
 	if (!lastNonIdleTime) {
 		lastNonIdleTime = Core::App().lastNonIdleTime();
 	}

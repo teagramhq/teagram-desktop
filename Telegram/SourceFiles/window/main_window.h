@@ -87,7 +87,17 @@ public:
 
 	void updateIsActive();
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void forceActiveForRegressionTest(bool active) {
+		_forceActiveForRegressionTest = active;
+	}
+#endif
 	[[nodiscard]] bool isActive() const {
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		if (_forceActiveForRegressionTest) {
+			return !isHidden();
+		}
+#endif
 		return !isHidden() && _isActive;
 	}
 	[[nodiscard]] virtual bool isActiveForTrayMenu() {
@@ -215,6 +225,9 @@ private:
 	object_ptr<Ui::RpWidget> _rightColumn = { nullptr };
 
 	bool _isActive = false;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool _forceActiveForRegressionTest = false;
+#endif
 
 	rpl::event_stream<> _leaveEvents;
 	rpl::event_stream<> _imeCompositionStartReceived;

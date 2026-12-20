@@ -547,6 +547,20 @@ void Controller::setupMain(
 }
 
 void Controller::showSettings() {
+	if (_id.account && _id.account->storedSessionRestorePending()) {
+		// setupMain() replaces the signed-out Settings layer.
+		rpl::merge(_id.account->sessionRestored(),
+				   _id.account->sessionRestoreFailed())
+			| rpl::take(1)
+			| rpl::on_next(
+				[this] {
+					if (!locked()) {
+						_widget.showSettings();
+					}
+				},
+				_accountLifetime);
+		return;
+	}
 	_widget.showSettings();
 }
 
