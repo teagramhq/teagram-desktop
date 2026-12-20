@@ -305,6 +305,7 @@ void MainWindow::clearPasscodeLock() {
 		_intro->show();
 		updateControlsGeometry();
 		_intro->showAnimated(std::move(oldContentCache), true);
+		Core::App().checkStartUrls();
 	} else if (_main) {
 		_main->show();
 		updateControlsGeometry();
@@ -347,6 +348,7 @@ void MainWindow::setupIntro(
 		} else {
 			setInnerFocus();
 		}
+		Core::App().checkStartUrls();
 	}
 	fixOrder();
 }

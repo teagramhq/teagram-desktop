@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/fragment_link_v1.h"
 #include "core/local_url_conversion.h"
 #include "core/start_url_queue.h"
+#include "logs.h"
 #include "main/main_account.h"
 #include "main/main_domain_policy.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
@@ -24,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QStringList>
 #include <QtCore/QUrl>
 
 #include <functional>
@@ -52,7 +54,6 @@ constexpr char kServerTestKey[]
 	return result;
 }
 
-using Core::FragmentLinkV1::CancelPendingConsentForStartUrls;
 using Core::FragmentLinkV1::CanOpenOnDefaultServer;
 using Core::FragmentLinkV1::ConfirmationGate;
 using Core::FragmentLinkV1::ConfirmationPrompt;
@@ -304,6 +305,111 @@ TEST_CASE(FragmentLinkV1ForeignHostConfirmAndDispatchSmoke) {
 	CHECK_EQ(routed, 1);
 }
 
+TEST_CASE(LaunchLogsOmitInviteFragments) {
+	const auto code = Encode(Link{
+		.type = Type::SignUpInvite,
+		.host = u"server-b.example:8443"_q,
+		.secret = QByteArray(32, 's'),
+	});
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	const auto url = u"https://web.teagram.io/"_q + *code;
+	const auto arguments = QStringList{u"Desktop"_q, u"--"_q, url};
+	const auto commands = u"OPEN:"_q + QUrl(url).toString(QUrl::FullyEncoded)
+						  + u";OPEN:"_q + url + u";"_q;
+	const auto payload = code->mid(2);
+	CHECK(!Logs::RedactLaunchFragments(arguments.join(' ')).contains(payload));
+	CHECK(!Logs::RedactLaunchFragments(commands).contains(payload));
+	CHECK(commands.contains(payload));
+	CHECK_EQ(Logs::RedactLaunchFragments(u"Desktop -debug"_q),
+			 u"Desktop -debug"_q);
+}
+
+TEST_CASE(UnlockedIntroPromptsOnceForLaunchInviteBeforeLogin) {
+	const auto invite = Link{
+		.type = Type::SignUpInvite,
+		.host = u"server-b.example:8443"_q,
+		.secret = QByteArray(32, 's'),
+	};
+	const auto code = Encode(invite);
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	for (const auto startsLocked : {false, true}) {
+		auto pending = QList<QUrl>{QUrl(u"https://web.teagram.io/"_q + *code)};
+		auto prompts = 0;
+		auto opened = 0;
+		auto confirm = std::function<void()>();
+		const auto open = [&](const Link &) { ++opened; };
+		const auto process = [&](const QUrl &url) {
+			return !DispatchUrl(
+				url.toString(),
+				UrlDispatchHandlers(
+					[&](const Link &link, ConfirmationPrompt prompt,
+						auto callback) {
+						CHECK(link == invite);
+						CHECK(prompt == ConfirmationPrompt::OtherServer);
+						++prompts;
+						confirm = std::move(callback);
+						return std::function<void()>([] {});
+					},
+					open, open, open));
+		};
+		Core::ProcessStartUrlBatch(pending, startsLocked, process);
+		CHECK_EQ(prompts, startsLocked ? 0 : 1);
+		if (startsLocked) {
+			Core::ProcessStartUrlBatch(pending, false, process);
+		}
+		CHECK_EQ(prompts, 1);
+		CHECK(pending.isEmpty());
+		Core::ProcessStartUrlBatch(pending, false, process);
+		CHECK_EQ(prompts, 1);
+		CHECK_EQ(opened, 0);
+		CHECK(confirm != nullptr);
+		if (confirm) {
+			confirm();
+		}
+		CHECK_EQ(opened, 1);
+	}
+}
+
+TEST_CASE(FileOpenInvalidatesConsentBeforeQueuedDelivery) {
+	const auto code = Encode(Link{.type = Type::Profile,
+								  .host = u"first.example"_q,
+								  .username = u"alice"_q});
+	CHECK(code.has_value());
+	if (!code) {
+		return;
+	}
+	auto confirm = std::function<void()>();
+	auto closed = 0;
+	auto opened = 0;
+	const auto open = [&](const Link &) { ++opened; };
+	CHECK(DispatchUrl(u"https://web.teagram.io/"_q + *code,
+					  UrlDispatchHandlers(
+						  [&](const Link &, ConfirmationPrompt,
+							  std::function<void()> callback) {
+							  confirm = std::move(callback);
+							  return std::function<void()>([&] { ++closed; });
+						  },
+						  open, open, open)));
+	auto queued = QList<QUrl>();
+	const auto next = QUrl(u"tonsite://second.example"_q);
+	CHECK(Core::EnqueueFileOpenUrl(queued, next));
+	CHECK_EQ(closed, 1);
+	CHECK(confirm != nullptr);
+	if (confirm) {
+		confirm();
+	}
+	CHECK_EQ(opened, 0);
+	CHECK(queued == QList<QUrl>{next});
+	CHECK(!Core::EnqueueFileOpenUrl(queued, next));
+	CHECK(queued.size() == 2);
+}
+
 TEST_CASE(StartUrlBatchIsRemovedBeforeReentrantDelivery) {
 	const auto url = QUrl(u"https://web.teagram.io/#~QQHDpNc"_q);
 	auto pending = QList<QUrl>{url};
@@ -312,10 +418,10 @@ TEST_CASE(StartUrlBatchIsRemovedBeforeReentrantDelivery) {
 	process = [&](const QUrl &candidate) {
 		CHECK(candidate == url);
 		++opened;
-		Core::ProcessStartUrlBatch(pending, process);
+		Core::ProcessStartUrlBatch(pending, false, process);
 		return false;
 	};
-	Core::ProcessStartUrlBatch(pending, process);
+	Core::ProcessStartUrlBatch(pending, false, process);
 	CHECK_EQ(opened, 1);
 	CHECK(pending.isEmpty());
 }
@@ -644,7 +750,7 @@ TEST_CASE(FragmentLinkV1OsStartUrlCancelsPendingConsent) {
 		QUrl(u"https://web.teagram.io/"_q + *code),
 		QUrl(u"tonsite://second.example"_q),
 	};
-	Core::ProcessStartUrlBatch(pending, [&](const QUrl &candidate) {
+	Core::ProcessStartUrlBatch(pending, false, [&](const QUrl &candidate) {
 		if (candidate.scheme() == u"tonsite"_q) {
 			++openedTonSite;
 			return false;

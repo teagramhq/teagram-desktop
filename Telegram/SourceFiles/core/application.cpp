@@ -33,7 +33,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/shortcuts.h"
 #include "core/sandbox.h"
 #include "core/deep_links/deep_links_router.h"
-#include "core/fragment_link_v1.h"
 #include "core/local_url_handlers.h"
 #include "core/launcher.h"
 #include "core/proxy_rotation_manager.h"
@@ -925,7 +924,7 @@ bool Application::eventFilter(QObject *object, QEvent *e) {
 					"application.file-open")) {
 				return true;
 			}
-			if (_urlsToOpen.isEmpty()) {
+			if (Core::EnqueueFileOpenUrl(_urlsToOpen, url)) {
 				InvokeQueued(this, [=] {
 					const auto activateRequired = ranges::any_of(
 						ranges::views::all(
@@ -941,7 +940,6 @@ bool Application::eventFilter(QObject *object, QEvent *e) {
 					}
 				});
 			}
-			_urlsToOpen << url.toString(QUrl::FullyEncoded).mid(0, 8192);
 		}
 	} break;
 
@@ -1362,12 +1360,9 @@ bool Application::canApplyLangPackWithoutRestart() const {
 }
 
 void Application::checkStartUrls() {
-	FragmentLinkV1::CancelPendingConsentForStartUrls(cRefStartUrls());
-	if (_setupEmailLock.current()) {
-		return;
-	}
-	if (!Core::App().passcodeLocked()) {
-		Core::ProcessStartUrlBatch(cRefStartUrls(), [&](const QUrl &url) {
+	const auto locked = _setupEmailLock.current() || passcodeLocked();
+	Core::ProcessStartUrlBatch(
+		cRefStartUrls(), locked, [&](const QUrl &url) {
 			if (url.scheme() == u"file"_q && !url.isLocalFile()
 				&& MacProtectedPath::IsActive()) {
 				return false;
@@ -1391,9 +1386,8 @@ void Application::checkStartUrls() {
 			}
 			return true;
 		});
-	}
-	if (!cRefStartUrls().isEmpty()
-		&& _lastActivePrimaryWindow
+	if (!locked && !cRefStartUrls().isEmpty() && _lastActivePrimaryWindow
+		&& _lastActivePrimaryWindow->sessionController()
 		&& !_lastActivePrimaryWindow->locked()) {
 		auto interprets = QStringList();
 		auto paths = QStringList();

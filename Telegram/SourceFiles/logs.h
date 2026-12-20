@@ -33,6 +33,17 @@ void writeMtp(int32 dc, const QString &v);
 
 QString full();
 
+// Both the command line and the forwarded command batch may contain
+// multiple invite links. Omit the entire tail from the first fragment.
+[[nodiscard]] inline QString RedactLaunchFragments(QString text) {
+	const auto start = text.indexOf(QChar(u'#'));
+	if (start >= 0) {
+		text.truncate(start);
+		text += QStringLiteral("#[redacted]");
+	}
+	return text;
+}
+
 inline const char *b(bool v) {
 	return v ? "[TRUE]" : "[FALSE]";
 }

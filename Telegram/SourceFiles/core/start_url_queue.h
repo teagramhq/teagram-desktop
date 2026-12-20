@@ -18,9 +18,24 @@ namespace FragmentLinkV1 {
 void CancelPendingConsentForStartUrls(const QList<QUrl> &urls);
 } // namespace FragmentLinkV1
 
+// Invalidate the previous prompt before a queued click can confirm it.
+// Only the first event in a batch needs to schedule delivery.
+[[nodiscard]] inline bool EnqueueFileOpenUrl(QList<QUrl> &pending,
+											 const QUrl &url) {
+	const auto first = pending.isEmpty();
+	pending << url.toString(QUrl::FullyEncoded).mid(0, 8192);
+	FragmentLinkV1::CancelPendingConsentForStartUrls(pending);
+	return first;
+}
+
 // The handler returns true when the URL must remain queued.
 template <typename Process>
-void ProcessStartUrlBatch(QList<QUrl> &pending, Process &&process) {
+void ProcessStartUrlBatch(QList<QUrl> &pending, bool locked,
+						  Process &&process) {
+	if (locked) {
+		FragmentLinkV1::CancelPendingConsentForStartUrls(pending);
+		return;
+	}
 	auto batch = std::exchange(pending, QList<QUrl>());
 	auto retained = QList<QUrl>();
 	for (auto &url : batch) {
