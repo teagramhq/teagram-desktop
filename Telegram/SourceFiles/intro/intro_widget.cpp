@@ -879,7 +879,8 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 							QMessageBox::critical(
 								weak.get(),
 								tr::lng_intro_server_identity_title(tr::now),
-								tr::lng_intro_server_reenrollment_failed());
+								tr::lng_intro_server_reenrollment_failed(
+									tr::now));
 							acknowledge();
 							return;
 						}
