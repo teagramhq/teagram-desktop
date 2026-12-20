@@ -981,12 +981,15 @@ void Account::finishMtpConfigBatch(
 	}
 	const auto weak = base::make_weak(this);
 	const auto serial = _customServerPinWriteSerial;
+	const auto mapSerial = _mapWriteSerial;
 	const auto pinned = readPref<bool>(kCustomServerPinnedPref);
-	batch->finish(accepted, [weak, serial, pinned,
+	batch->finish(accepted, [weak, serial, mapSerial, pinned,
 							 done = std::move(done)](bool written) mutable {
 		if (const auto strong = weak.get();
 			written && strong && strong->_customServerPinWritePending
 			&& strong->_customServerPinWriteSerial == serial) {
+			strong->_mapWriteConfirmedSerial
+				= std::max(strong->_mapWriteConfirmedSerial, mapSerial);
 			strong->_hasStoredCustomServer = pinned;
 			strong->_customServerPinWritePending = false;
 		}
@@ -1915,10 +1918,18 @@ bool Account::writeMtpConfig(bool sync) {
 		_customServerPinWritePending = true;
 		_prefsChanged = true;
 		writePref<bool>(kCustomServerPinnedPref, pinned);
+		// A retry reuses _prefsKey even if the map that points to it failed.
+		// Only synchronous writePrefs flushes the map for an existing key.
+		const auto writePin = [&] {
+			if (_mapWriteSerial != _mapWriteConfirmedSerial) {
+				_mapChanged = true;
+			}
+			return writePrefs(sync) && (sync || writeMap(false));
+		};
 		if (!sync && !details::HasActiveWriteBatch()) {
 			auto batch = std::make_shared<details::WriteBatch>();
 			details::WriteBatchScope scope(batch, nullptr);
-			const auto accepted = writePrefs(false);
+			const auto accepted = writePin();
 			finishMtpConfigBatch(batch, accepted, [](bool written) {
 				if (!written) {
 					LOG((
@@ -1928,9 +1939,10 @@ bool Account::writeMtpConfig(bool sync) {
 			if (!accepted) {
 				return false;
 			}
-		} else if (!writePrefs(sync)) {
+		} else if (!writePin()) {
 			return false;
 		} else if (sync) {
+			_mapWriteConfirmedSerial = _mapWriteSerial;
 			_hasStoredCustomServer = pinned;
 			_customServerPinWritePending = false;
 		}
