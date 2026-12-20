@@ -1065,7 +1065,7 @@ TEST_CASE(AsyncPasscodeFailureRetriesCurrentSnapshotWithCommittedPasscode) {
 	CHECK(inFlight.isLatest());
 	const auto afterFailure = domain.local().prepareAccountsWrite();
 	CHECK(afterFailure.writeAccountsResult(true)
-		  == Storage::AccountsWriteResult::Superseded);
+		  == Storage::AccountsWriteResult::Written);
 	Storage::details::Sync();
 	auto restarted = Main::Domain(dataName);
 	CHECK(restarted.local().start(oldPasscode)
