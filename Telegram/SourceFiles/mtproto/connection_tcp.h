@@ -15,6 +15,12 @@ namespace details {
 
 class AbstractSocket;
 
+[[nodiscard]] std::unique_ptr<AbstractSocket>
+CreateTcpConnectionSocket(not_null<QThread *> thread, const ProxyData &proxy,
+						  const bytes::vector &secret, bool protocolForFiles,
+						  const QString &webSocketEndpoint,
+						  const QString &webSocketAddress);
+
 class TcpConnection : public AbstractConnection {
   public:
 	TcpConnection(not_null<Instance *> instance, QThread *thread,

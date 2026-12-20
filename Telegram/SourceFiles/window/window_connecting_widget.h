@@ -43,6 +43,7 @@ private:
 			Connected,
 			Connecting,
 			Waiting,
+			Refused,
 		};
 		Type type = Type::Connected;
 		bool useProxy = false;

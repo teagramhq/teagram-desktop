@@ -52,8 +52,9 @@ namespace {
 		case 1: return MTP::ProxyData::Type::Socks5;
 		case 2: return MTP::ProxyData::Type::Http;
 		case 3: return MTP::ProxyData::Type::Mtproto;
+		case 4: return MTP::ProxyData::Type::Web;
 		}
-		Unexpected("Bad type in DeserializeProxyData");
+		return MTP::ProxyData::Type::None;
 	}();
 	return proxy;
 }
@@ -74,6 +75,7 @@ namespace {
 			case MTP::ProxyData::Type::Socks5: return 1;
 			case MTP::ProxyData::Type::Http: return 2;
 			case MTP::ProxyData::Type::Mtproto: return 3;
+			case MTP::ProxyData::Type::Web: return 4;
 			}
 			Unexpected("Bad type in SerializeProxyData");
 		}();
@@ -161,6 +163,7 @@ bool SettingsProxy::setFromSerialized(const QByteArray &serialized) {
 	auto listCount = qint32(_list.size());
 	auto selectedProxy = QByteArray();
 	auto list = std::vector<MTP::ProxyData>();
+	auto skippedIndices = std::vector<int>();
 
 	if (!stream.atEnd()) {
 		stream
@@ -177,7 +180,12 @@ bool SettingsProxy::setFromSerialized(const QByteArray &serialized) {
 			for (auto i = 0; i != listCount; ++i) {
 				QByteArray data;
 				stream >> data;
-				list.push_back(DeserializeProxyData(data));
+				auto proxy = DeserializeProxyData(data);
+				if (proxy.type == MTP::ProxyData::Type::None) {
+					skippedIndices.push_back(i);
+				} else {
+					list.push_back(std::move(proxy));
+				}
 			}
 		}
 	}
@@ -224,8 +232,23 @@ bool SettingsProxy::setFromSerialized(const QByteArray &serialized) {
 	setProxyRotationTimeout(proxyRotationTimeout);
 	_settings = IntToProxySettings(settings);
 	_selected = DeserializeProxyData(selectedProxy);
+	if (_selected.type == MTP::ProxyData::Type::None) {
+		_selected = MTP::ProxyData();
+	}
 	_list = std::move(list);
+	if (!skippedIndices.empty()) {
+		for (auto &index : preferredIndices) {
+			if (ranges::contains(skippedIndices, index)) {
+				index = -1;
+			} else {
+				index -= int(ranges::count_if(
+					skippedIndices,
+					[&](int skipped) { return skipped < index; }));
+			}
+		}
+	}
 	setProxyRotationPreferredIndices(std::move(preferredIndices));
+	listChangesNotify();
 
 	return true;
 }
@@ -330,17 +353,60 @@ const std::vector<MTP::ProxyData> &SettingsProxy::list() const {
 	return _list;
 }
 
-std::vector<MTP::ProxyData> &SettingsProxy::list() {
-	return _list;
+rpl::producer<> SettingsProxy::listChanges() const {
+	return _listChanges.events();
+}
+
+rpl::producer<ProxyDataCacheChange> SettingsProxy::listDataChanges() const {
+	return _listDataChanges.events();
+}
+
+details::SettingsProxyListChangesBatch::SettingsProxyListChangesBatch(
+	SettingsProxy *owner)
+	: _owner(owner) {
+	++_owner->_listChangesBatchCount;
+}
+
+details::SettingsProxyListChangesBatch::~SettingsProxyListChangesBatch() {
+	if (_owner) {
+		_owner->endListChangesBatch();
+	}
+}
+
+details::SettingsProxyListChangesBatch SettingsProxy::batchListChanges() {
+	return details::SettingsProxyListChangesBatch(this);
+}
+
+void SettingsProxy::listChangesNotify() {
+	if (_listChangesBatchCount) {
+		_listChangesPending = true;
+		return;
+	}
+	_listChanges.fire({});
+}
+
+void SettingsProxy::endListChangesBatch() {
+	Expects(_listChangesBatchCount > 0);
+	--_listChangesBatchCount;
+	if (!_listChangesBatchCount && _listChangesPending) {
+		_listChangesPending = false;
+		listChangesNotify();
+	}
+}
+
+void SettingsProxy::listDataChangesNotify(ProxyDataCacheChange change) {
+	_listDataChanges.fire(std::move(change));
 }
 
 void SettingsProxy::setList(std::vector<MTP::ProxyData> value) {
 	_list = std::move(value);
 	_proxyRotationPreferredIndices.clear();
+	listChangesNotify();
 }
 
 void SettingsProxy::addToList(MTP::ProxyData value) {
 	_list.push_back(std::move(value));
+	listChangesNotify();
 }
 
 void SettingsProxy::insertToList(int index, MTP::ProxyData value) {
@@ -351,6 +417,7 @@ void SettingsProxy::insertToList(int index, MTP::ProxyData value) {
 		}
 	}
 	_list.insert(begin(_list) + index, std::move(value));
+	listChangesNotify();
 }
 
 bool SettingsProxy::removeFromList(const MTP::ProxyData &value) {
@@ -371,6 +438,7 @@ bool SettingsProxy::removeFromList(const MTP::ProxyData &value) {
 			end(_proxyRotationPreferredIndices),
 			index),
 		end(_proxyRotationPreferredIndices));
+	listChangesNotify();
 	return true;
 }
 
@@ -382,12 +450,64 @@ bool SettingsProxy::replaceInList(
 		return false;
 	}
 	*i = std::move(value);
+	listChangesNotify();
 	return true;
+}
+
+bool SettingsProxy::replaceInListIfChanged(const MTP::ProxyData &was,
+										   MTP::ProxyData value) {
+	if (value == was && value.resolvedIPs == was.resolvedIPs
+		&& value.resolvedExpireAt == was.resolvedExpireAt) {
+		return false;
+	}
+	return replaceInList(was, std::move(value));
 }
 
 int SettingsProxy::indexInList(const MTP::ProxyData &value) const {
 	const auto i = ranges::find(_list, value);
 	return (i == end(_list)) ? -1 : int(i - begin(_list));
+}
+
+bool SettingsProxy::updateResolvedDomain(const QString &host,
+										 const QStringList &ips,
+										 crl::time expireAt) {
+	auto changed = false;
+	for (auto &proxy : _list) {
+		const auto wasIps = proxy.resolvedIPs;
+		const auto wasExpireAt = proxy.resolvedExpireAt;
+		if (!proxy.updateResolvedDomain(host, ips, expireAt)) {
+			continue;
+		}
+		changed |= (proxy.resolvedIPs != wasIps)
+				   || (proxy.resolvedExpireAt != wasExpireAt);
+	}
+	const auto selectedMatched
+		= _selected.updateResolvedDomain(host, ips, expireAt);
+	if (changed) {
+		listDataChangesNotify({
+			.type = ProxyDataCacheChange::Type::ResolvedDomain,
+			.host = host,
+			.ips = ips,
+			.expireAt = expireAt,
+		});
+	}
+	return selectedMatched;
+}
+
+bool SettingsProxy::promoteResolvedIp(const QString &host, const QString &ip) {
+	auto changed = false;
+	for (auto &proxy : _list) {
+		changed |= proxy.promoteResolvedIp(host, ip);
+	}
+	const auto selectedChanged = _selected.promoteResolvedIp(host, ip);
+	if (changed) {
+		listDataChangesNotify({
+			.type = ProxyDataCacheChange::Type::PromotedIp,
+			.host = host,
+			.ip = ip,
+		});
+	}
+	return selectedChanged;
 }
 
 rpl::producer<> SettingsProxy::connectionTypeValue() const {
