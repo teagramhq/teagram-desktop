@@ -79,9 +79,11 @@ proxyChecksToRefresh(const MTP::ProxyData &previous,
 	if (previous == active) {
 		return ProxyCheckRefresh::None;
 	}
-	return webProxyRefused(active, options)
-			   ? ProxyCheckRefresh::All
-			   : ProxyCheckRefresh::PreviousAndCurrent;
+	if (webProxyRefused(previous, options)
+		|| webProxyRefused(active, options)) {
+		return ProxyCheckRefresh::All;
+	}
+	return ProxyCheckRefresh::PreviousAndCurrent;
 }
 
 template <typename Start>
@@ -104,6 +106,20 @@ template <typename Cancel>
 	}
 	std::forward<Cancel>(cancel)();
 	return true;
+}
+
+template <typename Rows, typename Reset, typename Refresh, typename Update>
+inline void refreshAllProxyChecks(Rows &rows, const MTP::ProxyData &active,
+								  const MTP::DcOptions &options, Reset &&reset,
+								  Refresh &&refresh, Update &&update) {
+	for (auto &row : rows) {
+		const auto cancelled = cancelProxyConnectionCheckIfUnavailable(
+			row.data, active, options, row.deleted, [&] { reset(row); });
+		if (!cancelled) {
+			refresh(row);
+		}
+		update(row);
+	}
 }
 
 template <typename Cancel>

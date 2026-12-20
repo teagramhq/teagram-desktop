@@ -2794,6 +2794,8 @@ TEST_CASE(TelegramdSessionsDoNotCheckStatusThroughAlternativeProxy) {
 TEST_CASE(ProxySelectionChangesRefreshAndCancelTheRightChecks) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
 	auto web = MTP::ProxyData();
 	web.type = MTP::ProxyData::Type::Web;
 	web.setWebAddress(u"proxy.example"_q);
@@ -2803,11 +2805,46 @@ TEST_CASE(ProxySelectionChangesRefreshAndCancelTheRightChecks) {
 	socks.type = MTP::ProxyData::Type::Socks5;
 	socks.host = u"socks.example"_q;
 	socks.port = 1080;
+	auto http = MTP::ProxyData();
+	http.type = MTP::ProxyData::Type::Http;
+	http.host = u"http.example"_q;
+	http.port = 8080;
 
-	CHECK(Main::details::proxyChecksToRefresh(web, socks, pinned)
+	struct Row final {
+		MTP::ProxyData data;
+		bool deleted = false;
+		bool checking = true;
+		bool shownChecking = true;
+	};
+	auto removed = socks;
+	removed.port = 1081;
+	for (const auto &active : {MTP::ProxyData(), socks}) {
+		auto rows
+			= std::array{Row{web}, Row{socks}, Row{http}, Row{removed, true}};
+		const auto refresh = [&](const MTP::ProxyData &selection) {
+			Main::details::refreshAllProxyChecks(
+				rows, selection, pinned, [](Row &row) { row.checking = false; },
+				[](Row &row) { row.checking = true; },
+				[](Row &row) { row.shownChecking = row.checking; });
+		};
+		CHECK(Main::details::proxyChecksToRefresh(socks, web, pinned)
+			  == Main::details::ProxyCheckRefresh::All);
+		refresh(web);
+		for (const auto &row : rows) {
+			CHECK(!row.shownChecking);
+		}
+		CHECK(Main::details::proxyChecksToRefresh(web, active, pinned)
+			  == Main::details::ProxyCheckRefresh::All);
+		refresh(active);
+		CHECK(!rows[0].shownChecking);
+		CHECK(rows[1].shownChecking);
+		CHECK(rows[2].shownChecking);
+		CHECK(!rows[3].shownChecking);
+	}
+	CHECK(Main::details::proxyChecksToRefresh(web, socks, stock)
 		  == Main::details::ProxyCheckRefresh::PreviousAndCurrent);
-	CHECK(Main::details::proxyChecksToRefresh(socks, web, pinned)
-		  == Main::details::ProxyCheckRefresh::All);
+	CHECK(Main::details::proxyChecksToRefresh(socks, http, pinned)
+		  == Main::details::ProxyCheckRefresh::PreviousAndCurrent);
 	CHECK(Main::details::proxyChecksToRefresh(socks, socks, pinned)
 		  == Main::details::ProxyCheckRefresh::None);
 }

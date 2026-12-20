@@ -1883,18 +1883,11 @@ ProxiesBoxController::ProxiesBoxController(not_null<Main::Account*> account)
 					const auto previous = base::take(_lastActiveProxy);
 					_lastActiveProxy = active;
 					if (refresh == Main::details::ProxyCheckRefresh::All) {
-						for (auto &item : _list) {
-							const auto cancelled = Main::details::
-								cancelProxyConnectionCheckIfUnavailable(
-									item.data, active,
-									_account->mtp().dcOptions(), item.deleted,
-									[&] { resetChecker(item); });
-							if (cancelled) {
-								updateView(item);
-							} else {
-								refreshChecker(item);
-							}
-						}
+						Main::details::refreshAllProxyChecks(
+							_list, active, _account->mtp().dcOptions(),
+							[&](Item &item) { resetChecker(item); },
+							[&](Item &item) { refreshChecker(item); },
+							[&](Item &item) { updateView(item); });
 					} else {
 						for (const auto &proxy : {previous, active}) {
 							const auto i = findByProxy(proxy);
