@@ -1138,17 +1138,29 @@ void ServerWidget::commitBinding(
 	const auto &held = account().mtp().dcOptions().customServer();
 	const auto *accepted = confirmedKey ? confirmedKey : held.key.get();
 	const auto check = details::CheckServerKey(accepted, server->key.get());
-	if (check == details::ServerKeyCheck::Refuse) {
-		LOG(("Intro Error: server key check refused enrollment (accepted "
-			 "fingerprint %1, presented fingerprint %2).")
-				.arg(accepted ? QString::number(qint64(accepted->fingerprint()))
-							  : u"none"_q)
-				.arg(server->key
-						 ? QString::number(qint64(server->key->fingerprint()))
-						 : u"none"_q));
+	if (check == details::ServerKeyCheck::InvalidPresented
+		|| check == details::ServerKeyCheck::InvalidPinned) {
+		const auto invalidPinned
+			= (check == details::ServerKeyCheck::InvalidPinned);
+		const auto acceptedFingerprint
+			= accepted && accepted->valid()
+				  ? QString::number(qint64(accepted->fingerprint()))
+				  : u"unavailable"_q;
+		const auto presentedFingerprint
+			= server->key && server->key->valid()
+				  ? QString::number(qint64(server->key->fingerprint()))
+				  : u"unavailable"_q;
+		LOG(("Intro Error: server key check refused enrollment (%1; accepted "
+			 "fingerprint %2, presented fingerprint %3).")
+				.arg(invalidPinned ? u"invalid stored pin"_q
+								   : u"invalid presented key"_q)
+				.arg(acceptedFingerprint)
+				.arg(presentedFingerprint));
 		_discoveryFlow.cancel();
 		resetAfterDiscoveryFailure({
-			.message = tr::lng_intro_server_key_missing(tr::now),
+			.message = invalidPinned
+						   ? tr::lng_intro_server_key_pin_invalid(tr::now)
+						   : tr::lng_intro_server_key_missing(tr::now),
 			.selectionEditable = true,
 			.continueEnabled = true,
 		});

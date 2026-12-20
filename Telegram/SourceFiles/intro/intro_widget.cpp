@@ -50,6 +50,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_intro.h"
 #include "base/qt/qt_common_adapters.h"
 
+#include <QMessageBox>
 #include <memory>
 #include <utility>
 
@@ -875,9 +876,11 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 								"failed "
 								"and no UI is available to show its failure."));
 							weak->setEnabled(true);
-							weak->getStep()->showError(
+							QMessageBox::critical(
+								weak.get(),
+								tr::lng_intro_server_identity_title(tr::now),
 								tr::lng_intro_server_reenrollment_failed());
-							Core::Restart();
+							acknowledge();
 							return;
 						}
 						show->show(Box([=](not_null<Ui::GenericBox *> box) {

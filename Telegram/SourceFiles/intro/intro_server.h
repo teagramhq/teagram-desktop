@@ -103,7 +103,8 @@ enum class ServerKeyCheck {
 	Enroll,
 	Match,
 	Confirm,
-	Refuse,
+	InvalidPresented,
+	InvalidPinned,
 };
 
 [[nodiscard]] inline bool ServerKeyConfirmationRequired(ServerKeyCheck check) {
@@ -119,8 +120,10 @@ CanConfirmServerFingerprint(bool active, uint64 currentAttempt,
 [[nodiscard]] inline ServerKeyCheck
 CheckServerKey(const MTP::details::RSAPublicKey *accepted,
 			   const MTP::details::RSAPublicKey *presented) {
-	if (!presented || !presented->valid() || (accepted && !accepted->valid())) {
-		return ServerKeyCheck::Refuse;
+	if (accepted && !accepted->valid()) {
+		return ServerKeyCheck::InvalidPinned;
+	} else if (!presented || !presented->valid()) {
+		return ServerKeyCheck::InvalidPresented;
 	} else if (!accepted) {
 		return ServerKeyCheck::Enroll;
 	}

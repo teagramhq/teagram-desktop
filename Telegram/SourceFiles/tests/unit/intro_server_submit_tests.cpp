@@ -79,8 +79,19 @@ TEST_CASE(ConfirmedServerIdentityUsesRSAKeyBytes) {
 	CHECK(CheckServerKey(&accepted, &changed) == ServerKeyCheck::Confirm);
 	CHECK(ServerKeyConfirmationRequired(CheckServerKey(&accepted, &changed)));
 	CHECK(!ServerKeyConfirmationRequired(CheckServerKey(&accepted, &same)));
-	CHECK(CheckServerKey(nullptr, nullptr) == ServerKeyCheck::Refuse);
+	CHECK(CheckServerKey(nullptr, nullptr) == ServerKeyCheck::InvalidPresented);
 	CHECK(!ServerKeyConfirmationRequired(CheckServerKey(nullptr, nullptr)));
+}
+
+TEST_CASE(InvalidStoredServerKeyIsDistinctFromInvalidPresentedKey) {
+	const auto invalidPinned = MTP::details::RSAPublicKey();
+	const auto presented = MakeServerTestKey();
+
+	CHECK(!invalidPinned.valid());
+	CHECK(CheckServerKey(&invalidPinned, &presented)
+		  == ServerKeyCheck::InvalidPinned);
+	CHECK(CheckServerKey(nullptr, &invalidPinned)
+		  == ServerKeyCheck::InvalidPresented);
 }
 
 TEST_CASE(ServerFingerprintConfirmationRejectsInactiveAndSupersededAttempts) {

@@ -433,6 +433,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_intro_server_connecting"        = "Connecting…";
 "lng_intro_server_connect_failed"    = "Could not connect to this server. Check the address and your connection, then try again.";
 "lng_intro_server_key_missing"       = "This server did not provide a usable RSA key. Check its configuration and try again.";
+"lng_intro_server_key_pin_invalid"   = "This account's saved RSA key for this server is invalid. No server identity can be verified. Re-enter the server and compare its fingerprint with the server's startup log before continuing.";
 "lng_intro_server_unsupported"       = "This server could not complete the connection. Check the address or contact your server administrator.";
 "lng_intro_server_browser_only"      = "This server works only in the browser.";
 "lng_server_feature_unavailable"    = "This feature isn't available on this server.";
