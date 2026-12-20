@@ -24516,18 +24516,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 
 	if (!CacheMismatchWaitsForDestructiveConfirmation(
-			unenrolled,
-			RegressionOtherServerKey(),
-			UserId(4242),
-			originalFingerprint,
-			4242)) {
+			unenrolled, RegressionOtherServerKey(), UserId(4242),
+			originalFingerprint, 4242)) {
 		return failAccountLifecycle(
 			"changed server fingerprint bypassed cache confirmation");
 	}
-	if (!PersistedCachePayloadMatches(
-			unenrolled,
-			cacheKey,
-			cachePayload)) {
+	if (!PersistedCachePayloadMatches(unenrolled, cacheKey, cachePayload)) {
 		return failAccountLifecycle(
 			"declined fingerprint change damaged the cached payload");
 	}
@@ -24544,21 +24538,14 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not reset the declined fingerprint change");
 	}
-	unenrolled = not_null<Main::Account*>(
-		domain.accounts().front().account.get());
+	unenrolled
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	if (!CacheMismatchWaitsForDestructiveConfirmation(
-			unenrolled,
-			originalKey,
-			UserId(5252),
-			originalFingerprint,
-			4242)) {
+			unenrolled, originalKey, UserId(5252), originalFingerprint, 4242)) {
 		return failAccountLifecycle(
 			"changed user id bypassed cache confirmation");
 	}
-	if (!PersistedCachePayloadMatches(
-			unenrolled,
-			cacheKey,
-			cachePayload)) {
+	if (!PersistedCachePayloadMatches(unenrolled, cacheKey, cachePayload)) {
 		return failAccountLifecycle(
 			"declined user-id change damaged the cached payload");
 	}
@@ -24570,16 +24557,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"confirmed identity change did not schedule destructive cleanup");
 	}
-	unenrolled = not_null<Main::Account*>(
-		domain.accounts().front().account.get());
+	unenrolled
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	if (!unenrolled->mtp().dcOptions().unenrolled()
 		|| unenrolled->local().mtpAuthorizationWriteFailed()
 		|| !HasNoAuthorizationState(unenrolled)
 		|| unenrolled->local().hasStoredCustomServer()
 		|| unenrolled->local().customServerPinUnknown()
-		|| unenrolled->local().checkServerCacheBinding(
-			originalFingerprint,
-			4242) != Storage::ServerCacheBindingStatus::None) {
+		|| unenrolled->local().checkServerCacheBinding(originalFingerprint,
+													   4242)
+			   != Storage::ServerCacheBindingStatus::None) {
 		return failAccountLifecycle(
 			"confirmed identity change did not discard the old cache binding");
 	}
