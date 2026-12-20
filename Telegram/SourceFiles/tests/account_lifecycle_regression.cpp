@@ -296,6 +296,30 @@ class AccountLifecycleRegressionAccess {
 			account.recordPendingAuthorizationFailureForRegressionTest();
 		};
 	}
+	[[nodiscard]] static std::shared_ptr<bool>
+	checkRestartBeforePublication(not_null<Main::Account *> account,
+								  int index) {
+		const auto restored = std::make_shared<bool>(false);
+		account->_beforePendingSessionPublicationForRegressionTest = [=] {
+			// Read the durable state after marker removal, before writeSelf
+			// or a graceful shutdown can repair a missing self record.
+			auto &local = account->local();
+			Main::Account restarted(&account->domain(),
+									local.dataName().section(u'#', 0, 0),
+									index);
+			const auto config
+				= restarted.prepareToStart(local.peekLegacyLocalKey());
+			*restored
+				= config && config->dcOptions().isAuthorized(2)
+				  && !restarted.local().mtpAuthorizationFailureMarkerPresent()
+				  && !restarted.local().mtpAuthorizationWriteFailed()
+				  && restarted._sessionUserId == UserId(4242)
+				  && !restarted._sessionUserSerialized.isEmpty()
+				  && restarted._sessionUserSerialized
+						 == account->_sessionUserSerialized;
+		};
+		return restored;
+	}
 	static void failBeforePendingSessionRollbackResume(Main::Account &account) {
 		account._beforePendingSessionRollbackResumeForRegressionTest
 			= [&account] {
@@ -446,6 +470,7 @@ struct ChannelSaveRequestCapture {
 	bool desktopScaleContactsOnly = false;
 	bool desktopScaleDataQueriesOnly = false;
 	bool usernameSessionOnly = false;
+	bool observeRestoreRequests = false;
 };
 
 ChannelSaveRequestCapture *gChannelSaveRequestCapture = nullptr;
@@ -1005,6 +1030,17 @@ bool CaptureChannelSaveRequestForRegressionTest(
 		return false;
 	}
 	const auto constructor = static_cast<uint32>(body.front());
+	if (capture->observeRestoreRequests) {
+		if (constructor == mtpc_users_getFullUser
+			|| constructor == mtpc_account_getNotifySettings) {
+			capture->requests.push_back({
+				.id = requestId,
+				.body = std::move(body),
+			});
+		}
+		// Leave admission and callback registration to the real instance.
+		return false;
+	}
 	if (capture->usernameSessionOnly) {
 		if (constructor != mtpc_auth_sendCode
 			&& constructor != mtpc_messages_getDialogFilters) {
@@ -23393,12 +23429,48 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"unlock with a pending restore did not preserve the startup "
 			"placeholder");
 	}
-	Storage::details::ResumeWriteSchedulingForTest();
-	restoreWritesPaused = false;
-	if (!WaitForRegressionCondition([&] { return account->sessionExists(); })) {
-		return failAccountLifecycle(
-			"startup did not publish the restored session after its "
-			"authorization write committed");
+	{
+		// An upgrade leaves the map dirty before the intent is written.
+		account->local().writePrefsAndMapDelayed();
+		const auto restart
+			= AccountLifecycleRegressionAccess::checkRestartBeforePublication(
+				account, domain.accounts().front().index);
+		auto capture = ChannelSaveRequestCapture{
+			.instance = &account->mtp(),
+			.observeRestoreRequests = true,
+		};
+		const auto stopCapture = gsl::finally(
+			[previous = std::exchange(gChannelSaveRequestCapture, &capture)] {
+				gChannelSaveRequestCapture = previous;
+			});
+		Storage::details::ResumeWriteSchedulingForTest();
+		restoreWritesPaused = false;
+		if (!WaitForRegressionCondition(
+				[&] { return account->sessionExists(); })) {
+			return failAccountLifecycle(
+				"startup did not publish the restored session after its "
+				"authorization write committed");
+		}
+		if (!*restart) {
+			return failAccountLifecycle(
+				"dirty map lost the stored login before publication");
+		}
+		const auto admitted = [&](uint32 method, uint32 peer) {
+			return ranges::any_of(capture.requests, [&](const auto &request) {
+				return request.body.size() == 2
+					   && uint32(request.body[0]) == method
+					   && uint32(request.body[1]) == peer
+					   && account->mtp().hasCallback(request.id);
+			});
+		};
+		if (!admitted(mtpc_users_getFullUser, mtpc_inputUserSelf)
+			|| !admitted(mtpc_account_getNotifySettings, mtpc_inputNotifyUsers)
+			|| !admitted(mtpc_account_getNotifySettings, mtpc_inputNotifyChats)
+			|| !admitted(mtpc_account_getNotifySettings,
+						 mtpc_inputNotifyBroadcasts)) {
+			return failAccountLifecycle("restored MTP did not admit the self "
+										"and notification requests");
+		}
 	}
 	if (!WaitForRegressionCondition([&] {
 			return restoringWindow->maybeSession() == &account->session()

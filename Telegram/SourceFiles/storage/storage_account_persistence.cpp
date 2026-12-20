@@ -1554,9 +1554,9 @@ bool Account::completeServerReenrollment() {
 	_prefsChanged = false;
 	_locationsChanged = false;
 
-	// Startup normally reaches this method before a map has populated the
-	// self callback. Clear it for the same-account test path as well, so a
-	// failed or interrupted wipe can never write an old self record back.
+	// Neither the stored profile nor a live serializer may repopulate
+	// the cleared map during re-enrollment.
+	_selfSerializedForMap.clear();
 	auto serializeSelf = base::take(_serializeSelf);
 	const auto mapWritten = writeMap(true);
 	_serializeSelf = std::move(serializeSelf);
