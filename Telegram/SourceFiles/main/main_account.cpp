@@ -1956,7 +1956,7 @@ bool Account::startMtp(
 				}
 				LOG(("MTP Error: global failure forced logout: %1")
 						.arg(errorType));
-			} else if (const auto session = maybeSession()) {
+			} else if (sessionExists()) {
 				LOG(("MTP Error: global failure forced logout: %1")
 						.arg(errorType));
 				logOut();
