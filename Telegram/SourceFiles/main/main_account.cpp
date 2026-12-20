@@ -1386,43 +1386,27 @@ void Account::finishPendingSessionCreation(
 				LOG(("MTP Error: discarded the durable authorization because "
 					 "%1.")
 						.arg(reason));
-				if (pending->state()
-					== PendingSessionCreation::State::RestoringIntent) {
-					if (const auto afterObservers = weak.get();
-						afterObservers
-						&& afterObservers->_session.get() == attemptSession) {
-						if (afterObservers->_sessionValue.current()
-							== attemptSession) {
-							afterObservers->_sessionValue = nullptr;
-						}
-						if (const auto afterUnpublish = weak.get();
-							afterUnpublish
-							&& afterUnpublish->_session.get()
-								   == attemptSession) {
-							afterUnpublish->_session.reset();
-						}
-					}
-					return;
-				}
-				if (pending->authorizationFailureObserved()) {
-					if (strong->handlePendingAuthorizationFailure(pending)
-						|| pending->state()
-							   == PendingSessionCreation::State::
-								   RestoringIntent) {
+				if (pending->active()
+					&& strong->_pendingSessionCreation == pending) {
+					if (strong->handlePendingAuthorizationFailure(pending)) {
 						return;
 					}
-					strong->finishPendingSessionCreation(pending, false);
-					return;
+					// Key removal alone doesn't cancel the attempt. Queue
+					// the marker restore before notifying observers again.
+					strong->cancelPendingSessionCreation();
 				}
-				if (pending->active()) {
-					strong->clearPendingSessionCreation(pending);
-				}
-				if (!strong->_loggingOut && strong->sessionExists()) {
-					strong->destroySession(DestroyReason::Quitting);
-				}
-				if (!pending->finish(false)) {
-					LOG(("MTP Error: refused to complete the rejected session "
-						 "creation."));
+				if (const auto afterObservers = weak.get();
+					afterObservers
+					&& afterObservers->_session.get() == attemptSession) {
+					if (afterObservers->_sessionValue.current()
+						== attemptSession) {
+						afterObservers->_sessionValue = nullptr;
+					}
+					if (const auto afterUnpublish = weak.get();
+						afterUnpublish
+						&& afterUnpublish->_session.get() == attemptSession) {
+						afterUnpublish->_session.reset();
+					}
 				}
 				return;
 			}

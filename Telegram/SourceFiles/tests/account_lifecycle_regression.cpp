@@ -24578,98 +24578,120 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		.userIdKnown = true,
 		.userId = observerResetUser.bare,
 	};
-	auto observerResetAccount
-		= not_null<Main::Account *>(domain.accounts().front().account.get());
-	if (!ConfigurePinnedServer(observerResetAccount, originalKey)
-		|| !observerResetAccount->local().ensureServerCacheBinding(
-			observerResetBinding)) {
-		return failAccountLifecycle(
-			"could not prepare observer-driven key-reset cancellation");
-	}
-	observerResetAccount->mtp().dcPersistentKeyChanged(2,
-													   RegressionAuthKey(0x5D));
-	static_cast<void>(Storage::details::Sync());
-	observerResetAccount->setSessionUserId(observerResetUser);
-	auto observerResetStarted = false;
-	auto observerResetCompletionCalls = 0;
-	auto observerResetResult = true;
-	auto observerResetSubscription = rpl::lifetime();
-	observerResetAccount->sessionValue()
-		| rpl::filter([](Main::Session *session) { return session != nullptr; })
-		| rpl::take(1)
-		| rpl::on_next(
-			[&](Main::Session *) {
-				observerResetStarted = true;
-				Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
-					*observerResetAccount);
-			},
-			observerResetSubscription);
-	ResetLifecycleWriteCountsForRegressionTest();
-	Storage::details::PauseWriteSchedulingForTest();
-	auto observerResetWritesPaused = true;
-	const auto resumeObserverResetWrites = gsl::finally([&] {
-		if (observerResetWritesPaused) {
-			Storage::details::ResumeWriteSchedulingForTest();
-		}
-	});
-	observerResetAccount->createSessionAsync(
-		RegressionUser(observerResetUser, true, QString()),
-		std::make_unique<Main::SessionSettings>(), [&](bool created) {
-			observerResetResult = created;
-			++observerResetCompletionCalls;
-		});
-	for (auto round = 0; round < 5; ++round) {
-		if (round > 0) {
-			QCoreApplication::processEvents();
-		}
-		if (!drainPausedAccountWritePhase(*observerResetAccount)) {
+	for (const auto removeMainKey : {false, true}) {
+		auto observerAccount = not_null<Main::Account *>(
+			domain.accounts().front().account.get());
+		if (!ConfigurePinnedServer(observerAccount, originalKey)
+			|| !observerAccount->local().ensureServerCacheBinding(
+				observerResetBinding)) {
 			return failAccountLifecycle(
-				"observer-reset fixture failed to drain an authorization write "
-				"phase");
+				"could not prepare observer-driven key-change cancellation");
 		}
-	}
-	QCoreApplication::processEvents();
-	if (observerResetCompletionCalls != 0 || !observerResetStarted
-		|| observerResetAccount->sessionExists()) {
-		return failAccountLifecycle(
-			"observer-driven key reset completed before its marker restore "
-			"drained");
-	}
-	Storage::details::ResumeWriteSchedulingForTest();
-	observerResetWritesPaused = false;
-	if (!WaitForRegressionCondition(
-			[&] { return observerResetCompletionCalls == 1; })
-		|| !observerResetStarted || observerResetResult
-		|| observerResetAccount->sessionExists()
-		|| observerResetCompletionCalls != 1) {
-		return failAccountLifecycle(
-			"observer-driven key reset retained the published session");
-	}
-	static_cast<void>(Storage::details::Sync());
-	if (!observerResetAccount->local().mtpAuthorizationWriteFailed()
-		|| GetLifecycleWriteCountsForRegressionTest().authorizationFailureMarker
-			   != 2) {
-		return failAccountLifecycle(
-			"observer-driven key reset did not persist its fail-closed marker");
-	}
-	if (!RestartDomain(domain)) {
-		return failAccountLifecycle(
-			"could not restart after observer-driven key reset");
-	}
-	observerResetAccount
-		= not_null<Main::Account *>(domain.accounts().front().account.get());
-	if (observerResetAccount->sessionExists()
-		|| !HasNoAuthorizationState(observerResetAccount)
-		|| !observerResetAccount->local().mtpAuthorizationWriteFailed()
-		|| !observerResetAccount->mtp().config().blocked()) {
-		return failAccountLifecycle(
-			"observer-driven key reset restored a live or unblocked account");
-	}
-	if (!Main::details::CommitServerForget(&observerResetAccount->local(),
-										   observerResetBinding, [] {})
-		|| !RestartDomain(domain)) {
-		return failAccountLifecycle(
-			"could not clear the observer-driven key-reset fixture");
+		observerAccount->mtp().dcPersistentKeyChanged(2,
+													  RegressionAuthKey(0x5D));
+		static_cast<void>(Storage::details::Sync());
+		observerAccount->setSessionUserId(observerResetUser);
+		auto observerStarted = false;
+		auto observerCompletionCalls = 0;
+		auto observerResult = true;
+		auto observerSubscription = rpl::lifetime();
+		observerAccount->sessionValue()
+			| rpl::filter(
+				[](Main::Session *session) { return session != nullptr; })
+			| rpl::take(1)
+			| rpl::on_next(
+				[&](Main::Session *) {
+					observerStarted = true;
+					if (removeMainKey) {
+						observerAccount->mtp().dcPersistentKeyChanged(2,
+																	  nullptr);
+					} else {
+						Tests::AccountLifecycleRegressionAccess::
+							resetAuthorizationKeys(*observerAccount);
+					}
+				},
+				observerSubscription);
+		ResetLifecycleWriteCountsForRegressionTest();
+		Storage::details::PauseWriteSchedulingForTest();
+		auto observerWritesPaused = true;
+		const auto resumeObserverWrites = gsl::finally([&] {
+			if (observerWritesPaused) {
+				Storage::details::ResumeWriteSchedulingForTest();
+			}
+		});
+		observerAccount->createSessionAsync(
+			RegressionUser(observerResetUser, true, QString()),
+			std::make_unique<Main::SessionSettings>(), [&](bool created) {
+				observerResult = created;
+				++observerCompletionCalls;
+			});
+		for (auto round = 0; round < 5; ++round) {
+			if (round > 0) {
+				QCoreApplication::processEvents();
+			}
+			if (!drainPausedAccountWritePhase(*observerAccount)) {
+				return failAccountLifecycle("could not drain an authorization "
+											"write before publication");
+			}
+		}
+		QCoreApplication::processEvents();
+		if (!observerStarted || observerAccount->sessionExists()
+			|| Tests::AccountLifecycleRegressionAccess::hasUnpublishedSession(
+				*observerAccount)) {
+			return failAccountLifecycle(
+				"observer-driven key change retained the rejected session");
+		}
+		if (observerCompletionCalls != 0
+			|| !observerAccount->sessionCreationPending()) {
+			return failAccountLifecycle(
+				"key change completed before the marker restore drained");
+		}
+		if (observerAccount->local().mtpAuthorizationFailureMarkerPresent()) {
+			return failAccountLifecycle(
+				"key change restored the marker while the writer was paused");
+		}
+		if (removeMainKey
+			&& observerAccount->mtp().dcOptions().isAuthorized(2)) {
+			return failAccountLifecycle("main-DC key removal during "
+										"publication left the DC authorized");
+		}
+		Storage::details::ResumeWriteSchedulingForTest();
+		observerWritesPaused = false;
+		if (!WaitForRegressionCondition(
+				[&] { return observerCompletionCalls == 1; })
+			|| observerResult || observerAccount->sessionExists()
+			|| observerAccount->sessionCreationPending()) {
+			return failAccountLifecycle(
+				"observer-driven key change did not fail session creation");
+		}
+		static_cast<void>(Storage::details::Sync());
+		if (observerCompletionCalls != 1
+			|| !observerAccount->local().mtpAuthorizationFailureMarkerPresent()
+			|| !observerAccount->local().mtpAuthorizationWriteFailed()
+			|| GetLifecycleWriteCountsForRegressionTest()
+					   .authorizationFailureMarker
+				   != 2) {
+			return failAccountLifecycle("observer-driven key change did not "
+										"persist its fail-closed marker");
+		}
+		if (!RestartDomain(domain)) {
+			return failAccountLifecycle(
+				"could not restart after observer-driven key change");
+		}
+		observerAccount = not_null<Main::Account *>(
+			domain.accounts().front().account.get());
+		if (!HasNoAuthorizationState(observerAccount)
+			|| !observerAccount->local().mtpAuthorizationWriteFailed()
+			|| !observerAccount->mtp().config().blocked()) {
+			return failAccountLifecycle("observer-driven key change restored a "
+										"live or unblocked account");
+		}
+		if (!Main::details::CommitServerForget(&observerAccount->local(),
+											   observerResetBinding, [] {})
+			|| !RestartDomain(domain)) {
+			return failAccountLifecycle(
+				"could not clear the observer-driven key-change fixture");
+		}
 	}
 
 	const auto observerReenrollmentUser = observerResetUser;
