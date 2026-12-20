@@ -1361,31 +1361,30 @@ bool Application::canApplyLangPackWithoutRestart() const {
 
 void Application::checkStartUrls() {
 	const auto locked = _setupEmailLock.current() || passcodeLocked();
-	Core::ProcessStartUrlBatch(
-		cRefStartUrls(), locked, [&](const QUrl &url) {
-			if (url.scheme() == u"file"_q && !url.isLocalFile()
-				&& MacProtectedPath::IsActive()) {
+	Core::ProcessStartUrlBatch(cRefStartUrls(), locked, [&](const QUrl &url) {
+		if (url.scheme() == u"file"_q && !url.isLocalFile()
+			&& MacProtectedPath::IsActive()) {
+			return false;
+		}
+		if (url.isLocalFile()
+			&& !MacProtectedPath::CheckExternalPath(
+				MacProtectedPath::Operation::Open, url.toLocalFile(),
+				"application.start-url")) {
+			return false;
+		}
+		if (url.scheme() == u"tonsite"_q) {
+			iv().showTonSite(url.toString(), {});
+			return false;
+		} else if (_lastActivePrimaryWindow) {
+			const auto full = url.toString();
+			if (TryOpenFragmentLinkV1(full, {})) {
 				return false;
 			}
-			if (url.isLocalFile()
-				&& !MacProtectedPath::CheckExternalPath(
-					MacProtectedPath::Operation::Open, url.toLocalFile(),
-					"application.start-url")) {
-				return false;
-			}
-			if (url.scheme() == u"tonsite"_q) {
-				iv().showTonSite(url.toString(), {});
-				return false;
-			} else if (_lastActivePrimaryWindow) {
-				const auto full = url.toString();
-				if (TryOpenFragmentLinkV1(full, {})) {
-					return false;
-				}
-				const auto local = TryConvertUrlToLocal(full);
-				return !openLocalUrl(local, {});
-			}
-			return true;
-		});
+			const auto local = TryConvertUrlToLocal(full);
+			return !openLocalUrl(local, {});
+		}
+		return true;
+	});
 	if (!locked && !cRefStartUrls().isEmpty() && _lastActivePrimaryWindow
 		&& _lastActivePrimaryWindow->sessionController()
 		&& !_lastActivePrimaryWindow->locked()) {
