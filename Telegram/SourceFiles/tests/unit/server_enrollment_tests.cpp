@@ -3516,15 +3516,9 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 	nextCleanupCanary.close();
 	restored.clear();
 	auto afterForget = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		[] { return QByteArray(); },
-		[&](const QByteArray &value) { restored = value; },
-		nullptr,
-		QString(),
-		databasePath,
-		true,
-		true);
+		basePath, key, [] { return QByteArray(); },
+		[&](const QByteArray &value) { restored = value; }, nullptr, QString(),
+		databasePath, true, true);
 	cleanupCompleted = false;
 	skippedMtpData = false;
 	auto pinRead = false;
@@ -3542,9 +3536,7 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 				afterForget->readMtpDataForTest();
 			}
 		},
-		[&] {
-			cleanupCompleted = QFile::remove(cleanupCanaryPath);
-		},
+		[&] { cleanupCompleted = QFile::remove(cleanupCanaryPath); },
 		[&] {
 			CHECK(cleanupCompleted);
 			return afterForget->completeServerForgetForTest(key);
@@ -3558,7 +3550,7 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 			loadedConfig = ReadEnrollmentConfig(basePath, key);
 		});
 	CHECK(forgetResult
-		== Storage::details::ServerForgetStartupResult::Forgotten);
+		  == Storage::details::ServerForgetStartupResult::Forgotten);
 	CHECK(cleanupCompleted);
 	CHECK(skippedMtpData);
 	CHECK(!pinRead);
@@ -3570,33 +3562,27 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 	CHECK(!afterForget->mtpAuthorizationWriteFailed());
 	CHECK(restored.isEmpty());
 	CHECK(QFile::exists(cachePath));
-	const auto authorization = directory.path()
-		+ u"/tdata/"_q
-		+ Storage::details::ToFilePart(Storage::FileKey(0));
+	const auto authorization
+		= directory.path() + u"/tdata/"_q
+		  + Storage::details::ToFilePart(Storage::FileKey(0));
 	CHECK(!QFileInfo::exists(authorization + 's'));
 	CHECK(!QFileInfo::exists(authorization + '0'));
 	CHECK(!QFileInfo::exists(authorization + '1'));
 	CHECK(afterForget->checkServerCacheBinding(fingerprint, 4242)
-		== Storage::ServerCacheBindingStatus::Match);
+		  == Storage::ServerCacheBindingStatus::Match);
 	CHECK(afterForget->checkServerCacheBinding(fingerprint, 5252)
-		== Storage::ServerCacheBindingStatus::Mismatch);
+		  == Storage::ServerCacheBindingStatus::Mismatch);
 	CHECK(afterForget->checkServerCacheBinding(fingerprint ^ 1, 4242)
-		== Storage::ServerCacheBindingStatus::Mismatch);
+		  == Storage::ServerCacheBindingStatus::Mismatch);
 	afterForget.reset();
 
 	// A second storage restart must get its unpinned decision from the
 	// rewritten map and preferences, even when constructor defaults say pinned.
 	restored.clear();
 	auto finalRestart = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		[] { return QByteArray(); },
-		[&](const QByteArray &value) { restored = value; },
-		nullptr,
-		QString(),
-		databasePath,
-		true,
-		true);
+		basePath, key, [] { return QByteArray(); },
+		[&](const QByteArray &value) { restored = value; }, nullptr, QString(),
+		databasePath, true, true);
 	loadedConfig.reset();
 	const auto finalResult = Storage::details::ProcessServerForgetStartup(
 		finalRestart->serverForgetPending(),
@@ -3609,8 +3595,7 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 				finalRestart->readMtpDataForTest();
 			}
 		},
-		[] {},
-		[] { return true; },
+		[] {}, [] { return true; },
 		[&] {
 			Storage::AccountTestPeer::ReadStoredCustomServerPin(*finalRestart);
 		},
@@ -3621,7 +3606,7 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 	CHECK(loadedConfig == nullptr);
 	CHECK(restored.isEmpty());
 	CHECK(finalRestart->checkServerCacheBinding(fingerprint, 4242)
-		== Storage::ServerCacheBindingStatus::Match);
+		  == Storage::ServerCacheBindingStatus::Match);
 }
 
 TEST_CASE(ForgetServerCompletesWithMismatchedCacheBinding) {
