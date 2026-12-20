@@ -431,6 +431,43 @@ TEST_CASE(AccountsWriteWorkerDoesNotWriteAfterStorageShutdown) {
 	CHECK(!succeeded);
 }
 
+TEST_CASE(DelayedAccountsWriteDropsReplyAfterDomainDestruction) {
+	struct StoppedStorage {
+		bool beginWriteOperation() const { return false; }
+		bool writeAccounts(bool) const {
+			CHECK(false);
+			return false;
+		}
+	};
+	auto domain = std::optional<Main::Domain>(std::in_place, u"original"_q);
+	auto worker = std::function<void()>();
+	auto completed = false;
+	Main::details::WriteAccountsWithRetriesAsync(
+		[&](auto task) { worker = std::move(task); },
+		Main::details::AccountsWriteReply(&*domain), StoppedStorage(),
+		[](int) { CHECK(false); }, [&](bool) { completed = true; });
+	CHECK(bool(worker));
+	if (!worker) {
+		return;
+	}
+
+	// Reuse the address so a guard created by the worker would attach
+	// to the replacement domain and deliver the old reply.
+	domain.emplace(u"replacement"_q);
+	auto thread = std::thread(std::move(worker));
+	thread.join();
+	auto loop = QEventLoop();
+	auto drained = false;
+	Main::details::AccountsWriteReply (&*domain)([&] {
+		drained = true;
+		loop.quit();
+	});
+	QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+	loop.exec();
+	CHECK(drained);
+	CHECK(!completed);
+}
+
 TEST_CASE(SupersededAccountWriteSnapshotDoesNotOverwriteNewerState) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();

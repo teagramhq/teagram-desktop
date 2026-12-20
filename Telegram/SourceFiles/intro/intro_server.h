@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/weak_ptr.h"
 #include "intro/intro_server_discovery.h"
 #include "intro/intro_step.h"
+#include "lang/lang_keys.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/mtproto_server_discovery.h"
 
@@ -109,6 +110,13 @@ enum class ServerKeyCheck {
 
 [[nodiscard]] inline bool ServerKeyConfirmationRequired(ServerKeyCheck check) {
 	return check == ServerKeyCheck::Enroll || check == ServerKeyCheck::Confirm;
+}
+
+[[nodiscard]] inline tr::phrase<> ServerKeyConfirmText(ServerKeyCheck check) {
+	Expects(ServerKeyConfirmationRequired(check));
+	return (check == ServerKeyCheck::Enroll)
+			   ? tr::lng_intro_server_trust_key_and_connect
+			   : tr::lng_intro_server_identity_accept_new_key_now;
 }
 
 [[nodiscard]] inline bool

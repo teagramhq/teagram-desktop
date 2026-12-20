@@ -83,6 +83,14 @@ TEST_CASE(ConfirmedServerIdentityUsesRSAKeyBytes) {
 	CHECK(!ServerKeyConfirmationRequired(CheckServerKey(nullptr, nullptr)));
 }
 
+TEST_CASE(FingerprintPromptNamesTheImmediateConnectionAction) {
+	using Intro::details::ServerKeyConfirmText;
+	CHECK(ServerKeyConfirmText(ServerKeyCheck::Enroll).base
+		  == tr::lng_intro_server_trust_key_and_connect.base);
+	CHECK(ServerKeyConfirmText(ServerKeyCheck::Confirm).base
+		  == tr::lng_intro_server_identity_accept_new_key_now.base);
+}
+
 TEST_CASE(InvalidStoredServerKeyIsDistinctFromInvalidPresentedKey) {
 	const auto invalidPinned = MTP::details::RSAPublicKey();
 	const auto presented = MakeServerTestKey();

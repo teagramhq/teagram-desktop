@@ -697,7 +697,7 @@ void Domain::scheduleWriteAccounts() {
 		}
 		Main::details::WriteAccountsWithRetriesAsync(
 			[](auto task) { crl::async(std::move(task)); },
-			[=](auto task) { crl::on_main(this, std::move(task)); },
+			Main::details::AccountsWriteReply(this),
 			Main::details::MakeAsyncAccountsWriteSnapshotAdapter(
 				*_local, _local->prepareAccountsWrite()),
 			[=](int attempt) {

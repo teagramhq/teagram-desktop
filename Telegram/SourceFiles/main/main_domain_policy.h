@@ -8,6 +8,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/basic_types.h"
+#include "base/weak_ptr.h"
+#include "crl/crl_on_main.h"
 
 #include <cstddef>
 #include <map>
@@ -235,6 +237,13 @@ template <typename Storage, typename OnAttemptFailed,
 		std::forward<OnFailureMarkerWriteFailed>(onFailureMarkerWriteFailed)();
 	}
 	return flushed;
+}
+
+template <typename Domain>
+[[nodiscard]] auto AccountsWriteReply(Domain *domain) {
+	return [weak = base::make_weak(domain)](auto task) {
+		crl::on_main(weak, std::move(task));
+	};
 }
 
 template <typename RunAsync, typename RunOnMain, typename AccountStorage,

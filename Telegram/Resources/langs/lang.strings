@@ -447,6 +447,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_intro_server_fingerprint_enroll" = "{server} presented this RSA key fingerprint: {presented_fingerprint}\n\nBefore continuing, compare this number with the server RSA key fingerprint in the server's startup log. This is the only way to verify the server's MTProto identity. Cancel leaves this account unpinned.";
 "lng_intro_server_identity_cancel"    = "Cancel";
 "lng_intro_server_identity_continue"  = "Continue to confirmation";
+"lng_intro_server_trust_key_and_connect" = "Trust key and connect";
 "lng_intro_server_identity_accept_new_key_now" = "Accept new key and reconnect now";
 "lng_intro_server_identity_confirm_title" = "Confirm account deletion";
 "lng_intro_server_identity_confirm"   = "This is the final confirmation. Accepting permanently deletes this account's server-scoped keys, sessions, cached messages and peers, endpoint, and server identity before returning to enrollment. This cannot be undone.";
