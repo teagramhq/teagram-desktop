@@ -1955,6 +1955,13 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					return;
 				}
 				if (link.type == FragmentLinkV1::Type::SignUpInvite) {
+					const auto secret
+						= QString::fromLatin1(link.secret.toHex());
+					if (domain.addActivated(
+							environment, false, secret,
+							MTP::DefaultTeagramServerDiscoveryOrigin())) {
+						return;
+					}
 					auto sameServerInvite = false;
 					if (source) {
 						const auto &sourcePin = source->session()
@@ -1968,9 +1975,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 								sourcePin, MTP::CustomServerMatchesSelection);
 					}
 					auto pending = Main::PendingLinkedServer::ForInviteSecret(
-						selection.normalizedSelection,
-						QString::fromLatin1(link.secret.toHex()),
-						sameServerInvite, link.host);
+						selection.normalizedSelection, secret, sameServerInvite,
+						link.host);
 					domain.addLinkedServerActivated(environment,
 													std::move(pending));
 					return;

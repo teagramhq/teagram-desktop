@@ -23,6 +23,7 @@ struct SignupInviteSlot {
 	bool sameEnvironment = false;
 	bool defaultServer = false;
 	bool blocked = false;
+	bool hasOpenIntro = false;
 };
 
 struct DefaultServerLinkAccountSlot {
@@ -310,14 +311,19 @@ SelectSignupInviteWindow(Window *separateWindow, bool isActiveAccount,
 
 [[nodiscard]] inline std::optional<std::size_t>
 SelectSignupInviteSlot(const std::vector<SignupInviteSlot> &slots) {
+	auto sessionless = std::optional<std::size_t>();
 	for (auto i = std::size_t(0); i != slots.size(); ++i) {
 		const auto &slot = slots[i];
-		if (!slot.hasSession && slot.sameEnvironment && slot.defaultServer
-			&& !slot.blocked) {
+		if (slot.hasSession || !slot.sameEnvironment || !slot.defaultServer
+			|| slot.blocked) {
+			continue;
+		} else if (slot.hasOpenIntro) {
 			return i;
+		} else if (!sessionless) {
+			sessionless = i;
 		}
 	}
-	return std::nullopt;
+	return sessionless;
 }
 
 [[nodiscard]] constexpr bool

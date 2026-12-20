@@ -158,6 +158,33 @@ TEST_CASE(SignupInviteSlotSelectionRequiresAnUnsessionedDefaultOriginSlot) {
 	}
 }
 
+TEST_CASE(DefaultSignupInviteReachesTheOpenSessionlessDefaultIntro) {
+	using Main::details::DeliverSignupInviteToIntro;
+	using Main::details::SelectSignupInviteSlot;
+	using Main::details::SignupInviteSlot;
+
+	const auto slots = std::vector<SignupInviteSlot>{
+		{.sameEnvironment = true, .defaultServer = true},
+		{.sameEnvironment = true, .hasOpenIntro = true},
+		{.sameEnvironment = true, .defaultServer = true, .hasOpenIntro = true},
+	};
+	auto intros = std::vector<QString>(slots.size());
+	const auto selected = SelectSignupInviteSlot(slots);
+	CHECK(selected.has_value());
+	if (selected) {
+		DeliverSignupInviteToIntro(
+			false, slots[*selected].hasOpenIntro,
+			[&] {
+				intros[*selected] = u"signup-secret"_q;
+				return true;
+			},
+			[] { CHECK(false); });
+	}
+	CHECK(intros[0].isEmpty());
+	CHECK(intros[1].isEmpty());
+	CHECK_EQ(intros[2], u"signup-secret"_q);
+}
+
 TEST_CASE(SignupInviteSlotReuseDeliversSecretToOpenPrimaryIntro) {
 	using Main::details::DeliverSignupInviteToIntro;
 	using Main::details::SelectSignupInviteSlot;

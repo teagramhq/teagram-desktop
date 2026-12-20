@@ -443,6 +443,16 @@ void Domain::addLinkedServerActivated(MTP::Environment environment,
 bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 						  QString signupInviteSecret,
 						  QString signupInviteOrigin) {
+	const auto windowFor = [&](not_null<Main::Account *> account) {
+		return details::SelectSignupInviteWindow(
+			Core::App().separateWindowFor(account),
+			account.get() == _active.current(), [&] {
+				const auto primary = Core::App().activePrimaryWindow();
+				return primary && &primary->account() == account.get()
+						   ? primary
+						   : nullptr;
+			});
+	};
 	const auto added = [&](not_null<Main::Account *> account) {
 		const auto queueSignupInvite = [&] {
 			account->setPendingSignupInvite({
@@ -450,13 +460,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 				.discoveryOrigin = signupInviteOrigin,
 			});
 		};
-		Window::Controller *window = nullptr;
-		if (!newWindow) {
-			window = details::SelectSignupInviteWindow(
-				Core::App().separateWindowFor(account),
-				account.get() == _active.current(),
-				[] { return Core::App().activePrimaryWindow(); });
-		}
+		const auto window = newWindow ? nullptr : windowFor(account);
 		if (!signupInviteSecret.isEmpty()) {
 			const auto hasOpenIntro = window && window->widget()->hasIntro();
 			details::DeliverSignupInviteToIntro(
@@ -476,10 +480,11 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			activate(account);
 		}
 	};
-	if (accounts().size() < maxAccounts()) {
-		added(add(environment));
-		return true;
-	} else if (signupInviteSecret.isEmpty()) {
+	if (signupInviteSecret.isEmpty()) {
+		if (accounts().size() < maxAccounts()) {
+			added(add(environment));
+			return true;
+		}
 		for (auto &[index, account] : accounts()) {
 			if (details::CanReuseSessionlessAccount(
 					account->sessionExists(),
@@ -490,6 +495,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			}
 		}
 	} else {
+		// If no intro matches, the link handler creates a pinned account.
 		const auto &list = accounts();
 		auto slots = std::vector<details::SignupInviteSlot>();
 		slots.reserve(list.size());
@@ -500,15 +506,17 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			const auto hasSession = account->sessionExists();
 			const auto sameEnvironment
 				= account->mtp().environment() == environment;
+			const auto window = windowFor(account);
 			slots.push_back({
 				.hasSession = hasSession,
 				.sameEnvironment = sameEnvironment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
 				.blocked
-				= config.blocked()
+				= config.blocked() || account->hasPendingLinkedServer()
 				  || !details::CanReuseSessionlessAccount(
 					  hasSession, sameEnvironment,
 					  account->local().serverReenrollmentSlotReserved()),
+				.hasOpenIntro = window && window->widget()->hasIntro(),
 			});
 		}
 		if (const auto selected = details::SelectSignupInviteSlot(slots)) {
