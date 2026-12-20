@@ -235,6 +235,35 @@ struct details::PendingSessionCreation final {
 	}
 	[[nodiscard]] bool markedAuthorized() const { return _markedAuthorized; }
 	[[nodiscard]] UserId userId() const { return _userId; }
+	void setAuthorizationSnapshotMainDcKey(MTP::DcId mainDcId,
+										   const MTP::AuthKeysList &keys) {
+		_authorizationSnapshotCaptured = true;
+		_authorizationSnapshotMainDcId = mainDcId;
+		_authorizationSnapshotMainDcKey = nullptr;
+		for (const auto &key : keys) {
+			if (key && key->dcId() == mainDcId) {
+				_authorizationSnapshotMainDcKey = key;
+				break;
+			}
+		}
+	}
+	[[nodiscard]] bool
+	authorizationSnapshotMainDcKeyMatches(MTP::DcId mainDcId,
+										  const MTP::AuthKeysList &keys) const {
+		if (!_authorizationSnapshotCaptured) {
+			return true;
+		}
+		if (!_authorizationSnapshotMainDcKey
+			|| _authorizationSnapshotMainDcId != mainDcId) {
+			return false;
+		}
+		for (const auto &key : keys) {
+			if (key && key->dcId() == mainDcId) {
+				return key->equals(_authorizationSnapshotMainDcKey);
+			}
+		}
+		return false;
+	}
 	[[nodiscard]] bool provisionalCacheBinding() const {
 		return _provisionalCacheBinding;
 	}
@@ -432,6 +461,9 @@ struct details::PendingSessionCreation final {
 	QByteArray _previousOptions;
 	bool _markedAuthorized = false;
 	UserId _userId;
+	bool _authorizationSnapshotCaptured = false;
+	MTP::DcId _authorizationSnapshotMainDcId = 0;
+	MTP::AuthKeyPtr _authorizationSnapshotMainDcKey;
 	bool _provisionalCacheBinding = false;
 	Storage::ServerCacheBinding _cacheBinding;
 	std::shared_ptr<std::atomic_bool> _cacheBindingCreated;
@@ -1012,7 +1044,18 @@ bool Account::createSession(
 			}
 			_local->writeMtpAuthorizationAsync(
 				pending->cancellation(),
-				[=] { return serializeMtpAuthorization(pending->userId()); },
+				[=] {
+					const auto serialized
+						= serializeMtpAuthorization(pending->userId());
+					if (_mtp) {
+						pending->setAuthorizationSnapshotMainDcKey(
+							_mtp->mainDcId(), _mtp->getKeysForWrite());
+					} else {
+						pending->setAuthorizationSnapshotMainDcKey(MTP::DcId(),
+																   {});
+					}
+					return serialized;
+				},
 				crl::guard(this,
 						   [=](bool committed) {
 							   finishPendingSessionCreation(pending, committed);
@@ -1115,6 +1158,13 @@ bool Account::isCurrent(
 								   _mtp->dcOptions().customServer());
 }
 
+bool Account::isCurrentAuthorizationSnapshot(
+	const std::shared_ptr<PendingSessionCreation> &pending) const {
+	return isCurrent(pending)
+		   && pending->authorizationSnapshotMainDcKeyMatches(
+			   _mtp->mainDcId(), _mtp->getKeysForWrite());
+}
+
 bool Account::isCurrentAuthorizationReset(uint64 generation,
 										  const MTP::Instance *instance,
 										  const MTP::CustomServer &pin) const {
@@ -1161,7 +1211,7 @@ bool Account::handlePendingAuthorizationFailure(
 	if (!pending->authorizationFailureHandled()) {
 		pending->markAuthorizationFailureHandled();
 		if (!_loggingOut) {
-			loggedOut(loggedOutUserId());
+			loggedOut(loggedOutUserId(), _storedSessionRestorePending);
 		}
 	}
 	return true;
@@ -1243,7 +1293,7 @@ void Account::finishPendingSessionCreation(
 		return;
 	}
 	const auto valid = _pendingSessionCreation == pending && !_loggingOut
-					   && isCurrent(pending)
+					   && isCurrentAuthorizationSnapshot(pending)
 					   && !pending->cancellation()->cancelled() && !_session
 					   && !_sessionValue.current()
 					   && !pending->authorizationFailureObserved();
@@ -1253,6 +1303,8 @@ void Account::finishPendingSessionCreation(
 							: (_loggingOut) ? u"logout is in progress"_q
 							: (!isCurrent(pending))
 								? u"the MTP instance or server pin changed"_q
+							: (!isCurrentAuthorizationSnapshot(pending))
+								? u"the main DC authorization key changed"_q
 							: (pending->cancellation()->cancelled())
 								? u"the attempt was canceled"_q
 							: (_session || _sessionValue.current())
@@ -1292,9 +1344,10 @@ void Account::finishPendingSessionCreation(
 				destroyMtpKeys(base::take(_mtpKeysToDestroy));
 			}
 			Core::App().downloadManager().trackSession(_session.get());
+			const auto attemptSession = _session.get();
 			_sessionUserId = 0;
 			const auto weak = base::make_weak(this);
-			_sessionValue = _session.get();
+			_sessionValue = attemptSession;
 			const auto strong = weak.get();
 			if (!strong) {
 				LOG(("MTP Error: discarded the durable authorization because "
@@ -1309,6 +1362,7 @@ void Account::finishPendingSessionCreation(
 			if (!strong->_session
 				|| strong->_sessionValue.current() != strong->_session.get()
 				|| strong->_loggingOut || !strong->isCurrent(pending)
+				|| !strong->isCurrentAuthorizationSnapshot(pending)
 				|| pending->cancellation()->cancelled()
 				|| pending->authorizationFailureObserved()
 				|| !pending->tryCompletePublication()) {
@@ -1320,6 +1374,10 @@ void Account::finishPendingSessionCreation(
 						  ? u"a session-value observer replaced the publication"_q
 					  : strong->_loggingOut
 						  ? u"logout began during publication"_q
+					  : !strong->isCurrent(pending)
+						  ? u"the MTP instance or server pin changed during publication"_q
+					  : !strong->isCurrentAuthorizationSnapshot(pending)
+						  ? u"the main DC authorization key changed during publication"_q
 					  : pending->cancellation()->cancelled()
 						  ? u"session creation was canceled during publication"_q
 					  : pending->authorizationFailureObserved()
@@ -1330,6 +1388,20 @@ void Account::finishPendingSessionCreation(
 						.arg(reason));
 				if (pending->state()
 					== PendingSessionCreation::State::RestoringIntent) {
+					if (const auto afterObservers = weak.get();
+						afterObservers
+						&& afterObservers->_session.get() == attemptSession) {
+						if (afterObservers->_sessionValue.current()
+							== attemptSession) {
+							afterObservers->_sessionValue = nullptr;
+						}
+						if (const auto afterUnpublish = weak.get();
+							afterUnpublish
+							&& afterUnpublish->_session.get()
+								   == attemptSession) {
+							afterUnpublish->_session.reset();
+						}
+					}
 					return;
 				}
 				if (pending->authorizationFailureObserved()) {
@@ -1690,8 +1762,9 @@ QByteArray Account::serializeMtpAuthorization(bool *hasKeys) const {
 std::optional<QByteArray>
 Account::serializeMtpAuthorization(UserId userId) const {
 	auto hasKeys = false;
-	return details::WithMtpAuthorizationUserId(
-		serializeMtpAuthorization(&hasKeys), userId.bare, hasKeys);
+	auto serialized = serializeMtpAuthorization(&hasKeys);
+	return details::WithMtpAuthorizationUserId(std::move(serialized),
+											   userId.bare, hasKeys);
 }
 
 void Account::setSessionUserId(UserId userId) {
@@ -2069,12 +2142,22 @@ void Account::logOut() {
 	}
 	_loggingOut = true;
 	const auto userId = loggedOutUserId();
+	const auto storedSessionRestoreWasPending = _storedSessionRestorePending;
 	cancelPendingSessionCreation();
+	const auto done
+		= [=] { loggedOut(userId, storedSessionRestoreWasPending); };
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	if (_interceptLogoutForRegressionTest) {
+		_interceptLogoutForRegressionTest = false;
+		_logoutDoneForRegressionTest = done;
+		return;
+	}
+#endif
 	if (_mtp) {
-		_mtp->logout([=] { loggedOut(userId); });
+		_mtp->logout(done);
 	} else {
 		// We log out because we've forgotten passcode.
-		loggedOut(userId);
+		done();
 	}
 }
 
@@ -2084,7 +2167,7 @@ bool Account::loggingOut() const {
 
 void Account::forcedLogOut() {
 	if (sessionExists() || _pendingSessionCreation) {
-		loggedOut(loggedOutUserId());
+		loggedOut(loggedOutUserId(), _storedSessionRestorePending);
 	}
 }
 
@@ -2102,8 +2185,8 @@ UserId Account::loggedOutUserId() {
 	return _sessionUserId;
 }
 
-void Account::loggedOut(UserId sessionUserId) {
-	const auto storedSessionRestoreWasPending = _storedSessionRestorePending;
+void Account::loggedOut(UserId sessionUserId,
+						bool storedSessionRestoreWasPending) {
 	cancelPendingSessionCreation();
 	_loggingOut = false;
 	cancelServerEndpointRefresh();

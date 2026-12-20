@@ -239,6 +239,8 @@ private:
 	void discardStaleAuthorizationState();
 	[[nodiscard]] bool isCurrent(
 		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
+	[[nodiscard]] bool isCurrentAuthorizationSnapshot(
+		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
 	[[nodiscard]] bool handlePendingAuthorizationFailure(
 		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	void rollbackPendingServerCacheBinding(
@@ -261,7 +263,7 @@ private:
 	void cancelServerEndpointRefresh();
 
 	[[nodiscard]] UserId loggedOutUserId();
-	void loggedOut(UserId sessionUserId);
+	void loggedOut(UserId sessionUserId, bool storedSessionRestoreWasPending);
 	void destroySession(DestroyReason reason);
 	void finishPendingSessionCreation(
 		const std::shared_ptr<details::PendingSessionCreation> &pending,
@@ -344,6 +346,8 @@ private:
 	std::optional<Storage::ServerCacheBinding> _forgetBindingForRegressionTest;
 	Fn<void()> _beforePendingSessionPublicationForRegressionTest;
 	Fn<void()> _beforePendingSessionRollbackResumeForRegressionTest;
+	bool _interceptLogoutForRegressionTest = false;
+	Fn<void()> _logoutDoneForRegressionTest;
 #endif
 	bool _restoredSession = false;
 	bool _serverCacheBindingMismatchPending = false;

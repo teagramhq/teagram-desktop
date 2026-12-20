@@ -1779,6 +1779,43 @@ TEST_CASE(MtpAuthorizationSnapshotRejectsEmptyKeyLists) {
 			   .has_value());
 }
 
+TEST_CASE(AccountMtpAuthorizationSnapshotPersistsUserIdWithKeys) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto dataName = u"authorization_snapshot"_q;
+	auto domain = Main::Domain(dataName);
+	auto account = std::make_unique<Main::Account>(&domain, dataName, 0);
+	account->prepareToStartAdded(MakeEnrollmentStorageKey());
+	account->start(MakeEnrollmentConfig());
+	CHECK(account->mtp().dcOptions().markAuthorized(2));
+
+	const auto userId = UserId(4242);
+	account->setSessionUserId(userId);
+	CHECK(!account->serializeMtpAuthorization(userId).has_value());
+	account->mtp().dcPersistentKeyChanged(2, MakeEndpointRefreshAuthKey(0x42));
+	const auto serialized = account->serializeMtpAuthorization(userId);
+	CHECK(serialized.has_value());
+	if (serialized) {
+		auto stream = QDataStream(*serialized);
+		stream.setVersion(QDataStream::Qt_5_1);
+		auto tag = quint64(0);
+		auto storedUserId = quint64(0);
+		auto mainDcId = qint32(0);
+		auto keyCount = qint32(0);
+		stream >> tag >> storedUserId;
+		stream >> mainDcId >> keyCount;
+		CHECK_EQ(mainDcId, 2);
+		CHECK_EQ(keyCount, 1);
+		CHECK_EQ(storedUserId, userId.bare);
+	}
+}
+
 TEST_CASE(AccountResetCacheRemovalDoesNotBlockSyncMtpWrite) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

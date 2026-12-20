@@ -315,6 +315,14 @@ class AccountLifecycleRegressionAccess {
 	static void resetAuthorizationKeys(Main::Account &account) {
 		account.resetAuthorizationKeys();
 	}
+	static void interceptNextLogout(Main::Account &account) {
+		account._interceptLogoutForRegressionTest = true;
+	}
+	static void completeInterceptedLogout(Main::Account &account) {
+		if (auto done = base::take(account._logoutDoneForRegressionTest)) {
+			done();
+		}
+	}
 	[[nodiscard]] static std::optional<Storage::ServerCacheBinding>
 	forgetBindingForRegressionTest(const Main::Account &account) {
 		return account._forgetBindingForRegressionTest;
@@ -20891,6 +20899,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			})) {
 		return false;
 	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x62));
 	ChannelSaveRequestCapture capture{
 		.instance = &account->mtp(),
 		.usernameSessionOnly = true,
@@ -21049,6 +21058,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	});
 	account->forcedLogOut();
 	account->setSessionUserId(userId);
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x63));
 	// Put the queued binding cleanup between logout and the immediate sign-in.
 	const auto bindingFiles
 		= account->local().serverCacheBindingFilesForRegressionTest();
@@ -22703,6 +22713,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not pin the cache-binding retry fixture");
 	}
+	rollbackRetryAccount->mtp().dcPersistentKeyChanged(2,
+													   RegressionAuthKey(0x64));
 	const auto preservedBinding = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,
 		.fingerprint = originalFingerprint,
@@ -23252,6 +23264,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("map-write failure fixture did not return "
 									"to a clean enrolled state");
 	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x65));
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
 	if (!account->local().writeMtpAuthorizationFailure()) {
@@ -23638,6 +23651,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				role);
 			return false;
 		}
+		stored->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x66));
 		stored->setSessionUserId(userId);
 		stored->createSessionAsync(RegressionUser(userId, true, QString()),
 								   std::make_unique<Main::SessionSettings>(),
@@ -24150,6 +24164,100 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("could not seed the post-cleanup account "
 									"cache payload for Forget tests");
 	}
+	const auto ordinaryLogoutKey = RegressionAuthKey(0x69);
+	account->mtp().dcPersistentKeyChanged(2, ordinaryLogoutKey);
+	account->setSessionUserId(UserId(4242));
+	auto ordinaryLogoutSetupCompleted = false;
+	auto ordinaryLogoutSetupSucceeded = false;
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[&](bool created) {
+									ordinaryLogoutSetupSucceeded = created;
+									ordinaryLogoutSetupCompleted = true;
+								});
+	if (!WaitForRegressionCondition(
+			[&] { return ordinaryLogoutSetupCompleted; })
+		|| !ordinaryLogoutSetupSucceeded || !account->sessionExists()) {
+		return failAccountLifecycle(
+			"could not prepare ordinary logout during stored restore");
+	}
+	const auto ordinaryLogoutBinding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = originalFingerprint,
+		.userIdKnown = true,
+		.userId = 4242,
+	};
+	auto ordinaryLogoutBindingRemoved = false;
+	auto ordinaryLogoutBindingRemovalSucceeded = false;
+	account->local().rollbackServerCacheBindingAsync(
+		ordinaryLogoutBinding, [&](bool removed) {
+			ordinaryLogoutBindingRemovalSucceeded = removed;
+			ordinaryLogoutBindingRemoved = true;
+		});
+	if (!WaitForRegressionCondition(
+			[&] { return ordinaryLogoutBindingRemoved; })
+		|| !ordinaryLogoutBindingRemovalSucceeded
+		|| !Storage::details::Sync()) {
+		return failAccountLifecycle(
+			"could not remove the ordinary logout cache binding");
+	}
+	auto ordinaryRestoreWritesPaused = false;
+	const auto resumeOrdinaryRestoreWrites = gsl::finally([&] {
+		if (ordinaryRestoreWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &ordinaryRestoreWritesPaused)) {
+		return failAccountLifecycle(
+			"could not restart with ordinary logout cache binding pending");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	const auto ordinaryRestoreWindow = Core::App().activePrimaryWindow();
+	auto ordinaryRestoreFailureSignals = 0;
+	auto ordinaryRestoreFailureLifetime = rpl::lifetime();
+	account->sessionRestoreFailed()
+		| rpl::on_next([&] { ++ordinaryRestoreFailureSignals; },
+					   ordinaryRestoreFailureLifetime);
+	if (!ordinaryRestoreWindow || ordinaryRestoreWindow->id().account != account
+		|| !account->storedSessionRestorePending()
+		|| Tests::AccountLifecycleRegressionAccess::
+			pendingAuthorizationWriteStarted(*account)
+		|| ordinaryRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle("ordinary logout fixture did not enter the "
+									"stored-session placeholder");
+	}
+	Tests::AccountLifecycleRegressionAccess::interceptNextLogout(*account);
+	account->logOut();
+	if (!account->loggingOut() || account->sessionExists()
+		|| account->storedSessionRestorePending()
+		|| ordinaryRestoreFailureSignals != 0
+		|| ordinaryRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"ordinary logout changed the placeholder before logout completed");
+	}
+	Tests::AccountLifecycleRegressionAccess::completeInterceptedLogout(
+		*account);
+	if (account->loggingOut() || account->sessionExists()
+		|| account->storedSessionRestorePending()
+		|| ordinaryRestoreFailureSignals != 1
+		|| !ordinaryRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"ordinary logout did not reveal the intro exactly once");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	ordinaryRestoreWritesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			return !account->authorizationResetPending()
+				   && !account->sessionCreationPending();
+		})
+		|| ordinaryRestoreFailureSignals != 1
+		|| !ordinaryRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"the canceled restore changed the intro after ordinary logout");
+	}
+	static_cast<void>(Storage::details::Sync());
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x6A));
 
 	account->setSessionUserId(UserId(4242));
 	qputenv(failureVariable.constData(), "1");
@@ -24523,7 +24631,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			observerResetResult = created;
 			++observerResetCompletionCalls;
 		});
-	for (auto round = 0; round < 4; ++round) {
+	for (auto round = 0; round < 5; ++round) {
 		if (round > 0) {
 			QCoreApplication::processEvents();
 		}
@@ -24642,6 +24750,103 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			   != Storage::ServerCacheBindingStatus::None) {
 		return failAccountLifecycle("observer-driven re-enrollment restored "
 									"authorization or its old pin");
+	}
+
+	auto changingKeyAccount = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-main-key-removal"_q, 0);
+	changingKeyAccount->prepareToStartAdded(
+		restoredBlocked->local().peekLegacyLocalKey());
+	changingKeyAccount->start(
+		std::make_unique<MTP::Config>(MTP::Environment::Production));
+	changingKeyAccount->mtp().stopForServerEnrollment();
+	const auto changingKeyUser = UserId(5254);
+	if (!ConfigurePinnedServer(
+			not_null<Main::Account *>(changingKeyAccount.get()), originalKey)
+		|| !changingKeyAccount->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = changingKeyUser.bare,
+			})) {
+		return failAccountLifecycle(
+			"could not prepare the pending main-DC key removal fixture");
+	}
+	changingKeyAccount->mtp().dcPersistentKeyChanged(2,
+													 RegressionAuthKey(0x68));
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::PauseWriteSchedulingForTest();
+	auto changingKeyWritesPaused = true;
+	const auto resumeChangingKeyWrites = gsl::finally([&] {
+		if (changingKeyWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	auto changingKeyCompletion = false;
+	auto changingKeyResult = true;
+	changingKeyAccount->createSessionAsync(
+		RegressionUser(changingKeyUser, true, QString()),
+		std::make_unique<Main::SessionSettings>(), [&](bool created) {
+			changingKeyResult = created;
+			changingKeyCompletion = true;
+		});
+	for (auto phase = 0; phase < 2; ++phase) {
+		if (phase > 0) {
+			QCoreApplication::processEvents();
+		}
+		if (!drainPausedAccountWritePhase(*changingKeyAccount)) {
+			return failAccountLifecycle(
+				"main-DC key removal fixture failed to drain its snapshot");
+		}
+	}
+	QCoreApplication::processEvents();
+	if (!changingKeyAccount->sessionCreationPending() || changingKeyCompletion
+		|| !changingKeyAccount->local()
+				.mtpAuthorizationFailureMarkerPresent()) {
+		return failAccountLifecycle(
+			"main-DC key removal did not pause during intent clearing");
+	}
+	changingKeyAccount->mtp().dcPersistentKeyChanged(2, nullptr);
+	QCoreApplication::processEvents();
+	if (!drainPausedAccountWritePhase(*changingKeyAccount)) {
+		return failAccountLifecycle(
+			"main-DC key removal fixture failed to drain intent clearing");
+	}
+	QCoreApplication::processEvents();
+	if (!changingKeyAccount->sessionCreationPending()
+		|| changingKeyCompletion) {
+		return failAccountLifecycle(
+			"main-DC key removal completed before marker restoration");
+	}
+	if (!drainPausedAccountWritePhase(*changingKeyAccount)) {
+		return failAccountLifecycle(
+			"main-DC key removal fixture failed to restore its marker");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	changingKeyWritesPaused = false;
+	if (!WaitForRegressionCondition([&] { return changingKeyCompletion; })
+		|| changingKeyResult || changingKeyAccount->sessionExists()
+		|| !changingKeyAccount->local()
+				.mtpAuthorizationFailureMarkerPresent()) {
+		return failAccountLifecycle(
+			"main-DC key removal published its stale authorization snapshot");
+	}
+	static_cast<void>(Storage::details::Sync());
+	changingKeyAccount.reset();
+	auto changedKeyRestart = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-main-key-removal"_q, 0);
+	auto changedKeyConfig = changedKeyRestart->prepareToStart(
+		restoredBlocked->local().peekLegacyLocalKey());
+	if (!changedKeyConfig) {
+		changedKeyConfig
+			= std::make_unique<MTP::Config>(MTP::Environment::Production);
+	}
+	changedKeyRestart->start(std::move(changedKeyConfig));
+	if (changedKeyRestart->sessionExists()
+		|| !changedKeyRestart->local().mtpAuthorizationWriteFailed()
+		|| !changedKeyRestart->mtp().dcOptions().blocked()) {
+		return failAccountLifecycle(
+			"main-DC key removal did not keep restart closed");
 	}
 
 	unenrolled
@@ -24782,7 +24987,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			reentrantLogoutResult = created;
 			reentrantLogoutCompletion = true;
 		});
-	for (auto round = 0; round < 4; ++round) {
+	for (auto round = 0; round < 5; ++round) {
 		if (round > 0) {
 			QCoreApplication::processEvents();
 		}
@@ -25202,6 +25407,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(
 		*staleFailureAccount);
 	staleFailureAccount->setSessionUserId(staleFailureUser);
+	staleFailureAccount->mtp().dcPersistentKeyChanged(2,
+													  RegressionAuthKey(0x67));
 	const auto replacedMtpAttempt = std::make_shared<StaleAttemptCompletion>();
 	staleFailureAccount->createSessionAsync(
 		RegressionUser(staleFailureUser, true, QString()),
@@ -25412,7 +25619,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (clearedCancel->calls != 0) {
 			return "cancel-after-clear attempt completed before the cancel";
 		}
-		if (stage == 4
+		if (stage == 5
 			&& cancelAccount->local().mtpAuthorizationFailureMarkerPresent()) {
 			return "marker removal did not land before its final callback was "
 				   "held";
@@ -25475,7 +25682,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		}
 		Storage::details::ResumeWriteSchedulingForTest();
 		writesPaused = false;
-		if (stage == 4 && markerAfterCancel) {
+		if (stage == 5 && markerAfterCancel) {
 			return "cancel after the intent clear wrote the marker "
 				   "synchronously";
 		}
@@ -25517,7 +25724,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		}
 		return nullptr;
 	};
-	for (const auto stage : {1, 2, 3, 4}) {
+	for (const auto stage : {1, 2, 3, 4, 5}) {
 		for (const auto failRestore : {false, true}) {
 			if (const auto reason = runClearedCancel(stage, failRestore)) {
 				return failAccountLifecycle(reason);
@@ -25655,7 +25862,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			reentrantResult = created;
 			reentrantCompletion = true;
 		});
-	for (auto round = 0; round < 4; ++round) {
+	for (auto round = 0; round < 5; ++round) {
 		if (round > 0) {
 			QCoreApplication::processEvents();
 		}
