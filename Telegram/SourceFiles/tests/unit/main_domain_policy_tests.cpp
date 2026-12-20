@@ -798,7 +798,7 @@ TEST_CASE(RejectedPasscodeFallbackKeepsShutdownAccountSnapshot) {
 		domain.local().setPasscodeAsync(newPasscode,
 										[](Storage::PasscodeChangeResult) {});
 		CHECK_EQ(int(workers.size()), 1);
-		const auto pendingSnapshot = domain.local().prepareAccountsWrite();
+		auto pendingSnapshot = domain.local().prepareAccountsWrite();
 		if (!workers.empty()) {
 			auto worker = std::thread(
 				[task = std::move(workers.front())]() mutable { task(); });
