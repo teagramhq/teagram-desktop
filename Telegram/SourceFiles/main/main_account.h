@@ -274,6 +274,7 @@ private:
 		std::shared_ptr<details::PendingSessionCreation> replacing = nullptr);
 	void clearPendingSessionCreation(
 		const std::shared_ptr<details::PendingSessionCreation> &pending);
+	[[nodiscard]] QByteArray serializeMtpAuthorization(bool *hasKeys) const;
 	void finishPendingSessionCreationAfterFailureMarker(
 		const std::shared_ptr<details::PendingSessionCreation> &pending,
 		bool written);

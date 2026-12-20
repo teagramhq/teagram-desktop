@@ -31,6 +31,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDataStream>
 #include <QtCore/QDir>
 #include <QtCore/QDirIterator>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QEventLoop>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -49,6 +50,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1769,6 +1771,83 @@ TEST_CASE(MtpAuthorizationLifecycleWriteSurvivesCleanAccountRestart) {
 	}
 
 	CHECK_EQ(restored, serialized);
+}
+
+TEST_CASE(MtpAuthorizationSnapshotRejectsEmptyKeyLists) {
+	const auto dataName = u"empty-mtp-authorization"_q;
+	auto domain = Main::Domain(dataName);
+	auto account = Main::Account(&domain, dataName, 0);
+
+	CHECK(!account.serializeMtpAuthorization(UserId(4242)).has_value());
+}
+
+TEST_CASE(AccountResetCacheRemovalDoesNotBlockSyncMtpWrite) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"/tdata/account/"_q;
+	const auto tempPath = directory.path() + u"/tdata/temp_account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto cacheFiles = 16'384;
+	const auto cacheFileContents = QByteArray(8 * 1024, 'x');
+	for (auto i = 0; i != cacheFiles; ++i) {
+		if (!(i % 256)) {
+			CHECK(QDir().mkpath(tempPath + u"cache/"_q
+								+ QString::number(i / 256) + '/'));
+		}
+		QFile file(tempPath + u"cache/"_q + QString::number(i / 256) + '/'
+				   + QString::number(i));
+		CHECK(file.open(QIODevice::WriteOnly));
+		CHECK_EQ(file.write(cacheFileContents), cacheFileContents.size());
+	}
+
+	auto account = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray("auth"); }, nullptr, nullptr,
+		tempPath);
+	auto writesPaused = true;
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	account->reset([](bool) {});
+
+	auto timer = QElapsedTimer();
+	timer.start();
+	const auto written = account->writeMtpData(true);
+	const auto elapsed = timer.nsecsElapsed();
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+
+	std::fprintf(stderr,
+				 "account_reset_sync_mtp_write_ms=%.3f cache_files=%d "
+				 "cache_bytes=%lld\n",
+				 double(elapsed) / 1'000'000.0, cacheFiles,
+				 qint64(cacheFiles) * cacheFileContents.size());
+	CHECK(written);
+	CHECK(elapsed < 100'000'000);
+
+	auto cleanup = QEventLoop();
+	auto poll = QTimer();
+	poll.setInterval(10);
+	QObject::connect(&poll, &QTimer::timeout, &cleanup, [&] {
+		if (!QDir(tempPath).exists()) {
+			cleanup.quit();
+		}
+	});
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &cleanup, &QEventLoop::quit);
+	poll.start();
+	timeout.start(10'000);
+	cleanup.exec();
+	CHECK(!QDir(tempPath).exists());
 }
 
 TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {

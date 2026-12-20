@@ -921,8 +921,7 @@ void Account::reset(Fn<void(bool)> done) {
 
 	_mapChanged = true;
 
-	const auto cleanup = [base = _basePath, temp = _tempPath,
-						  names = std::move(names), wvbots, wvother] {
+	const auto cleanupFiles = [base = _basePath, names = std::move(names)] {
 		auto success = true;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 		const auto failFileRemovalPath
@@ -980,6 +979,10 @@ void Account::reset(Fn<void(bool)> done) {
 				}
 			}
 		}
+		return success;
+	};
+	const auto cleanupDirectories = [temp = _tempPath, wvbots, wvother] {
+		auto success = true;
 		const auto removeDirectory = [&](const QString &path) {
 			if (path.isEmpty()) {
 				return true;
@@ -1029,16 +1032,28 @@ void Account::reset(Fn<void(bool)> done) {
 		accepted = writeMap() && accepted;
 		accepted = writeMtpData() && accepted;
 		details::QueueFileOperation(u"account-reset-cleanup"_q, _basePath,
-									cleanup);
+									cleanupFiles);
 	}
-	batch->finish(accepted, [done = std::move(done)](bool written) mutable {
+	batch->finish(accepted, [cleanupDirectories,
+							 done = std::move(done)](bool written) mutable {
 		if (!written) {
 			LOG(("Local Storage Error: could not flush account reset "
 				 "writes."));
 		}
-		if (done) {
-			done(written);
-		}
+		crl::async([cleanupDirectories = std::move(cleanupDirectories),
+					done = std::move(done), written]() mutable {
+			const auto directoriesCleaned = cleanupDirectories();
+			if (!directoriesCleaned) {
+				LOG(("Local Storage Error: account reset directory "
+					 "cleanup failed."));
+			}
+			if (done) {
+				crl::on_main([done = std::move(done), written,
+							  directoriesCleaned]() mutable {
+					done(written && directoriesCleaned);
+				});
+			}
+		});
 	});
 }
 

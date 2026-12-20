@@ -1605,10 +1605,19 @@ void Account::setLegacyMtpKey(std::shared_ptr<MTP::AuthKey> key) {
 }
 
 QByteArray Account::serializeMtpAuthorization() const {
-	const auto serialize = [&](
-			MTP::DcId mainDcId,
-			const MTP::AuthKeysList &keys,
-			const MTP::AuthKeysList &keysToDestroy) {
+	return serializeMtpAuthorization(nullptr);
+}
+
+QByteArray Account::serializeMtpAuthorization(bool *hasKeys) const {
+	if (hasKeys) {
+		*hasKeys = false;
+	}
+	const auto serialize = [&](MTP::DcId mainDcId,
+							   const MTP::AuthKeysList &keys,
+							   const MTP::AuthKeysList &keysToDestroy) {
+		if (hasKeys) {
+			*hasKeys = !keys.empty() || !keysToDestroy.empty();
+		}
 		const auto keysSize = [](auto &list) {
 			const auto keyDataSize = MTP::AuthKey::Data().size();
 			return sizeof(qint32)
@@ -1680,8 +1689,9 @@ QByteArray Account::serializeMtpAuthorization() const {
 
 std::optional<QByteArray>
 Account::serializeMtpAuthorization(UserId userId) const {
-	auto result = serializeMtpAuthorization();
-	if (result.isEmpty()) {
+	auto hasKeys = false;
+	auto result = serializeMtpAuthorization(&hasKeys);
+	if (!hasKeys) {
 		LOG(("MTP Error: authorization snapshot has an empty key set."));
 		return std::nullopt;
 	}
