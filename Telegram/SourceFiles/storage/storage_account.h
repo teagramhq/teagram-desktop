@@ -47,6 +47,11 @@ namespace details {
 struct ReadSettingsContext;
 struct FileReadDescriptor;
 class WriteCancellation;
+
+void QueueAccountResetWrites(const QString &basePath, Fn<bool()> writeMap,
+							 Fn<bool()> writeMtpData, Fn<bool()> cleanupFiles,
+							 Fn<bool()> cleanupDirectories,
+							 Fn<void(bool)> done);
 } // namespace details
 
 class EncryptionKey;

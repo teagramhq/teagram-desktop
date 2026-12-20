@@ -1025,36 +1025,10 @@ void Account::reset(Fn<void(bool)> done) {
 		success = removeDirectory(temp) && success;
 		return success;
 	};
-	auto batch = std::make_shared<details::WriteBatch>();
-	auto accepted = true;
-	{
-		details::WriteBatchScope scope(batch, nullptr);
-		accepted = writeMap() && accepted;
-		accepted = writeMtpData() && accepted;
-		details::QueueFileOperation(u"account-reset-cleanup"_q, _basePath,
-									cleanupFiles);
-	}
-	batch->finish(accepted, [cleanupDirectories,
-							 done = std::move(done)](bool written) mutable {
-		if (!written) {
-			LOG(("Local Storage Error: could not flush account reset "
-				 "writes."));
-		}
-		crl::async([cleanupDirectories = std::move(cleanupDirectories),
-					done = std::move(done), written]() mutable {
-			const auto directoriesCleaned = cleanupDirectories();
-			if (!directoriesCleaned) {
-				LOG(("Local Storage Error: account reset directory "
-					 "cleanup failed."));
-			}
-			if (done) {
-				crl::on_main([done = std::move(done), written,
-							  directoriesCleaned]() mutable {
-					done(written && directoriesCleaned);
-				});
-			}
-		});
-	});
+	details::QueueAccountResetWrites(
+		_basePath, [this] { return writeMap(); },
+		[this] { return writeMtpData(); }, std::move(cleanupFiles),
+		std::move(cleanupDirectories), std::move(done));
 }
 
 void Account::writeLocations() {

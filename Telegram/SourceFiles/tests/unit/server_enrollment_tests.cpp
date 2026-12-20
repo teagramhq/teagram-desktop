@@ -1774,11 +1774,9 @@ TEST_CASE(MtpAuthorizationLifecycleWriteSurvivesCleanAccountRestart) {
 }
 
 TEST_CASE(MtpAuthorizationSnapshotRejectsEmptyKeyLists) {
-	const auto dataName = u"empty-mtp-authorization"_q;
-	auto domain = Main::Domain(dataName);
-	auto account = Main::Account(&domain, dataName, 0);
-
-	CHECK(!account.serializeMtpAuthorization(UserId(4242)).has_value());
+	const auto serialized = QByteArray(20, '\0');
+	CHECK(!Main::details::WithMtpAuthorizationUserId(serialized, 4242, false)
+			   .has_value());
 }
 
 TEST_CASE(AccountResetCacheRemovalDoesNotBlockSyncMtpWrite) {
@@ -1806,9 +1804,15 @@ TEST_CASE(AccountResetCacheRemovalDoesNotBlockSyncMtpWrite) {
 		CHECK_EQ(file.write(cacheFileContents), cacheFileContents.size());
 	}
 
+	QDir().mkpath(basePath);
+	const auto orderedFilePath = basePath + u"reset-file"_q;
+	{
+		QFile file(orderedFilePath);
+		CHECK(file.open(QIODevice::WriteOnly));
+		CHECK_EQ(file.write("reset"), 5);
+	}
 	auto account = MakeEnrollmentStorageAccount(
-		basePath, key, [] { return QByteArray("auth"); }, nullptr, nullptr,
-		tempPath);
+		basePath, key, [] { return QByteArray("auth"); });
 	auto writesPaused = true;
 	Storage::details::PauseWriteSchedulingForTest();
 	const auto resumeWrites = gsl::finally([&] {
@@ -1816,7 +1820,10 @@ TEST_CASE(AccountResetCacheRemovalDoesNotBlockSyncMtpWrite) {
 			Storage::details::ResumeWriteSchedulingForTest();
 		}
 	});
-	account->reset([](bool) {});
+	Storage::details::QueueAccountResetWrites(
+		basePath, [] { return true; }, [&] { return account->writeMtpData(); },
+		[=] { return QFile::remove(orderedFilePath); },
+		[=] { return QDir(tempPath).removeRecursively(); }, [](bool) {});
 
 	auto timer = QElapsedTimer();
 	timer.start();
@@ -1824,6 +1831,7 @@ TEST_CASE(AccountResetCacheRemovalDoesNotBlockSyncMtpWrite) {
 	const auto elapsed = timer.nsecsElapsed();
 	Storage::details::ResumeWriteSchedulingForTest();
 	writesPaused = false;
+	CHECK(!QFileInfo::exists(orderedFilePath));
 
 	std::fprintf(stderr,
 				 "account_reset_sync_mtp_write_ms=%.3f cache_files=%d "

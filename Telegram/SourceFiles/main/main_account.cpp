@@ -1690,25 +1690,8 @@ QByteArray Account::serializeMtpAuthorization(bool *hasKeys) const {
 std::optional<QByteArray>
 Account::serializeMtpAuthorization(UserId userId) const {
 	auto hasKeys = false;
-	auto result = serializeMtpAuthorization(&hasKeys);
-	if (!hasKeys) {
-		LOG(("MTP Error: authorization snapshot has an empty key set."));
-		return std::nullopt;
-	}
-	auto stream = QDataStream(&result, QIODevice::ReadWrite);
-	stream.setVersion(QDataStream::Qt_5_1);
-	if (stream.skipRawData(sizeof(quint64)) != sizeof(quint64)) {
-		LOG(("MTP Error: authorization snapshot is too short to carry the "
-			 "user id."));
-		return std::nullopt;
-	}
-	stream << quint64(userId.bare);
-	if (stream.status() != QDataStream::Ok) {
-		LOG(("MTP Error: authorization snapshot stream failed with status %1.")
-				.arg(int(stream.status())));
-		return std::nullopt;
-	}
-	return std::optional<QByteArray>(std::move(result));
+	return details::WithMtpAuthorizationUserId(
+		serializeMtpAuthorization(&hasKeys), userId.bare, hasKeys);
 }
 
 void Account::setSessionUserId(UserId userId) {

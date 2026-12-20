@@ -499,6 +499,47 @@ ReadServerForgetTombstone(
 
 } // namespace
 
+void details::QueueAccountResetWrites(const QString &basePath,
+									  Fn<bool()> writeMap,
+									  Fn<bool()> writeMtpData,
+									  Fn<bool()> cleanupFiles,
+									  Fn<bool()> cleanupDirectories,
+									  Fn<void(bool)> done) {
+	Expects(bool(writeMap));
+	Expects(bool(writeMtpData));
+	Expects(bool(cleanupFiles));
+	Expects(bool(cleanupDirectories));
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = true;
+	{
+		details::WriteBatchScope scope(batch, nullptr);
+		accepted = writeMap() && accepted;
+		accepted = writeMtpData() && accepted;
+		details::QueueFileOperation(u"account-reset-cleanup"_q, basePath,
+									std::move(cleanupFiles));
+	}
+	batch->finish(accepted, [cleanupDirectories = std::move(cleanupDirectories),
+							 done = std::move(done)](bool written) mutable {
+		if (!written) {
+			LOG(("Local Storage Error: could not flush account reset writes."));
+		}
+		crl::async([cleanupDirectories = std::move(cleanupDirectories),
+					done = std::move(done), written]() mutable {
+			const auto directoriesCleaned = cleanupDirectories();
+			if (!directoriesCleaned) {
+				LOG(("Local Storage Error: account reset directory cleanup "
+					 "failed."));
+			}
+			if (done) {
+				crl::on_main([done = std::move(done), written,
+							  directoriesCleaned]() mutable {
+					done(written && directoriesCleaned);
+				});
+			}
+		});
+	});
+}
+
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetServerCacheBindingRollbackFailuresForTest(int failures) {
 	ServerCacheBindingRollbackFailuresForTest.store(std::max(0, failures));

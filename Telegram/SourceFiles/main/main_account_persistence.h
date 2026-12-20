@@ -9,12 +9,19 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/basic_types.h"
 
+#include <QtCore/QByteArray>
+
+#include <optional>
+
 namespace Storage {
 class Account;
 struct ServerCacheBinding;
 } // namespace Storage
 
 namespace Main::details {
+
+[[nodiscard]] std::optional<QByteArray>
+WithMtpAuthorizationUserId(QByteArray serialized, uint64 userId, bool hasKeys);
 
 enum class ServerReenrollmentPrompt {
 	IdentityChange,
