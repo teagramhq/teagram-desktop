@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/flags.h"
 #include "base/flat_set.h"
+#include "base/weak_ptr.h"
 #include "storage/cache/storage_cache_database.h"
 #include "data/stickers/data_stickers_set.h"
 #include "data/data_drafts.h"
@@ -82,8 +83,8 @@ struct MessageDraftSource {
 	Fn<MessageCursor()> cursor;
 };
 
-class Account final {
-public:
+class Account final : public base::has_weak_ptr {
+  public:
 	Account(not_null<Main::Account*> owner, const QString &dataName);
 #ifdef TDESKTOP_UNIT_TESTS
 	Account(const QString &basePath, MTP::AuthKeyPtr localKey,
@@ -561,7 +562,6 @@ private:
 	bool _locationsChanged = false;
 
 	QImage _roundPlaceholder;
-
 };
 
 [[nodiscard]] Webview::StorageId TonSiteStorageId();

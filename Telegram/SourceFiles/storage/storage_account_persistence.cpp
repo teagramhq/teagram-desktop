@@ -779,9 +779,9 @@ void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
 		}
 		return;
 	}
-	const auto weak = base::make_weak(_owner);
+	const auto weak = base::make_weak(this);
 	auto task
-		= [this, weak, dataNameKey, globalPath, databasePath, webviewBots,
+		= [weak, dataNameKey, globalPath, databasePath, webviewBots,
 		   webviewOther, localKey, failWrite, operation = std::move(operation),
 		   done = std::move(done)]() mutable {
 			  const auto written = WriteServerReenrollmentTombstone(
@@ -790,10 +790,10 @@ void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
 			  const auto pending
 				  = written
 					|| ServerReenrollmentMarkerExists(dataNameKey, globalPath);
-			  crl::on_main(weak, [this, written, pending,
+			  crl::on_main(weak, [weak, written, pending,
 								  done = std::move(done)]() mutable {
-				  setServerReenrollmentPendingCache(pending);
-				  _serverReenrollmentWritePending = false;
+				  weak->setServerReenrollmentPendingCache(pending);
+				  weak->_serverReenrollmentWritePending = false;
 				  if (done) {
 					  done(written);
 				  }
@@ -1025,7 +1025,7 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 	}
 	_serverReenrollmentCleanupInProgress = true;
 
-	const auto weak = base::make_weak(_owner);
+	const auto weak = base::make_weak(this);
 	const auto dataNameKey = _dataNameKey;
 	const auto globalPath = BaseGlobalPath();
 	const auto basePath = _basePath;
@@ -1044,7 +1044,7 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 	failCleanup = _failServerReenrollmentCleanupForRegressionTest;
 	_failServerReenrollmentCleanupForRegressionTest = false;
 #endif
-	auto task = [this, weak, dataNameKey, globalPath, basePath, databasePath,
+	auto task = [weak, dataNameKey, globalPath, basePath, databasePath,
 				 tempPath, localKey, failCleanup,
 				 writeOperation = std::move(writeOperation),
 				 beforeFinalSync = std::move(beforeFinalSync),
@@ -1079,12 +1079,12 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 		if (afterWorker) {
 			afterWorker();
 		}
-		crl::on_main(weak, [this, completed, done = std::move(done)]() mutable {
-			_serverReenrollmentCleanupInProgress = false;
+		crl::on_main(weak, [weak, completed, done = std::move(done)]() mutable {
+			weak->_serverReenrollmentCleanupInProgress = false;
 			if (completed) {
-				setServerReenrollmentPendingCache(false);
-				clearServerReenrollmentMemoryState();
-				_mapChanged = false;
+				weak->setServerReenrollmentPendingCache(false);
+				weak->clearServerReenrollmentMemoryState();
+				weak->_mapChanged = false;
 			}
 			if (done) {
 				done(completed);

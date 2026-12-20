@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "config.h"
 #include "core/mac_protected_path_access.h"
+#include "crl/crl_on_main.h"
 #include "intro/intro_account_policy.h"
 #include "intro/intro_server_discovery.h"
 #include "main/main_account.h"
@@ -39,6 +40,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMetaObject>
+#include <QtCore/QPointer>
 #include <QtCore/QSemaphore>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
@@ -1936,6 +1938,55 @@ TEST_CASE(AsyncServerReenrollmentSuccessFailureAndRetryCompleteOnce) {
 	CHECK_EQ(totalCalls, 3);
 	CHECK(!account->serverReenrollmentCleanupInProgress());
 	CHECK(!account->readServerReenrollmentPending());
+}
+
+TEST_CASE(AsyncReenrollmentDropsRepliesAfterStorageDestruction) {
+	auto directory = QTemporaryDir();
+	const auto previous = QDir::currentPath();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restore = gsl::finally([&] { QDir::setCurrent(previous); });
+	const auto dataName = u"async-reenrollment-lifetime"_q;
+	auto domain = Main::Domain(dataName);
+	auto owner = Main::Account(&domain, dataName, 0);
+	const auto key = MakeEnrollmentStorageKey();
+	const auto open = [&] {
+		return std::make_unique<Storage::Account>(
+			directory.path() + u"/tdata/account/"_q, key,
+			MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr, QString(),
+			QString(), Storage::FileKey(31), false, &owner);
+	};
+	const auto run = [](Fn<void()> task) {
+		auto worker
+			= std::thread([task = std::move(task)]() mutable { task(); });
+		worker.join();
+	};
+	{
+		const auto account = open();
+		account->setServerReenrollmentTombstoneWriteRunnerForTest(run);
+		account->writeServerReenrollmentTombstoneAsync(
+			[](bool) { CHECK(false); });
+	}
+	{
+		const auto account = open();
+		CHECK(account->serverReenrollmentPending());
+		account->setServerReenrollmentCleanupRunnerForTest(run);
+		account->completeServerReenrollmentAsync([](bool) { CHECK(false); });
+	}
+	CHECK(!open()->serverReenrollmentPending());
+
+	// Drain both replies with their owner alive but their storage gone.
+	auto loop = QEventLoop();
+	auto drained = false;
+	crl::on_main(&loop, [&] {
+		drained = true;
+		loop.quit();
+	});
+	QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+	loop.exec();
+	CHECK(drained);
 }
 
 TEST_CASE(AsyncServerReenrollmentRejectsOutOfTreeWebviewPath) {
