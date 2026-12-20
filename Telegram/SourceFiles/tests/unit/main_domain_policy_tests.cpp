@@ -929,7 +929,7 @@ TEST_CASE(ShutdownFlushesLatestAccountsBeforeDelayedWriteAndRestart) {
 			{.index = 1, .account = std::move(linked)});
 
 		CHECK(Main::details::FlushPendingAccountsWriteBeforeFinish(
-			true, domain.local(), [](int) {}));
+			true, domain.local(), [](int) {}, [] {}));
 		CHECK(bool(delayedWorker));
 		delayedWorker();
 		CHECK(bool(delayedCompletion));
@@ -959,29 +959,36 @@ TEST_CASE(ShutdownAccountsFlushFailurePersistsAMarker) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(originalPath); });
 	const auto dataName = u"accounts-write-shutdown-failed"_q;
-	const auto keyPath
-		= QDir(directory.path()).filePath(u"tdata/key_"_q + dataName);
-	for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
-		CHECK(QDir().mkpath(keyPath + suffix));
-	}
-	auto delayedWorker = Fn<void()>();
 	{
 		auto domain = Main::Domain(dataName);
-		domain.local().setAccountsWriteAsyncRunnerForTest(
-			[&](Fn<void()> task) { delayedWorker = std::move(task); });
 		domain.local().startFromScratch();
-		CHECK(bool(delayedWorker));
-		domain.finish();
+		CHECK(!domain.accounts().empty());
+
+		const auto destination
+			= QDir(directory.path())
+				  .filePath(u"tdata/key_accounts-write-shutdown-failed"_q);
+		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+			const auto blocked = destination + suffix;
+			QFile::remove(blocked);
+			CHECK(QDir().mkpath(blocked));
+		}
+		auto failedAttempts = std::vector<int>();
+		auto markerWriteFailed = false;
+		CHECK(!Main::details::FlushPendingAccountsWriteBeforeFinish(
+			true, domain.local(),
+			[&](int attempt) { failedAttempts.push_back(attempt); },
+			[&] { markerWriteFailed = true; }));
+		CHECK(failedAttempts == (std::vector<int>{1, 2, 3}));
+		CHECK(!markerWriteFailed);
+
+		const auto markerPath
+			= QDir(directory.path()).filePath(u"tdata/accounts_save_failed"_q);
+		CHECK(QFile::exists(markerPath));
+		CHECK(domain.local().consumeAccountsSaveFailureMarker());
+		CHECK(!domain.local().consumeAccountsSaveFailureMarker());
+		CHECK(!QFile::exists(markerPath));
 	}
-	const auto markerPath
-		= QDir(directory.path()).filePath(u"tdata/accounts_save_failed"_q);
-	CHECK(QFile::exists(markerPath));
-	{
-		auto restarted = Main::Domain(dataName);
-		CHECK(restarted.local().consumeAccountsSaveFailureMarker());
-		CHECK(!restarted.local().consumeAccountsSaveFailureMarker());
-	}
-	CHECK(!QFile::exists(markerPath));
+	Storage::details::Sync();
 }
 
 TEST_CASE(FailedPasscodeWriteKeepsPreviousPasscodeUntilRetry) {
@@ -1158,7 +1165,7 @@ TEST_CASE(ShutdownFlushAfterRejectedPasscodeWriteKeepsNewAccount) {
 			{.index = 1, .account = std::move(linked)});
 		auto failedAttempts = 0;
 		CHECK(Main::details::FlushPendingAccountsWriteBeforeFinish(
-			true, domain.local(), [&](int) { ++failedAttempts; }));
+			true, domain.local(), [&](int) { ++failedAttempts; }, [] {}));
 		CHECK_EQ(failedAttempts, 0);
 		CHECK(!passcodeDone);
 		CHECK(domain.local().writeAccounts(inFlight, true));

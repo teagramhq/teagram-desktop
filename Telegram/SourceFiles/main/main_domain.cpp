@@ -86,11 +86,16 @@ void Domain::finish() {
 	if (started() && (_writeAccountsScheduled || _writeAccountsAgain)) {
 		const auto flushed
 			= Main::details::FlushPendingAccountsWriteBeforeFinish(
-				true, *_local, [&](int attempt) {
+				true, *_local,
+				[&](int attempt) {
 					LOG(("App Error: could not write accounts list before "
 						 "shutdown "
 						 "(attempt %1).")
 							.arg(attempt));
+				},
+				[&] {
+					LOG(("App Error: could not persist accounts save failure "
+						 "marker."));
 				});
 		if (!flushed) {
 			auto indexes = QString();
@@ -103,10 +108,6 @@ void Domain::finish() {
 			LOG(("App Error: could not flush accounts list before "
 				 "shutdown; account indexes in the failed snapshot: %1.")
 					.arg(indexes));
-			if (!_local->writeAccountsSaveFailureMarker()) {
-				LOG(("App Error: could not persist accounts save failure "
-					 "marker."));
-			}
 		}
 	}
 	_writeAccountsScheduled = false;

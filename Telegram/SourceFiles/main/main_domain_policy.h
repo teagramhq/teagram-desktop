@@ -219,18 +219,23 @@ template <typename Id>
 	return result;
 }
 
-template <typename Storage, typename OnAttemptFailed>
-[[nodiscard]] bool
-FlushPendingAccountsWriteBeforeFinish(bool pending, Storage &storage,
-									  OnAttemptFailed &&onAttemptFailed) {
+template <typename Storage, typename OnAttemptFailed,
+		  typename OnFailureMarkerWriteFailed>
+[[nodiscard]] bool FlushPendingAccountsWriteBeforeFinish(
+	bool pending, Storage &storage, OnAttemptFailed &&onAttemptFailed,
+	OnFailureMarkerWriteFailed &&onFailureMarkerWriteFailed) {
 	if (!pending) {
 		return true;
 	}
 	auto snapshot = storage.prepareAccountsWrite();
 	auto writer
 		= MakeAccountsWriteSnapshotAdapter(storage, std::move(snapshot));
-	return WriteAccountsWithRetries(
+	const auto flushed = WriteAccountsWithRetries(
 		writer, std::forward<OnAttemptFailed>(onAttemptFailed), [] {});
+	if (!flushed && !storage.writeAccountsSaveFailureMarker()) {
+		std::forward<OnFailureMarkerWriteFailed>(onFailureMarkerWriteFailed)();
+	}
+	return flushed;
 }
 
 template <typename RunAsync, typename RunOnMain, typename AccountStorage,
