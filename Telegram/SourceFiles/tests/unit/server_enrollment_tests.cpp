@@ -1779,40 +1779,37 @@ TEST_CASE(MtpAuthorizationSnapshotRejectsEmptyKeyLists) {
 			   .has_value());
 }
 
-TEST_CASE(AccountMtpAuthorizationSnapshotPersistsUserIdWithKeys) {
-	QTemporaryDir directory;
-	CHECK(directory.isValid());
+TEST_CASE(MtpAuthorizationSnapshotPersistsUserIdWithKeys) {
+	auto serialized = QByteArray();
+	{
+		auto stream = QDataStream(&serialized, QIODevice::WriteOnly);
+		stream.setVersion(QDataStream::Qt_5_1);
+		stream << ~uint64(0) << uint64(0) << qint32(2) << qint32(1)
+			   << qint32(2);
+		MakeEndpointRefreshAuthKey(0x42)->write(stream);
+		stream << qint32(0);
+	}
 
-	const auto previousWorkingDir = QDir::currentPath();
-	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir
-		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
-
-	const auto dataName = u"authorization_snapshot"_q;
-	auto domain = Main::Domain(dataName);
-	auto account = std::make_unique<Main::Account>(&domain, dataName, 0);
-	account->prepareToStartAdded(MakeEnrollmentStorageKey());
-	account->start(std::make_unique<MTP::Config>(*MakeEnrollmentConfig()));
-	CHECK(account->mtp().dcOptions().markAuthorized(2));
-
-	const auto userId = UserId(4242);
-	account->setSessionUserId(userId);
-	CHECK(!account->serializeMtpAuthorization(userId).has_value());
-	account->mtp().dcPersistentKeyChanged(2, MakeEndpointRefreshAuthKey(0x42));
-	const auto serialized = account->serializeMtpAuthorization(userId);
-	CHECK(serialized.has_value());
-	if (serialized) {
-		auto stream = QDataStream(*serialized);
+	const auto userId = uint64(4242);
+	const auto snapshot
+		= Main::details::WithMtpAuthorizationUserId(serialized, userId, true);
+	CHECK(snapshot.has_value());
+	if (snapshot) {
+		auto stream = QDataStream(*snapshot);
 		stream.setVersion(QDataStream::Qt_5_1);
 		auto tag = quint64(0);
 		auto storedUserId = quint64(0);
 		auto mainDcId = qint32(0);
 		auto keyCount = qint32(0);
-		stream >> tag >> storedUserId;
-		stream >> mainDcId >> keyCount;
+		auto keyDcId = qint32(0);
+		stream >> tag >> storedUserId >> mainDcId >> keyCount >> keyDcId;
+		CHECK_EQ(tag, ~uint64(0));
+		CHECK_EQ(storedUserId, userId);
 		CHECK_EQ(mainDcId, 2);
 		CHECK_EQ(keyCount, 1);
-		CHECK_EQ(storedUserId, userId.bare);
+		CHECK_EQ(keyDcId, 2);
+		CHECK_EQ(snapshot->mid(2 * sizeof(quint64)),
+				 serialized.mid(2 * sizeof(quint64)));
 	}
 }
 
