@@ -1034,6 +1034,8 @@ bool CaptureChannelSaveRequestForRegressionTest(
 	if (capture->observeRestoreRequests) {
 		if (constructor == mtpc_users_getFullUser
 			|| constructor == mtpc_account_updateStatus
+			|| constructor == mtpc_messages_getDialogs
+			|| constructor == mtpc_messages_getPinnedDialogs
 			|| constructor == mtpc_account_getNotifySettings) {
 			capture->requests.push_back({
 				.id = requestId,
@@ -23467,6 +23469,25 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (!*restart) {
 			return failAccountLifecycle(
 				"dirty map lost the stored login before publication");
+		}
+		// Check the first main-list requests so a later retry can't mask
+		// a refusal during the visible window's initial layout.
+		const auto firstAdmitted = [&](uint32 method, int folderIndex) {
+			const auto i
+				= ranges::find_if(capture.requests, [&](const auto &request) {
+					  return uint32(request.body.front()) == method
+							 && request.body.size() > folderIndex
+							 && request.body[folderIndex] == 0;
+				  });
+			return i != capture.requests.end()
+				   && account->mtp().hasCallback(i->id);
+		};
+		if (!restoringWindow->widget()->isVisible()
+			|| !firstAdmitted(mtpc_messages_getPinnedDialogs, 1)
+			|| !firstAdmitted(mtpc_messages_getDialogs, 2)) {
+			return failAccountLifecycle(
+				"restored MTP did not admit the visible window's first "
+				"pinned and regular dialog requests");
 		}
 		const auto status
 			= ranges::find_if(capture.requests, [](const auto &request) {
