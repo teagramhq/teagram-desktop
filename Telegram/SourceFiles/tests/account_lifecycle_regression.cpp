@@ -291,6 +291,11 @@ class AccountLifecycleRegressionAccess {
 	static void recordPendingAuthorizationFailure(Main::Account &account) {
 		account.recordPendingAuthorizationFailureForRegressionTest();
 	}
+	static void failBeforePendingSessionPublication(Main::Account &account) {
+		account._beforePendingSessionPublicationForRegressionTest = [&account] {
+			account.recordPendingAuthorizationFailureForRegressionTest();
+		};
+	}
 	static void queuePendingSessionCreationFinish(Main::Account &account,
 												  bool committed) {
 		const auto weak = base::make_weak(&account);
@@ -21736,6 +21741,20 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		nativeLifecycleResults->ReportSummary();
 		return 1;
 	};
+	const auto drainPausedAccountWritePhase = [](Main::Account &account) {
+		Storage::details::ResumeWriteSchedulingForTest();
+		const auto synced = Storage::details::Sync(account.local().basePath());
+		Storage::details::PauseWriteSchedulingForTest();
+		return synced;
+	};
+	const auto enterPendingAuthorizationWrite = [&](Main::Account &account) {
+		if (!drainPausedAccountWritePhase(account)) {
+			return false;
+		}
+		QCoreApplication::processEvents();
+		return Tests::AccountLifecycleRegressionAccess::
+			pendingAuthorizationWriteStarted(account);
+	};
 	const auto resetFlushKeepsOtherFailures = [&] {
 		const auto cleanupFailurePropagates = [&] {
 			auto resetAccount = std::make_unique<Main::Account>(
@@ -22267,14 +22286,24 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									logoutState->result = created;
 									logoutState->completed = true;
 								});
-	if (logoutState->completed || account->sessionExists()
-		|| !account->local().mtpAuthorizationWriteFailed()
-		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
-			   != 0) {
+	if (logoutState->completed || account->sessionExists()) {
 		return failAccountLifecycle("forced-logout fixture did not leave an "
 									"authorization write pending");
 	}
-	static_cast<void>(Storage::details::Sync());
+	if (!enterPendingAuthorizationWrite(*account)
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != 0) {
+		return failAccountLifecycle(
+			"forced-logout fixture did not drain its cache binding before the "
+			"authorization intent");
+	}
+	if (!drainPausedAccountWritePhase(*account)
+		|| !account->local().mtpAuthorizationFailureMarkerPresent()) {
+		return failAccountLifecycle(
+			"forced-logout fixture did not persist its authorization intent");
+	}
+	QCoreApplication::processEvents();
 	if (!WaitForRegressionCondition([&] {
 			return GetLifecycleWriteCountsForRegressionTest()
 					   .authorizationSnapshot
@@ -22283,6 +22312,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"forced-logout fixture did not queue the authorization snapshot");
 	}
+	if (!drainPausedAccountWritePhase(*account)) {
+		return failAccountLifecycle(
+			"forced-logout fixture did not drain the authorization snapshot");
+	}
+	QCoreApplication::processEvents();
 	const auto forcedLogoutSnapshots
 		= GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot;
 	if (forcedLogoutSnapshots != 1) {
@@ -22294,7 +22328,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									"unexpected number of authorization "
 									"snapshots");
 	}
-	static_cast<void>(Storage::details::Sync());
 	Tests::AccountLifecycleRegressionAccess::triggerMtpGlobalFailFromWorker(
 		*account);
 	if (!Tests::AccountLifecycleRegressionAccess::
@@ -22400,14 +22433,24 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 									firstLoginResult = created;
 									firstLoginCompletion = true;
 								});
-	if (firstLoginCompletion || account->sessionExists()
-		|| !account->local().mtpAuthorizationWriteFailed()
-		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
-			   != 0) {
+	if (firstLoginCompletion || account->sessionExists()) {
 		return failAccountLifecycle("first-login logout fixture did not leave "
 									"an authorization write pending");
 	}
-	static_cast<void>(Storage::details::Sync());
+	if (!enterPendingAuthorizationWrite(*account)
+		|| !account->local().mtpAuthorizationWriteFailed()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
+			   != 0) {
+		return failAccountLifecycle(
+			"first-login logout fixture did not drain its cache binding before "
+			"the authorization intent");
+	}
+	if (!drainPausedAccountWritePhase(*account)
+		|| !account->local().mtpAuthorizationFailureMarkerPresent()) {
+		return failAccountLifecycle("first-login logout fixture did not "
+									"persist its authorization intent");
+	}
+	QCoreApplication::processEvents();
 	if (!WaitForRegressionCondition([&] {
 			return GetLifecycleWriteCountsForRegressionTest()
 					   .authorizationSnapshot
@@ -22416,7 +22459,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("first-login logout fixture did not queue "
 									"the authorization snapshot");
 	}
-	static_cast<void>(Storage::details::Sync());
+	if (!drainPausedAccountWritePhase(*account)) {
+		return failAccountLifecycle("first-login logout fixture did not drain "
+									"its authorization snapshot");
+	}
+	QCoreApplication::processEvents();
 	const auto logoutFailureWindow = Core::App().activePrimaryWindow();
 	if (!logoutFailureWindow) {
 		return failAccountLifecycle(
@@ -23944,6 +23991,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	const auto resetRestoreWindow = Core::App().activePrimaryWindow();
 	if (!resetRestoreWindow || resetRestoreWindow->id().account != account
 		|| !account->storedSessionRestorePending()
+		|| Tests::AccountLifecycleRegressionAccess::
+			pendingAuthorizationWriteStarted(*account)
 		|| resetRestoreWindow->widget()->hasIntro()) {
 		return failAccountLifecycle(
 			"reset fixture did not enter the stored-session placeholder");
@@ -24006,6 +24055,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	const auto forcedRestoreWindow = Core::App().activePrimaryWindow();
 	if (!forcedRestoreWindow || forcedRestoreWindow->id().account != account
 		|| !account->storedSessionRestorePending()
+		|| Tests::AccountLifecycleRegressionAccess::
+			pendingAuthorizationWriteStarted(*account)
 		|| forcedRestoreWindow->widget()->hasIntro()) {
 		return failAccountLifecycle("forced-logout fixture did not enter the "
 									"stored-session placeholder");
@@ -24399,7 +24450,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	static_cast<void>(Storage::details::Sync());
 	observerResetAccount->setSessionUserId(observerResetUser);
 	auto observerResetStarted = false;
-	auto observerResetCompletion = false;
+	auto observerResetCompletionCalls = 0;
 	auto observerResetResult = true;
 	auto observerResetSubscription = rpl::lifetime();
 	observerResetAccount->sessionValue()
@@ -24412,20 +24463,51 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					*observerResetAccount);
 			},
 			observerResetSubscription);
+	ResetLifecycleWriteCountsForRegressionTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto observerResetWritesPaused = true;
+	const auto resumeObserverResetWrites = gsl::finally([&] {
+		if (observerResetWritesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
 	observerResetAccount->createSessionAsync(
 		RegressionUser(observerResetUser, true, QString()),
 		std::make_unique<Main::SessionSettings>(), [&](bool created) {
 			observerResetResult = created;
-			observerResetCompletion = true;
+			++observerResetCompletionCalls;
 		});
-	if (!WaitForRegressionCondition([&] { return observerResetCompletion; })
-		|| !observerResetStarted || observerResetResult
+	for (auto round = 0; round < 4; ++round) {
+		if (round > 0) {
+			QCoreApplication::processEvents();
+		}
+		if (!drainPausedAccountWritePhase(*observerResetAccount)) {
+			return failAccountLifecycle(
+				"observer-reset fixture failed to drain an authorization write "
+				"phase");
+		}
+	}
+	QCoreApplication::processEvents();
+	if (observerResetCompletionCalls != 0 || !observerResetStarted
 		|| observerResetAccount->sessionExists()) {
+		return failAccountLifecycle(
+			"observer-driven key reset completed before its marker restore "
+			"drained");
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	observerResetWritesPaused = false;
+	if (!WaitForRegressionCondition(
+			[&] { return observerResetCompletionCalls == 1; })
+		|| !observerResetStarted || observerResetResult
+		|| observerResetAccount->sessionExists()
+		|| observerResetCompletionCalls != 1) {
 		return failAccountLifecycle(
 			"observer-driven key reset retained the published session");
 	}
 	static_cast<void>(Storage::details::Sync());
-	if (!observerResetAccount->local().mtpAuthorizationWriteFailed()) {
+	if (!observerResetAccount->local().mtpAuthorizationWriteFailed()
+		|| GetLifecycleWriteCountsForRegressionTest().authorizationFailureMarker
+			   != 2) {
 		return failAccountLifecycle(
 			"observer-driven key reset did not persist its fail-closed marker");
 	}
@@ -24655,9 +24737,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			reentrantLogoutCompletion = true;
 		});
 	for (auto round = 0; round < 4; ++round) {
-		static_cast<void>(Storage::details::Sync());
-		QCoreApplication::processEvents();
+		if (round > 0) {
+			QCoreApplication::processEvents();
+		}
+		if (!drainPausedAccountWritePhase(*reentrantLogoutAccount)) {
+			return failAccountLifecycle("reentrant logout fixture failed to "
+										"drain an authorization write "
+										"phase");
+		}
 	}
+	QCoreApplication::processEvents();
 	if (!reentrantLogoutObserved || reentrantLogoutCompletion
 		|| reentrantLogoutAccount->sessionExists()) {
 		return failAccountLifecycle(
@@ -24812,6 +24901,75 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	publicationFailureAccount.reset();
 
+	auto rejectedBeforePublicationAccount = std::make_unique<Main::Account>(
+		&domain, u"lifecycle-rejection-before-publication"_q, 0);
+	rejectedBeforePublicationAccount->prepareToStartAdded(
+		restoredBlocked->local().peekLegacyLocalKey());
+	rejectedBeforePublicationAccount->start(
+		std::make_unique<MTP::Config>(MTP::Environment::Production));
+	rejectedBeforePublicationAccount->mtp().stopForServerEnrollment();
+	const auto rejectedBeforePublicationUser = UserId(4263);
+	if (!ConfigurePinnedServer(
+			not_null<Main::Account *>(rejectedBeforePublicationAccount.get()),
+			originalKey)
+		|| !rejectedBeforePublicationAccount->local().ensureServerCacheBinding(
+			Storage::ServerCacheBinding{
+				.fingerprintKnown = true,
+				.fingerprint = originalFingerprint,
+				.userIdKnown = true,
+				.userId = rejectedBeforePublicationUser.bare,
+			})) {
+		return failAccountLifecycle(
+			"could not prepare rejection-before-publication coverage");
+	}
+	rejectedBeforePublicationAccount->mtp().dcPersistentKeyChanged(
+		2, RegressionAuthKey(0x5E));
+	static_cast<void>(Storage::details::Sync());
+	rejectedBeforePublicationAccount->setSessionUserId(
+		rejectedBeforePublicationUser);
+	Tests::AccountLifecycleRegressionAccess::
+		failBeforePendingSessionPublication(*rejectedBeforePublicationAccount);
+	auto rejectedBeforePublicationObserved = false;
+	auto rejectedBeforePublicationSubscription = rpl::lifetime();
+	rejectedBeforePublicationAccount->sessionValue()
+		| rpl::on_next(
+			[&](Main::Session *session) {
+				rejectedBeforePublicationObserved
+					= rejectedBeforePublicationObserved || (session != nullptr);
+			},
+			rejectedBeforePublicationSubscription);
+	struct RejectedBeforePublicationCompletion final {
+		int calls = 0;
+		bool result = true;
+	};
+	const auto rejectedBeforePublicationCompletion
+		= std::make_shared<RejectedBeforePublicationCompletion>();
+	rejectedBeforePublicationAccount->createSessionAsync(
+		RegressionUser(rejectedBeforePublicationUser, true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[rejectedBeforePublicationCompletion](bool created) {
+			++rejectedBeforePublicationCompletion->calls;
+			rejectedBeforePublicationCompletion->result = created;
+		});
+	if (!WaitForRegressionCondition(
+			[&] { return rejectedBeforePublicationCompletion->calls == 1; })) {
+		return failAccountLifecycle(
+			"rejection-before-publication did not complete its attempt");
+	}
+	static_cast<void>(Storage::details::Sync());
+	if (rejectedBeforePublicationObserved
+		|| rejectedBeforePublicationCompletion->result
+		|| rejectedBeforePublicationCompletion->calls != 1
+		|| rejectedBeforePublicationAccount->sessionExists()
+		|| rejectedBeforePublicationAccount->mtp().dcOptions().isAuthorized(2)
+		|| !rejectedBeforePublicationAccount->local()
+				.mtpAuthorizationFailureMarkerPresent()) {
+		return failAccountLifecycle("authorization rejected before publication "
+									"reached a session observer "
+									"or left the account open");
+	}
+	rejectedBeforePublicationAccount.reset();
+
 	auto rejectedDuringRollbackAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-rejection-during-rollback"_q, 0);
 	rejectedDuringRollbackAccount->prepareToStartAdded(
@@ -24865,6 +25023,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| rejectionRollbackCompletion->calls != 0) {
 		return failAccountLifecycle(
 			"rejection-during-rollback attempt did not start pending");
+	}
+	if (!enterPendingAuthorizationWrite(*rejectedDuringRollbackAccount)) {
+		return failAccountLifecycle(
+			"rejection-during-rollback fixture did not drain its cache binding "
+			"before the authorization intent");
 	}
 	Tests::AccountLifecycleRegressionAccess::queuePendingSessionCreationFinish(
 		*rejectedDuringRollbackAccount, true);
@@ -25190,13 +25353,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return "cancel-after-clear attempt did not stay pending on its "
 				   "write";
 		}
-		Storage::details::ResumeWriteSchedulingForTest();
-		writesPaused = false;
 		for (auto stageRound = 0; stageRound < stage; ++stageRound) {
 			if (stageRound > 0) {
 				QCoreApplication::processEvents();
 			}
-			static_cast<void>(Storage::details::Sync());
+			if (!drainPausedAccountWritePhase(*cancelAccount)) {
+				return "cancel-after-clear fixture failed to drain an "
+					   "authorization "
+					   "write phase";
+			}
 		}
 		if (clearedCancel->calls != 0) {
 			return "cancel-after-clear attempt completed before the cancel";
@@ -25213,8 +25378,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			*cancelAccount);
 		const auto markerAfterCancel
 			= cancelAccount->local().mtpAuthorizationFailureMarkerPresent();
-		if (clearedCancel->calls != 0
-			|| !cancelAccount->sessionCreationPending()) {
+		const auto authorizationIntentStarted = stage > 1;
+		if (authorizationIntentStarted
+				? (clearedCancel->calls != 0
+				   || !cancelAccount->sessionCreationPending())
+				: (clearedCancel->calls != 1 || clearedCancel->result
+				   || cancelAccount->sessionCreationPending())) {
 			return "cancel after the intent clear completed before its "
 				   "marker restore drained";
 		}
@@ -25233,8 +25402,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		const auto restore = std::find(
 			writes.begin(), writes.end(),
 			Tests::LifecycleWriteForRegressionTest::AuthorizationFailureMarker);
-		if (restore == writes.end()) {
+		if (authorizationIntentStarted && restore == writes.end()) {
 			return "cancel after the intent clear did not queue the marker "
+				   "restore";
+		}
+		if (!authorizationIntentStarted && restore != writes.end()) {
+			return "cancel before the authorization intent queued a marker "
 				   "restore";
 		}
 		if (std::find(writes.begin(), writes.end(),
@@ -25249,10 +25422,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			== writes.end()) {
 			return "reset did not queue its replacement authorization write";
 		}
-		if (std::find_if(writes.begin(), restore, isReplacement) != restore) {
+		if (authorizationIntentStarted
+			&& std::find_if(writes.begin(), restore, isReplacement)
+				   != restore) {
 			return "a replacement write was queued before the marker restore";
 		}
 		Storage::details::ResumeWriteSchedulingForTest();
+		writesPaused = false;
 		if (stage == 4 && markerAfterCancel) {
 			return "cancel after the intent clear wrote the marker "
 				   "synchronously";
@@ -25434,9 +25610,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			reentrantCompletion = true;
 		});
 	for (auto round = 0; round < 4; ++round) {
-		static_cast<void>(Storage::details::Sync());
-		QCoreApplication::processEvents();
+		if (round > 0) {
+			QCoreApplication::processEvents();
+		}
+		if (!drainPausedAccountWritePhase(*reentrantAccount)) {
+			return failAccountLifecycle("reentrant destruction fixture failed "
+										"to drain an authorization "
+										"write phase");
+		}
 	}
+	QCoreApplication::processEvents();
 	if (!reentrantDestroyedOnPublish || !reentrantWeak.empty()
 		|| reentrantCompletion
 		|| GetLifecycleWriteCountsForRegressionTest().authorizationFailureMarker

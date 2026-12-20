@@ -304,8 +304,9 @@ struct details::PendingSessionCreation final {
 									 && (next == State::ClearingIntent
 										 || next == State::RestoringIntent))
 								 || (phase == State::ClearingIntent
-									 && (next == State::RestoringIntent
-										 || next == State::Published));
+									 && next == State::RestoringIntent)
+								 || (phase == State::Published
+									 && next == State::RestoringIntent);
 			if (!allowed) {
 				return false;
 			}
@@ -336,7 +337,10 @@ struct details::PendingSessionCreation final {
 		return hasFailure(_state.load(std::memory_order_acquire));
 	}
 	[[nodiscard]] bool tryPublish() noexcept {
-		return transition(State::Published);
+		auto expected = State::ClearingIntent;
+		return _state.compare_exchange_strong(expected, State::Published,
+											  std::memory_order_acq_rel,
+											  std::memory_order_acquire);
 	}
 	[[nodiscard]] bool tryCompletePublication() noexcept {
 		auto expected = State::Published;
@@ -1138,7 +1142,8 @@ void Account::cancelPendingSessionCreation() {
 	const auto current = isCurrent(pending);
 	const auto authorizationWriteStarted
 		= pending->state() == PendingSessionCreation::State::Writing
-		  || pending->state() == PendingSessionCreation::State::ClearingIntent;
+		  || pending->state() == PendingSessionCreation::State::ClearingIntent
+		  || pending->state() == PendingSessionCreation::State::Published;
 	pending->cancellation()->cancel();
 	// The writer runs queued writes in order. The marker restore queued here
 	// lands before any replacement write the reset queues after this cancel,
@@ -1227,6 +1232,12 @@ void Account::finishPendingSessionCreation(
 			local().readSelf(_session.get(), pending->serialized(),
 							 pending->streamVersion());
 		}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		if (auto before
+			= base::take(_beforePendingSessionPublicationForRegressionTest)) {
+			before();
+		}
+#endif
 		if (pending->tryPublish()) {
 			if (!_mtpKeysToDestroy.empty()) {
 				destroyMtpKeys(base::take(_mtpKeysToDestroy));
@@ -1268,15 +1279,22 @@ void Account::finishPendingSessionCreation(
 				LOG(("MTP Error: discarded the durable authorization because "
 					 "%1.")
 						.arg(reason));
-				if (pending->active()) {
-					strong->clearPendingSessionCreation(pending);
+				if (pending->state()
+					== PendingSessionCreation::State::RestoringIntent) {
+					return;
 				}
 				if (pending->authorizationFailureObserved()) {
-					if (!pending->finish(false)) {
-						LOG(("MTP Error: refused to complete the rejected "
-							 "session creation after authorization failure."));
+					if (strong->handlePendingAuthorizationFailure(pending)
+						|| pending->state()
+							   == PendingSessionCreation::State::
+								   RestoringIntent) {
+						return;
 					}
+					strong->finishPendingSessionCreation(pending, false);
 					return;
+				}
+				if (pending->active()) {
+					strong->clearPendingSessionCreation(pending);
 				}
 				if (!strong->_loggingOut && strong->sessionExists()) {
 					strong->destroySession(DestroyReason::Quitting);
@@ -1307,7 +1325,8 @@ void Account::finishPendingSessionCreation(
 	}
 	const auto authorizationWriteStarted
 		= pending->state() == PendingSessionCreation::State::Writing
-		  || pending->state() == PendingSessionCreation::State::ClearingIntent;
+		  || pending->state() == PendingSessionCreation::State::ClearingIntent
+		  || pending->state() == PendingSessionCreation::State::Published;
 	const auto authorizationClearFailed
 		= pending->state() == PendingSessionCreation::State::ClearingIntent;
 	const auto shouldRestoreFailureMarker = authorizationWriteStarted;
@@ -2042,6 +2061,7 @@ UserId Account::loggedOutUserId() {
 }
 
 void Account::loggedOut(UserId sessionUserId) {
+	const auto storedSessionRestoreWasPending = _storedSessionRestorePending;
 	cancelPendingSessionCreation();
 	_loggingOut = false;
 	cancelServerEndpointRefresh();
@@ -2054,7 +2074,6 @@ void Account::loggedOut(UserId sessionUserId) {
 			}
 		}));
 	Media::Player::mixer()->stopAndClear();
-	const auto storedSessionRestoreWasPending = _storedSessionRestorePending;
 	destroySession(DestroyReason::LoggedOut);
 	Expects(!sessionExists());
 	if (_mtp) {
@@ -2564,7 +2583,7 @@ void Account::resetAuthorizationKeys(UserId sessionUserId) {
 	++_authorizationResetWritesPending;
 	const auto storedRestoreWasPending = _storedSessionRestorePending;
 	cancelPendingSessionCreation();
-	if (sessionExists() || _storedSessionRestorePending) {
+	if (sessionExists() || storedRestoreWasPending) {
 		if (sessionExists()) {
 			LOG(("MTP Info: resetting authorization keys is logging out the "
 				 "live session."));

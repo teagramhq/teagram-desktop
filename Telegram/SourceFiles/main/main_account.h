@@ -339,6 +339,7 @@ private:
 	bool _loggingOut = false;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	std::optional<Storage::ServerCacheBinding> _forgetBindingForRegressionTest;
+	Fn<void()> _beforePendingSessionPublicationForRegressionTest;
 #endif
 	bool _restoredSession = false;
 	bool _serverCacheBindingMismatchPending = false;
