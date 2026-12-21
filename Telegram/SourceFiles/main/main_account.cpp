@@ -57,8 +57,9 @@ enum class PinFailure {
 	AuthorizationWriteFailed, // A prior auth snapshot did not reach disk.
 	ForgetTransitionFailed,
 	CacheBindingWriteFailed,
+	CacheBindingUnreadable,
 	ConfigUnreadable, // Marker set, config blob missing or corrupt.
-	PinMissing,       // Marker set, config parses but carries no pin.
+	PinMissing,		  // Marker set, config parses but carries no pin.
 	MarkerUnreadable, // Prefs unreadable, so pinned-unknown.
 };
 
@@ -70,6 +71,8 @@ enum class PinFailure {
 		return "server forget transition could not be completed";
 	case PinFailure::CacheBindingWriteFailed:
 		return "cached message identity could not be recorded";
+	case PinFailure::CacheBindingUnreadable:
+		return "server cache binding could not be read";
 	case PinFailure::ConfigUnreadable: return "config could not be read";
 	case PinFailure::PinMissing: return "config carries no pin";
 	case PinFailure::MarkerUnreadable: return "prefs could not be read";
@@ -611,16 +614,18 @@ void Account::start(std::unique_ptr<MTP::Config> config) {
 		&& config->customServer().key) {
 		const auto bindingStatus = _local->checkServerCacheBinding(
 			config->customServer().key->fingerprint(), _sessionUserId.bare);
-		if (_local->serverCacheBindingRollbackBlocked()
-			|| (bindingStatus == Storage::ServerCacheBindingStatus::None
-				&& !_local->ensureServerCacheBinding(
-					Storage::ServerCacheBinding{
-						.fingerprintKnown = true,
-						.fingerprint
-						= config->customServer().key->fingerprint(),
-						.userIdKnown = true,
-						.userId = _sessionUserId.bare,
-					}))) {
+		if (bindingStatus == Storage::ServerCacheBindingStatus::Unreadable) {
+			failure = PinFailure::CacheBindingUnreadable;
+		} else if (_local->serverCacheBindingRollbackBlocked()
+				   || (bindingStatus == Storage::ServerCacheBindingStatus::None
+					   && !_local->ensureServerCacheBinding(
+						   Storage::ServerCacheBinding{
+							   .fingerprintKnown = true,
+							   .fingerprint
+							   = config->customServer().key->fingerprint(),
+							   .userIdKnown = true,
+							   .userId = _sessionUserId.bare,
+						   }))) {
 			failure = PinFailure::CacheBindingWriteFailed;
 		}
 	}
@@ -977,6 +982,11 @@ bool Account::createSession(
 			},
 			rollback->created);
 		return true;
+	}
+	if (cacheBinding == Storage::ServerCacheBindingStatus::Unreadable) {
+		LOG(("MTP Error: refused session creation because the server "
+			 "cache binding could not be read."));
+		return false;
 	}
 	if (cacheBinding == Storage::ServerCacheBindingStatus::Mismatch) {
 		if (!_mtp->dcOptions().isAuthorized(authorizedDcId)

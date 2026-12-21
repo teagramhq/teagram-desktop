@@ -2624,6 +2624,8 @@ TEST_CASE(CorruptServerCacheBindingMarkerRefusesWrite) {
 		++corruptedFiles;
 	}
 	CHECK(corruptedFiles > 0);
+	CHECK(account->checkServerCacheBinding(binding.fingerprint, binding.userId)
+		  == Storage::ServerCacheBindingStatus::Unreadable);
 
 	auto completed = false;
 	auto result = true;
@@ -3925,6 +3927,46 @@ TEST_CASE(ForgetServerCompletesWithMismatchedCacheBinding) {
 										   cachedBinding.userId)
 		  == Storage::ServerCacheBindingStatus::Match);
 	CHECK(ReadEnrollmentConfig(basePath, key) == nullptr);
+}
+
+TEST_CASE(CorruptServerCacheBindingMarkerRefusesForget) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.path() + u"account/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(account->ensureServerCacheBinding(binding));
+	const auto marker = basePath + u"server_cache_binding"_q;
+	auto corruptedFiles = 0;
+	for (const auto suffix : {'s', '0', '1'}) {
+		const auto path = marker + suffix;
+		if (!QFileInfo::exists(path)) {
+			continue;
+		}
+		QFile file(path);
+		CHECK(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+		CHECK(file.write("bad", 3) == 3);
+		file.close();
+		++corruptedFiles;
+	}
+	CHECK(corruptedFiles > 0);
+
+	CHECK(!account->beginServerForget(binding));
+	CHECK(account->serverForgetPending());
+	CHECK(!account->completeServerForgetForTest(key));
+	CHECK(account->serverForgetPending());
 }
 
 TEST_CASE(ForgetServerKeepsTombstoneAfterEarlierFailedWrite) {

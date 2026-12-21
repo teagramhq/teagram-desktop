@@ -82,6 +82,7 @@ enum class ServerCacheBindingStatus {
 	None,
 	Match,
 	Mismatch,
+	Unreadable,
 };
 
 enum class MtpAuthorizationWriteFailure {

@@ -1101,7 +1101,13 @@ bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 	if (serverCacheBindingRollbackBlocked()) {
 		return false;
 	}
-	if (const auto current = readServerCacheBinding()) {
+	auto unreadable = false;
+	const auto current
+		= ReadServerCacheBinding(_basePath, _localKey, &unreadable);
+	if (unreadable) {
+		return false;
+	}
+	if (current) {
 		if (!binding.fingerprintKnown && !binding.userIdKnown) {
 			return true;
 		}
@@ -1222,7 +1228,12 @@ void Account::rollbackServerCacheBindingAsync(
 
 ServerCacheBindingStatus Account::checkServerCacheBinding(uint64 fingerprint,
 														  uint64 userId) const {
-	const auto binding = readServerCacheBinding();
+	auto unreadable = false;
+	const auto binding
+		= ReadServerCacheBinding(_basePath, _localKey, &unreadable);
+	if (unreadable) {
+		return ServerCacheBindingStatus::Unreadable;
+	}
 	if (!binding) {
 		return ServerCacheBindingStatus::None;
 	}
@@ -1317,7 +1328,13 @@ bool Account::completeServerForget() {
 #endif
 
 	auto bindingToEnsure = *binding;
-	if (const auto current = readServerCacheBinding()) {
+	auto unreadable = false;
+	const auto current
+		= ReadServerCacheBinding(_basePath, _localKey, &unreadable);
+	if (unreadable) {
+		return false;
+	}
+	if (current) {
 		bindingToEnsure = *current;
 	}
 	if (interrupted(2) || !ensureServerCacheBinding(bindingToEnsure)) {
