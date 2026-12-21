@@ -18,6 +18,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "calls/calls_instance.h"
 #include "lang/translate_provider_selection.h"
+#include "main/proxy_checks.h"
+#include "main/proxy_deletion.h"
 #include "main/session_feature_support.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/details/mtproto_websocket_socket.h"
@@ -1864,6 +1866,151 @@ TEST_CASE(StartProxyCheckRejectsFailedHostnameResolution) {
 	details::UnitProxyCheckOptions = nullptr;
 }
 
+void VerifyDeferredProxyCheckCancellation(bool deleted) {
+	auto options = DcOptions(Environment::Production);
+	auto server = MakeCustomServer();
+	server.hostname = "proxy-check-cancel.tailaa4918.ts.net";
+	server.ip.clear();
+	server.port = 2443;
+	server.serverSelection = server.hostname;
+	server.discoveryPolicy = ServerDiscoveryPolicy::PublicHttps;
+	server.discoveryOrigin = "https://proxy-check-cancel.tailaa4918.ts.net/"
+							 ".well-known/teagramd/client";
+	CHECK(options.setCustomServer(server));
+	details::UnitProxyCheckOptions = &options;
+
+	const auto fakeInstance = reinterpret_cast<Instance *>(quintptr(1));
+	auto settings = Core::SettingsProxy();
+	auto proxy = ProxyData();
+	proxy.type = ProxyData::Type::Socks5;
+	proxy.host = u"127.0.0.1"_q;
+	proxy.port = 1080;
+	auto web = ProxyData();
+	web.type = ProxyData::Type::Web;
+	web.host = u"web-proxy.example"_q;
+	web.port = 443;
+	web.password = u"00112233445566778899aabbccddeeff"_q;
+
+	auto loop = QEventLoop();
+	auto lookupContexts = std::vector<QPointer<QObject>>();
+	auto completions = 0;
+	auto info = QHostInfo();
+	info.setAddresses({
+		QHostAddress(u"8.8.8.8"_q),
+		QHostAddress(u"2001:4860:4860::8888"_q),
+	});
+	const auto resolver = details::ServerHostnameResolver{
+		.lookup =
+			[&](const QString &, QObject *context, bool,
+				Fn<void(const QHostInfo &)> callback) {
+				lookupContexts.push_back(context);
+				const auto owner = QPointer<QObject>(context);
+				QTimer::singleShot(
+					20, &loop,
+					[&, owner, callback = std::move(callback), info]() mutable {
+						++completions;
+						if (owner) {
+							callback(info);
+						}
+					});
+				return qint64(1);
+			},
+		.abort = [](qint64) {},
+	};
+	ProxyCheckObservation observation;
+	auto childConnections = 0;
+	const details::UnitConnectionFactory factory
+		= [&](not_null<Instance *>, DcOptions::Variants::Protocol,
+			  QThread *thread, const bytes::vector &, const ProxyData &data) {
+			  ++childConnections;
+			  return details::ConnectionPointer::New<ProxyCheckObserver>(
+				  thread, data, &observation);
+		  };
+	details::UnitConnectionFactoryInstance = &factory;
+	auto v4 = ProxyCheckConnection();
+	auto v6 = ProxyCheckConnection();
+	StartProxyCheck(
+		not_null<Instance *>(fakeInstance), proxy, true, v4, v6,
+		[](details::AbstractConnection *, int) {},
+		[](details::AbstractConnection *) {}, resolver);
+	CHECK(HasProxyCheckers(v4, v6));
+	CHECK(v4);
+	CHECK(v6);
+	CHECK_EQ(int(lookupContexts.size()), 2);
+	for (const auto &context : lookupContexts) {
+		CHECK(!context.isNull());
+	}
+
+	if (deleted) {
+		settings.addToList(proxy);
+		settings.setSelected(proxy);
+		auto itemDeleted = false;
+		auto status = 1;
+		auto ping = 123;
+		auto cancellationsBeforeSelectionChange = 0;
+		for (const auto &context : lookupContexts) {
+			QObject::connect(context.data(), &QObject::destroyed, [&] {
+				if (settings.selected() == proxy) {
+					++cancellationsBeforeSelectionChange;
+				}
+			});
+		}
+		const auto result = Main::details::deleteProxyFromSettings(
+			itemDeleted, proxy, settings, v4, v6, status, 0, ping);
+		CHECK(itemDeleted);
+		CHECK(result.removed);
+		CHECK(result.selectionCleared);
+		CHECK(result.previousSelection == proxy);
+		CHECK_EQ(cancellationsBeforeSelectionChange, 2);
+		CHECK_EQ(status, 0);
+		CHECK_EQ(ping, 0);
+		CHECK(settings.list().empty());
+		CHECK(!settings.selected());
+		CHECK(!HasProxyCheckers(v4, v6));
+	} else {
+		auto finished = false;
+		auto unavailable = 0;
+		auto lifetime = rpl::lifetime();
+		Main::details::watchProxyStatusCheck(
+			settings, proxy, [&] { return &options; }, finished, v4, v6,
+			[&] { ++unavailable; }, lifetime);
+		settings.setSelected(web);
+		settings.setSettings(ProxyData::Settings::Disabled);
+		settings.connectionTypeChangesNotify();
+		CHECK(!finished);
+		CHECK_EQ(unavailable, 0);
+		CHECK(HasProxyCheckers(v4, v6));
+
+		settings.setSettings(ProxyData::Settings::Enabled);
+		settings.connectionTypeChangesNotify();
+		CHECK(finished);
+		CHECK_EQ(unavailable, 1);
+		CHECK(!HasProxyCheckers(v4, v6));
+		settings.connectionTypeChangesNotify();
+		CHECK_EQ(unavailable, 1);
+	}
+	for (const auto &context : lookupContexts) {
+		CHECK(context.isNull());
+	}
+
+	QTimer::singleShot(40, &loop, &QEventLoop::quit);
+	loop.exec();
+	CHECK_EQ(completions, 2);
+	CHECK_EQ(childConnections, 0);
+	CHECK(!HasProxyCheckers(v4, v6));
+
+	details::UnitConnectionFactoryInstance = nullptr;
+	details::UnitProxyCheckOptions = nullptr;
+}
+
+TEST_CASE(RefusedWebSelectionCancelsStatusCheckBeforeDelayedDnsConnects) {
+	VerifyDeferredProxyCheckCancellation(false);
+}
+
+TEST_CASE(DeletingSelectedProxyCancelsPendingCheckBeforeClearingSelection) {
+	VerifyDeferredProxyCheckCancellation(true);
+}
+
 TEST_CASE(HostnameConnectionRetriesWithFreshResolution) {
 	auto options = DcOptions(Environment::Production);
 	auto server = MakeCustomServer();
@@ -2496,6 +2643,368 @@ TEST_CASE(TelegramdPinnedSessionsRefuseCallLinksAndStarts) {
 	CHECK(Calls::details::AllowCallStart(
 		stockSupportsCalls, [&] { stockUnavailableShown = true; }));
 	CHECK(!stockUnavailableShown);
+}
+
+TEST_CASE(TelegramdSessionsCannotUseWebProxy) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+
+	CHECK(!Main::details::webProxySupported(pinned));
+	CHECK(Main::details::webProxySupported(stock));
+
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	CHECK(!Main::details::proxySupported(web, &pinned));
+	CHECK(Main::details::proxySupported(web, &stock));
+	CHECK(!Main::details::proxySupported(web, nullptr));
+	CHECK(Main::details::proxySupported(socks, nullptr));
+}
+
+TEST_CASE(TelegramdSessionsKeepRefusedWebProxyRestoreDeletedAndDisabled) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto deletedItems = std::vector<MTP::ProxyData>{web};
+	auto settingsList = std::vector<MTP::ProxyData>();
+	auto enabled = false;
+	const auto restored
+		= Main::details::restoreProxyIfSupported(web, &pinned, [&] {
+			  settingsList.push_back(web);
+			  deletedItems.clear();
+			  enabled = true;
+		  });
+	CHECK(!restored);
+	CHECK(settingsList.empty());
+	CHECK(deletedItems.size() == 1);
+	CHECK(deletedItems.front() == web);
+	CHECK(!enabled);
+}
+
+TEST_CASE(TelegramdSessionsOfferNoUndoForRefusedWebProxyRemoval) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	CHECK(!Main::details::proxyRemovalRestorable(web, &pinned));
+	CHECK(!Main::details::proxyRemovalRestorable(web, nullptr));
+	CHECK(Main::details::proxyRemovalRestorable(web, &stock));
+	CHECK(Main::details::proxyRemovalRestorable(socks, &pinned));
+}
+
+TEST_CASE(TelegramdSessionsOfferNoUndoForRefusedWebProxySelection) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	// Undo must not re-select a WEB proxy this session refuses.
+	CHECK(!Main::details::proxySelectionRestorable(web, &pinned));
+	CHECK(!Main::details::proxySelectionRestorable(web, nullptr));
+	CHECK(Main::details::proxySelectionRestorable(web, &stock));
+	CHECK(Main::details::proxySelectionRestorable(socks, &pinned));
+	CHECK(Main::details::proxySelectionRestorable(MTP::ProxyData(), &pinned));
+}
+
+TEST_CASE(TelegramdSessionsDropUndoForRefusedWebProxySelection) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto restored = false;
+	const auto undo = [&] { restored = true; };
+
+	CHECK(!Main::details::proxySelectionUndo(web, &pinned, Fn<void()>(undo)));
+	CHECK(!Main::details::proxySelectionUndo(web, nullptr, Fn<void()>(undo)));
+	auto offered
+		= Main::details::proxySelectionUndo(web, &stock, Fn<void()>(undo));
+	CHECK(offered);
+	CHECK(!restored);
+	offered();
+	CHECK(restored);
+}
+
+TEST_CASE(TelegramdSessionsRefuseOnlyWebProxyOnPinnedServer) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	// Only a WEB proxy on a pinned server is refused, never a direct route.
+	CHECK(Main::details::webProxyRefused(web, pinned));
+	CHECK(!Main::details::webProxyRefused(web, stock));
+	CHECK(!Main::details::webProxyRefused(socks, pinned));
+	CHECK(!Main::details::webProxyRefused(MTP::ProxyData(), pinned));
+}
+
+TEST_CASE(TelegramdSessionsDoNotProbeProxyAlternativesForRefusedWebSelection) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+
+	auto attempts = 0;
+	CHECK(!Main::details::startProxyConnectionCheckIfAllowed(
+		socks, web, pinned, [&] { ++attempts; }));
+	CHECK_EQ(attempts, 0);
+	CHECK(Main::details::startProxyConnectionCheckIfAllowed(
+		socks, web, stock, [&] { ++attempts; }));
+	CHECK_EQ(attempts, 1);
+}
+
+TEST_CASE(TelegramdSessionsDoNotCheckStatusThroughAlternativeProxy) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+
+	auto attempts = 0;
+	CHECK(!Main::details::startProxyConnectionCheckIfAllowed(
+		socks, web, pinned, [&] { ++attempts; }));
+	CHECK_EQ(attempts, 0);
+}
+
+TEST_CASE(ProxySelectionChangesRefreshAndCancelTheRightChecks) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	web.setWebAddress(u"proxy.example"_q);
+	web.port = 443;
+	web.password = u"00112233445566778899aabbccddeeff"_q;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	socks.host = u"socks.example"_q;
+	socks.port = 1080;
+	auto http = MTP::ProxyData();
+	http.type = MTP::ProxyData::Type::Http;
+	http.host = u"http.example"_q;
+	http.port = 8080;
+
+	using Item = Main::details::ProxyCheckItem;
+	using State = Item::State;
+	auto removed = socks;
+	removed.port = 1081;
+	for (const auto disable : {true, false}) {
+		auto settings = Core::SettingsProxy();
+		settings.setSelected(socks);
+		settings.setSettings(ProxyData::Settings::Enabled);
+		auto lastActive = Main::details::activeProxy(settings);
+		auto rows = std::vector<Item>();
+		rows.push_back({0, web});
+		rows.push_back({1, socks});
+		rows.push_back({2, http});
+		rows.push_back({3, removed, true});
+		auto refreshed = std::vector<int>();
+		auto shown = std::array<State, 4>();
+		const auto selectionChanged = [&] {
+			Main::details::refreshProxyChecksOnSelectionChange(
+				settings, pinned, lastActive, rows,
+				[&](Item &row) {
+					refreshed.push_back(row.id);
+					row.state = State::Checking;
+				},
+				[&](const Item &row) { shown[row.id] = row.state; });
+		};
+		settings.setSelected(web);
+		selectionChanged();
+		CHECK(refreshed.empty());
+		for (const auto state : shown) {
+			CHECK(state == State::NotTested);
+		}
+
+		if (disable) {
+			settings.setSettings(ProxyData::Settings::Disabled);
+		} else {
+			settings.setSelected(socks);
+		}
+		selectionChanged();
+		CHECK((refreshed == std::vector<int>{1, 2}));
+		CHECK(shown[0] == State::NotTested);
+		CHECK(shown[1] == State::Checking);
+		CHECK(shown[2] == State::Checking);
+		CHECK(shown[3] == State::NotTested);
+
+		refreshed.clear();
+		selectionChanged();
+		CHECK(refreshed.empty());
+
+		settings.setSettings(ProxyData::Settings::Enabled);
+		settings.setSelected(http);
+		selectionChanged();
+		if (disable) {
+			CHECK((refreshed == std::vector<int>{2}));
+		} else {
+			CHECK((refreshed == std::vector<int>{1, 2}));
+		}
+	}
+	CHECK(Main::details::proxyChecksToRefresh(web, socks, stock)
+		  == Main::details::ProxyCheckRefresh::PreviousAndCurrent);
+	CHECK(Main::details::proxyChecksToRefresh(socks, http, pinned)
+		  == Main::details::ProxyCheckRefresh::PreviousAndCurrent);
+	CHECK(Main::details::proxyChecksToRefresh(socks, socks, pinned)
+		  == Main::details::ProxyCheckRefresh::None);
+}
+
+TEST_CASE(ProxySelectionChangeRefreshesBothSavedAndNewRows) {
+	struct Row final {
+		MTP::ProxyData proxy;
+		int refreshes = 0;
+	};
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	web.setWebAddress(u"proxy.example"_q);
+	web.port = 443;
+	web.password = u"00112233445566778899aabbccddeeff"_q;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	socks.host = u"socks.example"_q;
+	socks.port = 1080;
+	auto rows = std::vector<Row>{
+		{.proxy = web},
+		{.proxy = socks},
+	};
+
+	Main::details::updateProxySelectionRows(
+		web, socks, rows,
+		[](const Row &row) -> const MTP::ProxyData & { return row.proxy; },
+		[](Row &row) { ++row.refreshes; });
+
+	CHECK_EQ(rows[0].refreshes, 1);
+	CHECK_EQ(rows[1].refreshes, 1);
+}
+
+TEST_CASE(WebProxyTransportStopsWhenLastEligibleSessionCloses) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+
+	auto selected = MTP::ProxyData();
+	selected.type = MTP::ProxyData::Type::Web;
+	selected.setWebAddress(u"proxy.example"_q);
+	selected.port = 443;
+	selected.password = u"00112233445566778899aabbccddeeff"_q;
+	const auto saved = selected;
+	auto sessions = std::vector<const DcOptions *>{&stock, &pinned};
+	CHECK(Main::details::webProxyTransportShouldBeActive(selected, true,
+														 sessions));
+	sessions.erase(begin(sessions));
+	CHECK(!Main::details::webProxyTransportShouldBeActive(selected, true,
+														  sessions));
+	CHECK(selected == saved);
+}
+
+TEST_CASE(DeletedProxyCanOnlyBeEditedWhenItCanBeRestored) {
+	CHECK(Main::details::proxyRowCanEdit(false, false));
+	CHECK(Main::details::proxyRowCanEdit(true, true));
+	CHECK(!Main::details::proxyRowCanEdit(true, false));
+}
+
+TEST_CASE(TelegramdSessionsStopProxyRotationOnRefusedWebSelection) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	CHECK(!Main::details::proxyRotationAllowed(web, pinned));
+	CHECK(Main::details::proxyRotationAllowed(web, stock));
+	CHECK(Main::details::proxyRotationAllowed(socks, pinned));
+}
+
+TEST_CASE(TelegramdSessionsNeverObserveRotationOnRefusedWebSelection) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	auto socks = MTP::ProxyData();
+	socks.type = MTP::ProxyData::Type::Socks5;
+	// One pinned production session refuses the WEB selection: no probe starts.
+	CHECK(!Main::details::proxyRotationObservable(true, web, {&pinned}));
+	CHECK(
+		!Main::details::proxyRotationObservable(true, web, {&stock, &pinned}));
+	CHECK(Main::details::proxyRotationObservable(true, web, {&stock}));
+	CHECK(Main::details::proxyRotationObservable(true, socks, {&pinned}));
+	CHECK(!Main::details::proxyRotationObservable(false, socks, {&stock}));
+}
+
+TEST_CASE(TelegramdSessionsRefuseWebProxyUndoAfterSessionSwitch) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+	// Removed on a stock session, so Undo is offered.
+	CHECK(Main::details::proxyRemovalRestorable(web, &stock));
+	// Undo clicked after switching to a pinned session: refused, not restored.
+	auto restored = false;
+	const auto restore = [&] { restored = true; };
+	CHECK(!Main::details::restoreProxyIfSupported(web, &pinned, restore));
+	CHECK(!restored);
+}
+
+TEST_CASE(TelegramdSessionsReportRefusedWebProxyUndo) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+	auto web = MTP::ProxyData();
+	web.type = MTP::ProxyData::Type::Web;
+
+	auto restored = false;
+	auto feedback = std::vector<QString>();
+	const auto restore = [&] { restored = true; };
+	const auto report = [&](const QString &text) { feedback.push_back(text); };
+
+	CHECK(!Main::details::undoProxyRemoval(web, &pinned, restore, report));
+	CHECK(!restored);
+	CHECK(feedback.size() == 1);
+	CHECK(feedback.front() == u"Proxy can't be restored on this account."_q);
+
+	feedback.clear();
+	CHECK(Main::details::undoProxyRemoval(web, &stock, restore, report));
+	CHECK(restored);
+	CHECK(feedback.empty());
+}
+
+TEST_CASE(TelegramdSessionsCannotManageWelcomeMessages) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+
+	CHECK(!Main::details::welcomeMessagesSupported(pinned));
+	CHECK(Main::details::welcomeMessagesSupported(stock));
 }
 
 TEST_CASE(ConferenceCallLinkRequestsRequireCallSupport) {

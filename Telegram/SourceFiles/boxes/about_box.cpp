@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/platform/base_platform_info.h"
 #include "core/file_utilities.h"
+#include "core/update_channel.h"
 #include "core/update_checker.h"
 #include "core/version.h"
 #ifdef TDESKTOP_TEAGRAM
@@ -97,7 +98,9 @@ void AboutBox(not_null<Ui::GenericBox *> box) {
 	box->setWidth(st::aboutWidth);
 }
 
-QString currentVersionText() {
+namespace {
+
+[[nodiscard]] QString CurrentVersionText(bool withCommit) {
 #ifdef TDESKTOP_TEAGRAM
 	auto result = QString("Teagram %1").arg(QString::fromLatin1(AppVersionStr));
 	if (Core::kTeagramUpdateBuild) {
@@ -114,7 +117,9 @@ QString currentVersionText() {
 	return result;
 #else // TDESKTOP_TEAGRAM
 	auto result = QString::fromLatin1(AppVersionStr);
-	if (cAlphaVersion()) {
+	if (Core::BuildIsCanary) {
+		result += Core::CanaryVersionSuffix();
+	} else if (cAlphaVersion()) {
 		result += u" alpha %1"_q.arg(cAlphaVersion() % 1000);
 	} else if (AppBetaVersion) {
 		result += " beta";
@@ -127,9 +132,16 @@ QString currentVersionText() {
 #ifdef _DEBUG
 	result += " DEBUG";
 #endif
+	if (withCommit
+		&& Core::BuildIsCanary
+		&& Core::CanaryCommitHash[0] != '\0') {
+		result += u" \u00B7 "_q + QLatin1String(Core::CanaryCommitHash);
+	}
 	return result;
 #endif // TDESKTOP_TEAGRAM
 }
+
+} // namespace
 
 QString currentVersionReleaseLink() {
 #ifdef TDESKTOP_TEAGRAM
@@ -141,6 +153,14 @@ QString currentVersionReleaseLink() {
 #else  // TDESKTOP_TEAGRAM
 	return QString();
 #endif // TDESKTOP_TEAGRAM
+}
+
+QString currentVersionText() {
+	return CurrentVersionText(true);
+}
+
+QString currentVersionShortText() {
+	return CurrentVersionText(false);
 }
 
 void ArchiveHintBox(

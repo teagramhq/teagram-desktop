@@ -10,7 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/object_ptr.h"
 #include "core/core_settings_proxy.h"
-#include "mtproto/connection_abstract.h"
+#include "main/proxy_checks.h"
 #include "mtproto/mtproto_proxy_data.h"
 
 namespace Ui {
@@ -35,7 +35,9 @@ class SessionController;
 } // namespace Window
 
 class ProxiesBoxController {
-public:
+	using Item = Main::details::ProxyCheckItem;
+
+  public:
 	using ProxyData = MTP::ProxyData;
 	using Type = ProxyData::Type;
 
@@ -46,6 +48,8 @@ public:
 		Type type,
 		const QMap<QString, QString> &fields);
 
+	[[nodiscard]] static ProxyData ProxyFromLink(const QString &link);
+
 	static object_ptr<Ui::BoxContent> CreateOwningBox(
 		not_null<Main::Account*> account,
 		const QString &highlightId = QString());
@@ -54,13 +58,7 @@ public:
 		const QString &highlightId = QString());
 	object_ptr<Ui::BoxContent> create(const QString &highlightId = QString());
 
-	enum class ItemState {
-		Connecting,
-		Online,
-		Checking,
-		Available,
-		Unavailable
-	};
+	using ItemState = Item::State;
 	struct ItemView {
 		int id = 0;
 		QString type;
@@ -71,16 +69,19 @@ public:
 		bool deleted = false;
 		bool supportsShare = false;
 		bool supportsCalls = false;
+		bool web = false;
+		bool canOpenBrowser = false;
 		ItemState state = ItemState::Checking;
-
+		bool restorable = true;
 	};
 
 	void deleteItem(int id);
 	void deleteItems();
-	void restoreItem(int id);
+	bool restoreItem(int id);
 	void shareItem(int id, bool qr);
 	void shareItems();
 	void applyItem(int id);
+	void openBrowser(int id);
 	object_ptr<Ui::BoxContent> editItemBox(int id);
 	object_ptr<Ui::BoxContent> addNewItemBox();
 	bool setProxySettings(ProxyData::Settings value);
@@ -91,6 +92,7 @@ public:
 	rpl::producer<ProxyData::Settings> proxySettingsValue() const;
 
 	[[nodiscard]] bool contains(const ProxyData &proxy) const;
+	[[nodiscard]] bool webProxyAllowed() const;
 	void addNewItem(const ProxyData &proxy);
 
 	rpl::producer<ItemView> views() const;
@@ -99,19 +101,7 @@ public:
 
 	~ProxiesBoxController();
 
-private:
-	using Checker = MTP::details::ConnectionPointer;
-	struct Item {
-		int id = 0;
-		ProxyData data;
-		bool deleted = false;
-		Checker checker;
-		Checker checkerv6;
-		ItemState state = ItemState::Checking;
-		int ping = 0;
-
-	};
-
+  private:
 	std::vector<Item>::iterator findById(int id);
 	std::vector<Item>::iterator findByProxy(const ProxyData &proxy);
 	void setDeleted(int id, bool deleted);
@@ -120,12 +110,11 @@ private:
 	void saveDelayed();
 	void refreshChecker(Item &item);
 
-	void replaceItemWith(
-		std::vector<Item>::iterator which,
-		std::vector<Item>::iterator with);
-	void replaceItemValue(
-		std::vector<Item>::iterator which,
-		const ProxyData &proxy);
+	bool replaceItemWith(std::vector<Item>::iterator which,
+						 std::vector<Item>::iterator with);
+	bool replaceItemValue(std::vector<Item>::iterator which,
+						  const ProxyData &proxy);
+	void synchronizeList();
 
 	const not_null<Main::Account*> _account;
 	Core::SettingsProxy &_settings;
@@ -138,6 +127,8 @@ private:
 
 	ProxyData _lastSelectedProxy;
 	bool _lastSelectedProxyUsed = false;
+	ProxyData _lastActiveProxy;
+	ProxyData _lastSavedSelection;
 
 	rpl::lifetime _lifetime;
 

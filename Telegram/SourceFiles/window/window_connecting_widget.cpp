@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtp_instance.h"
 #include "mtproto/facade.h"
 #include "main/main_account.h"
+#include "main/session_feature_support.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/update_checker.h"
@@ -314,6 +315,12 @@ void ConnectionState::refreshState() {
 			&& (Checker().state() == Checker::State::Ready);
 		const auto state = _account->mtp().dcstate();
 		const auto proxy = Core::App().settings().proxy().isEnabled();
+		if (proxy
+			&& Main::details::webProxyRefused(
+				Core::App().settings().proxy().selected(),
+				_account->mtp().dcOptions())) {
+			return {State::Type::Refused, proxy, exposed, under, ready};
+		}
 		if (state == MTP::ConnectingState
 			|| state == MTP::DisconnectedState
 			|| (state < 0 && state > -600)) {
@@ -440,7 +447,8 @@ rpl::producer<float64> ConnectionState::visibility() const {
 auto ConnectionState::computeLayout(const State &state) const -> Layout {
 	auto result = Layout();
 	result.proxyEnabled = state.useProxy;
-	result.progressShown = (state.type != State::Type::Connected);
+	result.progressShown = (state.type == State::Type::Connecting)
+						   || (state.type == State::Type::Waiting);
 	result.visible = state.exposed
 		&& !state.updateReady
 		&& (state.useProxy
@@ -451,6 +459,10 @@ auto ConnectionState::computeLayout(const State &state) const -> Layout {
 		result.text = state.underCursor
 			? tr::lng_connecting(tr::now)
 			: QString();
+		break;
+
+	case State::Type::Refused:
+		result.text = tr::lng_proxy_type_unavailable_on_server(tr::now);
 		break;
 
 	case State::Type::Waiting:
