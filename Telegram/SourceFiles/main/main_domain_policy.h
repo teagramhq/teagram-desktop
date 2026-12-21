@@ -239,13 +239,6 @@ template <typename Storage, typename OnAttemptFailed,
 	return flushed;
 }
 
-template <typename Domain>
-[[nodiscard]] auto AccountsWriteReply(Domain *domain) {
-	return [weak = base::make_weak(domain)](auto task) {
-		crl::on_main(weak, std::move(task));
-	};
-}
-
 template <typename RunAsync, typename RunOnMain, typename AccountStorage,
 		  typename OnAttemptFailed, typename OnComplete>
 void WriteAccountsWithRetriesAsync(RunAsync &&runAsync, RunOnMain &&runOnMain,
@@ -264,6 +257,21 @@ void WriteAccountsWithRetriesAsync(RunAsync &&runAsync, RunOnMain &&runOnMain,
 					onComplete(succeeded);
 				});
 		});
+}
+
+template <typename Domain, typename RunAsync, typename AccountStorage,
+		  typename OnAttemptFailed, typename OnComplete>
+void ScheduleDomainAccountsWrite(Domain *domain, RunAsync &&runAsync,
+								 AccountStorage storage,
+								 OnAttemptFailed &&onAttemptFailed,
+								 OnComplete &&onComplete) {
+	WriteAccountsWithRetriesAsync(
+		std::forward<RunAsync>(runAsync),
+		[weak = base::make_weak(domain)](auto task) {
+			crl::on_main(weak, std::move(task));
+		},
+		std::move(storage), std::forward<OnAttemptFailed>(onAttemptFailed),
+		std::forward<OnComplete>(onComplete));
 }
 
 template <typename ScheduleLatest>
