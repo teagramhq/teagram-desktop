@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_settings.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
+#include "main/session_feature_support.h"
 #include "mtproto/facade.h"
 
 #include <algorithm>
@@ -41,19 +42,22 @@ void ProxyRotationManager::settingsChanged() {
 }
 
 void ProxyRotationManager::handleConnectionStateChanged(
-		not_null<Main::Account*> account,
-		int32 state) {
-	(void)account;
-	(void)state;
+		not_null<Main::Account*>,
+		int32) {
 	reevaluate();
 }
 
 bool ProxyRotationManager::shouldObserve() const {
 	const auto &settings = App().settings().proxy();
-	return settings.isEnabled()
-		&& settings.selected()
-		&& settings.proxyRotationEnabled()
-		&& (settings.list().size() > 1);
+	const auto configured = settings.isEnabled() && settings.selected()
+							&& settings.proxyRotationEnabled()
+							&& (settings.list().size() > 1);
+	auto options = std::vector<const MTP::DcOptions *>();
+	for (const auto &account : productionAccounts()) {
+		options.push_back(&account->mtp().dcOptions());
+	}
+	return Main::details::proxyRotationObservable(configured,
+												  settings.selected(), options);
 }
 
 std::vector<not_null<Main::Account*>> ProxyRotationManager::productionAccounts() const {
@@ -153,16 +157,23 @@ void ProxyRotationManager::pruneRemovedEntries() {
 void ProxyRotationManager::updateProbeOrder() {
 	const auto &settings = App().settings().proxy();
 	const auto currentIndex = settings.indexInList(settings.selected());
+	const auto canCheck = [&](int index) {
+		return index >= 0
+			&& index < int(settings.list().size())
+			&& settings.list()[index].type != MTP::ProxyData::Type::Web;
+	};
 	_probeOrder.clear();
 	_probeOrder.reserve(settings.list().size());
 	for (const auto index : settings.proxyRotationPreferredIndices()) {
-		if (index == currentIndex) {
+		if (index == currentIndex || !canCheck(index)) {
 			continue;
 		}
 		_probeOrder.push_back(index);
 	}
 	for (auto i = 0, count = int(settings.list().size()); i != count; ++i) {
-		if (i == currentIndex || ranges::contains(_probeOrder, i)) {
+		if (i == currentIndex
+			|| !canCheck(i)
+			|| ranges::contains(_probeOrder, i)) {
 			continue;
 		}
 		_probeOrder.push_back(i);
