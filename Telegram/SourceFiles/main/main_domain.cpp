@@ -544,18 +544,18 @@ void Domain::watchSession(not_null<Account*> account) {
 			},
 			account->lifetime());
 
-	account->sessionChanges(
-	) | rpl::filter([=](Session *session) {
-		return !session;
-	}) | rpl::on_next([=] {
-		scheduleUpdateUnreadBadge();
-		closeAccountWindows(account);
-		if (!Core::Quitting()) {
-			crl::on_main(&Core::App(), [=] {
-				removeRedundantAccounts();
-			});
-		}
-	}, account->lifetime());
+	account->sessionChanges()
+		| rpl::filter([=](Session *session) { return !session; })
+		| rpl::on_next(
+			[=] {
+				scheduleUpdateUnreadBadge();
+				closeAccountWindows(account);
+				if (!Core::Quitting()) {
+					crl::on_main(&Core::App(),
+								 [=] { removeRedundantAccountsAfterLogout(); });
+				}
+			},
+			account->lifetime());
 }
 
 void Domain::closeAccountWindows(not_null<Main::Account*> account) {
@@ -587,27 +587,42 @@ void Domain::showPasscodeSaveFailure() {
 }
 
 void Domain::removeRedundantAccounts() {
+	cleanupRedundantAccounts(
+		details::AccountCleanupReason::RedundantSlotPruning);
+}
+
+void Domain::removeRedundantAccountsAfterLogout() {
+	cleanupRedundantAccounts(details::AccountCleanupReason::LastLogout);
+}
+
+void Domain::cleanupRedundantAccounts(details::AccountCleanupReason reason) {
 	Expects(started());
 
-	const auto was = _accounts.size();
-	for (auto i = _accounts.begin(); i != _accounts.end();) {
-		// The active account may not have a window during startup or a
-		// headless regression, but dropping it invalidates _active.
-		if (!details::CanRemoveRedundantAccount(
-				i->account.get() == _active.current(),
-				Core::App().separateWindowFor(not_null(i->account.get()))
-					!= nullptr,
-				i->account->sessionExists(),
-				i->account->local().serverReenrollmentSlotReserved())) {
-			++i;
-			continue;
-		}
-		checkForLastProductionConfig(i->account.get());
-		i = _accounts.erase(i);
-	}
-
-	const auto removed = (_accounts.size() != was);
-	const auto passcodeWrite = removePasscodeIfEmpty(Core::App());
+	auto removed = false;
+	auto passcodeWrite = false;
+	details::RunAccountCleanup(
+		reason,
+		[&] {
+			const auto was = _accounts.size();
+			for (auto i = _accounts.begin(); i != _accounts.end();) {
+				// The active account may not have a window during startup or a
+				// headless regression, but dropping it invalidates _active.
+				if (!details::CanRemoveRedundantAccount(
+						i->account.get() == _active.current(),
+						Core::App().separateWindowFor(
+							not_null(i->account.get()))
+							!= nullptr,
+						i->account->sessionExists(),
+						i->account->local().serverReenrollmentSlotReserved())) {
+					++i;
+					continue;
+				}
+				checkForLastProductionConfig(i->account.get());
+				i = _accounts.erase(i);
+			}
+			removed = (_accounts.size() != was);
+		},
+		[&] { passcodeWrite = removePasscodeIfEmpty(Core::App()); });
 	if (removed) {
 		if (!passcodeWrite) {
 			scheduleWriteAccounts();

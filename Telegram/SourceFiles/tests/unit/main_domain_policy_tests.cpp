@@ -259,6 +259,42 @@ TEST_CASE(PendingConfirmedLinkWaitsForAnUnlockedMainWindow) {
 	CHECK(!CanOpenPendingConfirmedLink(false, false, false));
 }
 
+TEST_CASE(LinkedServerEnrollmentPreservesPreferencesWithOneSignedOutAccount) {
+	using Main::details::AccountCleanupReason;
+	using Main::details::RunAccountCleanup;
+
+	auto slots = 1;
+	auto preference = u"keep-download-path"_q;
+	RunAccountCleanup(
+		AccountCleanupReason::RedundantSlotPruning,
+		[&] {
+			if (slots > 1) {
+				--slots;
+			}
+		},
+		[&] { preference.clear(); });
+	CHECK_EQ(slots, 1);
+	CHECK_EQ(preference, u"keep-download-path"_q);
+}
+
+TEST_CASE(LastLogoutStillResetsGlobalPreferences) {
+	using Main::details::AccountCleanupReason;
+	using Main::details::RunAccountCleanup;
+
+	auto slots = 1;
+	auto preference = u"keep-download-path"_q;
+	RunAccountCleanup(
+		AccountCleanupReason::LastLogout,
+		[&] {
+			if (slots > 1) {
+				--slots;
+			}
+		},
+		[&] { preference.clear(); });
+	CHECK_EQ(slots, 1);
+	CHECK(preference.isEmpty());
+}
+
 TEST_CASE(AppConfigRefreshWaitsForReenrollmentResumeBeforeSignup) {
 	struct InstanceStub {
 		MTP::ServerEnrollmentGate *gate = nullptr;

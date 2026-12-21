@@ -22,6 +22,10 @@ enum class Environment : uchar;
 
 namespace Main {
 
+namespace details {
+enum class AccountCleanupReason;
+} // namespace details
+
 class Account;
 class Session;
 class PendingLinkedServer;
@@ -99,6 +103,8 @@ private:
   addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId);
   void activateAfterStarting();
   void closeAccountWindows(not_null<Main::Account *> account);
+  void removeRedundantAccountsAfterLogout();
+  void cleanupRedundantAccounts(details::AccountCleanupReason reason);
   template <typename Application> bool removePasscodeIfEmpty(Application &app);
   static void showPasscodeSaveFailure();
   void watchSession(not_null<Account *> account);

@@ -123,6 +123,21 @@ CanRemoveRedundantAccount(bool isActive, bool hasWindow, bool hasSession,
 		   && !serverReenrollmentReserved;
 }
 
+enum class AccountCleanupReason {
+	RedundantSlotPruning,
+	LastLogout,
+};
+
+template <typename PruneRedundantAccounts, typename ResetAfterLogout>
+void RunAccountCleanup(AccountCleanupReason reason,
+					   PruneRedundantAccounts &&pruneRedundantAccounts,
+					   ResetAfterLogout &&resetAfterLogout) {
+	std::forward<PruneRedundantAccounts>(pruneRedundantAccounts)();
+	if (reason == AccountCleanupReason::LastLogout) {
+		std::forward<ResetAfterLogout>(resetAfterLogout)();
+	}
+}
+
 [[nodiscard]] constexpr bool
 CanActivateAccount(bool serverReenrollmentReserved) {
 	return !serverReenrollmentReserved;
