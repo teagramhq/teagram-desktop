@@ -31,7 +31,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDataStream>
 #include <QtCore/QDir>
 #include <QtCore/QDirIterator>
-#include <QtCore/QElapsedTimer>
 #include <QtCore/QEventLoop>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -50,7 +49,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -1847,48 +1845,89 @@ TEST_CASE(AccountResetCacheRemovalDoesNotBlockSyncMtpWrite) {
 	}
 	auto account = MakeEnrollmentStorageAccount(
 		basePath, key, [] { return QByteArray("auth"); });
-	auto writesPaused = true;
-	Storage::details::PauseWriteSchedulingForTest();
-	const auto resumeWrites = gsl::finally([&] {
-		if (writesPaused) {
-			Storage::details::ResumeWriteSchedulingForTest();
-		}
+	struct CleanupState {
+		std::mutex mutex;
+		std::condition_variable condition;
+		bool started = false;
+		bool finished = false;
+		bool succeeded = false;
+		bool released = false;
+	};
+	auto cleanupState = std::make_shared<CleanupState>();
+	const auto cleanupDirectories = [cleanupState, tempPath] {
+		auto lock = std::unique_lock(cleanupState->mutex);
+		cleanupState->started = true;
+		cleanupState->condition.notify_all();
+		cleanupState->condition.wait_for(lock, std::chrono::seconds(5), [&] {
+			return cleanupState->released;
+		});
+		lock.unlock();
+		const auto result = QDir(tempPath).removeRecursively();
+		lock.lock();
+		cleanupState->succeeded = result;
+		cleanupState->finished = true;
+		cleanupState->condition.notify_all();
+		return result;
+	};
+	const auto releaseCleanup = gsl::finally([&] {
+		const auto lock = std::lock_guard(cleanupState->mutex);
+		cleanupState->released = true;
+		cleanupState->condition.notify_all();
 	});
 	Storage::details::QueueAccountResetWrites(
 		basePath, [] { return true; }, [&] { return account->writeMtpData(); },
-		[=] { return QFile::remove(orderedFilePath); },
-		[=] { return QDir(tempPath).removeRecursively(); }, [](bool) {});
-
-	auto timer = QElapsedTimer();
-	timer.start();
-	const auto written = account->writeMtpData(true);
-	const auto elapsed = timer.nsecsElapsed();
-	Storage::details::ResumeWriteSchedulingForTest();
-	writesPaused = false;
-	CHECK(!QFileInfo::exists(orderedFilePath));
-
-	std::fprintf(stderr,
-				 "account_reset_sync_mtp_write_ms=%.3f cache_files=%d "
-				 "cache_bytes=%lld\n",
-				 double(elapsed) / 1'000'000.0, cacheFiles,
-				 qint64(cacheFiles) * cacheFileContents.size());
-	CHECK(written);
-	CHECK(elapsed < 100'000'000);
+		[=] { return QFile::remove(orderedFilePath); }, cleanupDirectories,
+		[](bool) {});
 
 	auto cleanup = QEventLoop();
 	auto poll = QTimer();
 	poll.setInterval(10);
+	auto cleanupPhase = 0;
 	QObject::connect(&poll, &QTimer::timeout, &cleanup, [&] {
-		if (!QDir(tempPath).exists()) {
+		const auto lock = std::lock_guard(cleanupState->mutex);
+		if ((cleanupPhase == 0 && cleanupState->started)
+			|| (cleanupPhase == 1 && cleanupState->finished)) {
 			cleanup.quit();
 		}
 	});
 	auto timeout = QTimer();
 	timeout.setSingleShot(true);
-	QObject::connect(&timeout, &QTimer::timeout, &cleanup, &QEventLoop::quit);
+	QObject::connect(&timeout, &QTimer::timeout, &cleanup, [&] {
+		const auto lock = std::lock_guard(cleanupState->mutex);
+		cleanupState->released = true;
+		cleanupState->condition.notify_all();
+		cleanup.quit();
+	});
 	poll.start();
 	timeout.start(10'000);
 	cleanup.exec();
+	timeout.stop();
+	{
+		const auto lock = std::lock_guard(cleanupState->mutex);
+		CHECK(cleanupState->started);
+		CHECK(!cleanupState->finished);
+	}
+	CHECK(!QFileInfo::exists(orderedFilePath));
+	const auto written = account->writeMtpData(true);
+	CHECK(written);
+	auto cleanupPendingWhenSyncWriteReturned = false;
+	{
+		const auto lock = std::lock_guard(cleanupState->mutex);
+		cleanupPendingWhenSyncWriteReturned = !cleanupState->finished;
+		cleanupState->released = true;
+		cleanupState->condition.notify_all();
+	}
+	CHECK(cleanupPendingWhenSyncWriteReturned);
+	cleanupPhase = 1;
+	timeout.start(10'000);
+	cleanup.exec();
+	poll.stop();
+	timeout.stop();
+	{
+		const auto lock = std::lock_guard(cleanupState->mutex);
+		CHECK(cleanupState->finished);
+		CHECK(cleanupState->succeeded);
+	}
 	CHECK(!QDir(tempPath).exists());
 }
 
