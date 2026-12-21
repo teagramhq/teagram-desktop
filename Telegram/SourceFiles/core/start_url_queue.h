@@ -28,6 +28,13 @@ void CancelPendingConsentForStartUrls(const QList<QUrl> &urls);
 	return first;
 }
 
+template <typename Enumerate, typename Check>
+void UnlockWindowsAndCheckStartUrls(Enumerate &&enumerateWindows,
+									Check &&checkStartUrls) {
+	enumerateWindows([](auto window) { window->clearPasscodeLock(); });
+	checkStartUrls();
+}
+
 // The handler returns true when the URL must remain queued.
 template <typename Process>
 void ProcessStartUrlBatch(QList<QUrl> &pending, bool locked,

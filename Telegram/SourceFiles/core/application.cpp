@@ -1517,9 +1517,9 @@ void Application::maybeLockByPasscode() {
 
 void Application::unlockPasscode() {
 	clearPasscodeLock();
-	enumerateWindows([&](not_null<Window::Controller*> w) {
-		w->clearPasscodeLock();
-	});
+	UnlockWindowsAndCheckStartUrls(
+		[&](auto unlock) { enumerateWindows(unlock); },
+		[&] { checkStartUrls(); });
 }
 
 void Application::clearPasscodeLock() {

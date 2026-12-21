@@ -376,6 +376,54 @@ TEST_CASE(UnlockedIntroPromptsOnceForLaunchInviteBeforeLogin) {
 	}
 }
 
+TEST_CASE(PasscodeUnlockOpensDefaultInviteOnceAfterBothWindowsUnlock) {
+	auto pending = QList<QUrl>{
+		QUrl(u"https://web.teagram.io/"
+			 u"#~RQABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"_q)};
+	struct Window {
+		bool locked = true;
+		void clearPasscodeLock() { locked = false; }
+	};
+	auto windows = std::vector<Window>(2);
+	auto enumerated = false;
+	const auto open = [&](const Link &link) {
+		CHECK(link.type == Type::SignUpInvite);
+		CHECK(link.host.isEmpty());
+		CHECK(enumerated);
+		CHECK(!windows[0].locked && !windows[1].locked);
+		if (enumerated) {
+			windows.emplace_back();
+		}
+	};
+	const auto unexpected = [](const Link &) { CHECK(false); };
+	const auto process = [&](const QUrl &url) {
+		return !DispatchUrl(url.toString(),
+							UrlDispatchHandlers(
+								[](const Link &, ConfirmationPrompt, auto) {
+									CHECK(false);
+									return std::function<void()>();
+								},
+								unexpected, open, unexpected));
+	};
+	Core::ProcessStartUrlBatch(pending, true, process);
+	CHECK(pending.size() == 1);
+	auto checks = 0;
+	Core::UnlockWindowsAndCheckStartUrls(
+		[&](auto unlock) {
+			for (auto &window : windows) {
+				unlock(&window);
+			}
+			enumerated = true;
+		},
+		[&] {
+			++checks;
+			Core::ProcessStartUrlBatch(pending, false, process);
+		});
+	CHECK_EQ(checks, 1);
+	CHECK(windows.size() == 3);
+	CHECK(pending.isEmpty());
+}
+
 TEST_CASE(FileOpenInvalidatesConsentBeforeQueuedDelivery) {
 	const auto code = Encode(Link{.type = Type::Profile,
 								  .host = u"first.example"_q,
