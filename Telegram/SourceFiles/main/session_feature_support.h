@@ -97,43 +97,6 @@ template <typename Start>
 	return true;
 }
 
-template <typename Cancel>
-[[nodiscard]] inline bool cancelProxyConnectionCheckIfUnavailable(
-	const MTP::ProxyData &candidate, const MTP::ProxyData &active,
-	const MTP::DcOptions &options, bool deleted, Cancel &&cancel) {
-	if (!deleted && proxyConnectionCheckAllowed(candidate, active, options)) {
-		return false;
-	}
-	std::forward<Cancel>(cancel)();
-	return true;
-}
-
-template <typename Rows, typename Reset, typename Refresh, typename Update>
-inline void refreshAllProxyChecks(Rows &rows, const MTP::ProxyData &active,
-								  const MTP::DcOptions &options, Reset &&reset,
-								  Refresh &&refresh, Update &&update) {
-	for (auto &row : rows) {
-		const auto cancelled = cancelProxyConnectionCheckIfUnavailable(
-			row.data, active, options, row.deleted, [&] { reset(row); });
-		if (!cancelled) {
-			refresh(row);
-		}
-		update(row);
-	}
-}
-
-template <typename Cancel>
-[[nodiscard]] inline bool cancelProxyConnectionCheckOnSelectionChange(
-	const MTP::ProxyData &candidate, const MTP::ProxyData &active,
-	const MTP::DcOptions &options, bool finished, bool hasCheckers,
-	Cancel &&cancel) {
-	if (finished || !hasCheckers) {
-		return false;
-	}
-	return cancelProxyConnectionCheckIfUnavailable(
-		candidate, active, options, false, std::forward<Cancel>(cancel));
-}
-
 template <typename Update>
 inline void forEachProxySelectionChange(const MTP::ProxyData &previous,
 										const MTP::ProxyData &current,

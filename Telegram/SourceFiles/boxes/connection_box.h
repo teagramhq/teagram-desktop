@@ -10,7 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/object_ptr.h"
 #include "core/core_settings_proxy.h"
-#include "mtproto/connection_abstract.h"
+#include "main/proxy_checks.h"
 #include "mtproto/mtproto_proxy_data.h"
 
 namespace Ui {
@@ -35,7 +35,9 @@ class SessionController;
 } // namespace Window
 
 class ProxiesBoxController {
-public:
+	using Item = Main::details::ProxyCheckItem;
+
+  public:
 	using ProxyData = MTP::ProxyData;
 	using Type = ProxyData::Type;
 
@@ -56,16 +58,7 @@ public:
 		const QString &highlightId = QString());
 	object_ptr<Ui::BoxContent> create(const QString &highlightId = QString());
 
-	enum class ItemState {
-		Connecting,
-		Online,
-		Checking,
-		NotTested,
-		Available,
-		Unavailable,
-		WaitingForBrowser,
-		UnsupportedOnServer,
-	};
+	using ItemState = Item::State;
 	struct ItemView {
 		int id = 0;
 		QString type;
@@ -108,25 +101,13 @@ public:
 
 	~ProxiesBoxController();
 
-private:
-  using Checker = MTP::details::ConnectionPointer;
-  struct Item {
-	  int id = 0;
-	  ProxyData data;
-	  bool deleted = false;
-	  Checker checker;
-	  Checker checkerv6;
-	  ItemState state = ItemState::Checking;
-	  int ping = 0;
-  };
-
+  private:
 	std::vector<Item>::iterator findById(int id);
 	std::vector<Item>::iterator findByProxy(const ProxyData &proxy);
 	void setDeleted(int id, bool deleted);
 	void updateView(const Item &item);
 	void share(const ProxyData &proxy, bool qr = false);
 	void saveDelayed();
-	void resetChecker(Item &item);
 	void refreshChecker(Item &item);
 
 	bool replaceItemWith(std::vector<Item>::iterator which,

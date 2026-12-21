@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "calls/calls_instance.h"
 #include "lang/translate_provider_selection.h"
+#include "main/proxy_checks.h"
 #include "main/proxy_deletion.h"
 #include "main/session_feature_support.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
@@ -1888,6 +1889,7 @@ void VerifyDeferredProxyCheckCancellation(bool deleted) {
 	web.type = ProxyData::Type::Web;
 	web.host = u"web-proxy.example"_q;
 	web.port = 443;
+	web.password = u"00112233445566778899aabbccddeeff"_q;
 
 	auto loop = QEventLoop();
 	auto lookupContexts = std::vector<QPointer<QObject>>();
@@ -1967,32 +1969,25 @@ void VerifyDeferredProxyCheckCancellation(bool deleted) {
 		CHECK(!HasProxyCheckers(v4, v6));
 	} else {
 		auto finished = false;
-		auto unavailable = false;
-		auto cancelled = false;
+		auto unavailable = 0;
 		auto lifetime = rpl::lifetime();
-		settings.connectionTypeChanges()
-			| rpl::on_next(
-				[&] {
-					const auto active = settings.isEnabled()
-											? settings.selected()
-											: ProxyData();
-					cancelled = Main::details::
-						cancelProxyConnectionCheckOnSelectionChange(
-							proxy, active, options, finished,
-							HasProxyCheckers(v4, v6), [&] {
-								finished = true;
-								ResetProxyCheckers(v4, v6);
-								unavailable = true;
-							});
-				},
-				lifetime);
+		Main::details::watchProxyStatusCheck(
+			settings, proxy, [&] { return &options; }, finished, v4, v6,
+			[&] { ++unavailable; }, lifetime);
 		settings.setSelected(web);
+		settings.setSettings(ProxyData::Settings::Disabled);
+		settings.connectionTypeChangesNotify();
+		CHECK(!finished);
+		CHECK_EQ(unavailable, 0);
+		CHECK(HasProxyCheckers(v4, v6));
+
 		settings.setSettings(ProxyData::Settings::Enabled);
 		settings.connectionTypeChangesNotify();
-		CHECK(cancelled);
 		CHECK(finished);
-		CHECK(unavailable);
+		CHECK_EQ(unavailable, 1);
 		CHECK(!HasProxyCheckers(v4, v6));
+		settings.connectionTypeChangesNotify();
+		CHECK_EQ(unavailable, 1);
 	}
 	for (const auto &context : lookupContexts) {
 		CHECK(context.isNull());
@@ -2810,36 +2805,62 @@ TEST_CASE(ProxySelectionChangesRefreshAndCancelTheRightChecks) {
 	http.host = u"http.example"_q;
 	http.port = 8080;
 
-	struct Row final {
-		MTP::ProxyData data;
-		bool deleted = false;
-		bool checking = true;
-		bool shownChecking = true;
-	};
+	using Item = Main::details::ProxyCheckItem;
+	using State = Item::State;
 	auto removed = socks;
 	removed.port = 1081;
-	for (const auto &active : {MTP::ProxyData(), socks}) {
-		auto rows
-			= std::array{Row{web}, Row{socks}, Row{http}, Row{removed, true}};
-		const auto refresh = [&](const MTP::ProxyData &selection) {
-			Main::details::refreshAllProxyChecks(
-				rows, selection, pinned, [](Row &row) { row.checking = false; },
-				[](Row &row) { row.checking = true; },
-				[](Row &row) { row.shownChecking = row.checking; });
+	for (const auto disable : {true, false}) {
+		auto settings = Core::SettingsProxy();
+		settings.setSelected(socks);
+		settings.setSettings(ProxyData::Settings::Enabled);
+		auto lastActive = Main::details::activeProxy(settings);
+		auto rows = std::vector<Item>();
+		rows.push_back({0, web});
+		rows.push_back({1, socks});
+		rows.push_back({2, http});
+		rows.push_back({3, removed, true});
+		auto refreshed = std::vector<int>();
+		auto shown = std::array<State, 4>();
+		const auto selectionChanged = [&] {
+			Main::details::refreshProxyChecksOnSelectionChange(
+				settings, pinned, lastActive, rows,
+				[&](Item &row) {
+					refreshed.push_back(row.id);
+					row.state = State::Checking;
+				},
+				[&](const Item &row) { shown[row.id] = row.state; });
 		};
-		CHECK(Main::details::proxyChecksToRefresh(socks, web, pinned)
-			  == Main::details::ProxyCheckRefresh::All);
-		refresh(web);
-		for (const auto &row : rows) {
-			CHECK(!row.shownChecking);
+		settings.setSelected(web);
+		selectionChanged();
+		CHECK(refreshed.empty());
+		for (const auto state : shown) {
+			CHECK(state == State::NotTested);
 		}
-		CHECK(Main::details::proxyChecksToRefresh(web, active, pinned)
-			  == Main::details::ProxyCheckRefresh::All);
-		refresh(active);
-		CHECK(!rows[0].shownChecking);
-		CHECK(rows[1].shownChecking);
-		CHECK(rows[2].shownChecking);
-		CHECK(!rows[3].shownChecking);
+
+		if (disable) {
+			settings.setSettings(ProxyData::Settings::Disabled);
+		} else {
+			settings.setSelected(socks);
+		}
+		selectionChanged();
+		CHECK((refreshed == std::vector<int>{1, 2}));
+		CHECK(shown[0] == State::NotTested);
+		CHECK(shown[1] == State::Checking);
+		CHECK(shown[2] == State::Checking);
+		CHECK(shown[3] == State::NotTested);
+
+		refreshed.clear();
+		selectionChanged();
+		CHECK(refreshed.empty());
+
+		settings.setSettings(ProxyData::Settings::Enabled);
+		settings.setSelected(http);
+		selectionChanged();
+		if (disable) {
+			CHECK((refreshed == std::vector<int>{2}));
+		} else {
+			CHECK((refreshed == std::vector<int>{1, 2}));
+		}
 	}
 	CHECK(Main::details::proxyChecksToRefresh(web, socks, stock)
 		  == Main::details::ProxyCheckRefresh::PreviousAndCurrent);

@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
 #include "main/main_session.h"
+#include "main/proxy_checks.h"
 #include "main/proxy_deletion.h"
 #include "main/session_feature_support.h"
 #include "mtproto/facade.h"
@@ -1859,8 +1860,7 @@ ProxiesBoxController::ProxiesBoxController(not_null<Main::Account*> account)
 	) | ranges::views::transform([&](const ProxyData &proxy) {
 		return Item{ ++_idCounter, proxy };
 	}) | ranges::to_vector;
-	_lastActiveProxy
-		= _settings.isEnabled() ? _settings.selected() : ProxyData();
+	_lastActiveProxy = Main::details::activeProxy(_settings);
 	_lastSavedSelection = _settings.selected();
 
 	_settings.connectionTypeChanges()
@@ -1875,31 +1875,10 @@ ProxiesBoxController::ProxiesBoxController(not_null<Main::Account*> account)
 					},
 					[=](Item &item) { updateView(item); });
 				_lastSavedSelection = savedSelection;
-				const auto active = _settings.isEnabled() ? _settings.selected()
-														  : ProxyData();
-				const auto refresh = Main::details::proxyChecksToRefresh(
-					_lastActiveProxy, active, _account->mtp().dcOptions());
-				if (refresh != Main::details::ProxyCheckRefresh::None) {
-					const auto previous = base::take(_lastActiveProxy);
-					_lastActiveProxy = active;
-					if (refresh == Main::details::ProxyCheckRefresh::All) {
-						Main::details::refreshAllProxyChecks(
-							_list, active, _account->mtp().dcOptions(),
-							[&](Item &item) { resetChecker(item); },
-							[&](Item &item) { refreshChecker(item); },
-							[&](Item &item) { updateView(item); });
-					} else {
-						for (const auto &proxy : {previous, active}) {
-							const auto i = findByProxy(proxy);
-							if (i != end(_list) && !i->deleted) {
-								refreshChecker(*i);
-							}
-						}
-					}
-				} else if (const auto i = findByProxy(active);
-						   i != end(_list)) {
-					updateView(*i);
-				}
+				Main::details::refreshProxyChecksOnSelectionChange(
+					_settings, _account->mtp().dcOptions(), _lastActiveProxy,
+					_list, [=](Item &item) { refreshChecker(item); },
+					[=](const Item &item) { updateView(item); });
 			},
 			_lifetime);
 	_settings.listChanges()
@@ -2118,34 +2097,19 @@ void ProxiesBoxController::ShowApplyConfirmation(
 					st::proxyRowStatusFgOffline->c);
 				relayout();
 			};
-			Core::App().settings().proxy().connectionTypeChanges()
-				| rpl::on_next(
-					[=] {
-						if (!weak) {
-							return;
-						}
-						const auto account
-							= controller ? &controller->session().account()
-										 : &Core::App().activeAccount();
-						const auto &settings = Core::App().settings().proxy();
-						const auto active = settings.isEnabled()
-												? settings.selected()
-												: ProxyData();
-						if (Main::details::
-								cancelProxyConnectionCheckOnSelectionChange(
-									proxy, active, account->mtp().dcOptions(),
-									state->finished,
-									MTP::HasProxyCheckers(state->v4, state->v6),
-									[=] {
-										state->finished = true;
-										MTP::ResetProxyCheckers(state->v4,
-																state->v6);
-										setUnavailable();
-									})) {
-							return;
-						}
-					},
-					box->lifetime());
+			Main::details::watchProxyStatusCheck(
+				Core::App().settings().proxy(), proxy,
+				[=]() -> const MTP::DcOptions * {
+					if (!weak) {
+						return nullptr;
+					}
+					const auto account = controller
+											 ? &controller->session().account()
+											 : &Core::App().activeAccount();
+					return &account->mtp().dcOptions();
+				},
+				state->finished, state->v4, state->v6, setUnavailable,
+				box->lifetime());
 			const auto runCheck = [=] {
 				if (!weak) {
 					return;
@@ -2155,8 +2119,7 @@ void ProxiesBoxController::ShowApplyConfirmation(
 										 : &Core::App().activeAccount();
 				state->finished = false;
 				const auto &settings = Core::App().settings().proxy();
-				const auto active
-					= settings.isEnabled() ? settings.selected() : ProxyData();
+				const auto active = Main::details::activeProxy(settings);
 				const auto started
 					= Main::details::startProxyConnectionCheckIfAllowed(
 						proxy, active, account->mtp().dcOptions(), [&] {
@@ -2286,12 +2249,11 @@ auto ProxiesBoxController::proxySettingsValue() const
 
 void ProxiesBoxController::refreshChecker(Item &item) {
 	if (item.data.type == Type::Web) {
-		resetChecker(item);
+		item.resetChecker();
 		updateView(item);
 		return;
 	}
-	const auto active
-		= _settings.isEnabled() ? _settings.selected() : ProxyData();
+	const auto active = Main::details::activeProxy(_settings);
 	item.state = ItemState::Checking;
 	const auto id = item.id;
 	const auto started = Main::details::startProxyConnectionCheckIfAllowed(
@@ -2329,18 +2291,13 @@ void ProxiesBoxController::refreshChecker(Item &item) {
 				});
 		});
 	if (!started) {
-		resetChecker(item);
+		item.resetChecker();
 		updateView(item);
 		return;
 	}
 	if (!MTP::HasProxyCheckers(item.checker, item.checkerv6)) {
 		item.state = ItemState::Unavailable;
 	}
-}
-
-void ProxiesBoxController::resetChecker(Item &item) {
-	Main::details::resetProxyCheckers(item.checker, item.checkerv6, item.state,
-									  ItemState::NotTested, item.ping);
 }
 
 void ProxiesBoxController::synchronizeList() {
@@ -2351,7 +2308,7 @@ void ProxiesBoxController::synchronizeList() {
 		}
 		item.deleted = deleted;
 		if (deleted) {
-			resetChecker(item);
+			item.resetChecker();
 			updateView(item);
 		} else {
 			refreshChecker(item);
