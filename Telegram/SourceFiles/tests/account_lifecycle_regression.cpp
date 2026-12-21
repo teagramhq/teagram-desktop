@@ -22220,7 +22220,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"key reset restored pending authorization on restart");
 	}
-	if (!ConfigurePinnedServer(account, originalKey)) {
+	// A config write alone leaves the canceled login's intent in place.
+	// Persist the signed-out state so the next restart can load the pin.
+	if (!ConfigurePinnedServer(account, originalKey)
+		|| !account->local().writeMtpAuthorization()) {
 		return failAccountLifecycle(
 			"could not restore the test server after key-reset cancellation");
 	}
@@ -22312,6 +22315,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"account removal restored pending authorization on restart");
 	}
 
+	const auto logoutPin = account->mtp().dcOptions().customServer();
+	if (!logoutPin.key || logoutPin.key->fingerprint() != originalFingerprint
+		|| account->local().mtpAuthorizationWriteFailed()
+		|| account->local().mtpAuthorizationFailureMarkerPresent()) {
+		return failAccountLifecycle(
+			"forced-logout fixture did not restart with a clean server pin");
+	}
 	account->mtp().stopForServerEnrollment();
 	if (!account->local().ensureServerCacheBinding(Storage::ServerCacheBinding{
 			.fingerprintKnown = true,
@@ -22322,6 +22332,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not seed the pending-session cache binding");
 	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x70));
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
 	Storage::details::PauseWriteSchedulingForTest();
@@ -22368,9 +22379,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"forced-logout fixture did not queue the authorization snapshot");
 	}
-	if (!drainPausedAccountWritePhase(*account)) {
+	if (!drainPausedAccountWritePhase(*account)
+		|| account->local().storedMtpAuthorizationUserIdForRegressionTest()
+			   != std::optional<uint64>(4242)) {
 		return failAccountLifecycle(
-			"forced-logout fixture did not drain the authorization snapshot");
+			"forced-logout fixture did not persist the pending user");
 	}
 	QCoreApplication::processEvents();
 	const auto forcedLogoutSnapshots
@@ -22471,6 +22484,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("could not pin the first-login logout "
 									"fixture");
 	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x71));
 	const auto firstLoginBindingFiles
 		= account->local().serverCacheBindingFilesForRegressionTest();
 	ResetLifecycleWriteCountsForRegressionTest();
@@ -22515,9 +22529,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("first-login logout fixture did not queue "
 									"the authorization snapshot");
 	}
-	if (!drainPausedAccountWritePhase(*account)) {
-		return failAccountLifecycle("first-login logout fixture did not drain "
-									"its authorization snapshot");
+	if (!drainPausedAccountWritePhase(*account)
+		|| account->local().storedMtpAuthorizationUserIdForRegressionTest()
+			   != std::optional<uint64>(4242)) {
+		return failAccountLifecycle(
+			"first-login logout fixture did not persist the pending user");
 	}
 	QCoreApplication::processEvents();
 	const auto logoutFailureWindow = Core::App().activePrimaryWindow();
@@ -22961,6 +22977,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"cache-binding retry cleanup left authorization state behind");
 	}
 
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x72));
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
 	Storage::details::PauseWriteSchedulingForTest();
@@ -23046,6 +23063,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"rejected authorization publication fixture did not return to a "
 			"clean enrolled state");
 	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x73));
 	account->setSessionUserId(UserId(4242));
 	ResetLifecycleWriteCountsForRegressionTest();
 	Storage::details::PauseWriteSchedulingForTest();
@@ -23144,6 +23162,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("intent-cancellation fixture did not "
 									"return to a clean enrolled state");
 	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x74));
 	account->setSessionUserId(UserId(4242));
 	if (!account->local().writeMtpAuthorizationFailure()) {
 		return failAccountLifecycle(
@@ -23217,6 +23236,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"persistent authorization-clear failure fixture did not return to "
 			"a clean enrolled state");
 	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x75));
 	account->setSessionUserId(UserId(4242));
 	if (!account->local().writeMtpAuthorizationFailure()) {
 		return failAccountLifecycle("could not seed the map-clear failure "
@@ -24149,6 +24169,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("could not restore the pinned server "
 									"before post-auth failure test");
 	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x76));
 	account->setSessionUserId(UserId(4242));
 	auto resetRestoreSessionCompleted = false;
 	auto resetRestoreSessionCommitted = false;
@@ -24213,6 +24234,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not restore the pin after reset-during-restore");
 	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x77));
 	account->setSessionUserId(UserId(4242));
 	auto forcedRestoreSetupCompleted = false;
 	auto forcedRestoreSetupCommitted = false;
