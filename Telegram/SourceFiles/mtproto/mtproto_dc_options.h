@@ -284,6 +284,7 @@ private:
 	};
 	[[nodiscard]] bool setCustomServer(const CustomServer &server,
 									   CustomServerAdoption adoption);
+	void clearCustomServerUnlocked();
 	[[nodiscard]] bool hasCustomServerUnlocked() const;
 	[[nodiscard]] bool isAuthorizedUnlocked(DcId dcId) const;
 	[[nodiscard]] bool isCustomServerPinnedUnlocked(DcId dcId) const;

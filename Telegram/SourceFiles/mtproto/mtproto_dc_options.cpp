@@ -1191,9 +1191,8 @@ bool DcOptions::constructFromSerialized(const QByteArray &serialized) {
 	_publicKeys.clear();
 	_cdnPublicKeys.clear();
 	readBuiltInPublicKeys();
-	_customServer = CustomServer();
+	clearCustomServerUnlocked();
 	_authorizedDcIds.clear();
-	_inheritedPinTrust = false;
 	_unenrolled = false;
 	for (auto i = 0; i != count; ++i) {
 		qint32 id = 0, flags = 0, port = 0, ipSize = 0;
@@ -1406,7 +1405,7 @@ bool DcOptions::constructFromSerialized(const QByteArray &serialized) {
 			_data.clear();
 			_publicKeys.clear();
 			_cdnPublicKeys.clear();
-			_customServer = CustomServer();
+			clearCustomServerUnlocked();
 			_unenrolled = true;
 		}
 	}
@@ -1583,6 +1582,11 @@ void DcOptions::setCDNConfig(const MTPDcdnConfig &config) {
 	_cdnConfigChanged.fire({});
 }
 
+void DcOptions::clearCustomServerUnlocked() {
+	_customServer = CustomServer();
+	_inheritedPinTrust = false;
+}
+
 void DcOptions::applyCustomServerUnlocked(
 		const CustomServer &server,
 		bool allowRestoredPreviouslyAllowedLiteral) {
@@ -1654,6 +1658,12 @@ bool DcOptions::setCustomServer(const CustomServer &server,
 		if (inheritsExistingPin
 			&& (_blocked || !_unenrolled || hasCustomServerUnlocked()
 				|| !_authorizedDcIds.empty())) {
+			LOG(("MTP Error: refusing to inherit a server pin (blocked=%1, "
+				 "unenrolled=%2, pinned=%3, authorized=%4).")
+					.arg(int(_blocked))
+					.arg(int(_unenrolled))
+					.arg(int(hasCustomServerUnlocked()))
+					.arg(int(!_authorizedDcIds.empty())));
 			return false;
 		}
 		if (hasCustomServerUnlocked()
@@ -1778,8 +1788,7 @@ void DcOptions::constructBlocked() {
 	_data.clear();
 	_publicKeys.clear();
 	_cdnPublicKeys.clear();
-	_customServer = CustomServer();
-	_inheritedPinTrust = false;
+	clearCustomServerUnlocked();
 }
 
 bool DcOptions::blocked() const {
@@ -1794,9 +1803,8 @@ void DcOptions::constructUnenrolled() {
 	_data.clear();
 	_publicKeys.clear();
 	_cdnPublicKeys.clear();
-	_customServer = CustomServer();
+	clearCustomServerUnlocked();
 	_authorizedDcIds.clear();
-	_inheritedPinTrust = false;
 }
 
 bool DcOptions::unenrolled() const {

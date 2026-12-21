@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/fragment_link_v1.h"
 #include "core/local_url_conversion.h"
 #include "core/start_url_queue.h"
+#include "intro/intro_server_discovery.h"
 #include "logs.h"
 #include "main/main_account.h"
 #include "main/main_domain_policy.h"
@@ -69,6 +70,11 @@ using Core::FragmentLinkV1::Type;
 using Core::FragmentLinkV1::UrlDispatchHandlers;
 using Core::FragmentLinkV1::UrlStatus;
 
+static_assert(!std::is_invocable_v<
+			  decltype(&Main::PendingLinkedServer::ForLink), QString, Link>);
+static_assert(
+	!std::is_invocable_v<decltype(&Main::PendingLinkedServer::ForInviteSecret),
+						 QString, QString, bool, QString>);
 static_assert(!std::is_aggregate_v<UrlDispatchHandlers>);
 static_assert(!std::is_default_constructible_v<UrlDispatchHandlers>);
 static_assert(std::is_constructible_v<
@@ -177,6 +183,45 @@ TEST_CASE(DefaultServerConfirmedLinkIsNotKeptWithoutWindow) {
 	CHECK_EQ(opened, 0);
 }
 
+TEST_CASE(PendingLinksUseTheCheckedNormalizedSelection) {
+	const auto checked = MTP::CheckServerSelection(u"SERVER.example:8443"_q);
+	CHECK(checked.valid());
+	const auto pending = Main::PendingLinkedServer::ForLink(checked, Link{});
+	CHECK_EQ(pending.selection(), u"server.example:8443"_q);
+	const auto invite = Main::PendingLinkedServer::ForInviteSecret(
+		checked, u"invite"_q, false);
+	CHECK_EQ(invite.selection(), pending.selection());
+}
+
+TEST_CASE(OnlyMatchingAccountsReceiveTheConfirmedLinkOnReuse) {
+	struct Source {
+		std::optional<Link> link;
+		std::optional<Link> takeLinkedFragmentLink() {
+			return std::exchange(link, std::nullopt);
+		}
+	};
+	struct Target {
+		std::optional<Link> pending;
+		void setPendingConfirmedFragmentLink(Link link) {
+			pending = std::move(link);
+		}
+	};
+	const auto link = Link{.host = u"server.example"_q, .username = u"alice"_q};
+	auto source = Source{link};
+	auto target = Target();
+	const auto reuse = [&](const std::string &identity) {
+		return Main::details::TryReuseExistingAccount(
+			MTP::Environment::Production, 42, "server|pin",
+			MTP::Environment::Production, 42, identity, source, target);
+	};
+	CHECK(!reuse("server|other-pin"));
+	CHECK(source.link == link);
+	CHECK(!target.pending);
+	CHECK(reuse("server|pin"));
+	CHECK(!source.link);
+	CHECK(target.pending == link);
+}
+
 TEST_CASE(FragmentLinkV1DispatchWaitsForConsentBeforeOpeningOtherServer) {
 	auto gate = ConfirmationGate();
 	const auto link = Link{.type = Type::Profile,
@@ -190,9 +235,36 @@ TEST_CASE(FragmentLinkV1DispatchWaitsForConsentBeforeOpeningOtherServer) {
 	const auto url = u"https://web.teagram.io/"_q + *code;
 	auto shownHost = QString();
 	auto accepted = std::function<void()>();
-	auto discoveryRequests = 0;
+	auto flow = Intro::details::ServerDiscoveryFlow();
 	auto connectionStarts = 0;
 	auto openedDefault = 0;
+	const auto startDiscovery = [&](const MTP::ServerSelectionCheck &checked) {
+		auto attempt = MTP::ServerDiscoveryAttempt::Acquire();
+		CHECK(attempt.has_value());
+		if (attempt) {
+			CHECK(flow.start(checked,
+							 {
+								 .publicHttps = [&] { ++connectionStarts; },
+							 }));
+		}
+	};
+	const auto openOther = [&](const Link &confirmed) {
+		CHECK(confirmed == link);
+		const auto pending
+			= Main::PendingLinkedServer::ForCrossServerLink(confirmed);
+		CHECK(pending.has_value());
+		if (pending) {
+			CHECK(Intro::details::SubmitServerSelection(pending->selection(),
+														{}, startDiscovery));
+		}
+	};
+	// Observe starts across all flows, including one created by DispatchUrl
+	// independently of the confirmed link handler.
+	const auto attempts = [] {
+		return int(Test::Unit::TakeCapturedLogs().count(
+			u"Server discovery attempt started"_q));
+	};
+	Test::Unit::ClearCapturedLogs();
 	CHECK(DispatchUrl(gate, url,
 					  UrlDispatchHandlers(
 						  [&](const Link &shown, ConfirmationPrompt prompt,
@@ -202,23 +274,21 @@ TEST_CASE(FragmentLinkV1DispatchWaitsForConsentBeforeOpeningOtherServer) {
 							  accepted = std::move(callback);
 							  return std::function<void()>([] {});
 						  },
-						  [&](const Link &confirmed) {
-							  CHECK(confirmed == link);
-							  ++discoveryRequests;
-							  ++connectionStarts;
-						  },
-						  [&](const Link &) { ++openedDefault; },
+						  openOther, [&](const Link &) { ++openedDefault; },
 						  [](const Link &) {})));
 	CHECK(RequiresCrossServerConsent(link));
 	CHECK_EQ(shownHost, u"xn--bcher-kva.example"_q);
-	CHECK_EQ(discoveryRequests, 0);
+	CHECK_EQ(attempts(), 0);
+	CHECK(!flow.active());
 	CHECK_EQ(connectionStarts, 0);
 	CHECK_EQ(openedDefault, 0);
 	CHECK(accepted != nullptr);
+	Test::Unit::ClearCapturedLogs();
 	if (accepted) {
 		accepted();
 	}
-	CHECK_EQ(discoveryRequests, 1);
+	CHECK_EQ(attempts(), 1);
+	CHECK(flow.active());
 	CHECK_EQ(connectionStarts, 1);
 }
 
@@ -603,8 +673,7 @@ TEST_CASE(FragmentLinkV1SamePinnedServerInviteCanStillRequireConsent) {
 TEST_CASE(DefaultServerInviteMatchesSourcePinForHostlessAndExplicitLinks) {
 	auto pin = MakeLinkedServerPin();
 	pin.serverSelection = "server.teagram.io:443";
-	const auto selection
-		= MTP::CheckServerSelection(u"server.teagram.io"_q).normalizedSelection;
+	const auto selection = MTP::CheckServerSelection(u"server.teagram.io"_q);
 	for (const auto &host : std::vector<QString>{
 			 QString(),
 			 u"server.teagram.io:443"_q,
@@ -632,7 +701,7 @@ TEST_CASE(DefaultServerInviteMatchesSourcePinForHostlessAndExplicitLinks) {
 					opened = true;
 					const auto sameServerInvite
 						= Main::details::SameServerDefaultInvite(
-							routed.host, selection, pin,
+							routed.host, selection.normalizedSelection, pin,
 							MTP::CustomServerMatchesSelection);
 					const auto pending
 						= Main::PendingLinkedServer::ForInviteSecret(

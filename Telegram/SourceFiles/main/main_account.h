@@ -62,18 +62,17 @@ class PendingLinkedServer final {
 	using Opening = std::variant<Core::FragmentLinkV1::Link, QString>;
 
 	[[nodiscard]] static PendingLinkedServer
-	ForLink(QString selection, Core::FragmentLinkV1::Link link) {
-		Expects(!selection.isEmpty());
-		return PendingLinkedServer(std::move(selection), {}, false,
+	ForLink(const MTP::ServerSelectionCheck &selection,
+			Core::FragmentLinkV1::Link link) {
+		return PendingLinkedServer(selection, {}, false,
 								   Opening(std::move(link)));
 	}
 
 	[[nodiscard]] static PendingLinkedServer
-	ForInviteSecret(QString selection, QString secret, bool sameServerInvite,
-					QString displayHost = {}) {
-		Expects(!selection.isEmpty());
+	ForInviteSecret(const MTP::ServerSelectionCheck &selection, QString secret,
+					bool sameServerInvite, QString displayHost = {}) {
 		Expects(!secret.isEmpty());
-		return PendingLinkedServer(std::move(selection), std::move(displayHost),
+		return PendingLinkedServer(selection, std::move(displayHost),
 								   sameServerInvite,
 								   Opening(std::move(secret)));
 	}
@@ -86,12 +85,11 @@ class PendingLinkedServer final {
 			return std::nullopt;
 		}
 		if (link.type == Core::FragmentLinkV1::Type::SignUpInvite) {
-			return ForInviteSecret(selection.normalizedSelection,
+			return ForInviteSecret(selection,
 								   QString::fromLatin1(link.secret.toHex()),
 								   sameServerInvite, link.host);
 		}
-		return PendingLinkedServer(selection.normalizedSelection, link.host,
-								   false, Opening(link));
+		return PendingLinkedServer(selection, link.host, false, Opening(link));
 	}
 
 	[[nodiscard]] const QString &selection() const { return _selection; }
@@ -100,12 +98,16 @@ class PendingLinkedServer final {
 	[[nodiscard]] const Opening &opening() const { return _opening; }
 
   private:
-	PendingLinkedServer(QString selection, QString displayHost,
-						bool sameServerInvite, Opening opening)
-		: _selection(std::move(selection)),
+	PendingLinkedServer(const MTP::ServerSelectionCheck &selection,
+						QString displayHost, bool sameServerInvite,
+						Opening opening)
+		: _selection(selection.normalizedSelection),
 		  _displayHost(displayHost.isEmpty() ? _selection
 											 : std::move(displayHost)),
-		  _sameServerInvite(sameServerInvite), _opening(std::move(opening)) {}
+		  _sameServerInvite(sameServerInvite), _opening(std::move(opening)) {
+		Expects(selection.valid());
+		Expects(!_selection.isEmpty());
+	}
 
 	QString _selection;
 	QString _displayHost;

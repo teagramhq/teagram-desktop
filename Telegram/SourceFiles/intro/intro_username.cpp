@@ -8,7 +8,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_username.h"
 
 #include "config.h"
-#include "intro/intro_account_policy.h"
 #include "intro/intro_password_check.h"
 #include "intro/intro_signup_error.h"
 #include "intro/intro_signup_invite.h"
@@ -22,6 +21,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "main/main_session.h"
 #include "data/data_user.h"
 #include "core/application.h"
@@ -272,14 +272,12 @@ void UsernameWidget::submit() {
 		const auto mineIdentity = MTP::CustomServerIdentity(mine);
 		const auto theirIdentity = MTP::CustomServerIdentity(theirs);
 		if (mine.empty() || theirs.empty()
-			|| !CanReuseExistingAccount(
+			|| !Main::details::TryReuseExistingAccount(
 				account().mtp().environment(), wire.toCaseFolded(),
 				mineIdentity, raw->mtp().environment(),
-				existingUser->username().toCaseFolded(), theirIdentity)) {
+				existingUser->username().toCaseFolded(), theirIdentity,
+				*getData(), *raw)) {
 			continue;
-		}
-		if (const auto linked = getData()->takeLinkedFragmentLink()) {
-			raw->setPendingConfirmedFragmentLink(*linked);
 		}
 		crl::on_main(raw, [=] {
 			Core::App().domain().activate(raw);

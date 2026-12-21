@@ -10,7 +10,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "config.h"
 #include "core/mac_protected_path_access.h"
 #include "crl/crl_on_main.h"
-#include "intro/intro_account_policy.h"
 #include "intro/intro_server_discovery.h"
 #include "main/main_account.h"
 #include "main/main_account_persistence.h"
@@ -1720,17 +1719,17 @@ TEST_CASE(AccountReuseRequiresMatchingEnvironmentUserAndServerPin) {
 	const auto changedPinIdentity = MTP::CustomServerIdentity(changedPin);
 	CHECK(pinIdentity != changedPinIdentity);
 
-	const auto same = Intro::details::CanReuseExistingAccount(
+	const auto same = Main::details::CanReuseExistingAccount(
 		MTP::Environment::Production, uint64(42), pinIdentity,
 		MTP::Environment::Production, uint64(42), pinIdentity);
 	CHECK(same);
-	CHECK(!Intro::details::CanReuseExistingAccount(
+	CHECK(!Main::details::CanReuseExistingAccount(
 		MTP::Environment::Production, uint64(42), pinIdentity,
 		MTP::Environment::Test, uint64(42), pinIdentity));
-	CHECK(!Intro::details::CanReuseExistingAccount(
+	CHECK(!Main::details::CanReuseExistingAccount(
 		MTP::Environment::Production, uint64(42), pinIdentity,
 		MTP::Environment::Production, uint64(43), pinIdentity));
-	CHECK(!Intro::details::CanReuseExistingAccount(
+	CHECK(!Main::details::CanReuseExistingAccount(
 		MTP::Environment::Production, uint64(42), pinIdentity,
 		MTP::Environment::Production, uint64(42), changedPinIdentity));
 	auto mineKeyless = MTP::CustomServer();
@@ -1741,7 +1740,7 @@ TEST_CASE(AccountReuseRequiresMatchingEnvironmentUserAndServerPin) {
 	const auto theirsKeylessIdentity = MTP::CustomServerIdentity(theirsKeyless);
 	CHECK(mineKeylessIdentity.empty());
 	CHECK(theirsKeylessIdentity.empty());
-	CHECK(!Intro::details::CanReuseExistingAccount(
+	CHECK(!Main::details::CanReuseExistingAccount(
 		MTP::Environment::Production, uint64(42), mineKeylessIdentity,
 		MTP::Environment::Production, uint64(42), theirsKeylessIdentity));
 }

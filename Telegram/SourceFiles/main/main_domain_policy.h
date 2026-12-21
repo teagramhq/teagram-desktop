@@ -10,11 +10,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/basic_types.h"
 #include "base/weak_ptr.h"
 #include "crl/crl_on_main.h"
+#include "mtproto/mtproto_dc_options.h"
 
 #include <cstddef>
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -40,6 +42,36 @@ struct AccountActivationSlot {
 	int index = 0;
 	bool serverReenrollmentReserved = false;
 };
+
+template <typename UserIdentity>
+[[nodiscard]] bool CanReuseExistingAccount(
+	MTP::Environment currentEnvironment, const UserIdentity &currentUser,
+	const std::string &currentServerIdentity,
+	MTP::Environment existingEnvironment, const UserIdentity &existingUser,
+	const std::string &existingServerIdentity) {
+	return !currentServerIdentity.empty()
+		   && (currentEnvironment == existingEnvironment)
+		   && (currentUser == existingUser)
+		   && (currentServerIdentity == existingServerIdentity);
+}
+
+template <typename UserIdentity, typename IntroData, typename Target>
+[[nodiscard]] bool TryReuseExistingAccount(
+	MTP::Environment currentEnvironment, const UserIdentity &currentUser,
+	const std::string &currentServerIdentity,
+	MTP::Environment existingEnvironment, const UserIdentity &existingUser,
+	const std::string &existingServerIdentity, IntroData &source,
+	Target &target) {
+	if (!CanReuseExistingAccount(currentEnvironment, currentUser,
+								 currentServerIdentity, existingEnvironment,
+								 existingUser, existingServerIdentity)) {
+		return false;
+	}
+	if (auto linked = source.takeLinkedFragmentLink()) {
+		target.setPendingConfirmedFragmentLink(std::move(*linked));
+	}
+	return true;
+}
 
 template <typename Selection, typename Candidates, typename MatchesSelection>
 [[nodiscard]] auto SelectLinkedServerPin(const Selection &selection,

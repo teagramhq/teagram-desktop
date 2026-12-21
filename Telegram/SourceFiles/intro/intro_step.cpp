@@ -7,7 +7,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "intro/intro_step.h"
 
-#include "intro/intro_account_policy.h"
 #include "intro/intro_widget.h"
 #include "intro/intro_signup.h"
 #include "intro/intro_turnstile.h"
@@ -20,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
 #include "boxes/abstract_box.h"
@@ -236,16 +236,14 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 	for (const auto &[index, existing] : Core::App().domain().accounts()) {
 		const auto raw = existing.get();
 		if (const auto session = raw->maybeSession()) {
-			if (CanReuseExistingAccount(
+			if (Main::details::TryReuseExistingAccount(
 					_account->mtp().environment(), UserId(user.c_user().vid()),
 					MTP::CustomServerIdentity(
 						_account->mtp().dcOptions().customServer()),
 					raw->mtp().environment(), session->userId(),
 					MTP::CustomServerIdentity(
-						raw->mtp().dcOptions().customServer()))) {
-				if (const auto linked = getData()->takeLinkedFragmentLink()) {
-					raw->setPendingConfirmedFragmentLink(*linked);
-				}
+						raw->mtp().dcOptions().customServer()),
+					*getData(), *raw)) {
 				_account->logOut();
 				crl::on_main(raw, [=] {
 					Core::App().domain().activate(raw);

@@ -1975,8 +1975,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 								sourcePin, MTP::CustomServerMatchesSelection);
 					}
 					auto pending = Main::PendingLinkedServer::ForInviteSecret(
-						selection.normalizedSelection, secret, sameServerInvite,
-						link.host);
+						selection, secret, sameServerInvite, link.host);
 					domain.addLinkedServerActivated(environment,
 													std::move(pending));
 					return;
@@ -2034,8 +2033,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					}
 					return;
 				}
-				auto pending = Main::PendingLinkedServer::ForLink(
-					selection.normalizedSelection, link);
+				auto pending
+					= Main::PendingLinkedServer::ForLink(selection, link);
 				domain.addLinkedServerActivated(environment,
 												std::move(pending));
 			},

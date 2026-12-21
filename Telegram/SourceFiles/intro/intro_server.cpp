@@ -472,7 +472,12 @@ void ServerWidget::submit() {
 	const auto state = serverStepState();
 	const auto show = [=] { showError(tr::lng_intro_server_browser_only()); };
 	const auto next = [=] {
-		if (!CanResumeSavedServer(serverStepState())) {
+		const auto current = serverStepState();
+		if (!CanResumeSavedServer(current)) {
+			LOG(("Intro Error: cannot resume saved server after server step "
+				 "changed from mode %1 to %2.")
+					.arg(int(state))
+					.arg(int(current)));
 			return;
 		}
 		// A freshly restarted account is intentionally paused until its
@@ -1132,6 +1137,10 @@ void ServerWidget::commitBinding(
 	_deadline->stop();
 	const auto state = serverStepState();
 	if (!CanCommitServerSelection(state)) {
+		// Another flow may have bound this account while discovery ran.
+		LOG(("Intro Error: concurrent account binding or state change "
+			 "prevented discovery commit (server step mode %1).")
+				.arg(int(state)));
 		discoveryFailed(false);
 		return;
 	}

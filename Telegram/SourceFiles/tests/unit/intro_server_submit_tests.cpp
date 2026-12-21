@@ -24,7 +24,9 @@ using Intro::details::CheckServerKey;
 using Intro::details::ServerKeyCheck;
 using Intro::details::ServerKeyConfirmationRequired;
 using Intro::details::ServerStepIsReadOnly;
+using Intro::details::ServerStepLocked;
 using Intro::details::ServerStepMode;
+using Intro::details::ServerStepWasBrowserOnlyRefused;
 using Intro::details::ShowServerReenrollmentFailure;
 using Intro::details::SubmitSavedServer;
 
@@ -43,21 +45,34 @@ constexpr char kServerTestKey[]
 		bytes::make_span(kServerTestKey, sizeof(kServerTestKey) - 1));
 }
 
-TEST_CASE(BrowserOnlyRefusalReopensSavedServerSelection) {
-	CHECK(
-		!ServerStepIsReadOnly(ServerStepMode::BrowserOnlyRefusedCustomServer));
-	CHECK(ServerStepIsReadOnly(ServerStepMode::SavedCustomServer));
-	CHECK(ServerStepIsReadOnly(ServerStepMode::AuthorizedCustomServer));
-	CHECK(ServerStepIsReadOnly(ServerStepMode::Blocked));
-}
-
-TEST_CASE(BrowserOnlyRefusalAllowsReplacingPreAuthServer) {
-	CHECK(CanCommitServerSelection(ServerStepMode::Selection));
-	CHECK(CanCommitServerSelection(
-		ServerStepMode::BrowserOnlyRefusedCustomServer));
-	CHECK(!CanCommitServerSelection(ServerStepMode::SavedCustomServer));
-	CHECK(!CanCommitServerSelection(ServerStepMode::Blocked));
-	CHECK(!CanCommitServerSelection(ServerStepMode::AuthorizedCustomServer));
+TEST_CASE(ServerStepModesDefineAllSelectionAndResumePermissions) {
+	struct Permissions {
+		ServerStepMode mode;
+		bool locked;
+		bool browserOnlyRefused;
+		bool canResume;
+		bool readOnly;
+		bool canCommit;
+	};
+	using enum ServerStepMode;
+	constexpr Permissions cases[] = {
+		{Selection, false, false, true, false, true},
+		{SavedCustomServer, false, false, true, true, false},
+		{BrowserOnlyRefused, false, true, false, false, true},
+		{BrowserOnlyRefusedCustomServer, false, true, false, false, true},
+		{AuthorizedSession, true, false, false, false, false},
+		{AuthorizedCustomServer, true, false, false, true, false},
+		{Blocked, true, false, false, true, false},
+		{ReenrollmentPending, true, false, false, true, false},
+	};
+	for (const auto &row : cases) {
+		CHECK_EQ(ServerStepLocked(row.mode), row.locked);
+		CHECK_EQ(ServerStepWasBrowserOnlyRefused(row.mode),
+				 row.browserOnlyRefused);
+		CHECK_EQ(CanResumeSavedServer(row.mode), row.canResume);
+		CHECK_EQ(ServerStepIsReadOnly(row.mode), row.readOnly);
+		CHECK_EQ(CanCommitServerSelection(row.mode), row.canCommit);
+	}
 }
 
 TEST_CASE(ConfirmedServerIdentityUsesRSAKeyBytes) {

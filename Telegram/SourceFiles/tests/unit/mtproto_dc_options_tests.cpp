@@ -605,6 +605,29 @@ TEST_CASE(ExistingServerPinCopiesOnlyIntoFreshUnenrolledOptions) {
 	CHECK(linked.hasInheritedPinTrust());
 }
 
+TEST_CASE(RejectedPinInheritanceReportsTheAccountState) {
+	const auto server = MakeCustomServer();
+	auto options = DcOptions(Environment::Production);
+	const auto checkRefusal = [&](const QString &reason) {
+		Test::Unit::ClearCapturedLogs();
+		CHECK(!options.setCustomServerFromExistingAccount(server));
+		CHECK(Test::Unit::TakeCapturedLogs().contains(reason));
+	};
+	checkRefusal(u"unenrolled=0"_q);
+	options.constructBlocked();
+	checkRefusal(u"blocked=1"_q);
+	options.constructUnenrolled();
+	CHECK(options.markAuthorized(server.dcId));
+	checkRefusal(u"authorized=1"_q);
+	options.constructUnenrolled();
+	CHECK(options.setCustomServerFromExistingAccount(server));
+	checkRefusal(u"pinned=1"_q);
+	CHECK(options.hasInheritedPinTrust());
+	options.constructBlocked();
+	CHECK(!options.hasCustomServer());
+	CHECK(!options.hasInheritedPinTrust());
+}
+
 TEST_CASE(ExistingServerPinTrustPersistsIndependentlyOfAuthorization) {
 	const auto server = MakeCustomServer();
 	auto linked = DcOptions(Environment::Production);
