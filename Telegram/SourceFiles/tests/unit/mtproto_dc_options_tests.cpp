@@ -2870,6 +2870,86 @@ TEST_CASE(ProxySelectionChangesRefreshAndCancelTheRightChecks) {
 		  == Main::details::ProxyCheckRefresh::None);
 }
 
+TEST_CASE(RestoringUnselectedProxyPublishesItsCheckInBothWindows) {
+	using Item = Main::details::ProxyCheckItem;
+	using State = Item::State;
+	struct Window {
+		std::vector<Item> rows;
+		int checks = 0;
+		int updates = 0;
+		bool deleted = true;
+		State shown = State::NotTested;
+	};
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto socks = ProxyData();
+	socks.type = ProxyData::Type::Socks5;
+	socks.host = u"socks.example"_q;
+	socks.port = 1080;
+	auto other = socks;
+	other.port = 1081;
+	auto web = ProxyData();
+	web.type = ProxyData::Type::Web;
+	web.setWebAddress(u"proxy.example"_q);
+	web.port = 443;
+	web.password = u"00112233445566778899aabbccddeeff"_q;
+	CHECK(web.valid());
+
+	for (const auto refused : {false, true}) {
+		const auto active = refused ? web : socks;
+		auto settings = Core::SettingsProxy();
+		settings.setList({other, active});
+		settings.setSelected(active);
+		settings.setSettings(ProxyData::Settings::Enabled);
+		auto windows = std::array<Window, 2>();
+		auto lifetime = rpl::lifetime();
+		for (auto &window : windows) {
+			window.rows.push_back({1, other});
+			window.rows.push_back({2, active});
+			settings.listChanges()
+				| rpl::on_next(
+					[&] {
+						Main::details::synchronizeProxyRows(
+							settings, pinned, window.rows,
+							[&](Item &row) {
+								++window.checks;
+								row.state = State::Checking;
+							},
+							[&](const Item &row) {
+								CHECK_EQ(row.id, 1);
+								++window.updates;
+								window.deleted = row.deleted;
+								window.shown = row.state;
+							});
+					},
+					lifetime);
+		}
+		auto &rows = windows.front().rows;
+		auto &row = rows.front();
+		const auto result = Main::details::deleteProxyFromSettings(
+			row.deleted, row.data, settings, row.checker, row.checkerv6,
+			row.state, State::NotTested, row.ping);
+		CHECK(result.removed);
+		CHECK(!result.selectionCleared);
+		for (auto &window : windows) {
+			CHECK(window.rows.front().deleted);
+			window.updates = 0;
+		}
+
+		Main::details::restoreProxyToList(settings, rows.begin(), rows.end());
+
+		CHECK(settings.selected() == active);
+		CHECK_EQ(settings.indexInList(other), 0);
+		for (const auto &window : windows) {
+			CHECK_EQ(window.checks, refused ? 0 : 1);
+			CHECK_EQ(window.updates, 1);
+			CHECK(!window.deleted);
+			CHECK(window.shown
+				  == (refused ? State::NotTested : State::Checking));
+		}
+	}
+}
+
 TEST_CASE(ProxySelectionChangeRefreshesBothSavedAndNewRows) {
 	struct Row final {
 		MTP::ProxyData proxy;

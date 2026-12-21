@@ -64,15 +64,22 @@ TEST_CASE(ProxyGoodIpReorderingPersistsToProxyList) {
 	auto proxy = MTP::ProxyData();
 	proxy.type = MTP::ProxyData::Type::Socks5;
 	proxy.host = u"proxy.example"_q;
+	proxy.port = 1080;
 	proxy.resolvedIPs = {u"192.0.2.1"_q, u"192.0.2.2"_q};
 	proxy.resolvedExpireAt = 100;
 	settings.addToList(proxy);
+	settings.setSelected(proxy);
+	settings.setSettings(MTP::ProxyData::Settings::Enabled);
+	auto changes = 0;
+	auto lifetime = rpl::lifetime();
+	settings.listChanges() | rpl::on_next([&] { ++changes; }, lifetime);
 
-	auto updated = proxy;
-	updated.resolvedIPs = {u"192.0.2.2"_q, u"192.0.2.1"_q};
-	CHECK(settings.replaceInListIfChanged(proxy, updated));
+	CHECK(settings.promoteResolvedIp(proxy.host, u"192.0.2.2"_q));
 
-	CHECK(settings.list().front().resolvedIPs == updated.resolvedIPs);
+	const auto expected = std::vector<QString>{u"192.0.2.2"_q, u"192.0.2.1"_q};
+	CHECK(settings.list().front().resolvedIPs == expected);
+	CHECK(settings.selected().resolvedIPs == expected);
+	CHECK_EQ(changes, 0);
 }
 
 TEST_CASE(ProxyDnsRefreshUpdatesCacheWithoutListChanges) {

@@ -2301,19 +2301,10 @@ void ProxiesBoxController::refreshChecker(Item &item) {
 }
 
 void ProxiesBoxController::synchronizeList() {
-	for (auto &item : _list) {
-		const auto deleted = (_settings.indexInList(item.data) < 0);
-		if (item.deleted == deleted) {
-			continue;
-		}
-		item.deleted = deleted;
-		if (deleted) {
-			item.resetChecker();
-			updateView(item);
-		} else {
-			refreshChecker(item);
-		}
-	}
+	Main::details::synchronizeProxyRows(
+		_settings, _account->mtp().dcOptions(), _list,
+		[=](Item &item) { refreshChecker(item); },
+		[=](const Item &item) { updateView(item); });
 	for (const auto &proxy : _settings.list()) {
 		if (findByProxy(proxy) != end(_list)) {
 			continue;
@@ -2463,22 +2454,9 @@ void ProxiesBoxController::setDeleted(int id, bool deleted) {
 				_lastSelectedProxyUsed = false;
 			}
 		}
+		updateView(*item);
 	} else {
-		item->deleted = false;
-		if (_settings.indexInList(item->data) < 0) {
-			const auto &proxies = _settings.list();
-			auto insertBefore = item + 1;
-			while (insertBefore != end(_list) && insertBefore->deleted) {
-				++insertBefore;
-			}
-			const auto foundIndex
-				= (insertBefore == end(_list))
-					  ? int(proxies.size())
-					  : _settings.indexInList(insertBefore->data);
-			const auto insertIndex
-				= (foundIndex >= 0) ? foundIndex : int(proxies.size());
-			_settings.insertToList(insertIndex, item->data);
-		}
+		Main::details::restoreProxyToList(_settings, item, end(_list));
 
 		if (!_settings.selected() && _lastSelectedProxy == item->data) {
 			Assert(!_settings.isEnabled());
@@ -2489,11 +2467,11 @@ void ProxiesBoxController::setDeleted(int id, bool deleted) {
 					ProxyData::Settings::Enabled);
 			} else {
 				_settings.setSelected(base::take(_lastSelectedProxy));
+				updateView(*item);
 			}
 		}
 	}
 	saveDelayed();
-	updateView(*item);
 }
 
 object_ptr<Ui::BoxContent> ProxiesBoxController::editItemBox(int id) {

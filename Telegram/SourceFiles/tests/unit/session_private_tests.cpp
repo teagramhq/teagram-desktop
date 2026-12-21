@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "core/core_settings_proxy.h"
 #include "mtproto/connection_abstract.h"
 #include "mtproto/connection_http.h"
 #include "mtproto/connection_server_resolving.h"
@@ -1125,9 +1126,18 @@ TEST_CASE(RefusedWebProxyConnectsNowhereFromSession) {
 		= gsl::finally([] { SetServerConnectionTestFactory({}); });
 	auto data = std::make_shared<SessionData>(
 		not_null<Session *>(reinterpret_cast<Session *>(quintptr(1))));
-	auto options = SessionOptions();
-	options.proxy.type = ProxyData::Type::Web;
-	data->setOptions(std::move(options));
+	auto web = ProxyData();
+	web.type = ProxyData::Type::Web;
+	web.setWebAddress(u"proxy.example"_q);
+	web.port = 443;
+	web.password = u"00112233445566778899aabbccddeeff"_q;
+	CHECK(web.valid());
+	auto settings = Core::SettingsProxy();
+	settings.addToList(web);
+	settings.setSelected(web);
+	settings.setSettings(ProxyData::Settings::Enabled);
+	const auto saved = settings.serialize();
+	data->setOptions(SessionOptions({}, {}, {}, settings, pinned));
 	auto session = SessionPrivateTestAccess::Create(data);
 
 	SessionPrivateTestAccess::ConnectToServer(*session);
@@ -1135,4 +1145,8 @@ TEST_CASE(RefusedWebProxyConnectsNowhereFromSession) {
 	CHECK_EQ(attempts, 0);
 	CHECK_EQ(SessionPrivateTestAccess::TestConnectionCount(*session), 0);
 	CHECK_EQ(SessionPrivateTestAccess::State(*session), DisconnectedState);
+	CHECK(data->options().proxy == web);
+	CHECK(settings.isEnabled());
+	CHECK(settings.selected() == web);
+	CHECK_EQ(settings.serialize(), saved);
 }

@@ -13,30 +13,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_auth_key.h"
 #include "core/application.h"
 #include "core/core_settings.h"
-#include "main/session_feature_support.h"
 #include "base/unixtime.h"
 
 namespace MTP {
 namespace details {
-
-SessionOptions::SessionOptions(
-	const QString &systemLangCode,
-	const QString &cloudLangCode,
-	const QString &langPackName,
-	const ProxyData &proxy,
-	bool useIPv4,
-	bool useIPv6,
-	bool useHttp,
-	bool useTcp)
-: systemLangCode(systemLangCode)
-, cloudLangCode(cloudLangCode)
-, langPackName(langPackName)
-, proxy(proxy)
-, useIPv4(useIPv4)
-, useIPv6(useIPv6)
-, useHttp(useHttp)
-, useTcp(useTcp) {
-}
 
 template <typename Callback>
 void SessionData::withSession(Callback &&callback) {
@@ -311,22 +291,10 @@ void Session::resumeAfterServerEnrollment() {
 }
 
 void Session::refreshOptions() {
-	const auto &settings = Core::App().settings().proxy();
-	const auto &proxy = settings.selected();
-	const auto isEnabled = settings.isEnabled();
-	const auto proxyType = isEnabled ? proxy.type : ProxyData::Type::None;
-	const auto useTcp = UseTcpForProxy(
-		proxyType,
-		_instance->dcOptions().hasCustomServer());
-	const auto useHttp = (proxyType != ProxyData::Type::Mtproto)
-		&& (proxyType != ProxyData::Type::Web);
-	const auto useIPv4 = true;
-	const auto useIPv6 = settings.tryIPv6();
-	_data->setOptions(SessionOptions(
-		_instance->systemLangCode(), _instance->cloudLangCode(),
-		_instance->langPackName(),
-		(proxyType == ProxyData::Type::None ? ProxyData() : proxy), useIPv4,
-		useIPv6, useHttp, useTcp));
+	_data->setOptions(
+		SessionOptions(_instance->systemLangCode(), _instance->cloudLangCode(),
+					   _instance->langPackName(),
+					   Core::App().settings().proxy(), _instance->dcOptions()));
 }
 
 void Session::reInitConnection() {

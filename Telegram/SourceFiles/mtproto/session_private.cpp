@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/options.h"
 #include "mtproto/session_private.h"
 
+#include "core/core_settings_proxy.h"
 #include "core/version.h"
 #include "mtproto/details/mtproto_bound_key_creator.h"
 #include "mtproto/details/mtproto_dcenter.h"
@@ -155,6 +156,19 @@ base::options::toggle OptionPreferIPv6({
 } // namespace
 
 const char kOptionPreferIPv6[] = "prefer-ipv6";
+
+SessionOptions::SessionOptions(const QString &systemLangCode,
+							   const QString &cloudLangCode,
+							   const QString &langPackName,
+							   const Core::SettingsProxy &settings,
+							   const DcOptions &options)
+	: systemLangCode(systemLangCode), cloudLangCode(cloudLangCode),
+	  langPackName(langPackName),
+	  proxy(settings.isEnabled() ? settings.selected() : ProxyData()),
+	  useIPv6(settings.tryIPv6()),
+	  useHttp(proxy.type != ProxyData::Type::Mtproto
+			  && proxy.type != ProxyData::Type::Web),
+	  useTcp(UseTcpForProxy(proxy.type, options.hasCustomServer())) {}
 
 SessionPrivate::SessionPrivate(
 	not_null<Instance*> instance,

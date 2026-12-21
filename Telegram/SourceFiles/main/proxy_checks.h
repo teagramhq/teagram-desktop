@@ -58,20 +58,48 @@ watchProxyStatusCheck(const Core::SettingsProxy &settings,
 			lifetime);
 }
 
+inline void
+restoreProxyToList(Core::SettingsProxy &settings,
+				   std::vector<ProxyCheckItem>::const_iterator item,
+				   std::vector<ProxyCheckItem>::const_iterator last) {
+	if (settings.indexInList(item->data) >= 0) {
+		return;
+	}
+	auto next = item + 1;
+	while (next != last && next->deleted) {
+		++next;
+	}
+	const auto index = (next == last) ? -1 : settings.indexInList(next->data);
+	// Leave the row deleted until listChanges reaches every open window.
+	settings.insertToList(index < 0 ? int(settings.list().size()) : index,
+						  item->data);
+}
+
 template <typename Refresh, typename Update>
-inline void refreshAllProxyChecks(std::vector<ProxyCheckItem> &rows,
-								  const MTP::ProxyData &active,
-								  const MTP::DcOptions &options,
-								  Refresh &&refreshChecker,
-								  Update &&updateView) {
+inline void refreshProxyCheck(ProxyCheckItem &row, const MTP::ProxyData &active,
+							  const MTP::DcOptions &options,
+							  Refresh &&refreshChecker, Update &&updateView) {
+	if (row.deleted
+		|| !proxyConnectionCheckAllowed(row.data, active, options)) {
+		row.resetChecker();
+	} else {
+		refreshChecker(row);
+	}
+	updateView(row);
+}
+
+template <typename Refresh, typename Update>
+inline void synchronizeProxyRows(const Core::SettingsProxy &settings,
+								 const MTP::DcOptions &options,
+								 std::vector<ProxyCheckItem> &rows,
+								 Refresh refreshChecker, Update updateView) {
+	const auto active = activeProxy(settings);
 	for (auto &row : rows) {
-		if (row.deleted
-			|| !proxyConnectionCheckAllowed(row.data, active, options)) {
-			row.resetChecker();
-		} else {
-			refreshChecker(row);
+		const auto deleted = settings.indexInList(row.data) < 0;
+		if (row.deleted != deleted) {
+			row.deleted = deleted;
+			refreshProxyCheck(row, active, options, refreshChecker, updateView);
 		}
-		updateView(row);
 	}
 }
 
@@ -84,8 +112,9 @@ inline void refreshProxyChecksOnSelectionChange(
 	const auto refresh = proxyChecksToRefresh(lastActive, active, options);
 	const auto previous = std::exchange(lastActive, active);
 	if (refresh == ProxyCheckRefresh::All) {
-		refreshAllProxyChecks(rows, active, options, refreshChecker,
-							  updateView);
+		for (auto &row : rows) {
+			refreshProxyCheck(row, active, options, refreshChecker, updateView);
+		}
 		return;
 	}
 	updateProxySelectionRows(
