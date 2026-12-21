@@ -1150,3 +1150,49 @@ TEST_CASE(RefusedWebProxyConnectsNowhereFromSession) {
 	CHECK(settings.selected() == web);
 	CHECK_EQ(settings.serialize(), saved);
 }
+
+TEST_CASE(DisabledWebSelectionUsesDirectSessionConnections) {
+	auto pinned = MTP::DcOptions(MTP::Environment::Production);
+	CHECK(pinned.setCustomServer(
+		{.dcId = 2,
+		 .ip = "10.4.1.7",
+		 .port = 8443,
+		 .key = std::make_shared<MTP::details::RSAPublicKey>(bytes::make_span(
+			 kPinnedTestPublicKey, sizeof(kPinnedTestPublicKey) - 1))}));
+	const auto previousOptions = MTP::details::UnitProxyCheckOptions;
+	MTP::details::UnitProxyCheckOptions = &pinned;
+	const auto resetOptions = gsl::finally(
+		[=] { MTP::details::UnitProxyCheckOptions = previousOptions; });
+	auto attempts = 0;
+	SetServerConnectionTestFactory(
+		[&](QThread *thread, const ProxyData &proxy) {
+			++attempts;
+			return ConnectionPointer::New<FakeTransport>(
+				thread, proxy, std::make_shared<TransportLog>());
+		});
+	const auto resetFactory
+		= gsl::finally([] { SetServerConnectionTestFactory({}); });
+	auto data = std::make_shared<SessionData>(
+		not_null<Session *>(reinterpret_cast<Session *>(quintptr(1))));
+	auto web = ProxyData();
+	web.type = ProxyData::Type::Web;
+	web.setWebAddress(u"proxy.example"_q);
+	web.port = 443;
+	web.password = u"00112233445566778899aabbccddeeff"_q;
+	CHECK(web.valid());
+	auto settings = Core::SettingsProxy();
+	settings.addToList(web);
+	settings.setSelected(web);
+	settings.setSettings(ProxyData::Settings::Disabled);
+	auto options = SessionOptions({}, {}, {}, settings, pinned);
+	CHECK(options.proxy == ProxyData());
+	CHECK(options.useHttp);
+	data->setOptions(std::move(options));
+	auto session = SessionPrivateTestAccess::Create(data);
+
+	SessionPrivateTestAccess::ConnectToServer(*session);
+
+	CHECK(attempts > 0);
+	CHECK(SessionPrivateTestAccess::TestConnectionCount(*session) > 0);
+	SessionPrivateTestAccess::Disconnect(*session);
+}

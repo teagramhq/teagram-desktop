@@ -58,12 +58,18 @@ watchProxyStatusCheck(const Core::SettingsProxy &settings,
 			lifetime);
 }
 
-inline void
+enum class ProxyRestoreResult {
+	Inserted,
+	AlreadyListed,
+};
+
+[[nodiscard]] inline ProxyRestoreResult
 restoreProxyToList(Core::SettingsProxy &settings,
-				   std::vector<ProxyCheckItem>::const_iterator item,
+				   std::vector<ProxyCheckItem>::iterator item,
 				   std::vector<ProxyCheckItem>::const_iterator last) {
 	if (settings.indexInList(item->data) >= 0) {
-		return;
+		item->deleted = false;
+		return ProxyRestoreResult::AlreadyListed;
 	}
 	auto next = item + 1;
 	while (next != last && next->deleted) {
@@ -73,6 +79,8 @@ restoreProxyToList(Core::SettingsProxy &settings,
 	// Leave the row deleted until listChanges reaches every open window.
 	settings.insertToList(index < 0 ? int(settings.list().size()) : index,
 						  item->data);
+	item->deleted = false;
+	return ProxyRestoreResult::Inserted;
 }
 
 template <typename Refresh, typename Update>

@@ -2903,12 +2903,16 @@ TEST_CASE(RestoringUnselectedProxyPublishesItsCheckInBothWindows) {
 		settings.setSettings(ProxyData::Settings::Enabled);
 		auto windows = std::array<Window, 2>();
 		auto lifetime = rpl::lifetime();
+		auto restoring = false;
 		for (auto &window : windows) {
 			window.rows.push_back({1, other});
 			window.rows.push_back({2, active});
 			settings.listChanges()
 				| rpl::on_next(
 					[&] {
+						if (restoring) {
+							CHECK(window.rows.front().deleted);
+						}
 						Main::details::synchronizeProxyRows(
 							settings, pinned, window.rows,
 							[&](Item &row) {
@@ -2936,7 +2940,10 @@ TEST_CASE(RestoringUnselectedProxyPublishesItsCheckInBothWindows) {
 			window.updates = 0;
 		}
 
-		Main::details::restoreProxyToList(settings, rows.begin(), rows.end());
+		restoring = true;
+		CHECK(Main::details::restoreProxyToList(settings, rows.begin(),
+												rows.end())
+			  == Main::details::ProxyRestoreResult::Inserted);
 
 		CHECK(settings.selected() == active);
 		CHECK_EQ(settings.indexInList(other), 0);
@@ -2948,6 +2955,28 @@ TEST_CASE(RestoringUnselectedProxyPublishesItsCheckInBothWindows) {
 				  == (refused ? State::NotTested : State::Checking));
 		}
 	}
+}
+
+TEST_CASE(RestoringAlreadyListedProxyClearsDeletedFlag) {
+	using Item = Main::details::ProxyCheckItem;
+	auto proxy = ProxyData();
+	proxy.type = ProxyData::Type::Socks5;
+	proxy.host = u"socks.example"_q;
+	proxy.port = 1080;
+	auto settings = Core::SettingsProxy();
+	settings.addToList(proxy);
+	auto changes = 0;
+	auto lifetime = rpl::lifetime();
+	settings.listChanges() | rpl::on_next([&] { ++changes; }, lifetime);
+	auto rows = std::vector<Item>{{1, proxy}};
+	rows.front().deleted = true;
+
+	CHECK(Main::details::restoreProxyToList(settings, rows.begin(), rows.end())
+		  == Main::details::ProxyRestoreResult::AlreadyListed);
+
+	CHECK(!rows.front().deleted);
+	CHECK_EQ(int(settings.list().size()), 1);
+	CHECK_EQ(changes, 0);
 }
 
 TEST_CASE(ProxySelectionChangeRefreshesBothSavedAndNewRows) {

@@ -2456,7 +2456,11 @@ void ProxiesBoxController::setDeleted(int id, bool deleted) {
 		}
 		updateView(*item);
 	} else {
-		Main::details::restoreProxyToList(_settings, item, end(_list));
+		const auto result
+			= Main::details::restoreProxyToList(_settings, item, end(_list));
+		if (result == Main::details::ProxyRestoreResult::AlreadyListed) {
+			updateView(*item);
+		}
 
 		if (!_settings.selected() && _lastSelectedProxy == item->data) {
 			Assert(!_settings.isEnabled());

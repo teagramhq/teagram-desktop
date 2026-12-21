@@ -1173,8 +1173,8 @@ void SessionPrivate::connectToServer(bool afterConfig) {
 	// route, so the selection stays visible as not connected.
 	const auto options = _sessionData->options();
 	if (Main::details::webProxyRefused(options.proxy, _instance->dcOptions())) {
-		DEBUG_LOG(("MTP Info: WEB proxy refused on a pinned server, "
-				   "connecting nowhere"));
+		LOG(("MTP Error: Proxy type WEB refused on a pinned server, "
+			 "connecting nowhere"));
 		setState(DisconnectedState);
 		return;
 	}
