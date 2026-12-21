@@ -22154,6 +22154,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	QCoreApplication::processEvents();
 	account->setSessionUserId(UserId());
 	Tests::AccountLifecycleRegressionAccess::resetAuthorizationKeys(*account);
+	if (!WaitForRegressionCondition(
+			[&] { return !account->authorizationResetPending(); })
+		|| account->mtp().dcOptions().blocked()
+		|| account->local().mtpAuthorizationWriteFailed()
+		|| account->local().storedMtpAuthorizationUserIdForRegressionTest()
+			   != std::optional<uint64>(0)) {
+		return failAccountLifecycle(
+			"pending-write fixture did not persist the signed-out reset");
+	}
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("could not restore the test server after "
 									"the pending-write fixture");
@@ -22777,18 +22786,14 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		.userIdKnown = true,
 		.userId = 4242,
 	};
-	auto preservedBindingRemoved = false;
-	auto preservedBindingRemovalSucceeded = false;
-	rollbackRetryAccount->local().rollbackServerCacheBindingAsync(
-		preservedBinding, [&](bool removed) {
-			preservedBindingRemovalSucceeded = removed;
-			preservedBindingRemoved = true;
-		});
-	if (!WaitForRegressionCondition([&] { return preservedBindingRemoved; })
-		|| !preservedBindingRemovalSucceeded
-		|| rollbackRetryAccount->local().checkServerCacheBinding(
-			   originalFingerprint, 4242)
-			   != Storage::ServerCacheBindingStatus::None) {
+	const auto clearPreservedBinding = [&](Storage::Account &local) {
+		local.rollbackServerCacheBindingAsync(preservedBinding);
+		return Storage::details::Sync(local.basePath())
+			   && !local.serverCacheBindingRollbackBlocked()
+			   && local.checkServerCacheBinding(originalFingerprint, 4242)
+					  == Storage::ServerCacheBindingStatus::None;
+	};
+	if (!clearPreservedBinding(rollbackRetryAccount->local())) {
 		return failAccountLifecycle(
 			"could not clear the preserved cache binding before seeding the "
 			"rollback fixture");
@@ -22891,16 +22896,24 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		  && HasNoAuthorizationState(rollbackRetryAccount);
 	static_cast<void>(Storage::details::Sync());
 	QCoreApplication::processEvents();
-	if (!retryLoggedOut) {
+	if (!retryLoggedOut || !WaitForRegressionCondition([&] {
+			return domain.accounts().size() == 1;
+		})) {
 		return failAccountLifecycle(
-			"cache-binding retry fixture did not clear its session");
+			"cache-binding retry fixture did not finish logging out");
 	}
-	if (rollbackRetryAccount->local().checkServerCacheBinding(
-			originalFingerprint, 4242)
-		!= Storage::ServerCacheBindingStatus::Match) {
+	const auto cancellationAccount = domain.add(MTP::Environment::Production);
+	cancellationAccount->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(cancellationAccount, originalKey)
+		|| !cancellationAccount->local().ensureServerCacheBinding(
+			preservedBinding)
+		|| cancellationAccount->local().checkServerCacheBinding(
+			   originalFingerprint, 4242)
+			   != Storage::ServerCacheBindingStatus::Match) {
 		return failAccountLifecycle(
-			"cache-binding retry fixture lost its existing binding");
+			"could not seed the pre-existing binding for cancellation");
 	}
+	cancellationAccount->setSessionUserId(UserId(4242));
 	struct CancelledBindingRetryCompletion final {
 		bool completed = false;
 		bool result = true;
@@ -22916,7 +22929,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			Storage::details::ResumeWriteSchedulingForTest();
 		}
 	});
-	rollbackRetryAccount->createSessionAsync(
+	cancellationAccount->createSessionAsync(
 		RegressionUser(UserId(4242), true, QString()),
 		std::make_unique<Main::SessionSettings>(),
 		[cancelledBindingAttempt](bool created) {
@@ -22927,13 +22940,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"pre-existing binding attempt did not wait for its write");
 	}
-	rollbackRetryAccount->cancelPendingSessionCreation();
+	cancellationAccount->cancelPendingSessionCreation();
 	if (!cancelledBindingAttempt->completed
 		|| cancelledBindingAttempt->result) {
 		return failAccountLifecycle(
 			"pre-existing binding attempt did not cancel cleanly");
 	}
-	rollbackRetryAccount->createSessionAsync(
+	cancellationAccount->createSessionAsync(
 		RegressionUser(UserId(4242), true, QString()),
 		std::make_unique<Main::SessionSettings>(),
 		[cancelledBindingRetry](bool created) {
@@ -22944,7 +22957,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"retry did not wait for the pending cache-binding rollback");
 	}
-	rollbackRetryAccount->cancelPendingSessionCreation();
+	cancellationAccount->cancelPendingSessionCreation();
 	if (!cancelledBindingRetry->completed || cancelledBindingRetry->result) {
 		return failAccountLifecycle(
 			"pending cache-binding retry did not cancel");
@@ -22952,18 +22965,20 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Storage::details::ResumeWriteSchedulingForTest();
 	cancelledBindingRetryWritesPaused = false;
 	if (!WaitForRegressionCondition([&] {
-			return !rollbackRetryAccount->local()
+			return !cancellationAccount->local()
 						.serverCacheBindingRollbackBlocked();
 		})) {
 		return failAccountLifecycle(
 			"cancelled cache-binding retry did not finish its rollbacks");
 	}
-	if (rollbackRetryAccount->local().checkServerCacheBinding(
-			originalFingerprint, 4242)
-		!= Storage::ServerCacheBindingStatus::Match) {
+	if (cancellationAccount->sessionExists()
+		|| cancellationAccount->local().checkServerCacheBinding(
+			   originalFingerprint, 4242)
+			   != Storage::ServerCacheBindingStatus::Match) {
 		return failAccountLifecycle(
-			"cancelled cache-binding retry removed its pre-existing binding");
+			"cancelled retry opened a session or removed its existing binding");
 	}
+	cancellationAccount->setSessionUserId(UserId());
 	domain.removeRedundantAccounts();
 	QCoreApplication::processEvents();
 	if (domain.accounts().size() != 1) {
@@ -23161,6 +23176,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| !ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("intent-cancellation fixture did not "
 									"return to a clean enrolled state");
+	}
+	if (!clearPreservedBinding(account->local())) {
+		return failAccountLifecycle(
+			"could not clear the preserved binding before the failed login");
 	}
 	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x74));
 	account->setSessionUserId(UserId(4242));
