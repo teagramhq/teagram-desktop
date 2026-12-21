@@ -262,7 +262,6 @@ Session::Session(
 	if (mtp().isServerEnrollmentNetworkAllowed()) {
 		requestInitialData();
 	} else {
-		// ApiWrap caches empty defaults if MTP refuses these requests.
 		mtp().resumed() | rpl::take(1)
 			| rpl::on_next(requestInitialData, _lifetime);
 	}

@@ -302,8 +302,6 @@ class AccountLifecycleRegressionAccess {
 								  int index) {
 		const auto restored = std::make_shared<bool>(false);
 		account->_beforePendingSessionPublicationForRegressionTest = [=] {
-			// Read the durable state after marker removal, before writeSelf
-			// or a graceful shutdown can repair a missing self record.
 			auto &local = account->local();
 			Main::Account restarted(&account->domain(),
 									local.dataName().section(u'#', 0, 0),
@@ -1042,7 +1040,6 @@ bool CaptureChannelSaveRequestForRegressionTest(
 				.body = std::move(body),
 			});
 		}
-		// Leave admission and callback registration to the real instance.
 		return false;
 	}
 	if (capture->usernameSessionOnly) {
@@ -21008,7 +21005,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return false;
 		}
 		qunsetenv(failureVariable.constData());
-		// Inject a failure into the production post-auth write batch.
 		std::atomic_bool postAuthFailureWriteRan = false;
 		auto postAuthFailureQueued = false;
 		auto postAuthSaveInitiallyInactive = false;
@@ -21099,7 +21095,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	account->forcedLogOut();
 	account->setSessionUserId(userId);
 	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x63));
-	// Put the queued binding cleanup between logout and the immediate sign-in.
 	const auto bindingFiles
 		= account->local().serverCacheBindingFilesForRegressionTest();
 	auto bindingCleanupBatch = std::make_shared<Storage::details::WriteBatch>();
@@ -21771,7 +21766,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"a protected account-directory symlink.\n");
 	}
 
-	// This is the production post-auth caller. It must keep the session
 	auto account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	const auto cacheKey = Storage::Cache::Key{
@@ -22066,12 +22060,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		&& !account->mtp().dcOptions().hasCustomServer()
 		&& (!account->mtp().dcOptions().unenrolled()
 			|| !account->mtp().dcOptions().configEnumDcIds().empty())) {
-		// A fresh account is allowed to show enrollment, but it must not
-		// carry the built-in production table while it waits there.
 		return failAccountLifecycle(
 			"fresh account retained production endpoints before enrollment");
 	}
-	// Sender destruction must cancel a refused request before queued delivery.
 	account->mtp().stopForServerEnrollment();
 	auto cancelledFailures = 0;
 	{
@@ -22229,8 +22220,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"key reset restored pending authorization on restart");
 	}
-	// A config write alone leaves the canceled login's intent in place.
-	// Persist the signed-out state so the next restart can load the pin.
 	if (!ConfigurePinnedServer(account, originalKey)
 		|| !account->local().writeMtpAuthorization()) {
 		return failAccountLifecycle(
@@ -22486,9 +22475,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"forced-logout fixture did not return to a clean enrolled state");
 	}
 
-	// A first login that is still pending has no published session, so the
-	// forced logout must bind its Forget to the pending user. A zero
-	// _sessionUserId here would leave the Forget binding user-unknown.
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("could not pin the first-login logout "
 									"fixture");
@@ -23478,13 +23464,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		const auto resetActive = gsl::finally([&] {
 			restoringWindow->widget()->forceActiveForRegressionTest(false);
 		});
-		// The -tosettings launch action runs before the writer completes.
 		restoringWindow->showSettings();
 		if (restoringWindow->isLayerShown()) {
 			return failAccountLifecycle(
 				"startup opened signed-out Settings during restore");
 		}
-		// An upgrade leaves the map dirty before the intent is written.
 		account->local().writePrefsAndMapDelayed();
 		const auto restart
 			= AccountLifecycleRegressionAccess::checkRestartBeforePublication(
@@ -23509,8 +23493,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return failAccountLifecycle(
 				"dirty map lost the stored login before publication");
 		}
-		// Check the first main-list requests so a later retry can't mask
-		// a refusal during the visible window's initial layout.
 		const auto firstAdmitted = [&](uint32 method, int folderIndex) {
 			const auto i
 				= ranges::find_if(capture.requests, [&](const auto &request) {
@@ -24167,7 +24149,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"could not clear the restored secondary cache bindings");
 	}
-	// Forget restarts in production; clear the in-memory identities here.
 	restoredSecondary->setSessionUserId(UserId());
 	restoredTertiary->setSessionUserId(UserId());
 	domain.activate(not_null<Main::Account *>(restoredSecondary));
@@ -25573,7 +25554,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("canceled attempt A's failure changed "
 									"retry attempt B's completion");
 	}
-	// Hold an old-instance failure on the main queue across the reset.
 	Storage::details::PauseWriteSchedulingForTest();
 	auto replacedMtpWritesPaused = true;
 	const auto resumeReplacedMtpWrites = gsl::finally([&] {

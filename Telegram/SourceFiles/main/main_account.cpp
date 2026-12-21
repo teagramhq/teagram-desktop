@@ -1391,8 +1391,6 @@ void Account::finishPendingSessionCreation(
 					if (strong->handlePendingAuthorizationFailure(pending)) {
 						return;
 					}
-					// Key removal alone doesn't cancel the attempt. Queue
-					// the marker restore before notifying observers again.
 					strong->cancelPendingSessionCreation();
 				}
 				if (const auto afterObservers = weak.get();

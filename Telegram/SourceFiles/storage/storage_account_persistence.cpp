@@ -1318,8 +1318,6 @@ bool Account::completeServerForget() {
 
 	auto bindingToEnsure = *binding;
 	if (const auto current = readServerCacheBinding()) {
-		// Forget keeps the cache's existing identity even when it differs
-		// from the pin being cleared.
 		bindingToEnsure = *current;
 	}
 	if (interrupted(2) || !ensureServerCacheBinding(bindingToEnsure)) {
@@ -1554,8 +1552,6 @@ bool Account::completeServerReenrollment() {
 	_prefsChanged = false;
 	_locationsChanged = false;
 
-	// Neither the stored profile nor a live serializer may repopulate
-	// the cleared map during re-enrollment.
 	_selfSerializedForMap.clear();
 	auto serializeSelf = base::take(_serializeSelf);
 	const auto mapWritten = writeMap(true);
@@ -1912,14 +1908,10 @@ bool Account::writeMtpConfig(bool sync) {
 	// marker set (fail closed) rather than cleared (fail open).
 	const auto pinned = config.hasCustomServer();
 	if (pinned != _hasStoredCustomServer || _customServerPinWritePending) {
-		// A failed or superseded write can leave the same value in memory.
-		// Force the retry even when writePref sees no change.
 		++_customServerPinWriteSerial;
 		_customServerPinWritePending = true;
 		_prefsChanged = true;
 		writePref<bool>(kCustomServerPinnedPref, pinned);
-		// A retry reuses _prefsKey even if the map that points to it failed.
-		// Only synchronous writePrefs flushes the map for an existing key.
 		const auto writePin = [&] {
 			if (_mapWriteSerial != _mapWriteConfirmedSerial) {
 				_mapChanged = true;

@@ -1014,8 +1014,6 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 		return;
 	}
 
-	// Window layout can request this list repeatedly before MTP resumes.
-	// A refused pinned request would mark the pins as received.
 	if (_session->account().storedSessionRestorePending()) {
 		if (!std::exchange(state->requestedDuringRestore, true)) {
 			_session->mtp().resumed() | rpl::take(1)

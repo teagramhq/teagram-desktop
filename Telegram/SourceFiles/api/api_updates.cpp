@@ -1290,8 +1290,6 @@ void Updates::recordDeferredOnlineUpdateExecutedForRegressionTest(
 
 void Updates::updateOnlineImpl(crl::time lastNonIdleTime,
 							   UpdateOnlineReason reason) {
-	// Publication can activate the window before MTP admits requests.
-	// Don't start the online refresh interval for a refused request.
 	if (session().account().storedSessionRestorePending()) {
 		_pendingOnlineUpdate = lastNonIdleTime;
 		return;

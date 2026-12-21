@@ -838,8 +838,6 @@ Account::ReadMapResult Account::readMapWith(
 	auto stored = readSessionSettings();
 	if (!skipMtpData) {
 		readMtpData();
-		// The authorization intent can rewrite an upgraded map before
-		// the restored session is available to serialize its own profile.
 		if (_owner && _owner->willHaveSessionUniqueId(nullptr)) {
 			_selfSerializedForMap = selfSerialized;
 		}

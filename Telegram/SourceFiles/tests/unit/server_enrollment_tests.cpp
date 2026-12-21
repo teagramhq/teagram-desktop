@@ -2219,7 +2219,6 @@ TEST_CASE(PostAuthCanceledSnapshotRetriesPinOnConfigWrite) {
 	const auto cancellation
 		= std::make_shared<Storage::details::WriteCancellation>();
 	auto account = MakeEnrollmentStorageAccount(basePath, key, [&] {
-		// The snapshot has queued the pin but the writer is paused.
 		cancellation->cancel();
 		return QByteArray("authorization");
 	});
@@ -2237,7 +2236,6 @@ TEST_CASE(PostAuthCanceledSnapshotRetriesPinOnConfigWrite) {
 	CHECK(result == false);
 	CHECK(!account->hasStoredCustomServer());
 
-	// Retry just the config. Clearing the intent would rewrite all prefs.
 	auto retry = std::optional<bool>();
 	account->writeMtpConfigAsync([&](bool written) { retry = written; });
 	CHECK(!account->hasStoredCustomServer());
@@ -3819,8 +3817,6 @@ TEST_CASE(ForgetServerDropsSavedIdentityAndAuthorizationButKeepsCache) {
 		  == Storage::ServerCacheBindingStatus::Mismatch);
 	afterForget.reset();
 
-	// A second storage restart must get its unpinned decision from the
-	// rewritten map and preferences, even when constructor defaults say pinned.
 	restored.clear();
 	auto finalRestart = MakeEnrollmentStorageAccount(
 		basePath, key, [] { return QByteArray(); },
