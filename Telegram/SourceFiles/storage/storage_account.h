@@ -94,6 +94,7 @@ enum class MtpAuthorizationWriteFailure {
 void SetServerCacheBindingRollbackFailuresForTest(int failures);
 void SetMtpConfigWriteFailuresForTest(int failures);
 void SetMtpDataCommitFailuresForTest(int failures);
+void SetServerReenrollmentWriteFailuresForTest(int failures);
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 void SetMtpAuthorizationClearFailuresForTest(int failures);

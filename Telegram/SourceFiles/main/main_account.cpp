@@ -1885,9 +1885,20 @@ bool Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 			cancelPendingSessionCreation();
 			cancelServerEndpointRefresh();
 			_mtp->stopForServerEnrollment();
-			_local->writeServerReenrollmentTombstoneAsync(
-				crl::guard(this, [done = std::move(done)](
-									 bool written) mutable { done(written); }));
+			++_serverReenrollmentsQueued;
+			_local->writeServerReenrollmentTombstoneAsync(crl::guard(
+				this, [this, done = std::move(done)](bool written) mutable {
+					if (!written) {
+						--_serverReenrollmentsQueued;
+						if (&_domain->active() != this) {
+							const auto domain = _domain;
+							crl::on_main(&Core::App(), [=] {
+								domain->removeRedundantAccounts();
+							});
+						}
+					}
+					done(written);
+				}));
 			return true;
 		});
 }

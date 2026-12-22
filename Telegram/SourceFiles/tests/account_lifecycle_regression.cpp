@@ -24774,6 +24774,83 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"confirmed identity change did not discard the old cache binding");
 	}
 
+	for (const auto failTombstone : {true, false}) {
+		const auto stay = not_null<Main::Account *>(&domain.active());
+		const auto leaving = domain.add(MTP::Environment::Production);
+		leaving->mtp().stopForServerEnrollment();
+		if (!ConfigurePinnedServer(leaving, originalKey)
+			|| !leaving->mtp().dcOptions().markAuthorized(2)) {
+			return failAccountLifecycle(
+				"could not prepare the account-switch re-enrollment fixture");
+		}
+		static_cast<void>(Storage::details::Sync());
+		const auto leavingLifetime = base::make_weak(leaving.get());
+		domain.activate(leaving);
+		Storage::SetServerReenrollmentWriteFailuresForTest(failTombstone ? 1
+																		 : 0);
+		const auto clearTombstoneFailure = gsl::finally(
+			[] { Storage::SetServerReenrollmentWriteFailuresForTest(0); });
+		Storage::details::PauseWriteSchedulingForTest();
+		auto switchWritesPaused = true;
+		const auto resumeSwitchWrites = gsl::finally([&] {
+			if (switchWritesPaused) {
+				Storage::details::ResumeWriteSchedulingForTest();
+			}
+		});
+		auto switchCompletion = std::optional<bool>();
+		if (!leaving->beginServerReenrollment(
+				Main::details::ServerReenrollmentPrompt::
+					DestructiveConfirmation,
+				true, [&](bool written) { switchCompletion = written; })) {
+			return failAccountLifecycle(
+				"account-switch fixture did not start re-enrollment");
+		}
+		domain.activate(stay);
+		if (const auto primary = Core::App().activePrimaryWindow();
+			primary && primary->id().account != stay.get()) {
+			primary->showAccount(stay);
+		}
+		if (!WaitForMainQueueBarrier() || leavingLifetime.empty()
+			|| switchCompletion) {
+			return failAccountLifecycle(
+				"switching accounts released a slot with a queued "
+				"re-enrollment");
+		}
+		Storage::details::ResumeWriteSchedulingForTest();
+		switchWritesPaused = false;
+		if (!WaitForRegressionCondition(
+				[&] { return switchCompletion.has_value(); })
+			|| *switchCompletion == failTombstone
+			|| !WaitForMainQueueBarrier()) {
+			return failAccountLifecycle(
+				"account-switch re-enrollment did not report its write");
+		}
+		if (failTombstone) {
+			Storage::details::ClearWriteFailuresForTest();
+			if (!leavingLifetime.empty()) {
+				return failAccountLifecycle(
+					"failed re-enrollment write kept its account slot");
+			}
+			continue;
+		}
+		if (leavingLifetime.empty()
+			|| !leaving->local().serverReenrollmentPending()
+			|| !RestartDomain(domain)
+			|| ranges::any_of(
+				domain.accounts(),
+				[](const Main::Domain::AccountWithIndex &entry) {
+					return entry.account->local().serverReenrollmentPending();
+				})) {
+			return failAccountLifecycle(
+				"account switch did not keep its slot through restart");
+		}
+		domain.removeRedundantAccounts();
+		if (!WaitForMainQueueBarrier() || domain.accounts().size() != 1) {
+			return failAccountLifecycle(
+				"could not drop the re-enrolled account after restart");
+		}
+	}
+
 	{
 		const auto reenrollmentPendingName
 			= u"lifecycle-reenrollment-pending-auth-write"_q;

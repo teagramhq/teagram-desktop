@@ -96,6 +96,9 @@ public:
 	[[nodiscard]] bool sessionCreationPending() const {
 		return bool(_pendingSessionCreation);
 	}
+	[[nodiscard]] bool serverReenrollmentQueued() const {
+		return _serverReenrollmentsQueued != 0;
+	}
 	bool createSession(
 		const MTPUser &user,
 		std::unique_ptr<SessionSettings> settings = nullptr);
@@ -322,6 +325,7 @@ private:
 	std::shared_ptr<details::PendingSessionCreation>
 		_pendingSessionCreationFailureTarget;
 	uint64 _authorizationResetWritesPending = 0;
+	int _serverReenrollmentsQueued = 0;
 	uint64 _authorizationResetBlockedGeneration = 0;
 	MTP::CustomServer _authorizationResetBlockedPin;
 	uint64 _authorizationResetSucceededGeneration = 0;

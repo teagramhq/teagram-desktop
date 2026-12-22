@@ -456,6 +456,7 @@ bool Domain::removePasscodeIfEmpty() {
 	if (!account || account->sessionExists()
 		|| account->sessionCreationPending()
 		|| account->authorizationResetPending()
+		|| account->serverReenrollmentQueued()
 		|| account->willHaveSessionUniqueId(nullptr) != 0
 		|| account->local().mtpAuthorizationWriteFailed()) {
 		return false;
@@ -489,7 +490,8 @@ void Domain::removeRedundantAccounts() {
 			|| i->account->local().mtpAuthorizationWriteFailed()
 			|| i->account->sessionCreationPending()
 			|| i->account->storedSessionRestorePending()
-			|| i->account->authorizationResetPending()) {
+			|| i->account->authorizationResetPending()
+			|| i->account->serverReenrollmentQueued()) {
 			++i;
 			continue;
 		}
