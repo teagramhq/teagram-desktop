@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091,SC2015,SC2016
 set -euo pipefail
 
 scripts_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -876,12 +877,14 @@ printf '%s' '{"jobs":[{"name":"MacOS","status":"completed","conclusion":"skipped
 run_approval_step() {
   local event_name="${5:-pull_request}"
   local pr_number=105
+  local -a live_heads
   if [[ "$event_name" == push ]]; then
     pr_number=''
   fi
   printf '{"workflow_runs":[%s]}' "$1" > "$temp_dir/approval/runs.json"
   printf '%s' "${6:-[]}" > "$temp_dir/approval/pulls.json"
-  printf '%s\n' ${4:-new} > "$temp_dir/approval/live_heads"
+  read -r -a live_heads <<< "${4:-new}"
+  printf '%s\n' "${live_heads[@]}" > "$temp_dir/approval/live_heads"
   : > "$temp_dir/approval/calls"
   PATH="$temp_dir/approval:$PATH" FAKE_GH_LOG="$temp_dir/approval/calls" FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
     FAKE_GH_PULLS_FILE="$temp_dir/approval/pulls.json" \
@@ -1165,7 +1168,7 @@ if ! PATH="$temp_dir/approval:$PATH" \
   printf 'A dev push that does not change this workflow must exit cleanly.\n' >&2
   exit 1
 fi
-if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+if grep -qE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls"; then
   printf 'A dev push that does not change this workflow must not invalidate approvals.\n' >&2
   exit 1
 fi
@@ -1186,7 +1189,7 @@ if PATH="$temp_dir/approval:$PATH" \
   printf 'A workflow diff that misses the migration patterns must fail closed during migration.\n' >&2
   exit 1
 fi
-if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+if grep -qE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls"; then
   printf 'An unrecognized workflow diff must not partially invalidate approvals.\n' >&2
   exit 1
 fi
@@ -1208,7 +1211,7 @@ if PATH="$temp_dir/approval:$PATH" \
   printf 'A listed workflow file without a patch must fail closed during migration.\n' >&2
   exit 1
 fi
-if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+if grep -qE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls"; then
   printf 'A listed workflow file without a patch must not partially invalidate approvals.\n' >&2
   exit 1
 fi
@@ -1230,7 +1233,7 @@ if ! PATH="$temp_dir/approval:$PATH" \
   printf 'A post-migration workflow edit must exit cleanly.\n' >&2
   exit 1
 fi
-if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+if grep -qE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls"; then
   printf 'A post-migration workflow edit must leave approvals and active MacOS. runs untouched.\n' >&2
   exit 1
 fi
@@ -1250,7 +1253,8 @@ approved_pull_request_profile="$(bash "$ccache_profile_script" pull_request maco
 scheduled_profile="$(bash "$ccache_profile_script" schedule)"
 push_profile="$(bash "$ccache_profile_script" push)"
 dispatch_profile="$(bash "$ccache_profile_script" workflow_dispatch)"
-if [[ "$pull_request_profile" != "$scheduled_profile" || "$pull_request_profile" != "$push_profile" ]]; then
+if [[ "$pull_request_profile" != "$scheduled_profile" ]] \
+  || [[ "$pull_request_profile" != "$push_profile" ]]; then
   contract_fail 'MacOS PR, scheduled and dev push builds must share one ccache profile.'
 fi
 if [[ "$pull_request_profile" != $'name=pr-compatible\nprotected_path_integration=OFF' ]]; then
@@ -1881,6 +1885,7 @@ printf '%s\n' \
 check_cache_watchdog_evidence() (
   local AUTH_LOG="$1"
   local PROFILE_LOG="$temp_dir/cache-profile.log"
+  export AUTH_LOG PROFILE_LOG
   source "$temp_dir/cache-watchdog-check.sh"
 )
 check_cache_watchdog_evidence "$temp_dir/cache-watchdog.log" >/dev/null 2>&1 \
@@ -2135,6 +2140,7 @@ sed \
 mv "$temp_dir/cache-latency-with-cpu.log" "$temp_dir/cache-latency.log"
 check_cache_latency_evidence() (
   local AUTH_LOG="$1"
+  export AUTH_LOG
   source "$temp_dir/cache-latency-check.sh"
 )
 if ! check_cache_latency_evidence "$temp_dir/cache-latency.log" \
@@ -2677,7 +2683,7 @@ grep -Fq 'IsFontShutdownProbeReleased' Telegram/SourceFiles/tests/font_shutdown_
   || contract_fail 'The cancellation-before-arm regression must inspect the preserved release state.'
 if sed -n '/void ArmFontShutdownProbe(/,/^}/p' \
     Telegram/SourceFiles/tests/font_shutdown_probe.mm \
-    | grep -Fq 'ProbeReleased.store(false'; then
+    | grep -F 'ProbeReleased.store(false' > /dev/null; then
   contract_fail 'Arming the font shutdown probe must preserve an early release.'
 fi
 grep -Fq 'run_font_shutdown_regression probe-release-before-arm' \
@@ -2740,9 +2746,9 @@ if ! awk '
 ' Telegram/SourceFiles/core/sandbox.cpp; then
   contract_fail 'The timeout path must release a held CoreText probe before draining the worker.'
 fi
-grep -Fq 'return &CTFontManagerCopyAvailableFontFamilyNames;' \
-  Telegram/SourceFiles/tests/font_shutdown_probe.mm \
-  || contract_fail 'The shutdown probe must use dyld’s original CoreText binding.'
+grep -F 'return &CTFontManagerCopyAvailableFontFamilyNames;' \
+  Telegram/SourceFiles/tests/font_shutdown_probe.mm > /dev/null \
+  || contract_fail "The shutdown probe must use dyld's original CoreText binding."
 if grep -Fq 'RTLD_NEXT' Telegram/SourceFiles/tests/font_shutdown_probe.mm; then
   contract_fail 'The shutdown probe must not resolve its interposed CoreText symbol through RTLD_NEXT.'
 fi
@@ -3571,7 +3577,7 @@ for python_command in \
   "env HOME=x A=1 python3 - \"\$a\" > f 2>&1 <<'PY'" \
   "if ! python3 - \"\$r\" > \"\$d/x\" 2>&1 <<'PY'" \
   "python3 -I <<'PY'"; do
-  printf '%s\nprobe = 1\nPY\n' "$python_command" | python3 -I "$python_heredoc_parser" | grep -Fxq 'probe = 1' \
+  printf '%s\nprobe = 1\nPY\n' "$python_command" | python3 -I "$python_heredoc_parser" | grep -Fx 'probe = 1' > /dev/null \
     || contract_fail "A heredoc read by python3 must count: $python_command"
 done
 for inert_command in \
@@ -3588,7 +3594,7 @@ for inert_command in \
   "env -i python3 - <<'PY'" \
   "command -v python3 - <<'PY'" \
   "exec -a python3 echo - <<'PY'"; do
-  if printf '%s\nprobe = 1\nPY\n' "$inert_command" | python3 -I "$python_heredoc_parser" | grep -Fxq 'probe = 1'; then
+  if printf '%s\nprobe = 1\nPY\n' "$inert_command" | python3 -I "$python_heredoc_parser" | grep -Fx 'probe = 1' > /dev/null; then
     contract_fail "A heredoc that python3 does not run as its program must not count: $inert_command"
   fi
 done
