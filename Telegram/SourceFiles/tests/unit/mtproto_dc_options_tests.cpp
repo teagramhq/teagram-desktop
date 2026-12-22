@@ -2968,7 +2968,8 @@ TEST_CASE(RestoringAlreadyListedProxyClearsDeletedFlag) {
 	auto changes = 0;
 	auto lifetime = rpl::lifetime();
 	settings.listChanges() | rpl::on_next([&] { ++changes; }, lifetime);
-	auto rows = std::vector<Item>{{1, proxy}};
+	auto rows = std::vector<Item>();
+	rows.push_back({1, proxy});
 	rows.front().deleted = true;
 
 	CHECK(Main::details::restoreProxyToList(settings, rows.begin(), rows.end())
