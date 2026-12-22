@@ -165,11 +165,12 @@ public:
 	[[nodiscard]] std::optional<QByteArray>
 	serializeMtpAuthorization(UserId userId) const;
 	void setMtpAuthorization(const QByteArray &serialized);
-	// Write the wipe intent before stopping the pinned account. The next
-	// launch owns the destructive cleanup and only then returns to enrollment.
-	[[nodiscard]] bool beginServerReenrollment(
-		details::ServerReenrollmentPrompt prompt,
-		bool accepted);
+	// Cancel pending authorization writes before queueing the wipe intent. The
+	// next launch owns destructive cleanup and returns to enrollment only after
+	// this write succeeds.
+	[[nodiscard]] bool
+	beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
+							bool accepted, Fn<void(bool)> done);
 
 	void suggestMainDcId(MTP::DcId mainDcId);
 	void destroyStaleAuthorizationKeys();
@@ -291,6 +292,8 @@ private:
 	pendingAuthorizationFailureObservedForRegressionTest() const;
 	[[nodiscard]] bool
 	pendingAuthorizationWriteStartedForRegressionTest() const;
+	[[nodiscard]] bool
+	pendingAuthorizationIntentClearingForRegressionTest() const;
 #endif
 
 	const not_null<Domain*> _domain;

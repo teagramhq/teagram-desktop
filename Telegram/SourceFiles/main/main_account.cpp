@@ -178,6 +178,16 @@ enum class PinFailure {
 	return (!left.key && !right.key) || MTP::SameCustomServerPin(left, right);
 }
 
+[[nodiscard]] MTP::AuthKeyPtr
+FindMainDcAuthorizationKey(MTP::DcId mainDcId, const MTP::AuthKeysList &keys) {
+	for (const auto &key : keys) {
+		if (key && key->dcId() == mainDcId) {
+			return key;
+		}
+	}
+	return nullptr;
+}
+
 } // namespace
 
 struct details::PendingSessionCreation final {
@@ -189,6 +199,8 @@ struct details::PendingSessionCreation final {
 	struct Params {
 		uint64 mtpGeneration = 0;
 		MTP::CustomServer pin;
+		MTP::DcId authorizationMainDcId = 0;
+		MTP::AuthKeyPtr authorizationMainDcKey;
 		QByteArray previousOptions;
 		bool markedAuthorized = false;
 		UserId userId;
@@ -217,6 +229,8 @@ struct details::PendingSessionCreation final {
 
 	explicit PendingSessionCreation(Params params)
 		: _mtpGeneration(params.mtpGeneration), _pin(std::move(params.pin)),
+		  _authorizationMainDcId(params.authorizationMainDcId),
+		  _authorizationMainDcKey(std::move(params.authorizationMainDcKey)),
 		  _previousOptions(std::move(params.previousOptions)),
 		  _markedAuthorized(params.markedAuthorized), _userId(params.userId),
 		  _provisionalCacheBinding(params.provisionalCacheBinding),
@@ -233,36 +247,26 @@ struct details::PendingSessionCreation final {
 
 	[[nodiscard]] uint64 mtpGeneration() const { return _mtpGeneration; }
 	[[nodiscard]] const MTP::CustomServer &pin() const { return _pin; }
+	[[nodiscard]] MTP::DcId authorizationMainDcId() const {
+		return _authorizationMainDcId;
+	}
+	[[nodiscard]] const MTP::AuthKeyPtr &authorizationMainDcKey() const {
+		return _authorizationMainDcKey;
+	}
 	[[nodiscard]] const QByteArray &previousOptions() const {
 		return _previousOptions;
 	}
 	[[nodiscard]] bool markedAuthorized() const { return _markedAuthorized; }
 	[[nodiscard]] UserId userId() const { return _userId; }
-	void setAuthorizationSnapshotMainDcKey(MTP::DcId mainDcId,
-										   const MTP::AuthKeysList &keys) {
-		_authorizationSnapshotCaptured = true;
-		_authorizationSnapshotMainDcId = mainDcId;
-		_authorizationSnapshotMainDcKey = nullptr;
-		for (const auto &key : keys) {
-			if (key && key->dcId() == mainDcId) {
-				_authorizationSnapshotMainDcKey = key;
-				break;
-			}
-		}
-	}
 	[[nodiscard]] bool
 	authorizationSnapshotMainDcKeyMatches(MTP::DcId mainDcId,
 										  const MTP::AuthKeysList &keys) const {
-		if (!_authorizationSnapshotCaptured) {
-			return true;
-		}
-		if (!_authorizationSnapshotMainDcKey
-			|| _authorizationSnapshotMainDcId != mainDcId) {
+		if (!_authorizationMainDcKey || _authorizationMainDcId != mainDcId) {
 			return false;
 		}
 		for (const auto &key : keys) {
 			if (key && key->dcId() == mainDcId) {
-				return key->equals(_authorizationSnapshotMainDcKey);
+				return key->equals(_authorizationMainDcKey);
 			}
 		}
 		return false;
@@ -461,12 +465,11 @@ struct details::PendingSessionCreation final {
 
 	uint64 _mtpGeneration = 0;
 	MTP::CustomServer _pin;
+	MTP::DcId _authorizationMainDcId = 0;
+	MTP::AuthKeyPtr _authorizationMainDcKey;
 	QByteArray _previousOptions;
 	bool _markedAuthorized = false;
 	UserId _userId;
-	bool _authorizationSnapshotCaptured = false;
-	MTP::DcId _authorizationSnapshotMainDcId = 0;
-	MTP::AuthKeyPtr _authorizationSnapshotMainDcKey;
 	bool _provisionalCacheBinding = false;
 	Storage::ServerCacheBinding _cacheBinding;
 	std::shared_ptr<std::atomic_bool> _cacheBindingCreated;
@@ -868,6 +871,14 @@ bool Account::createSession(
 
 	const auto userId = UserId(user.c_user().vid());
 	const auto customServer = _mtp->dcOptions().customServer();
+	const auto authorizationMainDcId
+		= replacingPending ? replacingPending->authorizationMainDcId()
+						   : _mtp->mainDcId();
+	const auto authorizationMainDcKey
+		= replacingPending
+			  ? replacingPending->authorizationMainDcKey()
+			  : FindMainDcAuthorizationKey(authorizationMainDcId,
+										   _mtp->getKeysForWrite());
 	const auto authorizedDcId = customServer.key
 		? customServer.dcId
 		: _mtp->mainDcId();
@@ -902,6 +913,8 @@ bool Account::createSession(
 			PendingSessionCreation::Params{
 				.mtpGeneration = _mtpGeneration,
 				.pin = customServer,
+				.authorizationMainDcId = authorizationMainDcId,
+				.authorizationMainDcKey = authorizationMainDcKey,
 				.userId = userId,
 				.user = user,
 				.serialized = serialized,
@@ -921,7 +934,8 @@ bool Account::createSession(
 					  && reservation->active()
 					  && !reservation->cancellation()->cancelled()
 					  && !reservation->authorizationFailureObserved()
-					  && !strong->_loggingOut && strong->isCurrent(reservation);
+					  && !strong->_loggingOut
+					  && strong->isCurrentAuthorizationSnapshot(reservation);
 				if (!resumable) {
 					if (strong
 						&& strong->_pendingSessionCreation == reservation) {
@@ -1024,6 +1038,8 @@ bool Account::createSession(
 			PendingSessionCreation::Params{
 				.mtpGeneration = _mtpGeneration,
 				.pin = customServer,
+				.authorizationMainDcId = authorizationMainDcId,
+				.authorizationMainDcKey = authorizationMainDcKey,
 				.previousOptions = previousOptions,
 				.markedAuthorized = markedAuthorized,
 				.userId = userId,
@@ -1042,7 +1058,7 @@ bool Account::createSession(
 		setPendingSessionCreation(pending, replacingPending);
 		const auto beginAuthorizationWrite = crl::guard(this, [=] {
 			if (_pendingSessionCreation != pending || _loggingOut
-				|| !isCurrent(pending)) {
+				|| !isCurrentAuthorizationSnapshot(pending)) {
 				finishPendingSessionCreation(pending, false);
 				return;
 			}
@@ -1055,16 +1071,12 @@ bool Account::createSession(
 			_local->writeMtpAuthorizationAsync(
 				pending->cancellation(),
 				[=] {
-					const auto serialized
-						= serializeMtpAuthorization(pending->userId());
-					if (_mtp) {
-						pending->setAuthorizationSnapshotMainDcKey(
-							_mtp->mainDcId(), _mtp->getKeysForWrite());
-					} else {
-						pending->setAuthorizationSnapshotMainDcKey(MTP::DcId(),
-																   {});
+					if (_pendingSessionCreation != pending || _loggingOut
+						|| pending->cancellation()->cancelled()
+						|| !isCurrentAuthorizationSnapshot(pending)) {
+						return std::optional<QByteArray>();
 					}
-					return serialized;
+					return serializeMtpAuthorization(pending->userId());
 				},
 				crl::guard(this,
 						   [=](bool committed) {
@@ -1548,6 +1560,12 @@ bool Account::pendingAuthorizationWriteStartedForRegressionTest() const {
 			   || _pendingSessionCreation->state()
 					  == PendingSessionCreation::State::ClearingIntent);
 }
+
+bool Account::pendingAuthorizationIntentClearingForRegressionTest() const {
+	return _pendingSessionCreation
+		   && _pendingSessionCreation->state()
+				  == PendingSessionCreation::State::ClearingIntent;
+}
 #endif
 
 void Account::clearPendingSessionCreationIntent(
@@ -1844,25 +1862,28 @@ void Account::setMtpAuthorization(const QByteArray &serialized) {
 		).arg(_mtpKeysToDestroy.size()));
 }
 
-bool Account::beginServerReenrollment(
-		details::ServerReenrollmentPrompt prompt,
-		bool accepted) {
-	return details::CommitServerReenrollment(prompt, accepted, [=] {
-		if (!_mtp) {
-			return false;
-		}
-		const auto pin = _mtp->dcOptions().customServer();
-		if (!pin.key || !_mtp->dcOptions().isAuthorized(pin.dcId)) {
-			return false;
-		}
-		if (!_local->writeServerReenrollmentTombstone()) {
-			return false;
-		}
-		cancelPendingSessionCreation();
-		cancelServerEndpointRefresh();
-		_mtp->stopForServerEnrollment();
-		return true;
-	});
+bool Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
+									  bool accepted, Fn<void(bool)> done) {
+	if (!done) {
+		return false;
+	}
+	return details::CommitServerReenrollment(
+		prompt, accepted, [this, done = std::move(done)]() mutable {
+			if (!_mtp) {
+				return false;
+			}
+			const auto pin = _mtp->dcOptions().customServer();
+			if (!pin.key || !_mtp->dcOptions().isAuthorized(pin.dcId)) {
+				return false;
+			}
+			cancelPendingSessionCreation();
+			cancelServerEndpointRefresh();
+			_mtp->stopForServerEnrollment();
+			_local->writeServerReenrollmentTombstoneAsync(
+				crl::guard(this, [done = std::move(done)](
+									 bool written) mutable { done(written); }));
+			return true;
+		});
 }
 
 bool Account::startMtp(

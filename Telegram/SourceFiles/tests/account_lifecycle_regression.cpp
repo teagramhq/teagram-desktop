@@ -319,11 +319,17 @@ class AccountLifecycleRegressionAccess {
 		};
 		return restored;
 	}
-	static void failBeforePendingSessionRollbackResume(Main::Account &account) {
+	static void
+	replaceMainKeyBeforePendingSessionRollbackResume(Main::Account &account,
+													 MTP::AuthKeyPtr key) {
 		account._beforePendingSessionRollbackResumeForRegressionTest
-			= [&account] {
-				  account.recordPendingAuthorizationFailureForRegressionTest();
+			= [&account, key = std::move(key)] {
+				  account.mtp().dcPersistentKeyChanged(2, key);
 			  };
+	}
+	[[nodiscard]] static bool
+	pendingAuthorizationIntentClearing(const Main::Account &account) {
+		return account.pendingAuthorizationIntentClearingForRegressionTest();
 	}
 	static void queuePendingSessionCreationFinish(Main::Account &account,
 												  bool committed) {
@@ -427,6 +433,8 @@ namespace {
 
 auto gLifecycleWriteCounts = LifecycleWriteCountsForRegressionTest();
 auto gLifecycleWriteOrder = std::vector<LifecycleWriteForRegressionTest>();
+auto gLifecycleAuthorizationReplacementCommits
+	= std::vector<LifecycleAuthorizationReplacementCommitForRegressionTest>();
 auto gAiComposeApplyRegressionCounts = AiComposeApplyRegressionCounts();
 auto gCallStartRegressionSnapshot = CallStartRegressionSnapshot();
 auto gCallStartRegressionIntercept = false;
@@ -903,6 +911,7 @@ void RecordLifecycleWriteForRegressionTest(
 void ResetLifecycleWriteCountsForRegressionTest() {
 	gLifecycleWriteCounts = LifecycleWriteCountsForRegressionTest();
 	gLifecycleWriteOrder.clear();
+	gLifecycleAuthorizationReplacementCommits.clear();
 }
 
 LifecycleWriteCountsForRegressionTest
@@ -913,6 +922,19 @@ GetLifecycleWriteCountsForRegressionTest() {
 std::vector<LifecycleWriteForRegressionTest>
 GetLifecycleWriteOrderForRegressionTest() {
 	return gLifecycleWriteOrder;
+}
+
+void RecordLifecycleAuthorizationReplacementCommitForRegressionTest(
+	bool failureMarkerPresent, std::optional<uint64> userId) {
+	gLifecycleAuthorizationReplacementCommits.push_back({
+		.failureMarkerPresent = failureMarkerPresent,
+		.userId = userId,
+	});
+}
+
+std::vector<LifecycleAuthorizationReplacementCommitForRegressionTest>
+GetLifecycleAuthorizationReplacementCommitsForRegressionTest() {
+	return gLifecycleAuthorizationReplacementCommits;
 }
 
 void RecordAiComposeApplyRegressionEvent(AiComposeApplyRegressionEvent event) {
@@ -3779,10 +3801,11 @@ RestartDomain(Main::Domain &domain,
 		return false;
 	}
 	if (account->beginServerReenrollment(
-			Main::details::ServerReenrollmentPrompt::IdentityChange, true)
+			Main::details::ServerReenrollmentPrompt::IdentityChange, true,
+			[](bool) {})
 		|| account->beginServerReenrollment(
 			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
-			false)
+			false, [](bool) {})
 		|| account->local().serverReenrollmentPending()) {
 		return false;
 	}
@@ -22830,7 +22853,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			},
 			rejectedRollbackSessionLifetime);
 	Tests::AccountLifecycleRegressionAccess::
-		failBeforePendingSessionRollbackResume(*rollbackRetryAccount);
+		replaceMainKeyBeforePendingSessionRollbackResume(
+			*rollbackRetryAccount, RegressionAuthKey(0x6A));
 	rollbackRetryAccount->createSessionAsync(
 		RegressionUser(UserId(4242), true, QString()),
 		std::make_unique<Main::SessionSettings>(),
@@ -24700,9 +24724,17 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"declined user-id change damaged the cached payload");
 	}
+	auto reenrollmentCompleted = false;
+	auto reenrollmentWritten = false;
 	if (!unenrolled->beginServerReenrollment(
 			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
-			true)
+			true,
+			[&](bool written) {
+				reenrollmentWritten = written;
+				reenrollmentCompleted = true;
+			})
+		|| !WaitForRegressionCondition([&] { return reenrollmentCompleted; })
+		|| !reenrollmentWritten
 		|| !unenrolled->local().serverReenrollmentPending()
 		|| !RestartDomain(domain)) {
 		return failAccountLifecycle(
@@ -24720,6 +24752,131 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			   != Storage::ServerCacheBindingStatus::None) {
 		return failAccountLifecycle(
 			"confirmed identity change did not discard the old cache binding");
+	}
+
+	{
+		const auto reenrollmentPendingName
+			= u"lifecycle-reenrollment-pending-auth-write"_q;
+		auto reenrollmentPendingAccount = std::make_unique<Main::Account>(
+			&domain, reenrollmentPendingName, 0);
+		reenrollmentPendingAccount->prepareToStartAdded(
+			restoredBlocked->local().peekLegacyLocalKey());
+		reenrollmentPendingAccount->start(
+			std::make_unique<MTP::Config>(MTP::Environment::Production));
+		reenrollmentPendingAccount->mtp().stopForServerEnrollment();
+		const auto reenrollmentPendingUser = UserId(5253);
+		if (!ConfigurePinnedServer(
+				not_null<Main::Account *>(reenrollmentPendingAccount.get()),
+				originalKey)
+			|| !reenrollmentPendingAccount->local().ensureServerCacheBinding(
+				Storage::ServerCacheBinding{
+					.fingerprintKnown = true,
+					.fingerprint = originalFingerprint,
+					.userIdKnown = true,
+					.userId = reenrollmentPendingUser.bare,
+				})) {
+			return failAccountLifecycle("could not prepare re-enrollment "
+										"during an authorization write");
+		}
+		reenrollmentPendingAccount->mtp().dcPersistentKeyChanged(
+			2, RegressionAuthKey(0x5E));
+		static_cast<void>(Storage::details::Sync());
+		reenrollmentPendingAccount->setSessionUserId(reenrollmentPendingUser);
+		Storage::details::PauseWriteSchedulingForTest();
+		auto reenrollmentWritesPaused = true;
+		const auto resumeReenrollmentWrites = gsl::finally([&] {
+			if (reenrollmentWritesPaused) {
+				Storage::details::ResumeWriteSchedulingForTest();
+			}
+		});
+		auto sessionCompletionCalls = 0;
+		auto sessionCreationResult = true;
+		reenrollmentPendingAccount->createSessionAsync(
+			RegressionUser(reenrollmentPendingUser, true, QString()),
+			std::make_unique<Main::SessionSettings>(), [&](bool created) {
+				sessionCreationResult = created;
+				++sessionCompletionCalls;
+			});
+		if (!enterPendingAuthorizationWrite(*reenrollmentPendingAccount)) {
+			return failAccountLifecycle(
+				"re-enrollment fixture did not queue the authorization intent");
+		}
+
+		std::mutex writerMutex;
+		std::condition_variable writerCondition;
+		auto allowWriterCommit = false;
+		auto reenrollmentHandlerReturned = false;
+		Storage::details::SetWriteBeforeCommitForTest([&] {
+			auto lock = std::unique_lock(writerMutex);
+			writerCondition.wait(lock, [&] { return allowWriterCommit; });
+		});
+		const auto clearWriterHook = gsl::finally(
+			[] { Storage::details::SetWriteBeforeCommitForTest({}); });
+		std::thread releaseWriter([&] {
+			auto lock = std::unique_lock(writerMutex);
+			if (!writerCondition.wait_for(
+					lock, std::chrono::milliseconds(750),
+					[&] { return reenrollmentHandlerReturned; })) {
+				allowWriterCommit = true;
+				writerCondition.notify_all();
+			}
+		});
+		auto reenrollmentCompleted = false;
+		auto reenrollmentWritten = false;
+		auto restartAfterTombstone = false;
+		const auto reenrollmentStart = std::chrono::steady_clock::now();
+		const auto reenrollmentStarted
+			= reenrollmentPendingAccount->beginServerReenrollment(
+				Main::details::ServerReenrollmentPrompt::
+					DestructiveConfirmation,
+				true, [&](bool written) {
+					reenrollmentWritten = written;
+					reenrollmentCompleted = true;
+					restartAfterTombstone
+						= written
+						  && reenrollmentPendingAccount->local()
+								 .serverReenrollmentPending();
+				});
+		const auto reenrollmentElapsed
+			= std::chrono::steady_clock::now() - reenrollmentStart;
+		{
+			const auto lock = std::lock_guard(writerMutex);
+			reenrollmentHandlerReturned = true;
+			allowWriterCommit = true;
+			writerCondition.notify_all();
+		}
+		releaseWriter.join();
+		Storage::details::SetWriteBeforeCommitForTest({});
+		if (!reenrollmentStarted
+			|| reenrollmentElapsed >= std::chrono::milliseconds(500)
+			|| reenrollmentCompleted
+			|| !reenrollmentPendingAccount->sessionCreationPending()
+			|| reenrollmentPendingAccount->sessionExists()
+			|| reenrollmentPendingAccount->local()
+				   .serverReenrollmentPending()) {
+			return failAccountLifecycle("re-enrollment waited for pending "
+										"authorization or its tombstone");
+		}
+		Storage::details::ResumeWriteSchedulingForTest();
+		reenrollmentWritesPaused = false;
+		if (!WaitForRegressionCondition([&] {
+				return sessionCompletionCalls == 1 && reenrollmentCompleted;
+			})
+			|| sessionCreationResult
+			|| reenrollmentPendingAccount->sessionExists()
+			|| !reenrollmentWritten || !restartAfterTombstone
+			|| !reenrollmentPendingAccount->local().serverReenrollmentPending()
+			|| !reenrollmentPendingAccount->local()
+					.mtpAuthorizationFailureMarkerPresent()) {
+			return failAccountLifecycle("re-enrollment did not cancel before "
+										"durably queuing its tombstone");
+		}
+		if (!reenrollmentPendingAccount->local().completeServerReenrollment()
+			|| reenrollmentPendingAccount->local()
+				   .serverReenrollmentPending()) {
+			return failAccountLifecycle(
+				"could not clear the pending re-enrollment fixture");
+		}
 	}
 
 	const auto observerResetUser = UserId(5253);
@@ -24862,6 +25019,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	auto observerReenrollmentStarted = false;
 	auto observerReenrollmentCompletion = false;
 	auto observerReenrollmentResult = true;
+	auto observerReenrollmentTombstoneCompleted = false;
+	auto observerReenrollmentTombstoneWritten = false;
+	auto observerReenrollmentMarkerAtTombstone = false;
 	auto observerReenrollmentSubscription = rpl::lifetime();
 	observerReenrollmentAccount->sessionValue()
 		| rpl::filter([](Main::Session *session) { return session != nullptr; })
@@ -24872,7 +25032,14 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 					= observerReenrollmentAccount->beginServerReenrollment(
 						Main::details::ServerReenrollmentPrompt::
 							DestructiveConfirmation,
-						true);
+						true, [&](bool written) {
+							observerReenrollmentTombstoneWritten = written;
+							observerReenrollmentMarkerAtTombstone
+								= written
+								  && observerReenrollmentAccount->local()
+										 .mtpAuthorizationFailureMarkerPresent();
+							observerReenrollmentTombstoneCompleted = true;
+						});
 			},
 			observerReenrollmentSubscription);
 	observerReenrollmentAccount->createSessionAsync(
@@ -24889,6 +25056,14 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"observer-driven re-enrollment retained the published session");
 	}
 	static_cast<void>(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	if (!observerReenrollmentTombstoneCompleted
+		|| !observerReenrollmentTombstoneWritten
+		|| !observerReenrollmentMarkerAtTombstone) {
+		return failAccountLifecycle(
+			"observer-driven re-enrollment completed before its tombstone was "
+			"durable");
+	}
 	if (!observerReenrollmentAccount->local().mtpAuthorizationWriteFailed()
 		|| !observerReenrollmentAccount->local().serverReenrollmentPending()) {
 		return failAccountLifecycle("observer-driven re-enrollment did not "
@@ -24910,6 +25085,112 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			   != Storage::ServerCacheBindingStatus::None) {
 		return failAccountLifecycle("observer-driven re-enrollment restored "
 									"authorization or its old pin");
+	}
+
+	{
+		const auto changedDuringWriteName
+			= u"lifecycle-main-key-replaced-before-snapshot"_q;
+		auto changedDuringWriteAccount = std::make_unique<Main::Account>(
+			&domain, changedDuringWriteName, 0);
+		changedDuringWriteAccount->prepareToStartAdded(
+			restoredBlocked->local().peekLegacyLocalKey());
+		changedDuringWriteAccount->start(
+			std::make_unique<MTP::Config>(MTP::Environment::Production));
+		changedDuringWriteAccount->mtp().stopForServerEnrollment();
+		const auto changedDuringWriteUser = UserId(5254);
+		if (!ConfigurePinnedServer(
+				not_null<Main::Account *>(changedDuringWriteAccount.get()),
+				originalKey)
+			|| !changedDuringWriteAccount->local().ensureServerCacheBinding(
+				Storage::ServerCacheBinding{
+					.fingerprintKnown = true,
+					.fingerprint = originalFingerprint,
+					.userIdKnown = true,
+					.userId = changedDuringWriteUser.bare,
+				})) {
+			return failAccountLifecycle("could not prepare the pending main-DC "
+										"key replacement fixture");
+		}
+		changedDuringWriteAccount->mtp().dcPersistentKeyChanged(
+			2, RegressionAuthKey(0x68));
+		static_cast<void>(Storage::details::Sync());
+		changedDuringWriteAccount->setSessionUserId(changedDuringWriteUser);
+		auto changedDuringWriteObserved = false;
+		auto changedDuringWriteSubscription = rpl::lifetime();
+		changedDuringWriteAccount->sessionValue()
+			| rpl::filter(
+				[](Main::Session *session) { return session != nullptr; })
+			| rpl::take(1)
+			| rpl::on_next(
+				[&](Main::Session *) { changedDuringWriteObserved = true; },
+				changedDuringWriteSubscription);
+		ResetLifecycleWriteCountsForRegressionTest();
+		Storage::details::PauseWriteSchedulingForTest();
+		auto changedDuringWritePaused = true;
+		const auto resumeChangedDuringWrite = gsl::finally([&] {
+			if (changedDuringWritePaused) {
+				Storage::details::ResumeWriteSchedulingForTest();
+			}
+		});
+		auto changedDuringWriteCompletion = false;
+		auto changedDuringWriteResult = true;
+		changedDuringWriteAccount->createSessionAsync(
+			RegressionUser(changedDuringWriteUser, true, QString()),
+			std::make_unique<Main::SessionSettings>(), [&](bool created) {
+				changedDuringWriteResult = created;
+				changedDuringWriteCompletion = true;
+			});
+		if (!enterPendingAuthorizationWrite(*changedDuringWriteAccount)) {
+			return failAccountLifecycle("key-replacement fixture did not queue "
+										"the authorization intent");
+		}
+		changedDuringWriteAccount->mtp().dcPersistentKeyChanged(
+			2, RegressionAuthKey(0x69));
+		QCoreApplication::processEvents();
+		for (auto phase = 0; phase != 3; ++phase) {
+			if (!drainPausedAccountWritePhase(*changedDuringWriteAccount)) {
+				return failAccountLifecycle(
+					"key-replacement fixture failed to drain a write phase");
+			}
+			QCoreApplication::processEvents();
+		}
+		Storage::details::ResumeWriteSchedulingForTest();
+		changedDuringWritePaused = false;
+		if (!WaitForRegressionCondition(
+				[&] { return changedDuringWriteCompletion; })
+			|| changedDuringWriteResult
+			|| changedDuringWriteAccount->sessionExists()
+			|| changedDuringWriteObserved
+			|| !changedDuringWriteAccount->local()
+					.mtpAuthorizationFailureMarkerPresent()) {
+			return failAccountLifecycle(
+				"a replaced main-DC key published the pending user's session");
+		}
+		const auto changedDuringWriteUserOnDisk
+			= changedDuringWriteAccount->local()
+				  .storedMtpAuthorizationUserIdForRegressionTest();
+		if (changedDuringWriteUserOnDisk
+			&& *changedDuringWriteUserOnDisk == changedDuringWriteUser.bare) {
+			return failAccountLifecycle(
+				"a replaced main-DC key serialized the pending user's id");
+		}
+		changedDuringWriteAccount.reset();
+		auto changedDuringWriteRestart = std::make_unique<Main::Account>(
+			&domain, changedDuringWriteName, 0);
+		auto changedDuringWriteConfig
+			= changedDuringWriteRestart->prepareToStart(
+				restoredBlocked->local().peekLegacyLocalKey());
+		if (!changedDuringWriteConfig) {
+			changedDuringWriteConfig
+				= std::make_unique<MTP::Config>(MTP::Environment::Production);
+		}
+		changedDuringWriteRestart->start(std::move(changedDuringWriteConfig));
+		if (changedDuringWriteRestart->sessionExists()
+			|| !changedDuringWriteRestart->local().mtpAuthorizationWriteFailed()
+			|| !changedDuringWriteRestart->mtp().config().blocked()) {
+			return failAccountLifecycle(
+				"main-DC key replacement did not keep restart closed");
+		}
 	}
 
 	auto changingKeyAccount = std::make_unique<Main::Account>(
@@ -24944,13 +25225,21 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	});
 	auto changingKeyCompletion = false;
 	auto changingKeyResult = true;
+	auto changingKeySessionObserved = false;
+	auto changingKeySubscription = rpl::lifetime();
+	changingKeyAccount->sessionValue()
+		| rpl::filter([](Main::Session *session) { return session != nullptr; })
+		| rpl::take(1)
+		| rpl::on_next(
+			[&](Main::Session *) { changingKeySessionObserved = true; },
+			changingKeySubscription);
 	changingKeyAccount->createSessionAsync(
 		RegressionUser(changingKeyUser, true, QString()),
 		std::make_unique<Main::SessionSettings>(), [&](bool created) {
 			changingKeyResult = created;
 			changingKeyCompletion = true;
 		});
-	for (auto phase = 0; phase < 2; ++phase) {
+	for (auto phase = 0; phase < 3; ++phase) {
 		if (phase > 0) {
 			QCoreApplication::processEvents();
 		}
@@ -24961,8 +25250,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	QCoreApplication::processEvents();
 	if (!changingKeyAccount->sessionCreationPending() || changingKeyCompletion
-		|| !changingKeyAccount->local()
-				.mtpAuthorizationFailureMarkerPresent()) {
+		|| !changingKeyAccount->local().mtpAuthorizationFailureMarkerPresent()
+		|| !Tests::AccountLifecycleRegressionAccess::
+			   pendingAuthorizationIntentClearing(*changingKeyAccount)) {
 		return failAccountLifecycle(
 			"main-DC key removal did not pause during intent clearing");
 	}
@@ -24986,6 +25276,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	changingKeyWritesPaused = false;
 	if (!WaitForRegressionCondition([&] { return changingKeyCompletion; })
 		|| changingKeyResult || changingKeyAccount->sessionExists()
+		|| changingKeySessionObserved
 		|| !changingKeyAccount->local()
 				.mtpAuthorizationFailureMarkerPresent()) {
 		return failAccountLifecycle(
@@ -25778,6 +26069,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (clearedCancel->calls != 0) {
 			return "cancel-after-clear attempt completed before the cancel";
 		}
+		if (stage >= 3
+			&& cancelAccount->local()
+					   .storedMtpAuthorizationUserIdForRegressionTest()
+				   != std::optional<uint64>(clearedCancelUser.bare)) {
+			return "authorization snapshot did not persist its pending user id";
+		}
 		if (stage == 5
 			&& cancelAccount->local().mtpAuthorizationFailureMarkerPresent()) {
 			return "marker removal did not land before its final callback was "
@@ -25839,6 +26136,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				   != restore) {
 			return "a replacement write was queued before the marker restore";
 		}
+		const auto replacementCommitStart
+			= GetLifecycleAuthorizationReplacementCommitsForRegressionTest()
+				  .size();
 		Storage::details::ResumeWriteSchedulingForTest();
 		writesPaused = false;
 		if (stage == 5 && markerAfterCancel) {
@@ -25848,6 +26148,31 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		for (auto drain = 0; drain < 3; ++drain) {
 			static_cast<void>(Storage::details::Sync());
 			QCoreApplication::processEvents();
+		}
+		const auto replacementCommits
+			= GetLifecycleAuthorizationReplacementCommitsForRegressionTest();
+		if (replacementCommitStart >= replacementCommits.size()) {
+			return "reset did not record a committed replacement snapshot";
+		}
+		const auto &firstReplacementCommit
+			= replacementCommits[replacementCommitStart];
+		const auto expectedMarkerAtReplacementCommit
+			= authorizationIntentStarted && !failRestore;
+		if (firstReplacementCommit.failureMarkerPresent
+			!= expectedMarkerAtReplacementCommit) {
+			return "the first replacement commit did not observe the marker "
+				   "restore result";
+		}
+		if (!firstReplacementCommit.userId
+			|| *firstReplacementCommit.userId != 0) {
+			return "the first replacement commit retained the pending user id";
+		}
+		const auto resetUserId
+			= cancelAccount->local()
+				  .storedMtpAuthorizationUserIdForRegressionTest();
+		if (!resetUserId || *resetUserId != 0) {
+			return "reset did not persist a readable zero authorization user "
+				   "id";
 		}
 		const auto replacementConfig
 			= cancelAccount->local().readMtpConfigForRegressionTest();

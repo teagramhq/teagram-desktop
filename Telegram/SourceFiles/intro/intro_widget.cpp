@@ -696,12 +696,17 @@ void ShowServerReenrollmentPrompt(
 						return;
 					}
 					const auto started = strong->beginServerReenrollment(
-						Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
-						true);
+						Main::details::ServerReenrollmentPrompt::
+							DestructiveConfirmation,
+						true, [=](bool written) {
+							if (written) {
+								Core::Restart();
+							} else if (failed) {
+								failed();
+							}
+						});
 					box->closeBox();
-					if (started) {
-						Core::Restart();
-					} else if (failed) {
+					if (!started && failed) {
 						failed();
 					}
 				},

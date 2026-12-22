@@ -160,6 +160,11 @@ struct LifecycleWriteCountsForRegressionTest {
 	int customServerBlockMarker = 0;
 };
 
+struct LifecycleAuthorizationReplacementCommitForRegressionTest {
+	bool failureMarkerPresent = false;
+	std::optional<uint64> userId;
+};
+
 enum class AiComposeApplyRegressionEvent {
 	HistoryWidgetDraftRead,
 	ComposeControlsDraftRead,
@@ -202,6 +207,11 @@ void ResetLifecycleWriteCountsForRegressionTest();
 GetLifecycleWriteCountsForRegressionTest();
 [[nodiscard]] std::vector<LifecycleWriteForRegressionTest>
 GetLifecycleWriteOrderForRegressionTest();
+void RecordLifecycleAuthorizationReplacementCommitForRegressionTest(
+	bool failureMarkerPresent, std::optional<uint64> userId);
+[[nodiscard]] std::vector<
+	LifecycleAuthorizationReplacementCommitForRegressionTest>
+GetLifecycleAuthorizationReplacementCommitsForRegressionTest();
 void RecordAiComposeApplyRegressionEvent(AiComposeApplyRegressionEvent event);
 void ResetAiComposeApplyRegressionCounts();
 [[nodiscard]] AiComposeApplyRegressionCounts

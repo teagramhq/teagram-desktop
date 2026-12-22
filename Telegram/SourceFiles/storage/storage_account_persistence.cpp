@@ -1021,7 +1021,19 @@ void Account::writeMtpConfigAndDataAsync(Fn<void(bool)> done) {
 		accepted = writeMtpConfig(false);
 		accepted = writeMtpData(false) && accepted;
 	}
-	finishMtpConfigBatch(batch, accepted, std::move(done));
+	auto finished = crl::guard(this, [this, done = std::move(done)](
+										 bool written) mutable {
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		if (written) {
+			Tests::
+				RecordLifecycleAuthorizationReplacementCommitForRegressionTest(
+					mtpAuthorizationFailureMarkerPresent(),
+					storedMtpAuthorizationUserIdForRegressionTest());
+		}
+#endif
+		done(written);
+	});
+	finishMtpConfigBatch(batch, accepted, std::move(finished));
 }
 
 bool Account::writeMtpData(bool sync) {
@@ -1380,6 +1392,21 @@ bool Account::completeServerForget() {
 }
 
 bool Account::writeServerReenrollmentTombstone() {
+	return writeServerReenrollmentTombstone(true);
+}
+
+void Account::writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done) {
+	Expects(bool(done));
+	auto batch = std::make_shared<details::WriteBatch>();
+	auto accepted = false;
+	{
+		details::WriteBatchScope scope(batch, nullptr);
+		accepted = writeServerReenrollmentTombstone(false);
+	}
+	batch->finish(accepted, std::move(done));
+}
+
+bool Account::writeServerReenrollmentTombstone(bool sync) {
 	Expects(_localKey != nullptr);
 
 	const auto webviewBots = (!_webviewStorageIdBots.token.isEmpty())
@@ -1407,10 +1434,8 @@ bool Account::writeServerReenrollmentTombstone() {
 		+ Serialize::stringSize(webviewBots)
 		+ Serialize::stringSize(webviewOther));
 	marker.stream << quint32(2) << webviewBots << webviewOther;
-	FileWriteDescriptor file(
-		ServerReenrollmentTombstoneName(_dataNameKey),
-		BaseGlobalPath(),
-		true);
+	FileWriteDescriptor file(ServerReenrollmentTombstoneName(_dataNameKey),
+							 BaseGlobalPath(), sync);
 	file.writeEncrypted(marker, _localKey);
 	return file.finish();
 }

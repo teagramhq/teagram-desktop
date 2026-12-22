@@ -228,6 +228,7 @@ public:
 	// cleanup remains pending until every server-scoped store has been
 	// removed and an empty account can be written back.
 	bool writeServerReenrollmentTombstone();
+	void writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done);
 	bool completeServerReenrollment();
 	[[nodiscard]] bool serverReenrollmentPending() const;
 #ifdef TDESKTOP_UNIT_TESTS
@@ -416,6 +417,7 @@ public:
 	void writeMapQueued();
 	bool writeMap(bool sync = false);
 	bool writeMtpData(bool sync, const QByteArray &serialized);
+	bool writeServerReenrollmentTombstone(bool sync);
 	void finishMtpConfigBatch(const std::shared_ptr<details::WriteBatch> &batch,
 							  bool accepted, Fn<void(bool)> done);
 
