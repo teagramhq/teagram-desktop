@@ -925,15 +925,21 @@ struct DomainTestAccess {
 	static void removeRedundantAccounts(Domain &domain, App &app) {
 		domain._active = domain.accounts().front().account.get();
 		domain.removeRedundantAccounts(
-			[](auto) { return false; },
-			[&] { return domain.removePasscodeIfEmpty(app); });
+			[&](details::AccountCleanupReason reason) {
+				details::RunAccountCleanup(
+					reason, [] {},
+					[&] { CHECK(!domain.removePasscodeIfEmpty(app)); });
+			});
 	}
 	template <typename App>
 	static void removeRedundantAccountsAfterLogout(Domain &domain, App &app) {
 		domain._active = domain.accounts().front().account.get();
 		domain.removeRedundantAccountsAfterLogout(
-			[](auto) { return false; },
-			[&] { return domain.removePasscodeIfEmpty(app); });
+			[&](details::AccountCleanupReason reason) {
+				details::RunAccountCleanup(
+					reason, [] {},
+					[&] { CHECK(!domain.removePasscodeIfEmpty(app)); });
+			});
 	}
 };
 

@@ -587,35 +587,26 @@ void Domain::showPasscodeSaveFailure() {
 }
 
 void Domain::removeRedundantAccounts() {
-	removeRedundantAccounts(
-		[](not_null<Account *> account) {
-			return Core::App().separateWindowFor(account) != nullptr;
-		},
-		[this] { return removePasscodeIfEmpty(Core::App()); });
-}
-
-void Domain::removeRedundantAccounts(AccountWindowCheck hasSeparateWindow,
-									 PasscodeCleanup removePasscodeIfEmpty) {
-	cleanupRedundantAccounts(
-		details::AccountCleanupReasonFor(
-			details::AccountCleanupRoute::RedundantAccountPruning),
-		hasSeparateWindow, removePasscodeIfEmpty);
+	removeRedundantAccounts([&](details::AccountCleanupReason reason) {
+		cleanupRedundantAccounts(
+			reason,
+			[](not_null<Account *> account) {
+				return Core::App().separateWindowFor(account) != nullptr;
+			},
+			[this] { return removePasscodeIfEmpty(Core::App()); });
+	});
 }
 
 void Domain::removeRedundantAccountsAfterLogout() {
 	removeRedundantAccountsAfterLogout(
-		[](not_null<Account *> account) {
-			return Core::App().separateWindowFor(account) != nullptr;
-		},
-		[this] { return removePasscodeIfEmpty(Core::App()); });
-}
-
-void Domain::removeRedundantAccountsAfterLogout(
-	AccountWindowCheck hasSeparateWindow,
-	PasscodeCleanup removePasscodeIfEmpty) {
-	cleanupRedundantAccounts(details::AccountCleanupReasonFor(
-								 details::AccountCleanupRoute::LastLogout),
-							 hasSeparateWindow, removePasscodeIfEmpty);
+		[&](details::AccountCleanupReason reason) {
+			cleanupRedundantAccounts(
+				reason,
+				[](not_null<Account *> account) {
+					return Core::App().separateWindowFor(account) != nullptr;
+				},
+				[this] { return removePasscodeIfEmpty(Core::App()); });
+		});
 }
 
 void Domain::cleanupRedundantAccounts(

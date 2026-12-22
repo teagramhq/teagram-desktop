@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/timer.h"
 #include "base/weak_ptr.h"
+#include "main/main_domain_policy.h"
 
 #include <functional>
 
@@ -23,10 +24,6 @@ enum class Environment : uchar;
 } // namespace MTP
 
 namespace Main {
-
-namespace details {
-enum class AccountCleanupReason;
-} // namespace details
 
 class Account;
 class Session;
@@ -107,12 +104,17 @@ private:
   void closeAccountWindows(not_null<Main::Account *> account);
   using AccountWindowCheck = std::function<bool(not_null<Account *>)>;
   using PasscodeCleanup = std::function<bool()>;
-  void removeRedundantAccounts(AccountWindowCheck hasSeparateWindow,
-							   PasscodeCleanup removePasscodeIfEmpty);
+  template <typename ApplyCleanup>
+  void removeRedundantAccounts(ApplyCleanup &&applyCleanup) {
+	  applyCleanup(details::AccountCleanupReasonFor(
+		  details::AccountCleanupRoute::RedundantAccountPruning));
+  }
   void removeRedundantAccountsAfterLogout();
-  void
-  removeRedundantAccountsAfterLogout(AccountWindowCheck hasSeparateWindow,
-									 PasscodeCleanup removePasscodeIfEmpty);
+  template <typename ApplyCleanup>
+  void removeRedundantAccountsAfterLogout(ApplyCleanup &&applyCleanup) {
+	  applyCleanup(details::AccountCleanupReasonFor(
+		  details::AccountCleanupRoute::LastLogout));
+  }
   void cleanupRedundantAccounts(details::AccountCleanupReason reason,
 								const AccountWindowCheck &hasSeparateWindow,
 								const PasscodeCleanup &removePasscodeIfEmpty);
