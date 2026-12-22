@@ -3742,6 +3742,10 @@ xcode_step='Set up build tools and Xcode.'
 require_step_script "$updater_workflow" test-updater-fixtures "$xcode_step" \
   'sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer' \
   "grep -Fxq 'Xcode 26.3'"
+# The fixtures sign with OpenSSL 3; macos-15 puts 1.1.1 first on PATH.
+require_step_script "$updater_workflow" test-updater-fixtures 'Run focused updater fixtures.' \
+  'openssl_prefix="$(brew --prefix openssl@3)"' \
+  'export PATH="$openssl_prefix/bin:$PATH"'
 reject_value "$updater_workflow" \
   'TEAGRAM_UPDATE_PRIVATE_KEY' \
   'EXPECTED_BASE_SHA' \

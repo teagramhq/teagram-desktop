@@ -86,7 +86,7 @@ jobs:
           sudo chown -R "$(whoami)":admin /usr/local/share
 
           missing=()
-          for formula in automake libtool meson nasm ninja pkg-config oras zstd; do
+          for formula in automake libtool meson nasm ninja openssl@3 pkg-config oras zstd; do
             if ! brew list --formula "$formula" >/dev/null 2>&1; then
               missing+=("$formula")
             fi
@@ -194,6 +194,12 @@ jobs:
         env:
           TESTED_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
+          # The fixtures sign with `openssl pkeyutl -rawin`, which the
+          # image's default OpenSSL 1.1.1 does not have.
+          openssl_prefix="$(brew --prefix openssl@3)"
+          export PATH="$openssl_prefix/bin:$PATH"
+          openssl version
           bash "$REPO_NAME/.github/scripts/run_teagram_updater_fixtures.sh" \
             "$REPO_NAME/out/Debug/test_unit" \
             "$RUNNER_TEMP/teagram-updater-fixtures"
