@@ -3728,10 +3728,14 @@ done
 require_permission_map "$updater_workflow" 'workflow: contents=read,packages=read
 test-updater-fixtures: inherit'
 require_workflow_field "$updater_workflow" '.concurrency["cancel-in-progress"]' 'true'
-require_job_field "$updater_workflow" test-updater-fixtures '.["runs-on"]' 'macos-latest'
+require_job_field "$updater_workflow" test-updater-fixtures '.["runs-on"]' 'macos-15'
 require_job_field "$updater_workflow" test-updater-fixtures '.["timeout-minutes"]' '180'
 expect_contains "$updater_workflow GITHUB_TOKEN reference" \
   "$(workflow_strings "$updater_workflow")" 'secrets.GITHUB_TOKEN'
+xcode_step='Set up build tools and Xcode.'
+require_step_script "$updater_workflow" test-updater-fixtures "$xcode_step" \
+  'sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer' \
+  "grep -Fxq 'Xcode 26.3'"
 reject_value "$updater_workflow" \
   'TEAGRAM_UPDATE_PRIVATE_KEY' \
   'EXPECTED_BASE_SHA' \

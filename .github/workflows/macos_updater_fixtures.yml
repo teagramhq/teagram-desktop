@@ -33,7 +33,7 @@ concurrency:
 jobs:
   test-updater-fixtures:
     name: 'test: updater-fixtures (macos-arm64)'
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 180
 
     steps:
@@ -95,8 +95,10 @@ jobs:
             HOMEBREW_NO_AUTO_UPDATE=1 brew install "${missing[@]}"
           fi
 
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-          xcodebuild -version
+          sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+          xcode_version="$(xcodebuild -version)"
+          printf '%s\n' "$xcode_version"
+          grep -Fxq 'Xcode 26.3' <<< "$xcode_version"
 
       - name: Log in to GitHub Container Registry.
         env:
@@ -120,7 +122,8 @@ jobs:
       - name: Prepare libraries.
         id: libraries
         if: steps.cache-libs.outputs.cache-hit != 'true' && steps.legacy-cache-libs.outputs.cache-hit != 'true'
-        run: ./$REPO_NAME/Telegram/build/prepare/mac.sh skip-release silent
+        run: |
+          "$REPO_NAME/Telegram/build/prepare/mac.sh" skip-release silent
 
       - name: Configure updater fixture runner.
         id: configure
