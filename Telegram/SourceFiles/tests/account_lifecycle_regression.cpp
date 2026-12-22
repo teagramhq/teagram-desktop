@@ -24760,7 +24760,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		auto reenrollmentPendingAccount = std::make_unique<Main::Account>(
 			&domain, reenrollmentPendingName, 0);
 		reenrollmentPendingAccount->prepareToStartAdded(
-			restoredBlocked->local().peekLegacyLocalKey());
+			domain.accounts().front().account->local().peekLegacyLocalKey());
 		reenrollmentPendingAccount->start(
 			std::make_unique<MTP::Config>(MTP::Environment::Production));
 		reenrollmentPendingAccount->mtp().stopForServerEnrollment();
@@ -25093,7 +25093,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		auto changedDuringWriteAccount = std::make_unique<Main::Account>(
 			&domain, changedDuringWriteName, 0);
 		changedDuringWriteAccount->prepareToStartAdded(
-			restoredBlocked->local().peekLegacyLocalKey());
+			domain.accounts().front().account->local().peekLegacyLocalKey());
 		changedDuringWriteAccount->start(
 			std::make_unique<MTP::Config>(MTP::Environment::Production));
 		changedDuringWriteAccount->mtp().stopForServerEnrollment();
@@ -25179,7 +25179,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			&domain, changedDuringWriteName, 0);
 		auto changedDuringWriteConfig
 			= changedDuringWriteRestart->prepareToStart(
-				restoredBlocked->local().peekLegacyLocalKey());
+				domain.accounts()
+					.front()
+					.account->local()
+					.peekLegacyLocalKey());
 		if (!changedDuringWriteConfig) {
 			changedDuringWriteConfig
 				= std::make_unique<MTP::Config>(MTP::Environment::Production);
