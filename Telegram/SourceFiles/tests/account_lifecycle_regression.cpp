@@ -22690,6 +22690,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		bindingStep.commitBindingForRegressionTest(replacementSelection,
 												   replacementDiscovery);
 	}
+	auto savedKeyCount = qint32(-1);
+	if (!replacementAccount->local()
+			 .storedMtpAuthorizationUserIdForRegressionTest(&savedKeyCount)
+		|| savedKeyCount != 0) {
+		return failAccountLifecycle(
+			"server-pin replacement saved the previous server's keys");
+	}
 	if (!usernameStepRequested || replacementAccount->sessionExists()
 		|| !replacementAccount->local().hasStoredCustomServer()
 		|| !replacementAccount->mtp().dcOptions().customServer().key

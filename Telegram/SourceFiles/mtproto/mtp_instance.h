@@ -428,6 +428,7 @@ public:
 	void dcTemporaryKeyChanged(DcId dcId);
 	[[nodiscard]] rpl::producer<DcId> dcTemporaryKeyChanged() const;
 	[[nodiscard]] AuthKeysList getKeysForWrite() const;
+	void dropPersistentKeys();
 	void addKeysForDestroy(AuthKeysList &&keys);
 
 	void restart();

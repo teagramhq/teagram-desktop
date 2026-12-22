@@ -1055,6 +1055,9 @@ void ServerWidget::commitBinding(
 		previousMainDcId = account().mtp().mainDcId();
 	}
 	account().cancelPendingSessionCreation();
+	// The user and keys belong to the previous server. Without a user id the
+	// persist below writes no keys under the new, unauthorized pin.
+	const auto previousUserId = account().takeSessionUserId();
 	const auto previousOptions = account().mtp().dcOptions().serialize();
 	const auto previousWasBlocked = account().mtp().dcOptions().blocked();
 	const auto previousWasUnenrolled = account().mtp().dcOptions().unenrolled();
@@ -1077,7 +1080,10 @@ void ServerWidget::commitBinding(
 				return account().local().writeMtpData(true)
 					   && account().local().writeMtpConfig(true);
 			},
-			[&] { account().mtp().resume(); },
+			[&] {
+				account().mtp().dropPersistentKeys();
+				account().mtp().resume();
+			},
 			[&] {
 				if (previousWasBlocked) {
 					account().mtp().dcOptions().constructBlocked();
@@ -1091,6 +1097,7 @@ void ServerWidget::commitBinding(
 					account().mtp().setMainDcId(previousMainDcId);
 				}
 			})) {
+		account().setSessionUserId(previousUserId);
 		_discoveryFlow.finish();
 		_connecting = false;
 		_discoveryAttempt.reset();

@@ -1090,7 +1090,7 @@ bool Account::removeMtpAuthorizationDataForRegressionTest() {
 }
 
 std::optional<uint64>
-Account::storedMtpAuthorizationUserIdForRegressionTest() const {
+Account::storedMtpAuthorizationUserIdForRegressionTest(qint32 *keyCount) const {
 	FileReadDescriptor mtp;
 	if (!ReadEncryptedFile(mtp, ToFilePart(_dataNameKey), BaseGlobalPath(),
 						   _localKey)) {
@@ -1109,6 +1109,13 @@ Account::storedMtpAuthorizationUserIdForRegressionTest() const {
 	stream >> tag >> userId;
 	if (!CheckStreamStatus(stream) || tag != ~uint64(0)) {
 		return std::nullopt;
+	}
+	if (keyCount) {
+		qint32 mainDcId = 0;
+		stream >> mainDcId >> *keyCount;
+		if (!CheckStreamStatus(stream)) {
+			return std::nullopt;
+		}
 	}
 	return userId;
 }

@@ -1783,6 +1783,12 @@ void Account::setSessionUserId(UserId userId) {
 	_sessionUserId = userId;
 }
 
+UserId Account::takeSessionUserId() {
+	Expects(!sessionExists());
+
+	return base::take(_sessionUserId);
+}
+
 void Account::setSessionFromStorage(
 		std::unique_ptr<SessionSettings> data,
 		QByteArray &&selfSerialized,

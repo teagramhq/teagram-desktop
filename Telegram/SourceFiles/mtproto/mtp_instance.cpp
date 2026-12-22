@@ -98,6 +98,7 @@ public:
 	void dcTemporaryKeyChanged(DcId dcId);
 	[[nodiscard]] rpl::producer<DcId> dcTemporaryKeyChanged() const;
 	[[nodiscard]] AuthKeysList getKeysForWrite() const;
+	void dropPersistentKeys();
 	void addKeysForDestroy(AuthKeysList &&keys);
 	[[nodiscard]] rpl::producer<> allKeysDestroyed() const;
 
@@ -1076,6 +1077,16 @@ AuthKeysList Instance::Private::getKeysForWrite() const {
 		result.push_back(key.second);
 	}
 	return result;
+}
+
+void Instance::Private::dropPersistentKeys() {
+	Expects(!isKeysDestroyer());
+
+	for (const auto &[dcId, key] : base::take(_keysForWrite)) {
+		if (const auto dc = findDc(dcId)) {
+			dc->destroyConfirmedForgottenKey(key->keyId());
+		}
+	}
 }
 
 void Instance::Private::addKeysForDestroy(AuthKeysList &&keys) {
@@ -2489,6 +2500,8 @@ rpl::producer<DcId> Instance::dcTemporaryKeyChanged() const {
 AuthKeysList Instance::getKeysForWrite() const {
 	return _private->getKeysForWrite();
 }
+
+void Instance::dropPersistentKeys() { _private->dropPersistentKeys(); }
 
 void Instance::addKeysForDestroy(AuthKeysList &&keys) {
 	_private->addKeysForDestroy(std::move(keys));

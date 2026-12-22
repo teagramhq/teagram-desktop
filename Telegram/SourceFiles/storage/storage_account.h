@@ -255,7 +255,8 @@ public:
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
 	[[nodiscard]] bool removeMtpAuthorizationDataForRegressionTest();
 	[[nodiscard]] std::optional<uint64>
-	storedMtpAuthorizationUserIdForRegressionTest() const;
+	storedMtpAuthorizationUserIdForRegressionTest(qint32 *keyCount
+												  = nullptr) const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
 #endif
 

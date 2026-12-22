@@ -148,6 +148,7 @@ public:
 
 	void setMtpMainDcId(MTP::DcId mainDcId);
 	void setSessionUserId(UserId userId);
+	[[nodiscard]] UserId takeSessionUserId();
 	void setSessionFromStorage(
 		std::unique_ptr<SessionSettings> data,
 		QByteArray &&selfSerialized,
