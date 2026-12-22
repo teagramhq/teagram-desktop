@@ -328,6 +328,9 @@ void PasswordCheckWidget::submit() {
 	hideError();
 	updateAccessibleDescription();
 	setAccessibleDescription(QString());
+	if (!_passwordState.mtp.request) {
+		return serverError();
+	}
 	const auto passwordBytes = password.toUtf8();
 	_passwordHash = Core::ComputeCloudPasswordHash(
 		_passwordState.mtp.request.algo,

@@ -71,6 +71,20 @@ struct SavedWindow {
 	std::vector<SavedChat> chats;
 };
 
+namespace details {
+
+inline void
+RedactSavedWindowTitlesForLocalPasscode(std::vector<SavedWindow> &windows,
+										bool hasLocalPasscode) {
+	if (hasLocalPasscode) {
+		for (auto &window : windows) {
+			window.title = QString();
+		}
+	}
+}
+
+} // namespace details
+
 class SavedWindows final : public base::has_weak_ptr {
 public:
 	explicit SavedWindows(not_null<Core::Application*> app);

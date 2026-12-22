@@ -175,11 +175,12 @@ void Controller::showAccount(
 		? base::make_weak(prevSession)
 		: base::weak_ptr<Main::Session>();
 	const auto prevAccount = _id.account;
-	const auto accountBeforeIntro = (prevAccount
-		&& prevAccount != account
-		&& prevAccount->sessionExists())
-		? prevAccount
-		: nullptr;
+	// Weak: the account can be destroyed by removeRedundantAccounts()
+	// before this subscription fires again.
+	const auto accountBeforeIntro = (prevAccount && prevAccount != account
+									 && prevAccount->sessionExists())
+										? base::make_weak(prevAccount)
+										: base::weak_ptr<Main::Account>();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	const auto deferredOnlineUpdateMutation
 		= _nextDeferredOnlineUpdateMutationForRegressionTest;
@@ -287,7 +288,7 @@ void Controller::showAccount(
 #endif
 		} else {
 			sideBarChanged();
-			setupIntro(accountBeforeIntro, std::move(oldContentCache));
+			setupIntro(accountBeforeIntro.get(), std::move(oldContentCache));
 			_widget.updateGlobalMenu();
 		}
 

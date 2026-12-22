@@ -1826,7 +1826,7 @@ void FillContextMenuItems(
 			list->copySelectedText();
 		}, &st::menuIconCopy);
 	}
-	if (request.overSelection
+	if (request.overSelection && view
 		&& !Ui::SkipTranslate(&view->history()->peer->session(),
 							  list->getSelectedText().rich)) {
 		const auto owner = &view->history()->owner();

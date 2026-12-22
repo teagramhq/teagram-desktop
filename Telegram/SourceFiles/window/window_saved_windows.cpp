@@ -35,6 +35,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mainwindow.h"
 #include "settings.h"
 #include "storage/storage_account.h"
+#include "storage/storage_domain.h"
 #include "storage/storage_shared_media.h"
 #include "ui/layers/layer_widget.h"
 #include "ui/ui_utility.h"
@@ -517,6 +518,8 @@ QByteArray SavedWindows::collect() const {
 	if (list.size() > kMaxSavedWindows) {
 		list.resize(kMaxSavedWindows);
 	}
+	details::RedactSavedWindowTitlesForLocalPasscode(
+		list, _app->domain().local().hasLocalPasscode());
 	return Serialize(list);
 }
 
@@ -955,11 +958,9 @@ QString SavedWindows::shellTitle(
 		&& _app->domain().accountsAuthedCount() > 1)
 		? st::wrap_rtl(session->user()->name())
 		: QString();
-	return name.isEmpty()
-		? (user.isEmpty() ? u"Telegram"_q : user)
-		: user.isEmpty()
-		? name
-		: (name + u" @ "_q + user);
+	return name.isEmpty()	? (user.isEmpty() ? u"Teagram"_q : user)
+		   : user.isEmpty() ? name
+							: (name + u" @ "_q + user);
 }
 
 void SavedWindows::createShell(not_null<Step*> step) {

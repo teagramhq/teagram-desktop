@@ -99,8 +99,9 @@ bool ValidatePhotoEditorMediaDragData(
 				return false;
 			}
 			const auto info = QFileInfo(file);
-			return FileIsImage(file, MimeTypeForFile(info).name())
-				&& QImageReader(file).canRead();
+			const auto mime = MimeTypeForFile(info).name();
+			return (withVideo && FileLoadTask::IsVideoFile(file, mime))
+				   || (FileIsImage(file, mime) && QImageReader(file).canRead());
 		}
 	}
 

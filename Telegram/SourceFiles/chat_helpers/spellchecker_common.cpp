@@ -382,8 +382,6 @@ void DictLoader::unpack(const QString &path) {
 			if (CheckSpellcheckerPath(Operation::Unlink, path, Q_FUNC_INFO)) {
 				QFile(path).remove();
 			}
-			destroy();
-			return;
 		}
 		crl::on_main(weak, [=] {
 			if (success) {

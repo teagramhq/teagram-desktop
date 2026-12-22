@@ -3326,10 +3326,18 @@ void Controller::savePhoto() {
 					.done = [=] { uploadFinished(true); },
 					.failed = [=] { uploadFinished(false); },
 				});
-			_peer->session().api().peerPhoto().upload(peer, {std::move(image)});
+			_peer->session().api().peerPhoto().upload(
+				peer, {
+						  .image = std::move(image),
+						  .video = std::move(video),
+					  });
 			return;
 		}
-		_peer->session().api().peerPhoto().upload(_peer, {std::move(image)});
+		_peer->session().api().peerPhoto().upload(_peer,
+												  {
+													  .image = std::move(image),
+													  .video = std::move(video),
+												  });
 	}
 	_box->closeBox();
 }

@@ -198,6 +198,7 @@ PRIVATE
     tests/unit/external_control_policy_tests.cpp
     tests/unit/username_check_state_tests.cpp
     tests/unit/video_cover_upload_tests.cpp
+    tests/unit/window_saved_windows_tests.cpp
     tests/unit/unit_test.cpp
     tests/unit/unit_test.h
     mtproto/connection_abstract.h

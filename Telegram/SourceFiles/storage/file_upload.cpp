@@ -673,24 +673,13 @@ void Uploader::failed(FullMsgId itemId, bool markMessageFailed) {
 		const auto entry = std::move(*i);
 		_queue.erase(i);
 		notifyFailed(entry, markMessageFailed);
-	} else if (const auto coverId = _videoIdToCoverId.take(itemId)) {
-		if (const auto video = _videoWaitingCover.take(*coverId)) {
-			const auto document = session().data().document(video->id);
-			if (document->uploading()) {
-				document->uploadingData->preparing = false;
-				document->status = FileUploadFailed;
-			}
-			_documentFailed.fire_copy(video->fullId);
-		}
-		failed(*coverId);
-	} else if (const auto video = _videoWaitingCover.take(itemId)) {
-		_videoIdToCoverId.remove(video->fullId);
-		const auto document = session().data().document(video->id);
-		if (document->uploading()) {
-			document->uploadingData->preparing = false;
-			document->status = FileUploadFailed;
-		}
-		_documentFailed.fire_copy(video->fullId);
+	} else {
+		details::FailVideoCoverUpload(
+			itemId, markMessageFailed, _videoWaitingCover, _videoIdToCoverId,
+			[=](FullMsgId coverId, bool mark) {
+				failVideoCover(coverId, mark);
+			},
+			[=](FullMsgId coverId, bool mark) { failed(coverId, mark); });
 	}
 	cancelRequests(itemId);
 	maybeFinishFront();
