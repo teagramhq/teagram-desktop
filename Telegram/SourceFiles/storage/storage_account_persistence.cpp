@@ -1021,7 +1021,7 @@ void Account::writeMtpConfigAndDataAsync(Fn<void(bool)> done) {
 		accepted = writeMtpConfig(false);
 		accepted = writeMtpData(false) && accepted;
 	}
-	auto finished = crl::guard(this, [this, done = std::move(done)](
+	auto finished = crl::guard(this, [&, done = std::move(done)](
 										 bool written) mutable {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 		if (written) {
