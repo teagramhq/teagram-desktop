@@ -3769,8 +3769,15 @@ require_step_field "$updater_workflow" test-updater-fixtures 'Restore legacy mac
 expect_equal "$updater_workflow legacy cache key" \
   "$(step_field "$updater_workflow" test-updater-fixtures 'Restore legacy macOS libraries cache.' '.with.key')" \
   "$(step_field "$mac_workflow" build-macos-deps-artifact 'Restore legacy macOS libraries cache.' '.with.key')"
-require_step_field "$updater_workflow" test-updater-fixtures 'Prepare libraries.' '.if' \
+libraries_step='Require prebuilt macOS libraries.'
+require_step_field "$updater_workflow" test-updater-fixtures "$libraries_step" '.if' \
   "steps.cache-libs.outputs.cache-hit != 'true' && steps.legacy-cache-libs.outputs.cache-hit != 'true'"
+require_step_script "$updater_workflow" test-updater-fixtures "$libraries_step" \
+  'Prebuilt macOS libraries are unavailable; refusing to rebuild them on macos-15.' \
+  'exit 1'
+expect_script_lacks "$updater_workflow prebuilt-library guard" \
+  "$(step_script "$updater_workflow" test-updater-fixtures "$libraries_step")" \
+  'Telegram/build/prepare/mac.sh'
 for libraries_cache_workflow in "$mac_workflow" "$packaged_workflow" "$unit_workflow" "$updater_workflow"; do
   expect_lacks "$libraries_cache_workflow legacy cache writers" \
     "$(cache_writers "$libraries_cache_workflow")" 'Save libraries cache.'
