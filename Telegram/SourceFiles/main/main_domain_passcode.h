@@ -49,4 +49,13 @@ bool Domain::removePasscodeIfEmpty(Application &app) {
 	return true;
 }
 
+template <typename Application>
+void Domain::removePasscodeIfEmptyAfterStarting(Application &app) {
+	// No logout happened here, so several signed-out slots, as linked
+	// server enrollment leaves them, keep the global preferences.
+	if (_accounts.size() == 1) {
+		removePasscodeIfEmpty(app);
+	}
+}
+
 } // namespace Main

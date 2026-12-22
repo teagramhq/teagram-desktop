@@ -119,6 +119,8 @@ private:
 								const AccountWindowCheck &hasSeparateWindow,
 								const PasscodeCleanup &removePasscodeIfEmpty);
   template <typename Application> bool removePasscodeIfEmpty(Application &app);
+  template <typename Application>
+  void removePasscodeIfEmptyAfterStarting(Application &app);
   static void showPasscodeSaveFailure();
   void watchSession(not_null<Account *> account);
   void checkForLastProductionConfig(not_null<Main::Account *> account);

@@ -193,7 +193,7 @@ void Domain::activateAfterStarting() {
 	}
 
 	activate(toActivate);
-	removePasscodeIfEmpty(Core::App());
+	removePasscodeIfEmptyAfterStarting(Core::App());
 }
 
 const std::vector<Domain::AccountWithIndex> &Domain::accounts() const {

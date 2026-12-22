@@ -917,9 +917,9 @@ namespace Main {
 
 struct DomainTestAccess {
 	template <typename App>
-	static bool removePasscodeIfEmpty(Domain &domain, App &app) {
+	static void removePasscodeIfEmptyAfterStarting(Domain &domain, App &app) {
 		domain._active = domain.accounts().front().account.get();
-		return domain.removePasscodeIfEmpty(app);
+		domain.removePasscodeIfEmptyAfterStarting(app);
 	}
 	template <typename App>
 	static void removeRedundantAccounts(Domain &domain, App &app) {
@@ -970,7 +970,7 @@ TEST_CASE(StartupLogoutClearsPasscodeLockWithoutRestart) {
 	auto domain = Main::Domain(u"startup-logout"_q);
 	domain.local().startFromScratch();
 	CHECK(!domain.local().hasLocalPasscode());
-	CHECK(!Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
+	Main::DomainTestAccess::removePasscodeIfEmptyAfterStarting(domain, app);
 	CHECK(!app.locked);
 	CHECK(!app.systemUnlockEnabled);
 	CHECK_EQ(app.settingsSaves, 1);
@@ -1081,6 +1081,13 @@ TEST_CASE(MultipleSignedOutSlotsResetOnlyAfterLogout) {
 	DomainTestAccess::removeRedundantAccounts(*enrollmentDomain, enrollmentApp);
 	CHECK_EQ(Local::resetCallCountForTest(), 0);
 	CHECK_EQ(enrollmentApp.settingsSaves, 0);
+
+	// The next launch finds the same two slots and no logout.
+	DomainTestAccess::removePasscodeIfEmptyAfterStarting(*enrollmentDomain,
+														 enrollmentApp);
+	CHECK_EQ(Local::resetCallCountForTest(), 0);
+	CHECK_EQ(enrollmentApp.settingsSaves, 0);
+	CHECK(enrollmentApp.locked);
 }
 
 TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
