@@ -925,9 +925,10 @@ GetLifecycleWriteOrderForRegressionTest() {
 }
 
 void RecordLifecycleAuthorizationReplacementCommitForRegressionTest(
-	bool failureMarkerPresent, std::optional<uint64> userId) {
+	bool failureMarkerPresentBeforeConfigCommit, std::optional<uint64> userId) {
 	gLifecycleAuthorizationReplacementCommits.push_back({
-		.failureMarkerPresent = failureMarkerPresent,
+		.failureMarkerPresentBeforeConfigCommit
+		= failureMarkerPresentBeforeConfigCommit,
 		.userId = userId,
 	});
 }
@@ -21555,12 +21556,18 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	auto senderPassed = false;
 	{
 		const auto completion = std::make_shared<bool>(false);
+		const auto completionResult = std::make_shared<bool>(true);
 		Storage::details::PauseWriteSchedulingForTest();
 		writesPaused = true;
-		account->createSessionAsync(user,
-									std::make_unique<Main::SessionSettings>(),
-									[completion](bool) { *completion = true; });
-		if (!account->sessionCreationPending()) {
+		account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5D));
+		account->createSessionAsync(
+			user, std::make_unique<Main::SessionSettings>(),
+			[completion, completionResult](bool created) {
+				*completion = true;
+				*completionResult = created;
+			});
+		if (!account->sessionCreationPending() || account->sessionExists()
+			|| *completion || !account->local().mtpAuthorizationWriteFailed()) {
 			return false;
 		}
 		auto introData = Intro::details::Data{
@@ -21578,7 +21585,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		Storage::details::ResumeWriteSchedulingForTest();
 		writesPaused = false;
 		if (!WaitForRegressionCondition([&] { return *completion; })
+			|| *completionResult || account->sessionExists()
 			|| account->sessionCreationPending()
+			|| !account->mtp().getKeysForWrite().empty()
 			|| &step.api().instance() != &account->mtp()) {
 			return false;
 		}
@@ -22181,6 +22190,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle("could not restore the test server after "
 									"the pending-write fixture");
 	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5F));
 	auto cancelledCompletion = false;
 	auto cancelledResult = true;
 	Storage::details::PauseWriteSchedulingForTest();
@@ -22658,6 +22668,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				  && (action == Intro::details::StackAction::Forward);
 			delete next;
 		});
+		replacementAccount->mtp().dcPersistentKeyChanged(
+			2, RegressionAuthKey(0x65));
 		replacementAccount->setSessionUserId(UserId(4242));
 		ResetLifecycleWriteCountsForRegressionTest();
 		replacementAccount->createSessionAsync(
@@ -22667,6 +22679,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				replacementResult = created;
 			});
 		if (replacementCompletions != 0 || replacementAccount->sessionExists()
+			|| !replacementAccount->sessionCreationPending()
 			|| !replacementAccount->local().mtpAuthorizationWriteFailed()
 			|| GetLifecycleWriteCountsForRegressionTest().authorizationSnapshot
 				   != 0) {
@@ -26160,8 +26173,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		const auto &firstReplacementCommit
 			= replacementCommits[replacementCommitStart];
 		const auto expectedMarkerAtReplacementCommit
-			= authorizationIntentStarted && !failRestore;
-		if (firstReplacementCommit.failureMarkerPresent
+			= authorizationIntentStarted && (stage != 5 || !failRestore);
+		if (firstReplacementCommit.failureMarkerPresentBeforeConfigCommit
 			!= expectedMarkerAtReplacementCommit) {
 			return "the first replacement commit did not observe the marker "
 				   "restore result";

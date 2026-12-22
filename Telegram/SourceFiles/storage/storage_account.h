@@ -221,7 +221,12 @@ public:
 	[[nodiscard]] bool mtpAuthorizationFailureMarkerPresent() const;
 #endif
 	bool writeMtpData(bool sync = false);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool writeMtpConfig(bool sync = false,
+						Fn<void(bool)> beforeConfigCommit = nullptr);
+#else
 	bool writeMtpConfig(bool sync = false);
+#endif
 	void writeMtpConfigAsync(Fn<void(bool)> done);
 	void writeMtpConfigAndDataAsync(Fn<void(bool)> done);
 	// A durable marker is written before destructive re-enrollment. The

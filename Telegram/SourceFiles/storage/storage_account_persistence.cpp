@@ -1014,20 +1014,37 @@ void Account::writeMtpConfigAndDataAsync(Fn<void(bool)> done) {
 	Expects(_localKey != nullptr);
 	Expects(bool(done));
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	auto markerAtConfigCommit = std::make_shared<std::atomic<int>>(-1);
+#else
+	auto markerAtConfigCommit = std::shared_ptr<std::atomic<int>>();
+#endif
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
 	{
 		details::WriteBatchScope scope(batch, nullptr);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+		accepted = writeMtpConfig(false, [markerAtConfigCommit](bool present) {
+			markerAtConfigCommit->store(present ? 1 : 0,
+										std::memory_order_release);
+		});
+#else
 		accepted = writeMtpConfig(false);
+#endif
 		accepted = writeMtpData(false) && accepted;
 	}
-	auto finished = crl::guard(this, [&, done = std::move(done)](
-										 bool written) mutable {
+	auto finished = crl::guard(this, [&, markerAtConfigCommit,
+									  done
+									  = std::move(done)](bool written) mutable {
+		static_cast<void>(markerAtConfigCommit);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 		if (written) {
+			const auto markerPresent
+				= markerAtConfigCommit->load(std::memory_order_acquire);
+			Expects(markerPresent == 0 || markerPresent == 1);
 			Tests::
 				RecordLifecycleAuthorizationReplacementCommitForRegressionTest(
-					mtpAuthorizationFailureMarkerPresent(),
+					markerPresent == 1,
 					storedMtpAuthorizationUserIdForRegressionTest());
 		}
 #endif
@@ -1921,7 +1938,11 @@ bool Account::writeMap(bool sync) {
 	return true;
 }
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+bool Account::writeMtpConfig(bool sync, Fn<void(bool)> beforeConfigCommit) {
+#else
 bool Account::writeMtpConfig(bool sync) {
+#endif
 	Expects(_localKey != nullptr);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	Tests::RecordLifecycleWriteForRegressionTest(
@@ -1989,6 +2010,23 @@ bool Account::writeMtpConfig(bool sync) {
 	EncryptedDescriptor data(size);
 	data.stream << serialized;
 	file.writeEncrypted(data, _localKey);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	if (beforeConfigCommit) {
+		const auto markerBase = _basePath + kMtpAuthorizationWriteFailedFile;
+		file.setCondition(
+			[beforeConfigCommit = std::move(beforeConfigCommit), markerBase] {
+				auto present = false;
+				for (const auto suffix : {'s', '0', '1'}) {
+					if (QFileInfo::exists(markerBase + suffix)) {
+						present = true;
+						break;
+					}
+				}
+				beforeConfigCommit(present);
+				return true;
+			});
+	}
+#endif
 	if (!file.finish()) {
 		return false;
 	}

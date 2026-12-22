@@ -161,7 +161,7 @@ struct LifecycleWriteCountsForRegressionTest {
 };
 
 struct LifecycleAuthorizationReplacementCommitForRegressionTest {
-	bool failureMarkerPresent = false;
+	bool failureMarkerPresentBeforeConfigCommit = false;
 	std::optional<uint64> userId;
 };
 
@@ -208,7 +208,7 @@ GetLifecycleWriteCountsForRegressionTest();
 [[nodiscard]] std::vector<LifecycleWriteForRegressionTest>
 GetLifecycleWriteOrderForRegressionTest();
 void RecordLifecycleAuthorizationReplacementCommitForRegressionTest(
-	bool failureMarkerPresent, std::optional<uint64> userId);
+	bool failureMarkerPresentBeforeConfigCommit, std::optional<uint64> userId);
 [[nodiscard]] std::vector<
 	LifecycleAuthorizationReplacementCommitForRegressionTest>
 GetLifecycleAuthorizationReplacementCommitsForRegressionTest();
