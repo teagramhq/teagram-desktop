@@ -450,6 +450,11 @@ jobs:
             echo "Linux Teagram build unexpectedly contains an updater."
             exit 1
           fi
+          needed=$(readelf -d "$filePath" | grep -F '(NEEDED)')
+          if grep -E '\[lib(pango|cairo)' <<< "$needed"; then
+            echo "Linux Teagram build must not require libpango or libcairo at startup."
+            exit 1
+          fi
 
       - name: Checkout sticker set API smoke source.
         if: env.ONLY_CACHE == 'false'
