@@ -1032,6 +1032,57 @@ TEST_CASE(LastLogoutStillResetsGlobalPreferences) {
 	CHECK_EQ(app.settingsSaves, 1);
 }
 
+TEST_CASE(MultipleSignedOutSlotsResetOnlyAfterLogout) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto makeDomainWithTwoSignedOutSlots = [](const QString &dataName) {
+		auto domain = std::make_unique<Main::Domain>(dataName);
+		domain->local().startFromScratch();
+		auto added = std::make_unique<Main::Account>(domain.get(), dataName, 1);
+		domain->accountAddedInStorage(
+			{.index = 1, .account = std::move(added)});
+		return domain;
+	};
+	using Main::DomainTestAccess;
+
+	auto logoutDomain
+		= makeDomainWithTwoSignedOutSlots(u"multi-slot-last-logout"_q);
+	CHECK_EQ(int(logoutDomain->accounts().size()), 2);
+	if (logoutDomain->accounts().size() != 2) {
+		return;
+	}
+	for (const auto &slot : logoutDomain->accounts()) {
+		CHECK(!slot.account->sessionExists());
+	}
+	auto logoutApp = Main::MainDomainAppStub();
+	Local::clearResetCallCountForTest();
+	DomainTestAccess::removeRedundantAccountsAfterLogout(*logoutDomain,
+														 logoutApp);
+	CHECK_EQ(Local::resetCallCountForTest(), 1);
+	CHECK_EQ(logoutApp.settingsSaves, 1);
+
+	auto enrollmentDomain
+		= makeDomainWithTwoSignedOutSlots(u"multi-slot-linked-enrollment"_q);
+	CHECK_EQ(int(enrollmentDomain->accounts().size()), 2);
+	if (enrollmentDomain->accounts().size() != 2) {
+		return;
+	}
+	for (const auto &slot : enrollmentDomain->accounts()) {
+		CHECK(!slot.account->sessionExists());
+	}
+	auto enrollmentApp = Main::MainDomainAppStub();
+	Local::clearResetCallCountForTest();
+	DomainTestAccess::removeRedundantAccounts(*enrollmentDomain, enrollmentApp);
+	CHECK_EQ(Local::resetCallCountForTest(), 0);
+	CHECK_EQ(enrollmentApp.settingsSaves, 0);
+}
+
 TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();

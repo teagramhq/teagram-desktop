@@ -16,8 +16,10 @@ namespace Main {
 
 template <typename Application>
 bool Domain::removePasscodeIfEmpty(Application &app) {
-	if (_accounts.size() != 1 || _active.current()->sessionExists()) {
-		return false;
+	for (const auto &entry : _accounts) {
+		if (entry.account->sessionExists()) {
+			return false;
+		}
 	}
 	Local::reset();
 
