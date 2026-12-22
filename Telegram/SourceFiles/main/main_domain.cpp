@@ -587,12 +587,13 @@ void Domain::showPasscodeSaveFailure() {
 }
 
 void Domain::removeRedundantAccounts() {
-	cleanupRedundantAccounts(
-		details::AccountCleanupReason::RedundantSlotPruning);
+	cleanupRedundantAccounts(details::AccountCleanupReasonFor(
+		details::AccountCleanupRoute::RedundantAccountPruning));
 }
 
 void Domain::removeRedundantAccountsAfterLogout() {
-	cleanupRedundantAccounts(details::AccountCleanupReason::LastLogout);
+	cleanupRedundantAccounts(details::AccountCleanupReasonFor(
+		details::AccountCleanupRoute::LastLogout));
 }
 
 void Domain::cleanupRedundantAccounts(details::AccountCleanupReason reason) {

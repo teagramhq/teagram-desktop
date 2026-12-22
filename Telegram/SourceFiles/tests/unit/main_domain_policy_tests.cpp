@@ -36,6 +36,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <utility>
 #include <vector>
 
+namespace Local {
+
+int resetCallCountForTest();
+void clearResetCallCountForTest();
+
+} // namespace Local
+
 static_assert(!std::is_default_constructible_v<Main::PendingLinkedServer>);
 static_assert(!std::is_aggregate_v<Main::PendingLinkedServer>);
 static_assert(!std::is_default_constructible_v<Storage::AccountsWriteSnapshot>);
@@ -257,42 +264,6 @@ TEST_CASE(PendingConfirmedLinkWaitsForAnUnlockedMainWindow) {
 	CHECK(!CanOpenPendingConfirmedLink(true, true, false));
 	CHECK(!CanOpenPendingConfirmedLink(true, false, true));
 	CHECK(!CanOpenPendingConfirmedLink(false, false, false));
-}
-
-TEST_CASE(LinkedServerEnrollmentPreservesPreferencesWithOneSignedOutAccount) {
-	using Main::details::AccountCleanupReason;
-	using Main::details::RunAccountCleanup;
-
-	auto slots = 1;
-	auto preference = u"keep-download-path"_q;
-	RunAccountCleanup(
-		AccountCleanupReason::RedundantSlotPruning,
-		[&] {
-			if (slots > 1) {
-				--slots;
-			}
-		},
-		[&] { preference.clear(); });
-	CHECK_EQ(slots, 1);
-	CHECK_EQ(preference, u"keep-download-path"_q);
-}
-
-TEST_CASE(LastLogoutStillResetsGlobalPreferences) {
-	using Main::details::AccountCleanupReason;
-	using Main::details::RunAccountCleanup;
-
-	auto slots = 1;
-	auto preference = u"keep-download-path"_q;
-	RunAccountCleanup(
-		AccountCleanupReason::LastLogout,
-		[&] {
-			if (slots > 1) {
-				--slots;
-			}
-		},
-		[&] { preference.clear(); });
-	CHECK_EQ(slots, 1);
-	CHECK(preference.isEmpty());
 }
 
 TEST_CASE(AppConfigRefreshWaitsForReenrollmentResumeBeforeSignup) {
@@ -952,22 +923,21 @@ struct DomainTestAccess {
 	}
 };
 
+struct MainDomainAppStub {
+	bool locked = true;
+	bool systemUnlockEnabled = true;
+	int settingsSaves = 0;
+
+	bool passcodeLocked() const { return locked; }
+	void unlockPasscode() { locked = false; }
+	MainDomainAppStub &settings() { return *this; }
+	void setSystemUnlockEnabled(bool enabled) { systemUnlockEnabled = enabled; }
+	void saveSettingsDelayed() { ++settingsSaves; }
+};
+
 } // namespace Main
 
 TEST_CASE(StartupLogoutClearsPasscodeLockWithoutRestart) {
-	struct AppStub {
-		bool locked = true;
-		bool systemUnlockEnabled = true;
-		int settingsSaves = 0;
-
-		bool passcodeLocked() const { return locked; }
-		void unlockPasscode() { locked = false; }
-		AppStub &settings() { return *this; }
-		void setSystemUnlockEnabled(bool enabled) {
-			systemUnlockEnabled = enabled;
-		}
-		void saveSettingsDelayed() { ++settingsSaves; }
-	};
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();
 	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
@@ -976,13 +946,86 @@ TEST_CASE(StartupLogoutClearsPasscodeLockWithoutRestart) {
 	}
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(originalPath); });
-	auto app = AppStub();
+	auto app = Main::MainDomainAppStub();
 	auto domain = Main::Domain(u"startup-logout"_q);
 	domain.local().startFromScratch();
 	CHECK(!domain.local().hasLocalPasscode());
 	CHECK(!Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
 	CHECK(!app.locked);
 	CHECK(!app.systemUnlockEnabled);
+	CHECK_EQ(app.settingsSaves, 1);
+}
+
+TEST_CASE(LinkedServerEnrollmentPreservesPreferencesWithOneSignedOutAccount) {
+	using Main::details::AccountCleanupReasonFor;
+	using Main::details::AccountCleanupRoute;
+	using Main::details::RunAccountCleanup;
+
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	auto domain = Main::Domain(u"linked-server-account-cleanup"_q);
+	domain.local().startFromScratch();
+	CHECK_EQ(int(domain.accounts().size()), 1);
+	if (domain.accounts().size() != 1) {
+		return;
+	}
+	CHECK(!domain.accounts().front().account->sessionExists());
+
+	auto app = Main::MainDomainAppStub();
+	Local::clearResetCallCountForTest();
+	RunAccountCleanup(
+		AccountCleanupReasonFor(AccountCleanupRoute::RedundantAccountPruning),
+		[] {},
+		[&] {
+			CHECK(!Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
+		});
+	CHECK_EQ(Local::resetCallCountForTest(), 0);
+	CHECK_EQ(app.settingsSaves, 0);
+}
+
+TEST_CASE(LastLogoutStillResetsGlobalPreferences) {
+	using Main::details::AccountCleanupReasonFor;
+	using Main::details::AccountCleanupRoute;
+	using Main::details::RunAccountCleanup;
+
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	auto domain = Main::Domain(u"last-logout-account-cleanup"_q);
+	domain.local().startFromScratch();
+	CHECK_EQ(int(domain.accounts().size()), 1);
+	if (domain.accounts().size() != 1) {
+		return;
+	}
+	CHECK(!domain.accounts().front().account->sessionExists());
+
+	auto app = Main::MainDomainAppStub();
+	Local::clearResetCallCountForTest();
+	RunAccountCleanup(
+		AccountCleanupReasonFor(AccountCleanupRoute::LastLogout), [] {},
+		[&] {
+			CHECK(!Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
+		});
+	CHECK_EQ(Local::resetCallCountForTest(), 1);
 	CHECK_EQ(app.settingsSaves, 1);
 }
 

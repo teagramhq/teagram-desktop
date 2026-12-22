@@ -18,7 +18,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Local {
 
-void reset() {}
+namespace {
+
+auto resetCallCount = 0;
+
+} // namespace
+
+void reset() { ++resetCallCount; }
+
+int resetCallCountForTest() { return resetCallCount; }
+
+void clearResetCallCountForTest() { resetCallCount = 0; }
 
 } // namespace Local
 

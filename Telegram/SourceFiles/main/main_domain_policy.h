@@ -128,6 +128,18 @@ enum class AccountCleanupReason {
 	LastLogout,
 };
 
+enum class AccountCleanupRoute {
+	RedundantAccountPruning,
+	LastLogout,
+};
+
+[[nodiscard]] constexpr AccountCleanupReason
+AccountCleanupReasonFor(AccountCleanupRoute route) {
+	return (route == AccountCleanupRoute::LastLogout)
+			   ? AccountCleanupReason::LastLogout
+			   : AccountCleanupReason::RedundantSlotPruning;
+}
+
 template <typename PruneRedundantAccounts, typename ResetAfterLogout>
 void RunAccountCleanup(AccountCleanupReason reason,
 					   PruneRedundantAccounts &&pruneRedundantAccounts,
