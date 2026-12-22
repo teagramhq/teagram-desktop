@@ -587,16 +587,41 @@ void Domain::showPasscodeSaveFailure() {
 }
 
 void Domain::removeRedundantAccounts() {
-	cleanupRedundantAccounts(details::AccountCleanupReasonFor(
-		details::AccountCleanupRoute::RedundantAccountPruning));
+	removeRedundantAccounts(
+		[](not_null<Account *> account) {
+			return Core::App().separateWindowFor(account) != nullptr;
+		},
+		[this] { return removePasscodeIfEmpty(Core::App()); });
+}
+
+void Domain::removeRedundantAccounts(AccountWindowCheck hasSeparateWindow,
+									 PasscodeCleanup removePasscodeIfEmpty) {
+	cleanupRedundantAccounts(
+		details::AccountCleanupReasonFor(
+			details::AccountCleanupRoute::RedundantAccountPruning),
+		hasSeparateWindow, removePasscodeIfEmpty);
 }
 
 void Domain::removeRedundantAccountsAfterLogout() {
-	cleanupRedundantAccounts(details::AccountCleanupReasonFor(
-		details::AccountCleanupRoute::LastLogout));
+	removeRedundantAccountsAfterLogout(
+		[](not_null<Account *> account) {
+			return Core::App().separateWindowFor(account) != nullptr;
+		},
+		[this] { return removePasscodeIfEmpty(Core::App()); });
 }
 
-void Domain::cleanupRedundantAccounts(details::AccountCleanupReason reason) {
+void Domain::removeRedundantAccountsAfterLogout(
+	AccountWindowCheck hasSeparateWindow,
+	PasscodeCleanup removePasscodeIfEmpty) {
+	cleanupRedundantAccounts(details::AccountCleanupReasonFor(
+								 details::AccountCleanupRoute::LastLogout),
+							 hasSeparateWindow, removePasscodeIfEmpty);
+}
+
+void Domain::cleanupRedundantAccounts(
+	details::AccountCleanupReason reason,
+	const AccountWindowCheck &hasSeparateWindow,
+	const PasscodeCleanup &removePasscodeIfEmpty) {
 	Expects(started());
 
 	auto removed = false;
@@ -610,9 +635,7 @@ void Domain::cleanupRedundantAccounts(details::AccountCleanupReason reason) {
 				// headless regression, but dropping it invalidates _active.
 				if (!details::CanRemoveRedundantAccount(
 						i->account.get() == _active.current(),
-						Core::App().separateWindowFor(
-							not_null(i->account.get()))
-							!= nullptr,
+						hasSeparateWindow(not_null(i->account.get())),
 						i->account->sessionExists(),
 						i->account->local().serverReenrollmentSlotReserved())) {
 					++i;
@@ -623,7 +646,7 @@ void Domain::cleanupRedundantAccounts(details::AccountCleanupReason reason) {
 			}
 			removed = (_accounts.size() != was);
 		},
-		[&] { passcodeWrite = removePasscodeIfEmpty(Core::App()); });
+		[&] { passcodeWrite = removePasscodeIfEmpty(); });
 	if (removed) {
 		if (!passcodeWrite) {
 			scheduleWriteAccounts();

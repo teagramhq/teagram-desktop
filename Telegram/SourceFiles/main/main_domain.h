@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/weak_ptr.h"
 
+#include <functional>
+
 namespace Storage {
 class Domain;
 enum class StartResult : uchar;
@@ -103,8 +105,17 @@ private:
   addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId);
   void activateAfterStarting();
   void closeAccountWindows(not_null<Main::Account *> account);
+  using AccountWindowCheck = std::function<bool(not_null<Account *>)>;
+  using PasscodeCleanup = std::function<bool()>;
+  void removeRedundantAccounts(AccountWindowCheck hasSeparateWindow,
+							   PasscodeCleanup removePasscodeIfEmpty);
   void removeRedundantAccountsAfterLogout();
-  void cleanupRedundantAccounts(details::AccountCleanupReason reason);
+  void
+  removeRedundantAccountsAfterLogout(AccountWindowCheck hasSeparateWindow,
+									 PasscodeCleanup removePasscodeIfEmpty);
+  void cleanupRedundantAccounts(details::AccountCleanupReason reason,
+								const AccountWindowCheck &hasSeparateWindow,
+								const PasscodeCleanup &removePasscodeIfEmpty);
   template <typename Application> bool removePasscodeIfEmpty(Application &app);
   static void showPasscodeSaveFailure();
   void watchSession(not_null<Account *> account);

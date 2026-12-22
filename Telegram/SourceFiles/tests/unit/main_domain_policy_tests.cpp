@@ -921,6 +921,20 @@ struct DomainTestAccess {
 		domain._active = domain.accounts().front().account.get();
 		return domain.removePasscodeIfEmpty(app);
 	}
+	template <typename App>
+	static void removeRedundantAccounts(Domain &domain, App &app) {
+		domain._active = domain.accounts().front().account.get();
+		domain.removeRedundantAccounts(
+			[](auto) { return false; },
+			[&] { return domain.removePasscodeIfEmpty(app); });
+	}
+	template <typename App>
+	static void removeRedundantAccountsAfterLogout(Domain &domain, App &app) {
+		domain._active = domain.accounts().front().account.get();
+		domain.removeRedundantAccountsAfterLogout(
+			[](auto) { return false; },
+			[&] { return domain.removePasscodeIfEmpty(app); });
+	}
 };
 
 struct MainDomainAppStub {
@@ -957,10 +971,6 @@ TEST_CASE(StartupLogoutClearsPasscodeLockWithoutRestart) {
 }
 
 TEST_CASE(LinkedServerEnrollmentPreservesPreferencesWithOneSignedOutAccount) {
-	using Main::details::AccountCleanupReasonFor;
-	using Main::details::AccountCleanupRoute;
-	using Main::details::RunAccountCleanup;
-
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();
 	CHECK(directory.isValid());
@@ -983,21 +993,12 @@ TEST_CASE(LinkedServerEnrollmentPreservesPreferencesWithOneSignedOutAccount) {
 
 	auto app = Main::MainDomainAppStub();
 	Local::clearResetCallCountForTest();
-	RunAccountCleanup(
-		AccountCleanupReasonFor(AccountCleanupRoute::RedundantAccountPruning),
-		[] {},
-		[&] {
-			CHECK(!Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
-		});
+	Main::DomainTestAccess::removeRedundantAccounts(domain, app);
 	CHECK_EQ(Local::resetCallCountForTest(), 0);
 	CHECK_EQ(app.settingsSaves, 0);
 }
 
 TEST_CASE(LastLogoutStillResetsGlobalPreferences) {
-	using Main::details::AccountCleanupReasonFor;
-	using Main::details::AccountCleanupRoute;
-	using Main::details::RunAccountCleanup;
-
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();
 	CHECK(directory.isValid());
@@ -1020,11 +1021,7 @@ TEST_CASE(LastLogoutStillResetsGlobalPreferences) {
 
 	auto app = Main::MainDomainAppStub();
 	Local::clearResetCallCountForTest();
-	RunAccountCleanup(
-		AccountCleanupReasonFor(AccountCleanupRoute::LastLogout), [] {},
-		[&] {
-			CHECK(!Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
-		});
+	Main::DomainTestAccess::removeRedundantAccountsAfterLogout(domain, app);
 	CHECK_EQ(Local::resetCallCountForTest(), 1);
 	CHECK_EQ(app.settingsSaves, 1);
 }
