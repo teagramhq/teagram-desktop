@@ -389,6 +389,13 @@ SavedWindows::SavedWindows(not_null<Core::Application*> app)
 		_toRestore = Deserialize(
 			app->settings().readPref<QByteArray>(kPrefKey));
 	}
+	details::RewriteSavedWindowsOnLocalPasscodeEnable(
+		&app->domain().local(),
+		[=] {
+			save();
+			_app->saveSettings();
+		},
+		_lifetime);
 }
 
 SavedWindows::~SavedWindows() = default;

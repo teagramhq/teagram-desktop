@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_settings.h"
 #include "data/data_msg_id.h"
 #include "data/data_peer_id.h"
+#include "storage/storage_domain.h"
 #include "window/window_separate_id.h"
 
 class PeerData;
@@ -81,6 +82,22 @@ RedactSavedWindowTitlesForLocalPasscode(std::vector<SavedWindow> &windows,
 			window.title = QString();
 		}
 	}
+}
+
+// Saved windows live in settings, which the local passcode doesn't encrypt,
+// so titles written before it was set have to be rewritten right away.
+inline void
+RewriteSavedWindowsOnLocalPasscodeEnable(not_null<Storage::Domain *> domain,
+										 Fn<void()> rewrite,
+										 rpl::lifetime &lifetime) {
+	domain->localPasscodeChanged()
+		| rpl::on_next(
+			[=] {
+				if (domain->hasLocalPasscode()) {
+					rewrite();
+				}
+			},
+			lifetime);
 }
 
 } // namespace details

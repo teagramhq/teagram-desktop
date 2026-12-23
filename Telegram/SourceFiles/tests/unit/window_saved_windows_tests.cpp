@@ -7,7 +7,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "main/main_domain.h"
+#include "storage/storage_domain.h"
 #include "window/window_saved_windows.h"
+
+#include <QtCore/QDir>
+#include <QtCore/QTemporaryDir>
 
 TEST_CASE(SavedWindowTitlesAreRedactedWhenLocalPasscodeIsSet) {
 	auto windows = std::vector<Window::SavedWindow>();
@@ -22,4 +27,41 @@ TEST_CASE(SavedWindowTitlesAreRedactedWhenLocalPasscodeIsSet) {
 	windows.front().title = u"Private chat"_q;
 	Window::details::RedactSavedWindowTitlesForLocalPasscode(windows, false);
 	CHECK(windows.front().title == u"Private chat"_q);
+}
+
+TEST_CASE(SavedWindowTitlesAreRewrittenWhenLocalPasscodeIsEnabled) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	auto domain = Main::Domain(u"saved_windows"_q);
+	CHECK(domain.local().start(QByteArray()) == Storage::StartResult::Success);
+
+	auto window = Window::SavedWindow();
+	window.title = u"Private chat"_q;
+	auto saved = std::vector<Window::SavedWindow>{window};
+	auto rewrites = 0;
+	auto lifetime = rpl::lifetime();
+	Window::details::RewriteSavedWindowsOnLocalPasscodeEnable(
+		&domain.local(),
+		[&] {
+			++rewrites;
+			Window::details::RedactSavedWindowTitlesForLocalPasscode(
+				saved, domain.local().hasLocalPasscode());
+		},
+		lifetime);
+	CHECK_EQ(rewrites, 0);
+
+	domain.local().setPasscode("passcode");
+
+	CHECK_EQ(rewrites, 1);
+	CHECK(saved.front().title.isEmpty());
+
+	domain.local().setPasscode(QByteArray());
+
+	CHECK_EQ(rewrites, 1);
 }
