@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091,SC2015,SC2016
 set -euo pipefail
 
 scripts_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -876,12 +877,14 @@ printf '%s' '{"jobs":[{"name":"MacOS","status":"completed","conclusion":"skipped
 run_approval_step() {
   local event_name="${5:-pull_request}"
   local pr_number=105
+  local -a live_heads
   if [[ "$event_name" == push ]]; then
     pr_number=''
   fi
   printf '{"workflow_runs":[%s]}' "$1" > "$temp_dir/approval/runs.json"
   printf '%s' "${6:-[]}" > "$temp_dir/approval/pulls.json"
-  printf '%s\n' ${4:-new} > "$temp_dir/approval/live_heads"
+  read -r -a live_heads <<< "${4:-new}"
+  printf '%s\n' "${live_heads[@]}" > "$temp_dir/approval/live_heads"
   : > "$temp_dir/approval/calls"
   PATH="$temp_dir/approval:$PATH" FAKE_GH_LOG="$temp_dir/approval/calls" FAKE_GH_RUNS="$temp_dir/approval/runs.json" \
     FAKE_GH_PULLS_FILE="$temp_dir/approval/pulls.json" \
@@ -1165,7 +1168,7 @@ if ! PATH="$temp_dir/approval:$PATH" \
   printf 'A dev push that does not change this workflow must exit cleanly.\n' >&2
   exit 1
 fi
-if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+if grep -qE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls"; then
   printf 'A dev push that does not change this workflow must not invalidate approvals.\n' >&2
   exit 1
 fi
@@ -1186,7 +1189,7 @@ if PATH="$temp_dir/approval:$PATH" \
   printf 'A workflow diff that misses the migration patterns must fail closed during migration.\n' >&2
   exit 1
 fi
-if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+if grep -qE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls"; then
   printf 'An unrecognized workflow diff must not partially invalidate approvals.\n' >&2
   exit 1
 fi
@@ -1208,7 +1211,7 @@ if PATH="$temp_dir/approval:$PATH" \
   printf 'A listed workflow file without a patch must fail closed during migration.\n' >&2
   exit 1
 fi
-if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+if grep -qE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls"; then
   printf 'A listed workflow file without a patch must not partially invalidate approvals.\n' >&2
   exit 1
 fi
@@ -1230,7 +1233,7 @@ if ! PATH="$temp_dir/approval:$PATH" \
   printf 'A post-migration workflow edit must exit cleanly.\n' >&2
   exit 1
 fi
-if [[ -n "$(grep -oE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls")" ]]; then
+if grep -qE 'runs/[0-9]+/cancel|issues/[0-9]+/labels/macos-build' "$temp_dir/approval/calls"; then
   printf 'A post-migration workflow edit must leave approvals and active MacOS. runs untouched.\n' >&2
   exit 1
 fi
@@ -1250,7 +1253,8 @@ approved_pull_request_profile="$(bash "$ccache_profile_script" pull_request maco
 scheduled_profile="$(bash "$ccache_profile_script" schedule)"
 push_profile="$(bash "$ccache_profile_script" push)"
 dispatch_profile="$(bash "$ccache_profile_script" workflow_dispatch)"
-if [[ "$pull_request_profile" != "$scheduled_profile" || "$pull_request_profile" != "$push_profile" ]]; then
+if [[ "$pull_request_profile" != "$scheduled_profile" ]] \
+  || [[ "$pull_request_profile" != "$push_profile" ]]; then
   contract_fail 'MacOS PR, scheduled and dev push builds must share one ccache profile.'
 fi
 if [[ "$pull_request_profile" != $'name=pr-compatible\nprotected_path_integration=OFF' ]]; then
@@ -1588,6 +1592,30 @@ require_job_field "$mac_workflow" build-macos '.env.TDESKTOP_MAC_LIFECYCLE_CASE_
 require_step_field "$mac_workflow" build-macos "$profile_step" \
   '.env.TDESKTOP_MAC_LIFECYCLE_CASE_TIMEOUT_SECONDS' 'null'
 
+# native-failure-continuation has a step of its own, under the same conditions
+# and limits as the profile/IPC step, so a failed or timed-out profile/IPC step
+# does not skip it and either one fails the job.
+native_step='Run native failure continuation integration test.'
+require_step_field "$mac_workflow" build-macos "$native_step" '.id' 'native-failure-continuation'
+require_step_field "$mac_workflow" build-macos "$native_step" '.timeout-minutes' '15'
+require_step_field "$mac_workflow" build-macos "$native_step" '.if' \
+  "$(step_field "$mac_workflow" build-macos "$profile_step" '.if')"
+require_step_field "$mac_workflow" build-macos "$native_step" \
+  '.env.TDESKTOP_MAC_LIFECYCLE_CASE_TIMEOUT_SECONDS' 'null'
+for lifecycle_step in "$profile_step" "$native_step"; do
+  require_step_field "$mac_workflow" build-macos "$lifecycle_step" '.["continue-on-error"]' 'null'
+done
+require_step_script "$mac_workflow" build-macos "$native_step" \
+  'step_started_at="$(date +%s)"' \
+  'step_timeout_seconds=900' \
+  'step_finish_headroom_seconds=60' \
+  'step_deadline_epoch="$((step_started_at + step_timeout_seconds - step_finish_headroom_seconds))"' \
+  'TDESKTOP_MAC_LIFECYCLE_STEP_DEADLINE_EPOCH="$step_deadline_epoch"' \
+  'diagnostics="$RUNNER_TEMP/macos-regression-diagnostics/native-failure"' \
+  'exec > >(tee "$diagnostics/harness.log") 2>&1' \
+  'state="$diagnostics/state"' \
+  'if [ "$status" -eq 0 ]; then rm -rf "$state"; fi'
+
 if ! build_step_index="$(find_step_index 'Teagram build.')"; then
   contract_fail "$mac_workflow is missing Teagram build."
 fi
@@ -1626,6 +1654,7 @@ for regression_step_id in \
   cache-watchdog \
   launch-smoke \
   profile-ipc \
+  native-failure-continuation \
   lifecycle-regression; do
   condition_clause="steps.$regression_step_id.outcome!='success'&&steps.$regression_step_id.outcome!='skipped'"
   grep -Fq "$condition_clause" <<< "$regression_artifact_condition_compact" \
@@ -1836,6 +1865,11 @@ summary_step_index="$(job_field "$mac_workflow" build-macos \
   '.steps | to_entries[] | select(.value.name == "Summarize on-demand validation.") | .key')"
 ((summary_step_index > regression_step_index)) \
   || contract_fail 'On-demand validation summary must run after the lifecycle regression outcome exists.'
+for on_demand_step in 'Summarize on-demand validation.' 'Require on-demand validation checks.'; do
+  require_step_field "$mac_workflow" build-macos "$on_demand_step" '.env.NATIVE_FAILURE_OUTCOME' \
+    '${{ steps.native-failure-continuation.outcome }}'
+  require_step_script "$mac_workflow" build-macos "$on_demand_step" '$NATIVE_FAILURE_OUTCOME'
+done
 profile_step='Run protected profile and IPC integration tests.'
 require_step_field "$mac_workflow" build-macos "$profile_step" '.if' \
   "\${{ !cancelled() && steps.ccache-profile.outputs.protected_path_integration == 'ON' && steps.build.outcome == 'success' }}"
@@ -1881,6 +1915,7 @@ printf '%s\n' \
 check_cache_watchdog_evidence() (
   local AUTH_LOG="$1"
   local PROFILE_LOG="$temp_dir/cache-profile.log"
+  export AUTH_LOG PROFILE_LOG
   source "$temp_dir/cache-watchdog-check.sh"
 )
 check_cache_watchdog_evidence "$temp_dir/cache-watchdog.log" >/dev/null 2>&1 \
@@ -2135,6 +2170,7 @@ sed \
 mv "$temp_dir/cache-latency-with-cpu.log" "$temp_dir/cache-latency.log"
 check_cache_latency_evidence() (
   local AUTH_LOG="$1"
+  export AUTH_LOG
   source "$temp_dir/cache-latency-check.sh"
 )
 if ! check_cache_latency_evidence "$temp_dir/cache-latency.log" \
@@ -2504,6 +2540,72 @@ all_first_command="$(awk '
 ' "$profile_harness")"
 [[ "$all_first_command" == 'run_font_startup_regression' ]] \
   || contract_fail "$profile_harness must run the font-startup regression before any all-case app launches."
+lifecycle_dir="$temp_dir/lifecycle-steps"
+mkdir -p "$lifecycle_dir/repo/Telegram/build" "$lifecycle_dir/repo/out/Debug/evidence"
+cp "$case_runner" "$lifecycle_dir/repo/Telegram/build/"
+cat > "$lifecycle_dir/repo/Telegram/build/test_mac_profile_guard.sh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${2:-all}" >> "$LIFECYCLE_CALLS"
+[[ "${2:-all}" != "${LIFECYCLE_FAIL_CASE:-}" ]]
+SH
+awk '
+  /^all\)$/ { in_all = 1; next }
+  in_all && /;;/ { exit }
+  in_all
+' "$profile_harness" > "$lifecycle_dir/default-branch.sh"
+# shellcheck disable=SC2329 # The stubs are called by the sourced branch.
+default_lifecycle_cases() (
+  export TDESKTOP_MAC_CACHE_REGRESSION_ALREADY_RUN="$1"
+  export REPO_ROOT=repo APP=app TEST_HOME=home
+  run_font_startup_regression() { :; }
+  bash() { printf '%s\n' "${@:5}"; }
+  source "$lifecycle_dir/default-branch.sh"
+)
+# Runs one step body; the cases it starts are left in $lifecycle_dir/calls.
+run_lifecycle_step() {
+  local step="$1" font_ran="$2" cache_ran="$3" fail_case="${4:-}" body
+  body="$(step_field "$mac_workflow" build-macos "$step" '.run')"
+  : > "$lifecycle_dir/calls"
+  (cd "$lifecycle_dir" && env \
+    TDESKTOP_MAC_FONT_STARTUP_ALREADY_RUN="$font_ran" \
+    TDESKTOP_MAC_CACHE_REGRESSION_ALREADY_RUN="$cache_ran" \
+    LIFECYCLE_CALLS="$lifecycle_dir/calls" LIFECYCLE_FAIL_CASE="$fail_case" \
+    REPO_NAME=repo BUILD_VARIANT=non-store TESTED_SHA=test \
+    RUNNER_TEMP="$lifecycle_dir/runner" GITHUB_STEP_SUMMARY="$lifecycle_dir/summary" \
+    bash -c "$body") > "$lifecycle_dir/step.log" 2>&1
+}
+for lifecycle_state in '1 0' '1 1' '0 0' '0 1'; do
+  read -r font_ran cache_ran <<< "$lifecycle_state"
+  : > "$lifecycle_dir/started"
+  for lifecycle_step in "$profile_step" "$native_step"; do
+    if ! run_lifecycle_step "$lifecycle_step" "$font_ran" "$cache_ran"; then
+      cat "$lifecycle_dir/step.log" >&2
+      contract_fail "$lifecycle_step failed against a passing stub harness."
+    fi
+    if [[ "$lifecycle_step" == "$native_step" ]]; then
+      expect_equal "$native_step cases" "$(cat "$lifecycle_dir/calls")" 'native-failure-continuation'
+    elif ((font_ran == 0)); then
+      expect_equal "$profile_step first run without a green font step" \
+        "$(head -n 1 "$lifecycle_dir/calls")" 'font-startup'
+    fi
+    cat "$lifecycle_dir/calls" >> "$lifecycle_dir/started"
+  done
+  expected_cases="$(default_lifecycle_cases "$cache_ran")"
+  ((font_ran == 1)) || expected_cases+=$'\nfont-startup'
+  expect_equal "cases started by the two steps (font=$font_ran cache=$cache_ran)" \
+    "$(sort "$lifecycle_dir/started")" "$(sort <<< "$expected_cases")"
+done
+if run_lifecycle_step "$profile_step" 0 0 font-startup; then
+  contract_fail "$profile_step must fail when the font-startup regression fails."
+fi
+expect_equal "$profile_step cases after a failed font-startup regression" \
+  "$(cat "$lifecycle_dir/calls")" 'font-startup'
+if run_lifecycle_step "$profile_step" 1 0 profile-ipc; then
+  contract_fail "$profile_step must fail when a case fails."
+fi
+if run_lifecycle_step "$native_step" 1 0 native-failure-continuation; then
+  contract_fail "$native_step must fail when its case fails."
+fi
 application_source='Telegram/SourceFiles/core/application.cpp'
 if ! python3 - <<'PY'
 from pathlib import Path
@@ -2677,7 +2779,7 @@ grep -Fq 'IsFontShutdownProbeReleased' Telegram/SourceFiles/tests/font_shutdown_
   || contract_fail 'The cancellation-before-arm regression must inspect the preserved release state.'
 if sed -n '/void ArmFontShutdownProbe(/,/^}/p' \
     Telegram/SourceFiles/tests/font_shutdown_probe.mm \
-    | grep -Fq 'ProbeReleased.store(false'; then
+    | grep -F 'ProbeReleased.store(false' > /dev/null; then
   contract_fail 'Arming the font shutdown probe must preserve an early release.'
 fi
 grep -Fq 'run_font_shutdown_regression probe-release-before-arm' \
@@ -2740,9 +2842,9 @@ if ! awk '
 ' Telegram/SourceFiles/core/sandbox.cpp; then
   contract_fail 'The timeout path must release a held CoreText probe before draining the worker.'
 fi
-grep -Fq 'return &CTFontManagerCopyAvailableFontFamilyNames;' \
-  Telegram/SourceFiles/tests/font_shutdown_probe.mm \
-  || contract_fail 'The shutdown probe must use dyld’s original CoreText binding.'
+grep -F 'return &CTFontManagerCopyAvailableFontFamilyNames;' \
+  Telegram/SourceFiles/tests/font_shutdown_probe.mm > /dev/null \
+  || contract_fail "The shutdown probe must use dyld's original CoreText binding."
 if grep -Fq 'RTLD_NEXT' Telegram/SourceFiles/tests/font_shutdown_probe.mm; then
   contract_fail 'The shutdown probe must not resolve its interposed CoreText symbol through RTLD_NEXT.'
 fi
@@ -3571,7 +3673,7 @@ for python_command in \
   "env HOME=x A=1 python3 - \"\$a\" > f 2>&1 <<'PY'" \
   "if ! python3 - \"\$r\" > \"\$d/x\" 2>&1 <<'PY'" \
   "python3 -I <<'PY'"; do
-  printf '%s\nprobe = 1\nPY\n' "$python_command" | python3 -I "$python_heredoc_parser" | grep -Fxq 'probe = 1' \
+  printf '%s\nprobe = 1\nPY\n' "$python_command" | python3 -I "$python_heredoc_parser" | grep -Fx 'probe = 1' > /dev/null \
     || contract_fail "A heredoc read by python3 must count: $python_command"
 done
 for inert_command in \
@@ -3588,7 +3690,7 @@ for inert_command in \
   "env -i python3 - <<'PY'" \
   "command -v python3 - <<'PY'" \
   "exec -a python3 echo - <<'PY'"; do
-  if printf '%s\nprobe = 1\nPY\n' "$inert_command" | python3 -I "$python_heredoc_parser" | grep -Fxq 'probe = 1'; then
+  if printf '%s\nprobe = 1\nPY\n' "$inert_command" | python3 -I "$python_heredoc_parser" | grep -Fx 'probe = 1' > /dev/null; then
     contract_fail "A heredoc that python3 does not run as its program must not count: $inert_command"
   fi
 done
