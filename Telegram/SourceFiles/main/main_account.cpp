@@ -822,7 +822,8 @@ void Account::setMtpAuthorization(const QByteArray &serialized) {
 }
 
 void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
-									  bool accepted, Fn<void(bool)> done) {
+									  bool accepted, Fn<void(bool)> done,
+									  uint64 acceptedFingerprint) {
 	if (prompt != details::ServerReenrollmentPrompt::DestructiveConfirmation
 		|| !accepted || !_mtp) {
 		if (done) {
@@ -857,7 +858,8 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 	}
 	_local->reserveServerReenrollmentSlot();
 	const auto weak = base::make_weak(this);
-	_domain->local().writeAccountsAsync([weak, done = std::move(done)](
+	_domain->local().writeAccountsAsync([weak, acceptedFingerprint,
+										 done = std::move(done)](
 											bool saved) mutable {
 		if (!weak) {
 			return;
@@ -874,6 +876,7 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 			return;
 		}
 		weak->_local->writeServerReenrollmentTombstoneAsync(
+			acceptedFingerprint,
 			[weak, done = std::move(done)](bool written) mutable {
 				if (!weak) {
 					return;

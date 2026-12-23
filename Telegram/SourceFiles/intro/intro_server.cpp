@@ -1146,9 +1146,13 @@ void ServerWidget::commitBinding(
 	}
 	const auto &held = account().mtp().dcOptions().customServer();
 	const auto *accepted = confirmedKey ? confirmedKey : held.key.get();
-	const auto reaccepted = getData()->acceptedServerFingerprint;
+	const auto reaccepted = account().local().acceptedServerFingerprint();
+	// An accepted key that cannot be read back must not turn into a first use.
 	const auto check
-		= details::CheckServerKey(accepted, server->key.get(), reaccepted);
+		= (!accepted && !reaccepted)
+			  ? details::ServerKeyCheck::InvalidPinned
+			  : details::CheckServerKey(accepted, server->key.get(),
+										reaccepted.value_or(0));
 	if (check == details::ServerKeyCheck::InvalidPresented
 		|| check == details::ServerKeyCheck::InvalidPinned) {
 		const auto invalidPinned
@@ -1185,8 +1189,8 @@ void ServerWidget::commitBinding(
 							  : getData()->serverSelection;
 		const auto text = tr::lng_intro_server_identity_changed_accept_now(
 			tr::now, lt_server, host, lt_pinned_fingerprint,
-			QString::number(
-				qint64(accepted ? accepted->fingerprint() : reaccepted)),
+			QString::number(qint64(accepted ? accepted->fingerprint()
+											: reaccepted.value_or(0))),
 			lt_presented_fingerprint,
 			QString::number(qint64(server->key->fingerprint())));
 		_fingerprintBox = getData()->controller->show(Ui::MakeConfirmBox({
@@ -1279,7 +1283,9 @@ void ServerWidget::commitBinding(
 	_discoveryFlow.finish();
 	_connecting = false;
 	getData()->serverEndpoint = result.endpoint;
-	getData()->acceptedServerFingerprint = 0;
+	if (!account().local().clearAcceptedServerFingerprint()) {
+		LOG(("Intro Error: could not remove the accepted server key record."));
+	}
 	switchToBound();
 	goNext<UsernameWidget>();
 }

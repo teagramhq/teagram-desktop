@@ -164,8 +164,14 @@ class Account final : public base::has_weak_ptr {
 	// A durable marker is written before destructive re-enrollment. The
 	// cleanup remains pending until every server-scoped store has been
 	// removed and an empty account can be written back.
-	bool writeServerReenrollmentTombstone();
-	void writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done);
+	// A nonzero fingerprint is the server key the user accepted. It is stored
+	// before the marker and outlives the cleanup, until that key is pinned.
+	bool writeServerReenrollmentTombstone(uint64 acceptedFingerprint = 0);
+	void writeServerReenrollmentTombstoneAsync(uint64 acceptedFingerprint,
+											   Fn<void(bool)> done);
+	// Zero when no key was accepted, nullopt when the record is unreadable.
+	[[nodiscard]] std::optional<uint64> acceptedServerFingerprint() const;
+	bool clearAcceptedServerFingerprint();
 	void reserveServerReenrollmentSlot();
 	void releaseServerReenrollmentSlot();
 	bool completeServerReenrollment();

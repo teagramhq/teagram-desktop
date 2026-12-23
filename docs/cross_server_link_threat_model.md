@@ -83,6 +83,10 @@ Only after the endpoint and RSA pin are committed to the destination account,
 and any changed-key prompt is accepted, does the username/password
 flow send authentication requests through that account's MTProto connection.
 
+The key a user accepts to replace a pin is stored on disk before the account
+is wiped and kept until the new pin is committed. After a restart, a different
+presented key prompts again.
+
 A Type 5 secret is retained in the pending linked-signup flow after consent.
 Before sending it, signup checks that the linked destination matches the
 account's selected and pinned server. The invite is submitted through that

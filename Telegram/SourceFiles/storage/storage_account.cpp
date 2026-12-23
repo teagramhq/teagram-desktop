@@ -471,6 +471,10 @@ void Account::startAdded(MTP::AuthKeyPtr localKey) {
 
 	_localKey = std::move(localKey);
 	clearLegacyFiles();
+	// Left by a removed account that used the same data name.
+	if (!clearAcceptedServerFingerprint()) {
+		LOG(("Storage Error: could not remove a stale accepted server key."));
+	}
 }
 
 void Account::clearLegacyFiles() {

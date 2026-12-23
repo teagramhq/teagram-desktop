@@ -200,8 +200,10 @@ public:
 	// Serialization.
 	[[nodiscard]] QByteArray serializeMtpAuthorization() const;
 	void setMtpAuthorization(const QByteArray &serialized);
+	// A nonzero fingerprint is the server key the user accepted.
 	void beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
-								 bool accepted, Fn<void(bool)> done);
+								 bool accepted, Fn<void(bool)> done,
+								 uint64 acceptedFingerprint = 0);
 	void completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
 										   Fn<void(bool)> done);
 

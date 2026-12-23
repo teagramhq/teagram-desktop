@@ -1624,6 +1624,84 @@ TEST_CASE(InPlaceReenrollmentWithoutInheritedTrustKeepsTheTombstone) {
 	CHECK(QDir().exists(basePath));
 }
 
+TEST_CASE(AcceptedServerKeySurvivesRestartUntilItIsCleared) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto fingerprint = MakeEnrollmentServerKey()->fingerprint();
+	const auto open = [&](const MTP::AuthKeyPtr &localKey) {
+		auto result = std::make_unique<Storage::Account>(
+			tdataPath + u"account/"_q, localKey, MakeEnrollmentConfig(), false,
+			nullptr, nullptr, nullptr, tdataPath + u"temp/"_q,
+			tdataPath + u"database/"_q, quint64(41));
+		return result;
+	};
+
+	auto account = open(key);
+	CHECK(account->acceptedServerFingerprint() == std::optional<uint64>(0));
+	CHECK(account->writeServerReenrollmentTombstone(fingerprint));
+	account.reset();
+
+	// The process stops before the cleanup: the next launch wipes the account.
+	auto restarted = open(key);
+	CHECK(restarted->readServerReenrollmentPending());
+	CHECK(restarted->completeServerReenrollment());
+	CHECK(!restarted->serverReenrollmentPending());
+	restarted.reset();
+
+	// It stops again before any pin is committed.
+	auto again = open(key);
+	CHECK(again->acceptedServerFingerprint()
+		  == std::optional<uint64>(fingerprint));
+
+	const auto otherKey = MakeEndpointRefreshAuthKey(7);
+	CHECK(!open(otherKey)->acceptedServerFingerprint().has_value());
+
+	CHECK(again->clearAcceptedServerFingerprint());
+	CHECK(again->acceptedServerFingerprint() == std::optional<uint64>(0));
+}
+
+TEST_CASE(UnwritableAcceptedServerKeyStopsTheReenrollmentMarker) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	const auto dataNameKey = quint64(43);
+	// Directories in place of both file names the writer tries make it fail.
+	const auto record = tdataPath + u"server_accepted_key_"_q
+						+ Storage::details::ToFilePart(dataNameKey);
+	CHECK(QDir().mkpath(record + u"s"_q));
+	CHECK(QDir().mkpath(record + u"0"_q));
+	auto account = std::make_unique<Storage::Account>(
+		tdataPath + u"account/"_q, MakeEnrollmentStorageKey(),
+		MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
+		tdataPath + u"temp/"_q, tdataPath + u"database/"_q, dataNameKey);
+
+	CHECK(!account->writeServerReenrollmentTombstone(
+		MakeEnrollmentServerKey()->fingerprint()));
+	CHECK(!account->readServerReenrollmentPending());
+}
+
 // Confirming a copied pin's identity change runs the account-local operations
 // the confirm box runs: the destructive gate, the durable tombstone and the
 // in-place completion. The presented key is then enrolled on the new account
@@ -1979,7 +2057,7 @@ TEST_CASE(AsyncReenrollmentDropsRepliesAfterStorageDestruction) {
 		const auto account = open();
 		account->setServerReenrollmentTombstoneWriteRunnerForTest(run);
 		account->writeServerReenrollmentTombstoneAsync(
-			[](bool) { CHECK(false); });
+			0, [](bool) { CHECK(false); });
 	}
 	{
 		const auto account = open();

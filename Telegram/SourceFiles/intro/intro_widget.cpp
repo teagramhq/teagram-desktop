@@ -665,7 +665,8 @@ void ShowServerReenrollmentPrompt(not_null<Main::Account *> account,
 								  QString warningTitle, QString warningText,
 								  std::shared_ptr<Ui::Show> show,
 								  Fn<void()> resetDialog, Fn<void()> failed,
-								  Fn<bool()> completeInPlace) {
+								  Fn<bool()> completeInPlace,
+								  uint64 acceptedFingerprint = 0) {
 	if (!show) {
 		resetDialog();
 		return;
@@ -708,7 +709,8 @@ void ShowServerReenrollmentPrompt(not_null<Main::Account *> account,
 					strong->beginServerReenrollment(
 						Main::details::ServerReenrollmentPrompt::
 							DestructiveConfirmation,
-						true, [=](bool started) {
+						true,
+						[=](bool started) {
 							if (started) {
 								if (!completeInPlace || !completeInPlace()) {
 									Core::Restart();
@@ -716,7 +718,8 @@ void ShowServerReenrollmentPrompt(not_null<Main::Account *> account,
 							} else if (failed) {
 								failed();
 							}
-						});
+						},
+						acceptedFingerprint);
 				},
 				st::attentionBoxButton);
 		}));
@@ -785,7 +788,7 @@ void ShowServerIdentityChange(not_null<Main::Account *> account,
 	ShowServerReenrollmentPrompt(
 		account, tr::lng_intro_server_identity_title(tr::now), std::move(text),
 		std::move(show), std::move(resetDialog), std::move(failed),
-		std::move(completeInPlace));
+		std::move(completeInPlace), report.presentedFingerprint);
 }
 
 void Widget::showServerIdentityChange(
@@ -815,14 +818,12 @@ void Widget::showServerIdentityChange(
 					tr::lng_intro_server_reenrollment_failed());
 			}
 		},
-		[weak, presented = report.presentedFingerprint] {
-			return weak
-				   && weak->completeLinkedServerReenrollmentInPlace(presented);
+		[weak] {
+			return weak && weak->completeLinkedServerReenrollmentInPlace();
 		});
 }
 
-bool Widget::completeLinkedServerReenrollmentInPlace(
-	uint64 acceptedFingerprint) {
+bool Widget::completeLinkedServerReenrollmentInPlace() {
 	if (!getData()->hasLinkedServer() || _account->sessionExists()) {
 		return false;
 	}
@@ -851,7 +852,6 @@ bool Widget::completeLinkedServerReenrollmentInPlace(
 	getData()->termsLock = Window::TermsLock();
 	getData()->serverSelection = *getData()->linkedServerSelection();
 	getData()->serverEndpoint.clear();
-	getData()->acceptedServerFingerprint = acceptedFingerprint;
 	const auto weak = base::make_weak(this);
 	_account->completeServerReenrollmentInPlace(
 		[weak] {

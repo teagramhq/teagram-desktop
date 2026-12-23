@@ -143,6 +143,8 @@ void Domain::startWithSingleAccount(
 		account->start(nullptr);
 	} else {
 		generateLocalKey();
+		// No record written under an earlier key can be read with this one.
+		static_cast<void>(account->local().clearAcceptedServerFingerprint());
 		account->start(account->prepareToStart(_localKey));
 	}
 	_owner->accountAddedInStorage(Main::Domain::AccountWithIndex{
