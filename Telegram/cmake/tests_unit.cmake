@@ -179,6 +179,7 @@ PRIVATE
     tests/unit/single_instance_takeover_tests.cpp
     tests/unit/settings_active_sessions_tests.cpp
     tests/unit/settings_invite_state_tests.cpp
+    tests/unit/settings_local_passcode_leave_tests.cpp
     tests/unit/settings_privacy_policy_tests.cpp
     tests/unit/storage_domain_restart_support.cpp
     tests/unit/teagram_icon_render_tests.cpp

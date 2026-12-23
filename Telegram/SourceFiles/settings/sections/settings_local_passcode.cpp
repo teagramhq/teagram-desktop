@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/sections/settings_local_passcode.h"
+#include "settings/sections/settings_local_passcode_leave.h"
 
 #include "base/platform/base_platform_last_input.h"
 #include "base/platform/base_platform_info.h"
@@ -744,10 +745,9 @@ base::weak_qptr<Ui::RpWidget> LocalPasscodeManage::createPinnedToBottom(
 								false);
 							Core::App().saveSettingsDelayed();
 							close();
-							if (weak) {
-								_showBack.fire({});
-								controller()->hideSpecialLayer();
-							}
+							Settings::details::LeavePasscodeSection(
+								weak, [=] { _showBack.fire({}); },
+								[=] { controller()->hideSpecialLayer(); });
 						});
 				},
 			.confirmText = tr::lng_settings_auto_night_disable(),
