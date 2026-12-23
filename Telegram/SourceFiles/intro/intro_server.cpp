@@ -1146,7 +1146,9 @@ void ServerWidget::commitBinding(
 	}
 	const auto &held = account().mtp().dcOptions().customServer();
 	const auto *accepted = confirmedKey ? confirmedKey : held.key.get();
-	const auto check = details::CheckServerKey(accepted, server->key.get());
+	const auto reaccepted = getData()->acceptedServerFingerprint;
+	const auto check
+		= details::CheckServerKey(accepted, server->key.get(), reaccepted);
 	if (check == details::ServerKeyCheck::InvalidPresented
 		|| check == details::ServerKeyCheck::InvalidPinned) {
 		const auto invalidPinned
@@ -1181,16 +1183,12 @@ void ServerWidget::commitBinding(
 		const auto host = getData()->linkedServer()
 							  ? getData()->linkedServer()->displayHost()
 							  : getData()->serverSelection;
-		const auto text
-			= (check == details::ServerKeyCheck::Enroll)
-				  ? tr::lng_intro_server_fingerprint_enroll(
-						tr::now, lt_server, host, lt_presented_fingerprint,
-						QString::number(qint64(server->key->fingerprint())))
-				  : tr::lng_intro_server_identity_changed_accept_now(
-						tr::now, lt_server, host, lt_pinned_fingerprint,
-						QString::number(qint64(accepted->fingerprint())),
-						lt_presented_fingerprint,
-						QString::number(qint64(server->key->fingerprint())));
+		const auto text = tr::lng_intro_server_identity_changed_accept_now(
+			tr::now, lt_server, host, lt_pinned_fingerprint,
+			QString::number(
+				qint64(accepted ? accepted->fingerprint() : reaccepted)),
+			lt_presented_fingerprint,
+			QString::number(qint64(server->key->fingerprint())));
 		_fingerprintBox = getData()->controller->show(Ui::MakeConfirmBox({
 			.text = text,
 			.confirmed =
@@ -1214,7 +1212,7 @@ void ServerWidget::commitBinding(
 						weak->cancelDiscovery();
 					}
 				},
-			.confirmText = details::ServerKeyConfirmText(check)(),
+			.confirmText = tr::lng_intro_server_identity_accept_new_key_now(),
 		}));
 		return;
 	}
@@ -1281,6 +1279,7 @@ void ServerWidget::commitBinding(
 	_discoveryFlow.finish();
 	_connecting = false;
 	getData()->serverEndpoint = result.endpoint;
+	getData()->acceptedServerFingerprint = 0;
 	switchToBound();
 	goNext<UsernameWidget>();
 }

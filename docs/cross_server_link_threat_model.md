@@ -41,13 +41,14 @@ selections use an anonymous key preflight. These requests identify the
 client's network address and interest in the host, but carry no account
 credentials or session data. The discovery and key-binding rules are detailed
 in [server_enrollment.md](server_enrollment.md). No MTProto account request is
-made using a newly presented RSA key until the applicable fingerprint
-confirmation succeeds.
+made until the discovered RSA key is pinned, and none is made using a key that
+differs from a pin until the user confirms it.
 
 #### Server identity and inherited pins
 
-The RSA key used by MTProto is the server identity pin. A first pin requires
-the fingerprint confirmation in the enrollment flow. When another account
+The RSA key used by MTProto is the server identity pin. A first pin is taken
+from discovery without a fingerprint prompt: HTTPS authenticates public hosts,
+and local or direct addresses are trusted on first use. When another account
 already has a pin for the selected host, the client copies that pin into the
 new, unenrolled account and records that its trust was inherited. It does not
 copy MTProto authorization keys, a signed-in session, or account data. The
@@ -60,9 +61,12 @@ in that new account. An already-authorized account retains the existing
 destructive identity-change confirmation and cleanup path; a changed server
 cannot silently inherit that account's server-scoped identifiers.
 
-The user must verify a new or changed fingerprint through a trusted channel,
-such as the fingerprint reported by the server operator. A confirmation click
-without that check can enroll an attacker-controlled server.
+If the server presents a different key again while that new account enrolls
+after confirmation, the client asks once more before pinning it.
+
+The user must verify a changed fingerprint through a trusted channel, such as
+the fingerprint reported by the server operator. A confirmation click without
+that check can enroll an attacker-controlled server.
 
 #### Account, credential, and data isolation
 
@@ -76,7 +80,7 @@ open there after consent; it does not transfer that account to a different
 host.
 
 Only after the endpoint and RSA pin are committed to the destination account,
-and any required fingerprint prompt is accepted, does the username/password
+and any changed-key prompt is accepted, does the username/password
 flow send authentication requests through that account's MTProto connection.
 
 A Type 5 secret is retained in the pending linked-signup flow after consent.
@@ -90,7 +94,9 @@ server.
 - A malicious link can persuade a user to approve an attacker-controlled
   host. ASCII display avoids Unicode hostname substitutions, but does not
   prevent deceptive ASCII names or social engineering.
-- Once the user confirms a new fingerprint and supplies credentials, the
+- First contact with a local or direct address can be impersonated, since
+  nothing authenticates its key.
+- Once the user confirms a host and supplies credentials, the
   destination server receives those credentials and the data the user sends
   to it. The client cannot make a server trustworthy by showing a prompt.
 - After link consent, the destination can observe the client's network address

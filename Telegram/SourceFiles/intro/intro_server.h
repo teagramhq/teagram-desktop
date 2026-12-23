@@ -10,7 +10,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/weak_ptr.h"
 #include "intro/intro_server_discovery.h"
 #include "intro/intro_step.h"
-#include "lang/lang_keys.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/mtproto_server_discovery.h"
 
@@ -109,14 +108,7 @@ enum class ServerKeyCheck {
 };
 
 [[nodiscard]] inline bool ServerKeyConfirmationRequired(ServerKeyCheck check) {
-	return check == ServerKeyCheck::Enroll || check == ServerKeyCheck::Confirm;
-}
-
-[[nodiscard]] inline tr::phrase<> ServerKeyConfirmText(ServerKeyCheck check) {
-	Expects(ServerKeyConfirmationRequired(check));
-	return (check == ServerKeyCheck::Enroll)
-			   ? tr::lng_intro_server_trust_key_and_connect
-			   : tr::lng_intro_server_identity_accept_new_key_now;
+	return check == ServerKeyCheck::Confirm;
 }
 
 [[nodiscard]] inline bool
@@ -127,13 +119,17 @@ CanConfirmServerFingerprint(bool active, uint64 currentAttempt,
 
 [[nodiscard]] inline ServerKeyCheck
 CheckServerKey(const MTP::details::RSAPublicKey *accepted,
-			   const MTP::details::RSAPublicKey *presented) {
+			   const MTP::details::RSAPublicKey *presented,
+			   uint64 acceptedFingerprint = 0) {
 	if (accepted && !accepted->valid()) {
 		return ServerKeyCheck::InvalidPinned;
 	} else if (!presented || !presented->valid()) {
 		return ServerKeyCheck::InvalidPresented;
 	} else if (!accepted) {
-		return ServerKeyCheck::Enroll;
+		return (acceptedFingerprint
+				&& acceptedFingerprint != presented->fingerprint())
+				   ? ServerKeyCheck::Confirm
+				   : ServerKeyCheck::Enroll;
 	}
 	return (accepted->getN() == presented->getN()
 			&& accepted->getE() == presented->getE())

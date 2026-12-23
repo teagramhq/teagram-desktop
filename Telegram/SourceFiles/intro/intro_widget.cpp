@@ -815,12 +815,14 @@ void Widget::showServerIdentityChange(
 					tr::lng_intro_server_reenrollment_failed());
 			}
 		},
-		[weak] {
-			return weak && weak->completeLinkedServerReenrollmentInPlace();
+		[weak, presented = report.presentedFingerprint] {
+			return weak
+				   && weak->completeLinkedServerReenrollmentInPlace(presented);
 		});
 }
 
-bool Widget::completeLinkedServerReenrollmentInPlace() {
+bool Widget::completeLinkedServerReenrollmentInPlace(
+	uint64 acceptedFingerprint) {
 	if (!getData()->hasLinkedServer() || _account->sessionExists()) {
 		return false;
 	}
@@ -849,6 +851,7 @@ bool Widget::completeLinkedServerReenrollmentInPlace() {
 	getData()->termsLock = Window::TermsLock();
 	getData()->serverSelection = *getData()->linkedServerSelection();
 	getData()->serverEndpoint.clear();
+	getData()->acceptedServerFingerprint = acceptedFingerprint;
 	const auto weak = base::make_weak(this);
 	_account->completeServerReenrollmentInPlace(
 		[weak] {

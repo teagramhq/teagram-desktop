@@ -89,7 +89,7 @@ TEST_CASE(ConfirmedServerIdentityUsesRSAKeyBytes) {
 	CHECK(same.valid());
 	CHECK(changed.valid());
 	CHECK(CheckServerKey(nullptr, &accepted) == ServerKeyCheck::Enroll);
-	CHECK(ServerKeyConfirmationRequired(CheckServerKey(nullptr, &accepted)));
+	CHECK(!ServerKeyConfirmationRequired(CheckServerKey(nullptr, &accepted)));
 	CHECK(CheckServerKey(&accepted, &same) == ServerKeyCheck::Match);
 	CHECK(CheckServerKey(&accepted, &changed) == ServerKeyCheck::Confirm);
 	CHECK(ServerKeyConfirmationRequired(CheckServerKey(&accepted, &changed)));
@@ -98,12 +98,21 @@ TEST_CASE(ConfirmedServerIdentityUsesRSAKeyBytes) {
 	CHECK(!ServerKeyConfirmationRequired(CheckServerKey(nullptr, nullptr)));
 }
 
-TEST_CASE(FingerprintPromptNamesTheImmediateConnectionAction) {
-	using Intro::details::ServerKeyConfirmText;
-	CHECK(ServerKeyConfirmText(ServerKeyCheck::Enroll).base
-		  == tr::lng_intro_server_trust_key_and_connect.base);
-	CHECK(ServerKeyConfirmText(ServerKeyCheck::Confirm).base
-		  == tr::lng_intro_server_identity_accept_new_key_now.base);
+TEST_CASE(ReenrollmentAsksAgainForAKeyTheUserDidNotAccept) {
+	const auto accepted = MakeServerTestKey();
+	auto changedModulus = accepted.getN();
+	changedModulus.back() = bytes::type(
+		gsl::to_integer<unsigned char>(changedModulus.back()) ^ 0x01);
+	const auto changed
+		= MTP::details::RSAPublicKey(changedModulus, accepted.getE());
+	const auto fingerprint = accepted.fingerprint();
+
+	CHECK(CheckServerKey(nullptr, &accepted, fingerprint)
+		  == ServerKeyCheck::Enroll);
+	CHECK(CheckServerKey(nullptr, &changed, fingerprint)
+		  == ServerKeyCheck::Confirm);
+	CHECK(CheckServerKey(&changed, &changed, fingerprint)
+		  == ServerKeyCheck::Match);
 }
 
 TEST_CASE(InvalidStoredServerKeyIsDistinctFromInvalidPresentedKey) {

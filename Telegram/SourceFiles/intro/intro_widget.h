@@ -139,6 +139,7 @@ struct Data {
 	// sent to MTProto and is cleared by the account lifecycle.
 	QString serverSelection;
 	QString serverEndpoint;
+	uint64 acceptedServerFingerprint = 0;
 
 	// The phone_code_hash UsernameWidget obtained for its username, so
 	// a back-and-forward loop reuses it instead of burning another
@@ -299,7 +300,8 @@ private:
 	void showServerIdentityChange(
 		const MTP::PinnedServerFailureReport &report);
 	void showServerCacheBindingMismatch();
-	[[nodiscard]] bool completeLinkedServerReenrollmentInPlace();
+	[[nodiscard]] bool
+	completeLinkedServerReenrollmentInPlace(uint64 acceptedFingerprint = 0);
 	void releaseStepApisBeforeMtpDestroy();
 
 	// FloatDelegate
