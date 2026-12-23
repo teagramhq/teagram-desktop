@@ -943,6 +943,19 @@ TEST_CASE(SessionTagKeepsUserBitsFreeForSameServerUsers) {
 	CHECK((uint64(1) | tag) != ((uint64(1) << 40) | uint64(1)));
 }
 
+TEST_CASE(SessionUniqueIdDropsServerSuppliedBitsAboveTheUserField) {
+	const auto victimTag = uint64(0x0101) << kSessionUniqueIdServerShift;
+	const auto attackerTag = uint64(0x0001) << kSessionUniqueIdServerShift;
+	const auto forged = uint64(123) | (uint64(1) << 56);
+	CHECK(ComposeSessionUniqueId(forged, attackerTag, false)
+		  != ComposeSessionUniqueId(123, victimTag, false));
+	CHECK(ComposeSessionUniqueId(forged, attackerTag, false)
+		  == ComposeSessionUniqueId(123, attackerTag, false));
+	CHECK(ComposeSessionUniqueId(123 | kSessionUniqueIdTestModeBit, attackerTag,
+								 false)
+		  == ComposeSessionUniqueId(123, attackerTag, false));
+}
+
 TEST_CASE(SessionTagIsUniqueAcrossManyServerIdentities) {
 	const auto base = MakeEndpointRefreshPin("100.124.236.66");
 	auto seen = std::set<uint64>();

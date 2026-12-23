@@ -105,16 +105,17 @@ BuildCustomServerFromDiscovery(const ServerSelectionCheck &selection,
 [[nodiscard]] std::string CustomServerIdentity(const CustomServer &server);
 // Session unique ids are bare user ids with the server slot and test flag
 // ORed in: bits 0-47 hold the user (PeerId's bare mask), bits 48-62 hold the
-// CustomServerSessionTag slot, bit 63 marks the test DC. The fields never
-// overlap, so two users on one server, or a user on the default server, never
-// share a unique id.
+// CustomServerSessionTag slot, bit 63 marks the test DC. The user id comes
+// from the server, so it is cut to its field: no server can name an id that
+// composes to another server's session.
 inline constexpr auto kSessionUniqueIdServerShift = uint64(48);
 inline constexpr auto kSessionUniqueIdServerSlots = uint64(0x7FFF);
 inline constexpr auto kSessionUniqueIdTestModeBit = uint64(1) << 63;
 [[nodiscard]] uint64 CustomServerSessionTag(const CustomServer &server);
 [[nodiscard]] inline uint64
 ComposeSessionUniqueId(uint64 userBare, uint64 serverTag, bool testMode) {
-	return userBare | serverTag
+	const auto userMask = (uint64(1) << kSessionUniqueIdServerShift) - 1;
+	return (userBare & userMask) | serverTag
 		   | (testMode ? kSessionUniqueIdTestModeBit : uint64(0));
 }
 
