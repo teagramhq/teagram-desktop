@@ -767,8 +767,8 @@ void ShowServerIdentityChange(not_null<Main::Account *> account,
 		qint64(report.pinnedFingerprint));
 	const auto presented = QString::number(
 		qint64(report.presentedFingerprint));
-	const auto host = !report.pinnedHostname.isEmpty() ? report.pinnedHostname
-													   : report.dialledAddress;
+	const auto host = MTP::PinnedServerDisplayHost(
+		report, account->mtp().dcOptions().customServer());
 	auto text = tr::lng_intro_server_identity_changed(
 		tr::now, lt_server, host, lt_pinned_fingerprint, pinned,
 		lt_presented_fingerprint, presented);

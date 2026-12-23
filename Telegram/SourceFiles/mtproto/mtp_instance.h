@@ -153,6 +153,21 @@ CheckEndpointVerificationConfig(bool responseTestMode, bool expectedTestMode,
 	};
 }
 
+[[nodiscard]] inline QString
+PinnedServerDisplayHost(const PinnedServerFailureReport &report,
+						const CustomServer &pin) {
+	if (!report.pinnedHostname.isEmpty()) {
+		return report.pinnedHostname;
+	} else if (!report.dialledAddress.isEmpty()) {
+		return report.dialledAddress;
+	} else if (!pin.serverSelection.empty()) {
+		return QString::fromStdString(pin.serverSelection);
+	}
+	const auto ip = QString::fromStdString(pin.ip);
+	return (pin.ipv6 ? (u"["_q + ip + u"]"_q) : ip) + u":"_q
+		   + QString::number(pin.port);
+}
+
 [[nodiscard]] inline bool
 ShouldShowPinnedServerIdentityChange(const PinnedServerFailureReport &report,
 									 bool hasPinnedKey, bool pinAuthorized,

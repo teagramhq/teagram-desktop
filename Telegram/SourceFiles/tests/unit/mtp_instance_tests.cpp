@@ -177,6 +177,36 @@ TEST_CASE(PinnedServerFailureKeepsEndpointIdentity) {
 	CHECK_EQ(channel.current()->dialledAddress, u"100.124.236.66"_q);
 }
 
+TEST_CASE(IdentityChangeNamesAnIpLiteralServerByItsSavedSelection) {
+	auto pin = CustomServer();
+	pin.ip = "127.0.0.2";
+	pin.port = 24432;
+	pin.serverSelection = "127.0.0.2:24432";
+	const auto report = MakePinnedServerFailureReport(
+		2, PinnedServerFailure::KeyMismatch, 456, pin, QString(), QString());
+
+	CHECK_EQ(PinnedServerDisplayHost(report, pin), u"127.0.0.2:24432"_q);
+
+	pin.serverSelection.clear();
+	CHECK_EQ(PinnedServerDisplayHost(report, pin), u"127.0.0.2:24432"_q);
+
+	pin.ip = "::1";
+	pin.ipv6 = true;
+	CHECK_EQ(PinnedServerDisplayHost(report, pin), u"[::1]:24432"_q);
+}
+
+TEST_CASE(IdentityChangePrefersTheReportedServerName) {
+	auto pin = CustomServer();
+	pin.serverSelection = "selected.example.com";
+	const auto named = Report(2, PinnedServerFailure::KeyMismatch, 0, 0,
+							  u"server.example.com"_q, u"100.124.236.66"_q);
+	const auto dialled = Report(2, PinnedServerFailure::KeyMismatch, 0, 0,
+								QString(), u"100.124.236.66"_q);
+
+	CHECK_EQ(PinnedServerDisplayHost(named, pin), u"server.example.com"_q);
+	CHECK_EQ(PinnedServerDisplayHost(dialled, pin), u"100.124.236.66"_q);
+}
+
 TEST_CASE(TrustedKeyMismatchUsesTheIdentityChangeFlow) {
 	const auto mismatch = Report(2, PinnedServerFailure::KeyMismatch);
 	const auto dcMismatch = Report(2, PinnedServerFailure::DcIdMismatch);
