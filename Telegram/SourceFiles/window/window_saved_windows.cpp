@@ -384,10 +384,15 @@ struct SavedWindows::BatchResolve {
 SavedWindows::SavedWindows(not_null<Core::Application*> app)
 : _app(app)
 , _saveTimer([=] { save(); }) {
+	auto stored = Deserialize(app->settings().readPref<QByteArray>(kPrefKey));
+	details::RewriteStoredSavedWindowsOnLockedLaunch(
+		stored, app->passcodeLocked(), [&] {
+			app->settings().writePref<QByteArray>(kPrefKey, Serialize(stored));
+			app->saveSettings();
+		});
 	const auto asked = app->settings().readPref<bool>(kAskedKey, false);
 	if (!asked || app->settings().readPref<bool>(kRestoreKey, false)) {
-		_toRestore = Deserialize(
-			app->settings().readPref<QByteArray>(kPrefKey));
+		_toRestore = std::move(stored);
 	}
 	details::RewriteSavedWindowsOnLocalPasscodeEnable(
 		&app->domain().local(),

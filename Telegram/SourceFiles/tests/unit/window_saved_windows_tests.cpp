@@ -65,3 +65,48 @@ TEST_CASE(SavedWindowTitlesAreRewrittenWhenLocalPasscodeIsEnabled) {
 
 	CHECK_EQ(rewrites, 1);
 }
+
+TEST_CASE(StoredSavedWindowTitlesAreRewrittenOnPasscodeLockedLaunch) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	{
+		auto domain = Main::Domain(u"saved_windows"_q);
+		CHECK(domain.local().start(QByteArray())
+			  == Storage::StartResult::Success);
+		domain.local().setPasscode("passcode");
+	}
+	auto relaunched = Main::Domain(u"saved_windows"_q);
+	const auto locked = (relaunched.local().start(QByteArray())
+						 != Storage::StartResult::Success);
+	CHECK(locked);
+	CHECK(!relaunched.local().hasLocalPasscode());
+
+	auto window = Window::SavedWindow();
+	window.title = u"Private chat"_q;
+	auto stored = std::vector<Window::SavedWindow>{window};
+	auto rewrites = 0;
+	const auto rewrite = [&] { ++rewrites; };
+
+	Window::details::RewriteStoredSavedWindowsOnLockedLaunch(stored, false,
+															 rewrite);
+
+	CHECK_EQ(rewrites, 0);
+	CHECK(stored.front().title == u"Private chat"_q);
+
+	Window::details::RewriteStoredSavedWindowsOnLockedLaunch(stored, locked,
+															 rewrite);
+
+	CHECK_EQ(rewrites, 1);
+	CHECK(stored.front().title.isEmpty());
+
+	Window::details::RewriteStoredSavedWindowsOnLockedLaunch(stored, locked,
+															 rewrite);
+
+	CHECK_EQ(rewrites, 1);
+}

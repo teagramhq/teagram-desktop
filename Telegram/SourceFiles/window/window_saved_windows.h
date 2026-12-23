@@ -74,13 +74,26 @@ struct SavedWindow {
 
 namespace details {
 
-inline void
+inline bool
 RedactSavedWindowTitlesForLocalPasscode(std::vector<SavedWindow> &windows,
 										bool hasLocalPasscode) {
+	auto redacted = false;
 	if (hasLocalPasscode) {
 		for (auto &window : windows) {
+			redacted = redacted || !window.title.isEmpty();
 			window.title = QString();
 		}
+	}
+	return redacted;
+}
+
+// A passcode set before this launch fires no change event, and the locked
+// domain isn't started yet to report it, so this goes by the lock.
+inline void
+RewriteStoredSavedWindowsOnLockedLaunch(std::vector<SavedWindow> &stored,
+										bool locked, Fn<void()> rewrite) {
+	if (RedactSavedWindowTitlesForLocalPasscode(stored, locked)) {
+		rewrite();
 	}
 }
 
