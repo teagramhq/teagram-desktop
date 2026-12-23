@@ -1604,11 +1604,14 @@ require_step_field "$mac_workflow" build-macos "$native_step" \
   '.env.TDESKTOP_MAC_LIFECYCLE_CASE_TIMEOUT_SECONDS' 'null'
 for lifecycle_step in "$profile_step" "$native_step"; do
   require_step_field "$mac_workflow" build-macos "$lifecycle_step" '.["continue-on-error"]' 'null'
+  # Every assignment, whole line: a substring search takes 600 for 60.
+  expect_equal "$lifecycle_step deadline limits" \
+    "$(step_field "$mac_workflow" build-macos "$lifecycle_step" '.run' \
+      | grep -E 'step_(timeout|finish_headroom)_seconds=')" \
+    $'step_timeout_seconds=900\nstep_finish_headroom_seconds=60'
 done
 require_step_script "$mac_workflow" build-macos "$native_step" \
   'step_started_at="$(date +%s)"' \
-  'step_timeout_seconds=900' \
-  'step_finish_headroom_seconds=60' \
   'step_deadline_epoch="$((step_started_at + step_timeout_seconds - step_finish_headroom_seconds))"' \
   'TDESKTOP_MAC_LIFECYCLE_STEP_DEADLINE_EPOCH="$step_deadline_epoch"' \
   'diagnostics="$RUNNER_TEMP/macos-regression-diagnostics/native-failure"' \
@@ -2546,6 +2549,12 @@ cp "$case_runner" "$lifecycle_dir/repo/Telegram/build/"
 cat > "$lifecycle_dir/repo/Telegram/build/test_mac_profile_guard.sh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "${2:-all}" >> "$LIFECYCLE_CALLS"
+# The real authenticated-cache case repeats font startup without this flag.
+if [[ "${2:-all}" == authenticated-cache \
+  && "${TDESKTOP_MAC_FONT_STARTUP_ALREADY_RUN:-0}" != 1 ]]; then
+  echo 'authenticated-cache would repeat the font-startup regression.' >&2
+  exit 1
+fi
 [[ "${2:-all}" != "${LIFECYCLE_FAIL_CASE:-}" ]]
 SH
 awk '
