@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/basic_types.h"
 #include "base/weak_ptr.h"
 #include "crl/crl_on_main.h"
+#include "logs.h"
 #include "mtproto/mtproto_dc_options.h"
 
 #include <cstddef>
@@ -231,6 +232,8 @@ WriteAccountsWithRetries(AccountStorage &storage,
 		{
 			const auto operation = storage.beginWriteOperation();
 			if (!operation) {
+				LOG(("App Error: accounts list not written, local storage "
+					 "writes are stopped."));
 				return false;
 			}
 			succeeded = storage.writeAccounts(true);
@@ -362,6 +365,17 @@ SelectAccountForActivation(int preferred,
 CanReuseSessionlessAccount(bool hasSession, bool sameEnvironment,
 						   bool serverReenrollmentReserved) {
 	return !hasSession && sameEnvironment && !serverReenrollmentReserved;
+}
+
+// An account waiting for a linked server belongs to that server, even while
+// it still looks like an unused default one.
+[[nodiscard]] constexpr bool
+SignupInviteSlotBlocked(bool configBlocked, bool pendingLinkedServer,
+						bool hasSession, bool sameEnvironment,
+						bool serverReenrollmentReserved) {
+	return configBlocked || pendingLinkedServer
+		   || !CanReuseSessionlessAccount(hasSession, sameEnvironment,
+										  serverReenrollmentReserved);
 }
 
 template <typename ApplyToOpenIntro, typename QueueForIntro>

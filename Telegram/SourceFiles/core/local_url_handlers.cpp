@@ -1907,7 +1907,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					LOG(("Fragment Link Error: app domain is not started; "
 						 "can't open linked server %1.")
 							.arg(link.host));
-					Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+					Ui::Toast::Show(tr::lng_teagram_link_not_started(tr::now));
 					return;
 				}
 				const auto sameServerInvite
@@ -1941,7 +1941,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					LOG(("Fragment Link Error: app domain is not started; "
 						 "can't open default-server link %1.")
 							.arg(link.host));
-					Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+					Ui::Toast::Show(tr::lng_teagram_link_not_started(tr::now));
 					return;
 				}
 				const auto selection = MTP::CheckServerSelection(
@@ -1951,7 +1951,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 						 "invalid (selection status %2).")
 							.arg(FragmentLinkV1::kDefaultServerHost)
 							.arg(int(selection.status)));
-					Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+					Ui::Toast::Show(
+						tr::lng_teagram_link_add_server_failed(tr::now));
 					return;
 				}
 				if (link.type == FragmentLinkV1::Type::SignUpInvite) {
@@ -2048,7 +2049,8 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 					 "for host %1 (type %2).")
 						.arg(link.host)
 						.arg(int(link.type)));
-				Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+				Ui::Toast::Show(tr::lng_teagram_link_route_failed(
+					tr::now, lt_server, link.host));
 			},
 			[] { Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now)); }),
 		controller ? &originatingPin : nullptr);

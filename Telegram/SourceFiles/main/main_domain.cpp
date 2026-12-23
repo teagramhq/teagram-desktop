@@ -432,7 +432,7 @@ void Domain::addLinkedServerActivated(MTP::Environment environment,
 	if (!mainDcId) {
 		LOG(("Fragment Link Error: could not copy an existing "
 			 "linked-server pin."));
-		Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now));
+		Ui::Toast::Show(tr::lng_teagram_link_add_server_failed(tr::now));
 		return;
 	}
 	const auto account = addWithConfig(std::move(config), *mainDcId);
@@ -511,11 +511,10 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 				.hasSession = hasSession,
 				.sameEnvironment = sameEnvironment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
-				.blocked
-				= config.blocked() || account->hasPendingLinkedServer()
-				  || !details::CanReuseSessionlessAccount(
-					  hasSession, sameEnvironment,
-					  account->local().serverReenrollmentSlotReserved()),
+				.blocked = details::SignupInviteSlotBlocked(
+					config.blocked(), account->hasPendingLinkedServer(),
+					hasSession, sameEnvironment,
+					account->local().serverReenrollmentSlotReserved()),
 				.hasOpenIntro = window && window->widget()->hasIntro(),
 			});
 		}

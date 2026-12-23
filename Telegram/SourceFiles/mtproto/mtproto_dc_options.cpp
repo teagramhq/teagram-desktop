@@ -1691,8 +1691,13 @@ bool DcOptions::setCustomServer(const CustomServer &server,
 				).arg(server.port));
 			return false;
 		}
+		// The same host under the same key is still the copied pin, so a
+		// matching commit keeps the identity-change prompt available.
+		const auto keepsInheritedPin = _inheritedPinTrust
+									   && (CustomServerIdentity(_customServer)
+										   == CustomServerIdentity(server));
 		applyCustomServerUnlocked(server, inheritsExistingPin);
-		_inheritedPinTrust = inheritsExistingPin;
+		_inheritedPinTrust = inheritsExistingPin || keepsInheritedPin;
 	}
 	// Main::Account::startMtp() writes the config to tdata on this, and
 	// that write is what puts the pinned key in the serialized blob.

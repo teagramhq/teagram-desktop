@@ -413,6 +413,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_fragment_link_same_server_text" = "This link opens on the server you are already signed in to:\n\n{server}\n\nContinue only if you recognize this link. It will open in your current account.";
 "lng_fragment_link_same_server_invite_title" = "Add another account on {server}?";
 "lng_fragment_link_same_server_invite_text" = "This invite is for the server you are already signed in to:\n\n{server}\n\nAccepting it will create a separate account and keep your current account signed in. Continue only if you recognize this invite.";
+"lng_teagram_link_not_started" = "Finish starting Teagram, then open the link again.";
+"lng_teagram_link_route_failed" = "Couldn't open this link on {server}. Open it again.";
+"lng_teagram_link_add_server_failed" = "Couldn't add this server. Restart Teagram, then open the link again.";
 "lng_intro_server_address_label"     = "Server address";
 "lng_intro_server_address_ph"        = "server.example.com:443";
 "lng_intro_server_continue"          = "Continue";

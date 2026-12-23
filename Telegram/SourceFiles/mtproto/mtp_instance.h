@@ -307,7 +307,6 @@ private:
 // Serialized requests never enter this queue.
 class ServerEnrollmentRefusalQueue {
   public:
-	~ServerEnrollmentRefusalQueue();
 	[[nodiscard]] bool reject(bool networkAllowed, mtpRequestId requestId,
 							  ResponseHandler &callbacks);
 	void cancel(mtpRequestId requestId);
@@ -320,11 +319,6 @@ class ServerEnrollmentRefusalQueue {
 	std::map<mtpRequestId, FailHandler> _failures;
 	QObject _context;
 };
-
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-void HoldServerEnrollmentRefusalDeliveriesForRegressionTest(
-	ServerEnrollmentRefusalQueue &queue);
-#endif
 
 template <typename Send>
 [[nodiscard]] bool AdmitServerEnrollmentRequest(
@@ -449,9 +443,6 @@ public:
 	// A subsequent setCustomServer() followed by resume() lets the sessions
 	// try the newly confirmed endpoint again.
 	void stopForServerEnrollment();
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	void holdServerEnrollmentRefusalDeliveriesForRegressionTest();
-#endif
 	void pauseForServerEndpointRefresh();
 	void requestServerEndpointRefresh(ShiftedDcId shiftedDcId);
 	void restart(ShiftedDcId shiftedDcId);

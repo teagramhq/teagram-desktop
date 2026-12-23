@@ -89,9 +89,14 @@ bool Domain::consumeAccountsSaveFailureMarker() {
 		|| !QFileInfo::exists(path)) {
 		return false;
 	}
-	if (CheckDomainPath(Operation::Unlink, path, Q_FUNC_INFO)
-		&& !QFile::remove(path)) {
+	// A marker that stays would report the same failure on every launch.
+	if (!CheckDomainPath(Operation::Unlink, path, Q_FUNC_INFO)) {
+		LOG(("Storage Error: not allowed to remove accounts save failure "
+			 "marker."));
+		return false;
+	} else if (!QFile::remove(path)) {
 		LOG(("Storage Error: could not remove accounts save failure marker."));
+		return false;
 	}
 	return true;
 }

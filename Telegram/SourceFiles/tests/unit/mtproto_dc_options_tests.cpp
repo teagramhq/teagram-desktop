@@ -782,6 +782,38 @@ TEST_CASE(VersionEightWebSocketBindingRestoresWithTcpFirstMode) {
 			 server.webSocketEndpoint);
 }
 
+TEST_CASE(MatchingCommitKeepsInheritedPinTrust) {
+	const auto server = MakeCustomServer();
+	auto linked = DcOptions(Environment::Production);
+	linked.constructUnenrolled();
+	CHECK(linked.setCustomServerFromExistingAccount(server));
+
+	// The intro commits the discovered server once its key matches the copy.
+	CHECK(linked.setCustomServer(server));
+	CHECK(linked.hasInheritedPinTrust());
+
+	auto rekeyed = server;
+	auto modulus = server.key->getN();
+	modulus.back()
+		= bytes::type(gsl::to_integer<unsigned char>(modulus.back()) ^ 0x02);
+	rekeyed.key
+		= std::make_shared<details::RSAPublicKey>(modulus, server.key->getE());
+	CHECK(linked.setCustomServer(rekeyed));
+	CHECK(!linked.hasInheritedPinTrust());
+}
+
+TEST_CASE(CommittingAnotherHostDropsInheritedPinTrust) {
+	const auto server = MakeCustomServer();
+	auto linked = DcOptions(Environment::Production);
+	linked.constructUnenrolled();
+	CHECK(linked.setCustomServerFromExistingAccount(server));
+
+	auto other = server;
+	other.ip = "100.112.103.90";
+	CHECK(linked.setCustomServer(other));
+	CHECK(!linked.hasInheritedPinTrust());
+}
+
 TEST_CASE(VersionNineDefaultsInheritedPinTrustToFalse) {
 	auto options = DcOptions(Environment::Production);
 	CHECK(options.setCustomServer(MakeCustomServer()));

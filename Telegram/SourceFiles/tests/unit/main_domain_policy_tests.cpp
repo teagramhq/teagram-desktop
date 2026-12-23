@@ -1730,3 +1730,54 @@ TEST_CASE(LegacyAccountsOrderMigratesTestModeSessionIds) {
 		});
 	CHECK(restored == (std::vector<uint64>{currentId}));
 }
+
+TEST_CASE(ClosedAccountsWriteGateIsLogged) {
+	struct StoppedStorage {
+		bool beginWriteOperation() const { return false; }
+		bool writeAccounts(bool) const { return false; }
+	};
+	auto storage = StoppedStorage();
+	Test::Unit::ClearCapturedLogs();
+	CHECK(!Main::details::WriteAccountsWithRetries(storage, [](int) {}, [] {}));
+	CHECK(Test::Unit::TakeCapturedLogs().contains(u"writes are stopped"_q));
+}
+
+TEST_CASE(PendingLinkedServerAccountIsNotOfferedADefaultInvite) {
+	using Main::details::SignupInviteSlotBlocked;
+	CHECK(!SignupInviteSlotBlocked(false, false, false, true, false));
+	CHECK(SignupInviteSlotBlocked(false, true, false, true, false));
+
+	const auto slots = std::vector<Main::details::SignupInviteSlot>{{
+		.sameEnvironment = true,
+		.defaultServer = true,
+		.blocked = SignupInviteSlotBlocked(false, true, false, true, false),
+		.hasOpenIntro = true,
+	}};
+	CHECK(!Main::details::SelectSignupInviteSlot(slots).has_value());
+}
+
+TEST_CASE(UnremovableAccountsSaveFailureMarkerIsNotReportedAgain) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+
+	// A non-empty directory at the marker path can't be removed as a file.
+	const auto markerPath
+		= QDir(directory.path()).filePath(u"tdata/accounts_save_failed"_q);
+	CHECK(QDir().mkpath(markerPath + u"/held"_q));
+
+	auto domain = Main::Domain(u"accounts-marker-unremovable"_q);
+	Test::Unit::ClearCapturedLogs();
+	CHECK(!domain.local().consumeAccountsSaveFailureMarker());
+	CHECK(Test::Unit::TakeCapturedLogs().contains(
+		u"could not remove accounts save failure marker"_q));
+}
