@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "tests/unit/unit_test.h"
 
 #include "main/main_domain.h"
+#include "storage/details/storage_file_utilities.h"
 #include "storage/storage_domain.h"
 #include "window/window_saved_windows.h"
 
@@ -80,6 +81,8 @@ TEST_CASE(StoredSavedWindowTitlesAreRewrittenOnPasscodeLockedLaunch) {
 		CHECK(domain.local().start(QByteArray())
 			  == Storage::StartResult::Success);
 		domain.local().setPasscode("passcode");
+		// The key file is written on a background thread.
+		Storage::details::Sync();
 	}
 	auto relaunched = Main::Domain(u"saved_windows"_q);
 	const auto locked = (relaunched.local().start(QByteArray())
