@@ -969,15 +969,40 @@ jobs:
           }
           trap preserve_profile_ipc_state EXIT
           executable="$REPO_NAME/out/Debug/Teagram.app/Contents/MacOS/Teagram"
+          guard="$REPO_NAME/Telegram/build/test_mac_profile_guard.sh"
+          harness_env=(env HOME="$state/home" TMPDIR="$state/tmp"
+            TDESKTOP_MAC_LIFECYCLE_STEP_DEADLINE_EPOCH="$step_deadline_epoch"
+            TDESKTOP_MAC_PROFILE_TEST_TMP_BASE="$state/tmp"
+            TDESKTOP_MAC_PROFILE_TEST_PROFILE_ARTIFACT="$evidence/seatbelt-profile-${BUILD_VARIANT}.sb"
+            TDESKTOP_MAC_PROFILE_EVIDENCE_LOG="$evidence/profile-ipc-${BUILD_VARIANT}-authenticated-app.log")
+          # The harness's default list, less native-failure-continuation,
+          # which has the next step to itself.
+          cases=(
+            profile-ipc
+            start-in-tray
+            spoiler-cache-emoji
+            spoiler-cache-spoiler
+            spoiler-cache-text
+            spoiler-cache-image
+            authenticated-lifecycle
+          )
+          if [ "${TDESKTOP_MAC_CACHE_REGRESSION_ALREADY_RUN:-0}" != 1 ]; then
+            cases+=(authenticated-cache)
+          fi
+          cases+=(
+            folder-fault-barrier-timeout
+            folder-fault-cross-session-presence
+          )
+          run_cases() {
+            if [ "${TDESKTOP_MAC_FONT_STARTUP_ALREADY_RUN:-0}" != 1 ]; then
+              "${harness_env[@]}" bash "$guard" "$executable" font-startup || return
+              export TDESKTOP_MAC_FONT_STARTUP_ALREADY_RUN=1
+            fi
+            "${harness_env[@]}" bash "$REPO_NAME/Telegram/build/run_mac_lifecycle_cases.sh" \
+              "$guard" "$executable" "$state/cases" "${cases[@]}"
+          }
           set +e
-          env HOME="$state/home" TMPDIR="$state/tmp" \
-            TDESKTOP_MAC_LIFECYCLE_STEP_DEADLINE_EPOCH="$step_deadline_epoch" \
-            TDESKTOP_MAC_PROFILE_TEST_TMP_BASE="$state/tmp" \
-            TDESKTOP_MAC_PROFILE_TEST_PROFILE_ARTIFACT="$evidence/seatbelt-profile-${BUILD_VARIANT}.sb" \
-            TDESKTOP_MAC_PROFILE_EVIDENCE_LOG="$evidence/profile-ipc-${BUILD_VARIANT}-authenticated-app.log" \
-            bash "$REPO_NAME/Telegram/build/test_mac_profile_guard.sh" \
-              "$executable" \
-            2>&1 | tee "$evidence/profile-ipc-${BUILD_VARIANT}.log"
+          run_cases 2>&1 | tee "$evidence/profile-ipc-${BUILD_VARIANT}.log"
           statuses=("${PIPESTATUS[@]}")
           set -e
           test_status="${statuses[0]}"
@@ -993,6 +1018,59 @@ jobs:
             > "$evidence/profile-ipc-${BUILD_VARIANT}-status.txt"
           {
             printf '### Protected profile and IPC: %s\n\n' "$BUILD_VARIANT"
+            printf -- '- Tested SHA: `%s`\n- Exit status: `%s`\n' \
+              "$TESTED_SHA" "$test_status"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$test_status"
+
+      - name: Run native failure continuation integration test.
+        id: native-failure-continuation
+        timeout-minutes: 15
+        if: ${{ !cancelled() && steps.ccache-profile.outputs.protected_path_integration == 'ON' && steps.build.outcome == 'success' }}
+        run: |
+          set -Eeuo pipefail
+          step_started_at="$(date +%s)"
+          step_timeout_seconds=900
+          step_finish_headroom_seconds=60
+          step_deadline_epoch="$((step_started_at + step_timeout_seconds - step_finish_headroom_seconds))"
+          diagnostics="$RUNNER_TEMP/macos-regression-diagnostics/native-failure"
+          mkdir -p "$diagnostics"
+          exec > >(tee "$diagnostics/harness.log") 2>&1
+          evidence="$REPO_NAME/out/Debug/evidence"
+          state="$diagnostics/state"
+          mkdir -p "$state/home" "$state/tmp"
+          preserve_native_failure_state() {
+            local status=$?
+            if [ "$status" -eq 0 ]; then
+              rm -rf "$state"
+            fi
+          }
+          trap preserve_native_failure_state EXIT
+          executable="$REPO_NAME/out/Debug/Teagram.app/Contents/MacOS/Teagram"
+          set +e
+          env HOME="$state/home" TMPDIR="$state/tmp" \
+            TDESKTOP_MAC_LIFECYCLE_STEP_DEADLINE_EPOCH="$step_deadline_epoch" \
+            TDESKTOP_MAC_PROFILE_TEST_TMP_BASE="$state/tmp" \
+            TDESKTOP_MAC_PROFILE_TEST_PROFILE_ARTIFACT="$evidence/seatbelt-profile-${BUILD_VARIANT}.sb" \
+            bash "$REPO_NAME/Telegram/build/run_mac_lifecycle_cases.sh" \
+              "$REPO_NAME/Telegram/build/test_mac_profile_guard.sh" \
+              "$executable" "$state/cases" native-failure-continuation \
+            2>&1 | tee "$evidence/native-failure-continuation-${BUILD_VARIANT}.log"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          test_status="${statuses[0]}"
+          tee_status="${statuses[1]}"
+          if [ "$tee_status" -ne 0 ]; then
+            if [ "$test_status" -eq 0 ]; then
+              test_status="$tee_status"
+            fi
+            echo "::error::Could not retain native failure continuation logs for variant=$BUILD_VARIANT."
+          fi
+          printf 'tested_sha=%s\nvariant=%s\nexit_status=%s\n' \
+            "$TESTED_SHA" "$BUILD_VARIANT" "$test_status" \
+            > "$evidence/native-failure-continuation-${BUILD_VARIANT}-status.txt"
+          {
+            printf '### Native failure continuation: %s\n\n' "$BUILD_VARIANT"
             printf -- '- Tested SHA: `%s`\n- Exit status: `%s`\n' \
               "$TESTED_SHA" "$test_status"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -1434,6 +1512,7 @@ jobs:
           ARTIFACT_OUTCOME: ${{ steps.artifact-verification.outcome }}
           OBSERVER_OUTCOME: ${{ steps.observer-self-tests.outcome }}
           PROFILE_IPC_OUTCOME: ${{ steps.profile-ipc.outcome }}
+          NATIVE_FAILURE_OUTCOME: ${{ steps.native-failure-continuation.outcome }}
           LIFECYCLE_OUTCOME: ${{ steps.lifecycle-regression.outcome }}
         run: |
           set -Eeuo pipefail
@@ -1442,9 +1521,9 @@ jobs:
             printf -- '- `head_sha`: `%s`\n- `base_sha`: `%s`\n- `tested_sha`: `%s`\n' \
               "$HEAD_SHA" "$BASE_SHA" "$TESTED_SHA"
             printf -- '- Observer self-tests: `%s`\n' "$OBSERVER_OUTCOME"
-            printf -- '- Mac App Store rejection check: `%s`\n- Build: `%s`\n- Artifact verification: `%s`\n- Profile/IPC harness: `%s`\n- Full chat info session regression: `%s`\n' \
+            printf -- '- Mac App Store rejection check: `%s`\n- Build: `%s`\n- Artifact verification: `%s`\n- Profile/IPC harness: `%s`\n- Native failure continuation: `%s`\n- Full chat info session regression: `%s`\n' \
               "$STORE_REJECTION_OUTCOME" "$BUILD_OUTCOME" "$ARTIFACT_OUTCOME" \
-              "$PROFILE_IPC_OUTCOME" "$LIFECYCLE_OUTCOME"
+              "$PROFILE_IPC_OUTCOME" "$NATIVE_FAILURE_OUTCOME" "$LIFECYCLE_OUTCOME"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload deferred switch mutation evidence.
@@ -1465,6 +1544,7 @@ jobs:
              steps.cache-watchdog.outcome != 'success' && steps.cache-watchdog.outcome != 'skipped' ||
              steps.launch-smoke.outcome != 'success' && steps.launch-smoke.outcome != 'skipped' ||
              steps.profile-ipc.outcome != 'success' && steps.profile-ipc.outcome != 'skipped' ||
+             steps.native-failure-continuation.outcome != 'success' && steps.native-failure-continuation.outcome != 'skipped' ||
              steps.lifecycle-regression.outcome != 'success' && steps.lifecycle-regression.outcome != 'skipped') }}
         uses: actions/upload-artifact@v7
         with:
@@ -1532,6 +1612,7 @@ jobs:
           ARTIFACT_OUTCOME: ${{ steps.artifact-verification.outcome }}
           LAUNCH_OUTCOME: ${{ steps.launch-smoke.outcome }}
           PROFILE_IPC_OUTCOME: ${{ steps.profile-ipc.outcome }}
+          NATIVE_FAILURE_OUTCOME: ${{ steps.native-failure-continuation.outcome }}
           LIFECYCLE_OUTCOME: ${{ steps.lifecycle-regression.outcome }}
         run: |
           set -Eeuo pipefail
@@ -1542,6 +1623,7 @@ jobs:
             "artifact verification=$ARTIFACT_OUTCOME" \
             "launch smoke=$LAUNCH_OUTCOME" \
             "profile/IPC harness=$PROFILE_IPC_OUTCOME" \
+            "native failure continuation=$NATIVE_FAILURE_OUTCOME" \
             "full chat info session regression=$LIFECYCLE_OUTCOME"; do
             printf '%s\n' "$check"
             case "$check" in
