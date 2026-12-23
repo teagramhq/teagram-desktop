@@ -328,7 +328,7 @@ void PasswordCheckWidget::submit() {
 	hideError();
 	updateAccessibleDescription();
 	setAccessibleDescription(QString());
-	if (!_passwordState.mtp.request) {
+	if (!CanComputeSigninPasswordHash(_passwordState.mtp.request.algo)) {
 		return serverError();
 	}
 	const auto passwordBytes = password.toUtf8();
