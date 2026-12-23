@@ -22626,6 +22626,109 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"restart");
 	}
 
+	{
+		// Logout keeps the authorization failure marker: only an account
+		// that had a failed write may come back blocked.
+		const auto logoutBinding = Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = originalFingerprint,
+			.userIdKnown = true,
+			.userId = 4242,
+		};
+		const auto logIn = [&](int keyByte) {
+			account->mtp().stopForServerEnrollment();
+			account->mtp().dcPersistentKeyChanged(2,
+												  RegressionAuthKey(keyByte));
+			const auto result = std::make_shared<std::optional<bool>>();
+			account->createSessionAsync(
+				RegressionUser(UserId(4242), true, QString()),
+				std::make_unique<Main::SessionSettings>(),
+				[result](bool created) { *result = created; });
+			return WaitForRegressionCondition(
+					   [&] { return result->has_value(); })
+					   ? *result
+					   : std::optional<bool>();
+		};
+		const auto restartAfterLogout = [&] {
+			if (!WaitForRegressionCondition([&] {
+					return !account->sessionExists() && !account->loggingOut()
+						   && !account->authorizationResetPending();
+				})
+				|| !Storage::details::Sync() || !RestartDomain(domain)) {
+				return false;
+			}
+			account = not_null<Main::Account *>(
+				domain.accounts().front().account.get());
+			return true;
+		};
+
+		if (!ConfigurePinnedServer(account, originalKey)
+			|| logIn(0x72) != std::optional<bool>(true)
+			|| !account->sessionExists()) {
+			return failAccountLifecycle(
+				"could not publish a session for the plain logout fixture");
+		}
+		account->forcedLogOut();
+		if (!restartAfterLogout()) {
+			return failAccountLifecycle(
+				"could not restart after a plain logout");
+		}
+		if (account->sessionExists()
+			|| account->local().mtpAuthorizationWriteFailed()
+			|| account->local().mtpAuthorizationFailureMarkerPresent()
+			|| account->mtp().config().blocked()) {
+			return failAccountLifecycle(
+				"logout without a failure marker blocked the restarted "
+				"account");
+		}
+
+		const auto failWriteVariable
+			= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_WRITE");
+		qputenv(failWriteVariable.constData(), "1");
+		const auto failedLogin = logIn(0x73);
+		qunsetenv(failWriteVariable.constData());
+		if (failedLogin != std::optional<bool>(false)
+			|| account->sessionExists()
+			|| !account->local().mtpAuthorizationWriteFailed()) {
+			return failAccountLifecycle(
+				"failed authorization write fixture published a session");
+		}
+		Tests::AccountLifecycleRegressionAccess::interceptNextLogout(*account);
+		account->logOut();
+		Tests::AccountLifecycleRegressionAccess::completeInterceptedLogout(
+			*account);
+		if (!restartAfterLogout()) {
+			return failAccountLifecycle(
+				"could not restart after logging out a failed write");
+		}
+		if (account->sessionExists()
+			|| !account->local().mtpAuthorizationWriteFailed()
+			|| !account->local().mtpAuthorizationFailureMarkerPresent()
+			|| !account->mtp().config().blocked()) {
+			return failAccountLifecycle(
+				"logout after a failed authorization write reopened the "
+				"restarted account");
+		}
+
+		if (const auto primary = Core::App().activePrimaryWindow()) {
+			primary->hideLayer(anim::type::instant);
+		}
+		if (!Main::details::CommitServerForget(&account->local(), logoutBinding,
+											   [] {})
+			|| !RestartDomain(domain)) {
+			return failAccountLifecycle(
+				"could not clear the logout marker fixture");
+		}
+		account = not_null<Main::Account *>(
+			domain.accounts().front().account.get());
+		if (!account->mtp().dcOptions().unenrolled()
+			|| !HasNoAuthorizationState(account)
+			|| account->local().mtpAuthorizationWriteFailed()) {
+			return failAccountLifecycle(
+				"logout marker fixture did not return to a clean state");
+		}
+	}
+
 	const auto replacementAccount = domain.add(MTP::Environment::Production);
 	replacementAccount->mtp().stopForServerEnrollment();
 	const auto replacementKey = RegressionOtherServerKey();

@@ -2080,6 +2080,49 @@ TEST_CASE(PostAuthAuthorizationAsyncFailureBlocksRestart) {
 	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
 
+TEST_CASE(PostAuthStaleSnapshotIsNotReportedAsAWriteFailure) {
+	using Failure = Storage::MtpAuthorizationWriteFailure;
+
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto key = MakeEnrollmentStorageKey();
+	const auto report = [&](const QString &name,
+							std::optional<QByteArray> serialized) {
+		const auto basePath = directory.path() + u"/"_q + name + u"/"_q;
+		auto account = MakeEnrollmentStorageAccount(basePath, key);
+		auto completed = false;
+		auto result = true;
+		auto failure = std::optional<Failure>();
+		auto loop = QEventLoop();
+		auto timeout = QTimer();
+		timeout.setSingleShot(true);
+		QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+		account->writeMtpAuthorizationAsync(
+			std::make_shared<Storage::details::WriteCancellation>(),
+			[=] { return serialized; },
+			[&](bool written) {
+				result = written;
+				completed = true;
+				loop.quit();
+			},
+			[&](Failure stage) { failure = stage; });
+		timeout.start(10'000);
+		loop.exec();
+		CHECK(completed);
+		CHECK(!result);
+		CHECK(account->mtpAuthorizationWriteFailed());
+		return failure;
+	};
+	CHECK(report(u"stale"_q, std::nullopt) == Failure::Stale);
+	CHECK(report(u"empty"_q, QByteArray()) == Failure::Snapshot);
+}
+
 TEST_CASE(PostAuthIntentFailureReportsIntentStage) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

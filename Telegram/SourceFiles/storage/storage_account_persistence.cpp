@@ -531,9 +531,12 @@ void details::QueueAccountResetWrites(const QString &basePath,
 									std::move(cleanupFiles));
 	}
 	batch->finish(accepted, [cleanupDirectories = std::move(cleanupDirectories),
-							 done = std::move(done)](bool written) mutable {
+							 done = std::move(done),
+							 basePath](bool written) mutable {
 		if (!written) {
-			LOG(("Local Storage Error: could not flush account reset writes."));
+			LOG(("Local Storage Error: could not flush account reset writes "
+				 "for '%1'.")
+					.arg(basePath));
 		}
 		crl::async([cleanupDirectories = std::move(cleanupDirectories),
 					done = std::move(done), written]() mutable {
@@ -738,12 +741,16 @@ void Account::writeMtpAuthorizationAsync(
 #endif
 		auto batch = std::make_shared<details::WriteBatch>();
 		auto accepted = true;
+		auto failure = MtpAuthorizationWriteFailure::Snapshot;
 		{
 			details::WriteBatchScope scope(batch, cancellation);
 			accepted = writeMtpConfig(false);
 			if (accepted) {
 				if (serializeMtpAuthorization) {
 					const auto serialized = serializeMtpAuthorization();
+					if (!serialized) {
+						failure = MtpAuthorizationWriteFailure::Stale;
+					}
 					accepted = serialized && !serialized->isEmpty()
 							   && writeMtpData(false, *serialized);
 				} else {
@@ -751,17 +758,17 @@ void Account::writeMtpAuthorizationAsync(
 				}
 			}
 		}
-		finishMtpConfigBatch(
-			batch, accepted, crl::guard(this, [=](bool written) mutable {
-				if (!written || cancellation->cancelled()) {
-					if (!cancellation->cancelled() && failed) {
-						failed(MtpAuthorizationWriteFailure::Snapshot);
-					}
-					finish(false);
-				} else {
-					finish(true);
-				}
-			}));
+		finishMtpConfigBatch(batch, accepted,
+							 crl::guard(this, [=](bool written) mutable {
+								 if (!written || cancellation->cancelled()) {
+									 if (!cancellation->cancelled() && failed) {
+										 failed(failure);
+									 }
+									 finish(false);
+								 } else {
+									 finish(true);
+								 }
+							 }));
 	});
 	Expects(_localKey != nullptr);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION

@@ -1485,6 +1485,10 @@ void Account::finishPendingSessionCreation(
 				 "intent; keeping the account closed for this run, but restart "
 				 "closure is not guaranteed."));
 		} else if (pending->writeFailure()
+				   == Storage::MtpAuthorizationWriteFailure::Stale) {
+			LOG(("MTP Error: dropped a stale authorization snapshot; keeping "
+				 "the account closed."));
+		} else if (pending->writeFailure()
 				   == Storage::MtpAuthorizationWriteFailure::Snapshot) {
 			LOG(("MTP Error: could not persist the authorization snapshot; "
 				 "keeping the account closed."));
