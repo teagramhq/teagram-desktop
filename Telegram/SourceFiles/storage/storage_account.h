@@ -445,7 +445,6 @@ public:
 	void readMtpAuthorizationFailureMarker();
 	[[nodiscard]] std::unique_ptr<MTP::Config> startServerReenrollment();
 	[[nodiscard]] bool completeServerForget();
-	[[nodiscard]] std::optional<ServerCacheBinding> readServerCacheBinding() const;
 	bool clearMtpAuthorizationFailureMarker();
 	// Read the persisted pin marker before readMtpConfig(), so that a
 	// corrupted or truncated config blob on a pinned account still

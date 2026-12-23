@@ -351,7 +351,7 @@ RemoveServerCacheBindingIfMatches(const QString &basePath,
 
 [[nodiscard]] std::optional<ServerCacheBinding>
 ReadServerCacheBinding(const QString &basePath, const MTP::AuthKeyPtr &localKey,
-					   bool *unreadable = nullptr) {
+					   bool *unreadable) {
 	const auto base = basePath + kServerCacheBindingFile;
 	const auto exists = QFileInfo::exists(base + 's')
 						|| QFileInfo::exists(base + '0')
@@ -1141,10 +1141,6 @@ QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 	return {base + 's', base + '0', base + '1'};
 }
 #endif
-
-std::optional<ServerCacheBinding> Account::readServerCacheBinding() const {
-	return ReadServerCacheBinding(_basePath, _localKey);
-}
 
 bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 	Expects(_localKey != nullptr);

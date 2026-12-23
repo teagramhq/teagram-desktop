@@ -169,9 +169,6 @@ public:
 	[[nodiscard]] std::optional<QByteArray>
 	serializeMtpAuthorization(UserId userId) const;
 	void setMtpAuthorization(const QByteArray &serialized);
-	// Cancel pending authorization writes before queueing the wipe intent. The
-	// next launch owns destructive cleanup and returns to enrollment only after
-	// this write succeeds.
 	[[nodiscard]] bool
 	beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 							bool accepted, Fn<void(bool)> done);

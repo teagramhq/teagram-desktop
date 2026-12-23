@@ -1055,8 +1055,6 @@ void ServerWidget::commitBinding(
 		previousMainDcId = account().mtp().mainDcId();
 	}
 	account().cancelPendingSessionCreation();
-	// The user and keys belong to the previous server. Without a user id the
-	// persist below writes no keys under the new, unauthorized pin.
 	const auto previousUserId = account().takeSessionUserId();
 	const auto previousOptions = account().mtp().dcOptions().serialize();
 	const auto previousWasBlocked = account().mtp().dcOptions().blocked();
