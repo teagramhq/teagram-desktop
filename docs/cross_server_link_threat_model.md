@@ -85,11 +85,14 @@ flow send authentication requests through that account's MTProto connection.
 
 The key a user accepts to replace a pin is stored on disk before the account
 is wiped, together with the normalized host and port it was accepted for, and
-kept until that server's new pin is committed. It is not applied to, or removed
-by, enrollment with another server. That account's slot is kept for as long,
+kept until that server's new pin is committed. One record is kept for each
+server: accepting or pinning a key for one leaves the others, and a record that
+cannot be read is not written over, so no further replacement is accepted in
+that slot. That account's slot is kept for as long as any record remains,
 through startup and pruning; a lookup of the record that fails counts as
 present. After a restart, a different presented key for that server prompts
-again.
+again. A pin the slot still holds is compared only with a server of the same
+normalized host and port.
 
 A Type 5 secret is retained in the pending linked-signup flow after consent.
 Before sending it, signup checks that the linked destination matches the

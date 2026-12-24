@@ -690,18 +690,74 @@ bool Account::completeServerForget() {
 
 namespace {
 
-bool WriteAcceptedServerKey(FileKey dataNameKey, const QString &globalPath,
-							const MTP::AuthKeyPtr &localKey,
-							const AcceptedServerKey &accepted) {
+// Accepted fingerprints by destination: empty when nothing is stored, nullopt
+// when the record is unreadable.
+using AcceptedServerKeys = base::flat_map<std::string, uint64>;
+
+[[nodiscard]] std::optional<AcceptedServerKeys>
+ReadAcceptedServerKeys(FileKey dataNameKey, const QString &globalPath,
+					   const MTP::AuthKeyPtr &localKey) {
+	const auto name = AcceptedServerKeyName(dataNameKey);
+	if (!FileVariantsExist(globalPath + name)) {
+		return AcceptedServerKeys();
+	}
+	FileReadDescriptor record;
+	if (!ReadEncryptedFile(record, name, globalPath, localKey)) {
+		return std::nullopt;
+	}
+	quint32 version = 0;
+	quint32 count = 0;
+	record.stream >> version >> count;
+	if (!CheckStreamStatus(record.stream) || version != 1 || !count) {
+		return std::nullopt;
+	}
+	auto result = AcceptedServerKeys();
+	for (auto i = quint32(); i != count; ++i) {
+		quint64 fingerprint = 0;
+		auto destination = QByteArray();
+		record.stream >> fingerprint >> destination;
+		if (!CheckStreamStatus(record.stream) || !fingerprint
+			|| destination.isEmpty()) {
+			return std::nullopt;
+		}
+		result.emplace(destination.toStdString(), uint64(fingerprint));
+	}
+	return result;
+}
+
+bool WriteAcceptedServerKeys(FileKey dataNameKey, const QString &globalPath,
+							 const MTP::AuthKeyPtr &localKey,
+							 const AcceptedServerKeys &keys) {
 	using namespace details;
-	const auto destination = QByteArray::fromStdString(accepted.destination);
-	EncryptedDescriptor record(sizeof(quint32) + sizeof(quint64)
-							   + Serialize::bytearraySize(destination));
-	record.stream << quint32(1) << quint64(accepted.fingerprint) << destination;
+	auto size = uint32(2 * sizeof(quint32));
+	for (const auto &[destination, fingerprint] : keys) {
+		size += sizeof(quint64)
+				+ Serialize::bytearraySize(
+					QByteArray::fromStdString(destination));
+	}
+	EncryptedDescriptor record(size);
+	record.stream << quint32(1) << quint32(keys.size());
+	for (const auto &[destination, fingerprint] : keys) {
+		record.stream << quint64(fingerprint)
+					  << QByteArray::fromStdString(destination);
+	}
 	FileWriteDescriptor file(AcceptedServerKeyName(dataNameKey), globalPath,
 							 true);
 	file.writeEncrypted(record, localKey);
 	return file.finish();
+}
+
+// Keys accepted for other servers stay, so an unreadable record is not
+// written over.
+bool AddAcceptedServerKey(FileKey dataNameKey, const QString &globalPath,
+						  const MTP::AuthKeyPtr &localKey,
+						  const AcceptedServerKey &accepted) {
+	auto keys = ReadAcceptedServerKeys(dataNameKey, globalPath, localKey);
+	if (!keys) {
+		return false;
+	}
+	(*keys)[accepted.destination] = accepted.fingerprint;
+	return WriteAcceptedServerKeys(dataNameKey, globalPath, localKey, *keys);
 }
 
 bool WriteServerReenrollmentTombstone(
@@ -715,8 +771,7 @@ bool WriteServerReenrollmentTombstone(
 		return false;
 	}
 	if (accepted.fingerprint
-		&& !WriteAcceptedServerKey(dataNameKey, globalPath, localKey,
-								   accepted)) {
+		&& !AddAcceptedServerKey(dataNameKey, globalPath, localKey, accepted)) {
 		return false;
 	}
 	EncryptedDescriptor marker(sizeof(quint32)
@@ -789,35 +844,16 @@ void Account::releaseServerReenrollmentSlot() {
 	_serverReenrollmentWritePending = false;
 }
 
-std::optional<AcceptedServerKey> Account::readAcceptedServerKey() const {
-	Expects(_localKey != nullptr);
-	const auto name = AcceptedServerKeyName(_dataNameKey);
-	if (!FileVariantsExist(BaseGlobalPath() + name)) {
-		return AcceptedServerKey();
-	}
-	FileReadDescriptor record;
-	if (!ReadEncryptedFile(record, name, BaseGlobalPath(), _localKey)) {
-		return std::nullopt;
-	}
-	quint32 version = 0;
-	quint64 fingerprint = 0;
-	auto destination = QByteArray();
-	record.stream >> version >> fingerprint >> destination;
-	if (!CheckStreamStatus(record.stream) || version != 1 || !fingerprint
-		|| destination.isEmpty()) {
-		return std::nullopt;
-	}
-	return AcceptedServerKey{destination.toStdString(), uint64(fingerprint)};
-}
-
 std::optional<uint64>
 Account::acceptedServerFingerprint(const std::string &destination) const {
-	const auto accepted = readAcceptedServerKey();
-	if (!accepted) {
+	Expects(_localKey != nullptr);
+	const auto keys
+		= ReadAcceptedServerKeys(_dataNameKey, BaseGlobalPath(), _localKey);
+	if (!keys) {
 		return std::nullopt;
 	}
-	return (accepted->destination == destination) ? accepted->fingerprint
-												  : uint64(0);
+	const auto i = keys->find(destination);
+	return (i != keys->end()) ? i->second : uint64(0);
 }
 
 void Account::readHasAcceptedServerKey() {
@@ -826,11 +862,19 @@ void Account::readHasAcceptedServerKey() {
 }
 
 bool Account::clearAcceptedServerFingerprint(const std::string &destination) {
-	const auto accepted = readAcceptedServerKey();
-	// An unreadable record may be for this server or any other: keep it.
-	return accepted
-		   && (accepted->destination != destination
-			   || clearAcceptedServerFingerprint());
+	Expects(_localKey != nullptr);
+	auto keys
+		= ReadAcceptedServerKeys(_dataNameKey, BaseGlobalPath(), _localKey);
+	if (!keys) {
+		// It may hold keys for this server or any other: keep it.
+		return false;
+	} else if (!keys->remove(destination)) {
+		return true;
+	}
+	return keys->empty()
+			   ? clearAcceptedServerFingerprint()
+			   : WriteAcceptedServerKeys(_dataNameKey, BaseGlobalPath(),
+										 _localKey, *keys);
 }
 
 bool Account::clearAcceptedServerFingerprint() {

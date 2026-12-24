@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_server_discovery.h"
 #include "intro/intro_step.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
+#include "mtproto/mtproto_dc_options.h"
 #include "mtproto/mtproto_server_discovery.h"
 
 #include <QtCore/QByteArray>
@@ -135,6 +136,31 @@ CheckServerKey(const MTP::details::RSAPublicKey *accepted,
 			&& accepted->getE() == presented->getE())
 			   ? ServerKeyCheck::Match
 			   : ServerKeyCheck::Confirm;
+}
+
+struct SelectedServerKeyCheck {
+	const MTP::details::RSAPublicKey *accepted = nullptr;
+	ServerKeyCheck check = ServerKeyCheck::Enroll;
+};
+
+// A key the slot holds counts only for its own host and port. |recorded| is
+// the key accepted for the selected server: zero for none, nullopt when it
+// cannot be read, which must not turn into a first use.
+[[nodiscard]] inline SelectedServerKeyCheck CheckSelectedServerKey(
+	const MTP::details::RSAPublicKey *confirmed, const MTP::CustomServer &held,
+	const MTP::CustomServer &selected, std::optional<uint64> recorded) {
+	const auto own = MTP::CustomServerDestination(held)
+					 == MTP::CustomServerDestination(selected);
+	const auto accepted = confirmed ? confirmed
+						  : own		? held.key.get()
+									: nullptr;
+	return {
+		.accepted = accepted,
+		.check = (!accepted && !recorded)
+					 ? ServerKeyCheck::InvalidPinned
+					 : CheckServerKey(accepted, selected.key.get(),
+									  recorded.value_or(0)),
+	};
 }
 
 class ServerWidget final : public Step {

@@ -1144,17 +1144,12 @@ void ServerWidget::commitBinding(
 		discoveryFailed(false);
 		return;
 	}
-	const auto &held = account().mtp().dcOptions().customServer();
-	const auto *accepted = confirmedKey ? confirmedKey : held.key.get();
 	const auto destination = MTP::CustomServerDestination(*server);
 	const auto reaccepted
 		= account().local().acceptedServerFingerprint(destination);
-	// An accepted key that cannot be read back must not turn into a first use.
-	const auto check
-		= (!accepted && !reaccepted)
-			  ? details::ServerKeyCheck::InvalidPinned
-			  : details::CheckServerKey(accepted, server->key.get(),
-										reaccepted.value_or(0));
+	const auto held = account().mtp().dcOptions().customServer();
+	const auto [accepted, check] = details::CheckSelectedServerKey(
+		confirmedKey, held, *server, reaccepted);
 	if (check == details::ServerKeyCheck::InvalidPresented
 		|| check == details::ServerKeyCheck::InvalidPinned) {
 		const auto invalidPinned

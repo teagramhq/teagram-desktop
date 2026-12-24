@@ -1695,6 +1695,64 @@ TEST_CASE(AcceptedServerKeySurvivesRestartUntilItIsCleared) {
 	CHECK(last->acceptedServerFingerprint(serverB) == std::optional<uint64>(0));
 }
 
+TEST_CASE(AcceptedServerKeyIsKeptForEachServerUntilItIsPinned) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto open = [&] {
+		return std::make_unique<Storage::Account>(
+			tdataPath + u"account/"_q, key, MakeEnrollmentConfig(), false,
+			nullptr, nullptr, nullptr, tdataPath + u"temp/"_q,
+			tdataPath + u"database/"_q, quint64(61));
+	};
+	const auto serverB = std::string("beta.tailaa4918.ts.net|443");
+	const auto serverC = std::string("gamma.tailaa4918.ts.net|443");
+	const auto keyB = MakeEnrollmentServerKey()->fingerprint();
+	const auto keyC = keyB + 1;
+
+	auto account = open();
+	CHECK(account->writeServerReenrollmentTombstone({serverB, keyB}));
+	CHECK(account->completeServerReenrollment());
+
+	// The process stops before B is pinned. C is then signed in to in the
+	// same slot, replaces its key and is pinned.
+	account.reset();
+	account = open();
+	CHECK(account->writeServerReenrollmentTombstone({serverC, keyC}));
+	CHECK(account->completeServerReenrollment());
+	CHECK(account->acceptedServerFingerprint(serverB)
+		  == std::optional<uint64>(keyB));
+	CHECK(account->acceptedServerFingerprint(serverC)
+		  == std::optional<uint64>(keyC));
+	CHECK(account->clearAcceptedServerFingerprint(serverC));
+
+	account.reset();
+	account = open();
+	CHECK(account->hasAcceptedServerKey());
+	CHECK(account->acceptedServerFingerprint(serverB)
+		  == std::optional<uint64>(keyB));
+	CHECK(account->acceptedServerFingerprint(serverC)
+		  == std::optional<uint64>(0));
+
+	// A later acceptance for the same server replaces the earlier one.
+	CHECK(account->writeServerReenrollmentTombstone({serverB, keyC}));
+	CHECK(account->acceptedServerFingerprint(serverB)
+		  == std::optional<uint64>(keyC));
+	CHECK(account->clearAcceptedServerFingerprint(serverB));
+	CHECK(!account->hasAcceptedServerKey());
+}
+
 TEST_CASE(ServerDestinationIsTheNormalizedHostAndPort) {
 	auto legacy = MakeEndpointRefreshPin("100.124.236.66");
 	legacy.serverSelection.clear();
@@ -1746,6 +1804,10 @@ TEST_CASE(FailedAcceptedServerKeyLookupIsNotReadAsAbsent) {
 	CHECK(!account->acceptedServerFingerprint(server).has_value());
 	CHECK(!account->clearAcceptedServerFingerprint(server));
 	CHECK(account->hasAcceptedServerKey());
+	// Another server's key may be in there: it is not written over.
+	CHECK(!account->writeServerReenrollmentTombstone(
+		{server, MakeEnrollmentServerKey()->fingerprint()}));
+	CHECK(!account->readServerReenrollmentPending());
 
 	CHECK(account->clearAcceptedServerFingerprint());
 	CHECK(!account->hasAcceptedServerKey());
@@ -1830,7 +1892,7 @@ TEST_CASE(UnwritableAcceptedServerKeyStopsTheReenrollmentMarker) {
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 	const auto tdataPath = directory.path() + u"/tdata/"_q;
 	const auto dataNameKey = quint64(43);
-	// Directories in place of both file names the writer tries make it fail.
+	// Directories in place of both record file names make storing the key fail.
 	const auto record = tdataPath + u"server_accepted_key_"_q
 						+ Storage::details::ToFilePart(dataNameKey);
 	CHECK(QDir().mkpath(record + u"s"_q));
@@ -1892,7 +1954,7 @@ TEST_CASE(EarlierReenrollmentMarkerDoesNotCoverAnUnstoredAcceptedKey) {
 	account->failServerReenrollmentTombstoneWriteForTest();
 	CHECK(write(0) == std::optional<bool>(true));
 
-	// Directories in place of both file names the writer tries make it fail.
+	// Directories in place of both record file names make storing the key fail.
 	const auto record = tdataPath + u"server_accepted_key_"_q
 						+ Storage::details::ToFilePart(dataNameKey);
 	CHECK(QDir().mkpath(record + u"s"_q));

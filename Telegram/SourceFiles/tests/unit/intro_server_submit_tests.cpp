@@ -20,6 +20,7 @@ namespace {
 using Intro::details::CanCommitServerSelection;
 using Intro::details::CanConfirmServerFingerprint;
 using Intro::details::CanResumeSavedServer;
+using Intro::details::CheckSelectedServerKey;
 using Intro::details::CheckServerKey;
 using Intro::details::ServerKeyCheck;
 using Intro::details::ServerKeyConfirmationRequired;
@@ -113,6 +114,64 @@ TEST_CASE(ReenrollmentAsksAgainForAKeyTheUserDidNotAccept) {
 		  == ServerKeyCheck::Confirm);
 	CHECK(CheckServerKey(&changed, &changed, fingerprint)
 		  == ServerKeyCheck::Match);
+}
+
+// A refused server's pin stays in the slot while another one is selected.
+TEST_CASE(HeldServerKeyCountsOnlyForItsOwnHostAndPort) {
+	using RSAPublicKey = MTP::details::RSAPublicKey;
+	const auto first = MakeServerTestKey();
+	const auto otherKey = [&](unsigned char bit) {
+		auto modulus = first.getN();
+		modulus.back()
+			= bytes::type(gsl::to_integer<unsigned char>(modulus.back()) ^ bit);
+		return std::make_shared<RSAPublicKey>(modulus, first.getE());
+	};
+	const auto server
+		= [](const char *selection, std::shared_ptr<RSAPublicKey> key) {
+			  return MTP::CustomServer{
+				  .dcId = 2,
+				  .ip = "10.4.1.7",
+				  .port = 443,
+				  .key = std::move(key),
+				  .serverSelection = selection,
+			  };
+		  };
+	const auto heldKey = std::make_shared<RSAPublicKey>(first);
+	const auto presented = otherKey(0x01);
+	const auto confirmedBefore = otherKey(0x02);
+	const auto held = server("alpha.tailaa4918.ts.net", heldKey);
+	const auto selected = server("beta.tailaa4918.ts.net", presented);
+	const auto check
+		= [&](const MTP::CustomServer &target, std::optional<uint64> recorded) {
+			  return CheckSelectedServerKey(nullptr, held, target, recorded);
+		  };
+
+	const auto firstUse = check(selected, uint64(0));
+	CHECK(firstUse.accepted == nullptr);
+	CHECK(firstUse.check == ServerKeyCheck::Enroll);
+
+	const auto unchanged = check(selected, presented->fingerprint());
+	CHECK(unchanged.accepted == nullptr);
+	CHECK(unchanged.check == ServerKeyCheck::Enroll);
+
+	const auto changed = check(selected, confirmedBefore->fingerprint());
+	CHECK(changed.accepted == nullptr);
+	CHECK(changed.check == ServerKeyCheck::Confirm);
+
+	CHECK(check(selected, std::nullopt).check == ServerKeyCheck::InvalidPinned);
+
+	const auto otherPort = server("alpha.tailaa4918.ts.net:8443", presented);
+	CHECK(check(otherPort, uint64(0)).accepted == nullptr);
+
+	const auto sameServer = server("Alpha.tailaa4918.ts.net:443", presented);
+	const auto pinned = check(sameServer, presented->fingerprint());
+	CHECK(pinned.accepted == heldKey.get());
+	CHECK(pinned.check == ServerKeyCheck::Confirm);
+
+	const auto confirmed
+		= CheckSelectedServerKey(presented.get(), held, sameServer, uint64(0));
+	CHECK(confirmed.accepted == presented.get());
+	CHECK(confirmed.check == ServerKeyCheck::Match);
 }
 
 TEST_CASE(InvalidStoredServerKeyIsDistinctFromInvalidPresentedKey) {

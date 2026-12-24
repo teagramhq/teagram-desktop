@@ -171,7 +171,7 @@ class Account final : public base::has_weak_ptr {
 	// cleanup remains pending until every server-scoped store has been
 	// removed and an empty account can be written back.
 	// An accepted key is stored before the marker and outlives the cleanup,
-	// until it is pinned.
+	// until it is pinned. Each server's is kept separately.
 	bool writeServerReenrollmentTombstone(const AcceptedServerKey &accepted
 										  = {});
 	void writeServerReenrollmentTombstoneAsync(AcceptedServerKey accepted,
@@ -420,8 +420,6 @@ private:
 	// fails closed.
 	void readStoredCustomServerPin();
 	void readHasAcceptedServerKey();
-	[[nodiscard]] std::optional<AcceptedServerKey>
-	readAcceptedServerKey() const;
 	std::unique_ptr<Main::SessionSettings> applyReadContext(
 		details::ReadSettingsContext &&context);
 
