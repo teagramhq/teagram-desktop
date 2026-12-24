@@ -1798,7 +1798,7 @@ TEST_CASE(RedundantSlotPruningReadsTheAcceptedServerKeyFromMemory) {
 				return true;
 			});
 		// Removed behind its back: only a lookup could notice.
-		for (const auto suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
 			QFile::remove(record + suffix);
 		}
 		CHECK(!Main::details::CanRemoveRedundantAccount(
@@ -1841,7 +1841,7 @@ TEST_CASE(UnwritableAcceptedServerKeyStopsTheReenrollmentMarker) {
 		tdataPath + u"temp/"_q, tdataPath + u"database/"_q, dataNameKey);
 
 	CHECK(!account->writeServerReenrollmentTombstone(
-		MakeEnrollmentServerKey()->fingerprint()));
+		{"alpha|443", MakeEnrollmentServerKey()->fingerprint()}));
 	CHECK(!account->readServerReenrollmentPending());
 }
 
