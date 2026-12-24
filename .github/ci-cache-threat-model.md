@@ -145,16 +145,17 @@ runs are those of its head branch, so a run of another PR at the same commit
 does not count. The last three are checked before and after a wait. A newer
 run skipped for another label does not count; one that has not created its
 jobs is polled, and the script fails if it stays so. The run list is read
-again until it holds no run left to look up. The run lookup can only stop a
-retry, never choose the run to re-run. A newer run that starts after the last
-lookup is not seen and can still be cancelled by the re-run; that gap is one
-API call wide. The job list is read from the triggering attempt, and the retry
-stops when that attempt is no longer the run's latest, both before the wait
-and immediately before queueing. A delayed event for an older attempt is
-therefore stopped whenever a newer attempt exists at either check. The race
-remains: a newer attempt that starts between the last check and `gh run rerun`
-is not seen, so the check narrows the window to that one API call and does not
-close it. At most 37 attempts are allowed per run: 36 automatic retries, each
-after a 10 minute wait, so at least 6 hours of capacity cancels. A failed API
-call stops the script with an error, so the run stays red instead of silently
+again until it holds no run left to look up, and the PR and the source attempt
+are checked again before each repeat. The run lookup can only stop a retry,
+never choose the run to re-run. A newer run that starts after the last lookup
+is not seen and can still be cancelled by the re-run; that gap is one API call
+wide. The job list is read from the triggering attempt, and the retry stops
+when that attempt is no longer the run's latest, both before the wait and
+immediately before queueing. A delayed event for an older attempt is therefore
+stopped whenever a newer attempt exists at either check. The race remains: a
+newer attempt that starts between the last check and `gh run rerun` is not
+seen, so the check narrows the window to that one API call and does not close
+it. At most 37 attempts are allowed per run: 36 automatic retries, each after
+a 10 minute wait, so at least 6 hours of capacity cancels. A failed API call
+stops the script with an error, so the run stays red instead of silently
 skipping the retry.

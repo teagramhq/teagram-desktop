@@ -74,13 +74,18 @@ stop_if_pr_moved_on() {
 # A run started by another label skips the job under a different name and does
 # not count. An unfinished run without jobs yet is undecided. The list is read
 # again until it holds no run left to look up, since the label can be added while
-# jobs are read. This only ever stops the retry; it never picks a run to re-run.
+# jobs are read. A push or a newer attempt can land meanwhile too, so both are
+# checked before each repeat. This only ever stops the retry; it never picks a
+# run to re-run.
 stop_if_newer_fixture_run() {
-  local newer newer_id status state looked_up cleared=" " undecided=""
-  for _ in $(seq 20); do
-    if [[ -n "$undecided" ]]; then
-      sleep "$poll_seconds"
+  local scan newer newer_id status state looked_up cleared=" " undecided=""
+  for scan in $(seq 20); do
+    if ((scan > 1)); then
+      if [[ -n "$undecided" ]]; then
+        sleep "$poll_seconds"
+      fi
       stop_if_pr_moved_on
+      stop_if_attempt_superseded
     fi
     newer="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/macos_updater_fixtures.yml/runs?event=pull_request&head_sha=$EVENT_HEAD_SHA&per_page=100" \
       --jq '.workflow_runs[]' | jq -r --argjson id "$RUN_ID" \
@@ -115,9 +120,14 @@ stop_if_newer_fixture_run() {
   exit 1
 }
 
-# The run's latest attempt. A newer attempt makes this event stale.
-latest_attempt() {
-  gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.run_attempt'
+# Stops when the run has a newer attempt: that makes this event stale.
+stop_if_attempt_superseded() {
+  local attempt_now
+  attempt_now="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.run_attempt')"
+  if [[ "$attempt_now" != "$RUN_ATTEMPT" ]]; then
+    echo "::notice::Attempt $RUN_ATTEMPT is no longer the latest of run $RUN_ID; not retrying."
+    exit 0
+  fi
 }
 
 found="$(find_job)"
@@ -138,11 +148,7 @@ fi
 
 # A delayed event for an attempt that has since been superseded must neither queue
 # another attempt nor report exhaustion for the newer run.
-attempt_now="$(latest_attempt)"
-if [[ "$attempt_now" != "$RUN_ATTEMPT" ]]; then
-  echo "::notice::Attempt $RUN_ATTEMPT is no longer the latest of run $RUN_ID; not retrying."
-  exit 0
-fi
+stop_if_attempt_superseded
 
 # A superseded or withdrawn run is left alone. These checks come before the
 # budget, so such a run never reports exhaustion.
@@ -170,11 +176,7 @@ if [[ "$found" != "$job_id"$'\t'"$check_run_id" ]]; then
 fi
 
 # Check again immediately before queueing: a newer attempt may have started.
-attempt_now="$(latest_attempt)"
-if [[ "$attempt_now" != "$RUN_ATTEMPT" ]]; then
-  echo "::notice::Attempt $RUN_ATTEMPT is no longer the latest of run $RUN_ID; not retrying."
-  exit 0
-fi
+stop_if_attempt_superseded
 # Last, because the label may have been added again during the wait.
 stop_if_newer_fixture_run
 

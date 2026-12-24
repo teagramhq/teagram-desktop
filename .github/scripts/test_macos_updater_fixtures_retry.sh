@@ -77,6 +77,10 @@ case "$endpoint" in
     if [[ -f "$FAKE_DIR/runs_after_jobs.json" ]]; then
       cp "$FAKE_DIR/runs_after_jobs.json" "$FAKE_DIR/runs_1.json"
       cp "$FAKE_DIR/runs_after_jobs.json" "$FAKE_DIR/runs_2.json"
+    fi
+    # A push lands while this lookup is in flight.
+    if [[ -f "$FAKE_DIR/pull_after_jobs.json" ]]; then
+      cp "$FAKE_DIR/pull_after_jobs.json" "$FAKE_DIR/pull.json"
     fi ;;
   */annotations)
     [[ -z "${FAKE_ANNOTATIONS_FAIL:-}" ]] || { echo "annotations lookup failed" >&2; exit 1; }
@@ -133,7 +137,8 @@ failures=0
 # ANNOTATIONS, HEAD_NOW, EVENT. RUNS and LATER_RUNS are the fixture runs at the
 # head at the first and at every later lookup (default: only the triggering run);
 # NEWER_JOBS and LATER_NEWER_JOBS are a newer run's jobs, likewise. RUNS_AFTER_JOBS
-# replaces the run list once a newer run's jobs were looked up.
+# replaces the run list, and HEAD_AFTER_JOBS the PR head, once a newer run's jobs
+# were looked up.
 run_case() {
   local name="$1" expected_exit="$2" expected_reruns="$3"
   shift 3
@@ -154,6 +159,9 @@ run_case() {
   printf '{"jobs":[%s]}\n' "${LATER_NEWER_JOBS-${NEWER_JOBS-}}" > "$case_dir/newer_jobs_2.json"
   if [[ -n "${RUNS_AFTER_JOBS:-}" ]]; then
     printf '{"workflow_runs":[%s]}\n' "$RUNS_AFTER_JOBS" > "$case_dir/runs_after_jobs.json"
+  fi
+  if [[ -n "${HEAD_AFTER_JOBS:-}" ]]; then
+    printf '{"head":{"sha":"%s"}}\n' "$HEAD_AFTER_JOBS" > "$case_dir/pull_after_jobs.json"
   fi
 
   local exit_code=0
@@ -237,6 +245,13 @@ RUNS="$newer_run,$own_run" FAKE_NEWER_JOBS_FAIL=1 run_case newer_jobs_lookup_fai
 RUNS="$own_run" LATER_RUNS="$newer_done_run,$own_run" NEWER_JOBS="$skipped_job" \
   LATER_NEWER_JOBS="$fixture_job" RUNS_AFTER_JOBS="$newest_run,$newer_done_run,$own_run" \
   run_case relabelled_during_last_job_lookup 0 0
+# A push lands while the last lookup reads a skipped run's jobs.
+RUNS="$own_run" LATER_RUNS="$newer_done_run,$own_run" NEWER_JOBS="$skipped_job" \
+  HEAD_AFTER_JOBS=6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268 \
+  run_case head_moved_during_skipped_job_lookup 0 0
+# A newer attempt starts while the last lookup is polling.
+RUNS="$own_run" LATER_RUNS="$newer_run,$own_run" LATER_NEWER_JOBS="$skipped_job" \
+  FAKE_RUN_ATTEMPT_SEQUENCE="1 1 2" run_case attempt_superseded_while_run_undecided 0 0
 # Another pull request's run at the same head has its own concurrency group.
 RUNS="$other_pr_run,$own_run" NEWER_JOBS="$fixture_job" run_case other_pull_request_same_head 0 1
 RUNS="$fork_run,$own_run" NEWER_JOBS="$fixture_job" run_case fork_run_same_head_and_branch 0 1
