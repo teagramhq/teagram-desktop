@@ -3117,6 +3117,19 @@ TEST_CASE(TelegramdSessionsCannotManageWelcomeMessages) {
 	CHECK(Main::details::welcomeMessagesSupported(stock));
 }
 
+TEST_CASE(TelegramdSessionsCannotUploadVideoProfilePhotos) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto blocked = DcOptions(Environment::Production);
+	blocked.constructBlocked();
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+
+	CHECK(!Main::details::profileVideoUploadSupported(pinned));
+	CHECK(!Main::details::profileVideoUploadSupported(blocked));
+	CHECK(Main::details::profileVideoUploadSupported(stock));
+}
+
 TEST_CASE(ConferenceCallLinkRequestsRequireCallSupport) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));

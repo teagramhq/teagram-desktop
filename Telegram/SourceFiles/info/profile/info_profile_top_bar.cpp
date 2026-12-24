@@ -64,6 +64,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lottie/lottie_animation.h"
 #include "lottie/lottie_multi_player.h"
 #include "main/main_session.h"
+#include "main/session_feature_support.h"
 #include "menu/menu_mute.h"
 #include "settings/settings_credits_graphics.h"
 #include "settings/sections/settings_information.h"
@@ -1466,13 +1467,17 @@ void TopBar::setupUserpicButton(
 
 	const auto chooseFile = [=](ChosenType type) {
 		base::call_delayed(
-			st::defaultRippleAnimation.hideDuration,
-			crl::guard(this, [=] {
-				Editor::PrepareProfileMediaFromFile(
-					this,
-					&controller->window(),
-					editorData(type),
-					chosenMediaCallback(type));
+			st::defaultRippleAnimation.hideDuration, crl::guard(this, [=] {
+				if (Main::details::profileVideoUploadSupported(
+						_peer->session().mtp().dcOptions())) {
+					Editor::PrepareProfileMediaFromFile(
+						this, &controller->window(), editorData(type),
+						chosenMediaCallback(type));
+				} else {
+					Editor::PrepareProfilePhotoFromFile(
+						this, &controller->window(), editorData(type),
+						choosePhotoCallback(type));
+				}
 			}));
 	};
 

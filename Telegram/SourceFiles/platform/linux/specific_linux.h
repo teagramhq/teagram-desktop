@@ -28,8 +28,7 @@ inline bool PreventsQuit(Core::QuitReason reason) {
 	return false;
 }
 
-void ActivateThisProcess();
-inline void ActivateThisProcess(not_null<QWidget *>) {}
+void ActivateThisProcess(not_null<QWidget *> window);
 inline bool IsApplicationActiveForRegression() { return true; }
 inline void LogWindowActivationStateForRegression(not_null<QWidget *>) {}
 

@@ -337,6 +337,11 @@ welcomeMessagesSupported(const MTP::DcOptions &options) {
 	return !(options.hasCustomServer() || options.blocked());
 }
 
+[[nodiscard]] inline bool
+profileVideoUploadSupported(const MTP::DcOptions &options) {
+	return !(options.hasCustomServer() || options.blocked());
+}
+
 template <typename Peer>
 [[nodiscard]] inline bool noForwardsSupportedForPeer(const Peer &peer) {
 	return noForwardsSupported(peer->session().mtp().dcOptions());

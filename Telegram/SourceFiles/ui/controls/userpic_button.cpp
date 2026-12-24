@@ -54,6 +54,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_session_controller.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "main/session_feature_support.h"
 #include "apiwrap.h"
 #include "api/api_peer_photo.h"
 #include "styles/style_chat.h"
@@ -252,7 +253,12 @@ void UserpicButton::prepare() {
 }
 
 void UserpicButton::setVideoAllowed(bool allowed) {
-	_videoAllowed = allowed;
+	const auto session = _peer		   ? &_peer->session()
+						 : _controller ? &_controller->session()
+									   : nullptr;
+	_videoAllowed = allowed && session
+					&& Main::details::profileVideoUploadSupported(
+						session->mtp().dcOptions());
 }
 
 void UserpicButton::showCustomOnChosen() {

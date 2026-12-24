@@ -953,6 +953,14 @@ bool UnpackUpdate(const QString &filepath) {
 			LOG(("Update Error: cant write version file '%1'").arg(tempDirPath + u"/version"_q));
 			return false;
 		}
+		fVersion.write((const char *)&versionNum, sizeof(VersionInt));
+		if (versionNum == 0x7FFFFFFF) { // alpha version
+			fVersion.write((const char *)&alphaVersion, sizeof(quint64));
+		} else {
+			fVersion.write((const char *)&versionLen, sizeof(VersionInt));
+			fVersion.write((const char *)&versionStr[0], versionLen);
+		}
+		fVersion.close();
 	}
 
 	QFile readyFile(readyFilePath);

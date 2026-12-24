@@ -813,14 +813,8 @@ QImage DefaultApplicationIcon() {
 	return Window::Logo();
 }
 
-void ActivateThisProcess() {
-	const auto window = Core::IsAppLaunched()
-		? Core::App().activeWindow()
-		: nullptr;
-	if (window) {
-		base::Platform::ActivateThisProcessWindow(
-			window->widget()->winId());
-	}
+void ActivateThisProcess(not_null<QWidget *> window) {
+	base::Platform::ActivateThisProcessWindow(window->winId());
 }
 
 QString ApplicationIconName() {
