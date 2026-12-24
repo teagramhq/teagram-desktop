@@ -11764,6 +11764,7 @@ struct NativeLifecycleResults {
 			"account-lifecycle-prerequisites",
 			"username-retry-unlock",
 			"username-mismatch-error-line",
+			"logout-cleanup-failure-message",
 			"legacy-cleanup-symlink",
 			"cache-callback-timeout",
 			"account-authorization-lifecycle",
@@ -21701,6 +21702,82 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	return submitAfterMismatch();
 }
 
+[[nodiscard]] bool LogoutCleanupFailureShowsLocalSaveError() {
+	auto &domain = Core::App().domain();
+	const auto primary = Core::App().activePrimaryWindow();
+	if (!primary) {
+		return false;
+	}
+	const auto account = domain.add(MTP::Environment::Production);
+	const auto failCleanupVariable
+		= QByteArray("TDESKTOP_FAIL_ACCOUNT_RESET_CLEANUP_PATH");
+	auto bindingFiles = QStringList();
+	const auto fixtureCleanup = gsl::finally([&] {
+		qunsetenv(failCleanupVariable.constData());
+		primary->hideLayer(anim::type::instant);
+		static_cast<void>(Storage::details::Sync());
+		for (const auto &path : bindingFiles) {
+			QFile::remove(path);
+		}
+		QCoreApplication::processEvents();
+		domain.removeRedundantAccounts();
+		QCoreApplication::processEvents();
+	});
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 11,
+		.userIdKnown = true,
+		.userId = 12,
+	};
+	if (!account->local().ensureServerCacheBinding(binding)
+		|| !Storage::details::Sync()) {
+		return false;
+	}
+	bindingFiles = account->local().serverCacheBindingFilesForRegressionTest();
+	const auto bindingPath
+		= ranges::find_if(bindingFiles, [](const QString &path) {
+			  return QFileInfo::exists(path);
+		  });
+	if (bindingPath == bindingFiles.end()) {
+		return false;
+	}
+	const auto errorShown = [&] {
+		const auto widgets = primary->widget()->findChildren<QWidget *>();
+		return ranges::any_of(widgets, [](QWidget *widget) {
+			const auto label = dynamic_cast<Ui::FlatLabel *>(widget);
+			return label
+				   && label->accessibilityName()
+						  == Lang::Hard::SecureSaveError();
+		});
+	};
+	if (errorShown()) {
+		return false;
+	}
+	qputenv(failCleanupVariable.constData(), bindingPath->toUtf8());
+	Tests::AccountLifecycleRegressionAccess::interceptNextLogout(*account);
+	account->logOut();
+	Tests::AccountLifecycleRegressionAccess::completeInterceptedLogout(
+		*account);
+	if (!WaitForRegressionCondition(errorShown, 10'000)) {
+		return false;
+	}
+	qunsetenv(failCleanupVariable.constData());
+
+	// A later good write clears the recorded failure for this account path.
+	auto retried = false;
+	auto retrySucceeded = false;
+	account->local().ensureServerCacheBindingAsync(
+		binding, std::make_shared<Storage::details::WriteCancellation>(),
+		[&](bool written) {
+			retrySucceeded = written;
+			retried = true;
+		});
+	return Storage::details::Sync(account->local().basePath())
+		   && WaitForRegressionCondition([&] { return retried; })
+		   && retrySucceeded
+		   && !Storage::details::HasWriteFailure(account->local().basePath());
+}
+
 [[nodiscard]] int StartAccountLifecycleRegression(Fn<void(int)> done) {
 	auto nativeLifecycleResults = std::make_shared<NativeLifecycleResults>();
 	const auto injectedFailCases
@@ -21785,6 +21862,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		  && !shouldInjectFailure("username-mismatch-error-line");
 	nativeLifecycleResults->Report("username-mismatch-error-line",
 								   usernameMismatchErrorPassed);
+	nativeLifecycleResults->StartCase("logout-cleanup-failure-message");
+	const auto logoutCleanupMessagePassed
+		= LogoutCleanupFailureShowsLocalSaveError()
+		  && !shouldInjectFailure("logout-cleanup-failure-message");
+	nativeLifecycleResults->Report("logout-cleanup-failure-message",
+								   logoutCleanupMessagePassed);
 	nativeLifecycleResults->StartCase("legacy-cleanup-symlink");
 	const auto legacyCleanupPassed
 		= RunLegacyCleanupSymlinkRegression(fixtures)

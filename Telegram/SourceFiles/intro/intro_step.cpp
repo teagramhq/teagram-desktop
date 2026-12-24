@@ -304,7 +304,7 @@ void Step::createSession(
 	const auto showSessionError = crl::guard(this, [=] {
 		sessionCreationFailed();
 		const auto strong = weakAccount.get();
-		if (strong && !strong->sessionExists()) {
+		if (!strong || !strong->sessionExists()) {
 			showError(rpl::single(Lang::Hard::ServerError()));
 		}
 	});

@@ -2256,8 +2256,9 @@ void Account::loggedOut(UserId sessionUserId,
 	if (const auto window = Core::App().activePrimaryWindow()) {
 		local().reset(crl::guard(window, [=](bool cleaned) {
 			if (!cleaned) {
-				window->showBox(Ui::MakeInformBox(Lang::Hard::ServerError()),
-								Ui::LayerOption::KeepOther, anim::type::normal);
+				window->showBox(
+					Ui::MakeInformBox(Lang::Hard::SecureSaveError()),
+					Ui::LayerOption::KeepOther, anim::type::normal);
 			}
 		}));
 	} else {
