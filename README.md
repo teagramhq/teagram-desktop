@@ -37,7 +37,7 @@ You need a Mac with Apple silicon and macOS 13 or later, and the address of a Te
 
 Your account is on a Teagram server. Teagram for Mac signs in to your own server or one you're invited to. To run your own, use [Teagram Server](https://github.com/teagramhq/teagram-server) and its [self-hosting guide](https://github.com/teagramhq/teagram-server/blob/main/docs/self-hosting.md). [Server enrollment](docs/server_enrollment.md) explains how the app checks a server.
 
-Published builds update themselves. Teagram checks GitHub when it starts and once a day, downloads a newer build, verifies its signature and restarts when you're not using it. You can turn this off with Update automatically in Settings > Advanced. After an update, macOS may ask again for permissions such as microphone or camera access.
+Published builds update themselves. Teagram checks GitHub when it starts and once a day, downloads a newer build, verifies its signature and restarts when you're not using it. After you sign in, you can turn this off with Update automatically in Settings > Advanced. After an update, macOS may ask again for permissions such as microphone or camera access.
 
 ## Features
 
@@ -68,7 +68,7 @@ cd Telegram
 cmake --build ../out --config Debug --parallel
 ```
 
-The library step downloads and builds the dependencies into `Libraries` and `ThirdParty` folders next to your clone, which takes a long time. The app is built at `out/Debug/Teagram.app` in the clone. A build made this way updates itself too, and it counts any published build as newer, so the newest one can replace it. To keep your own build, turn off Update automatically in Settings > Advanced when you first open it.
+The library step downloads and builds the dependencies into `Libraries` and `ThirdParty` folders next to your clone, which takes a long time. The app is built at `out/Debug/Teagram.app` in the clone. A build made this way updates itself too, and it counts any published build as newer, so the newest one can replace it, even while the sign-in screen is open. To keep your own build, copy `Teagram.app` somewhere else before you first open it. After you sign in, you can turn off Update automatically in Settings > Advanced.
 
 ## Documentation
 
