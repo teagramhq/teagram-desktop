@@ -87,7 +87,7 @@ enum class ServerCacheBindingStatus {
 
 enum class MtpAuthorizationWriteFailure {
 	Intent,
-	Stale, // The serializer withdrew the snapshot, nothing failed on disk.
+	Stale,
 	Snapshot,
 };
 

@@ -1059,7 +1059,6 @@ bool Account::createSession(
 		const auto beginAuthorizationWrite = crl::guard(this, [=] {
 			if (_pendingSessionCreation != pending || _loggingOut
 				|| !isCurrentAuthorizationSnapshot(pending)) {
-				// done() must not run before createSession() has returned.
 				crl::on_main(this, [=] {
 					finishPendingSessionCreation(pending, false);
 				});
@@ -1893,8 +1892,6 @@ bool Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 			_local->writeServerReenrollmentTombstoneAsync(crl::guard(
 				this, [this, done = std::move(done)](bool written) mutable {
 					if (written) {
-						// Stop the pinned account only once the wipe intent
-						// is written, so a failed write leaves it running.
 						cancelServerEndpointRefresh();
 						_mtp->stopForServerEnrollment();
 					} else {
@@ -2161,8 +2158,6 @@ bool Account::checkForUpdates(const MTP::Response &message) {
 	if (!updates.read(from, from + message.reply.size())) {
 		return false;
 	}
-	// Until the session is published nothing else acts on a forced logout,
-	// so the pending attempt is rejected here, before its write can publish.
 	if (const auto pending = _pendingSessionCreation;
 		pending && Api::HasForceLogoutNotification(updates)
 		&& pending->recordAuthorizationFailure()) {

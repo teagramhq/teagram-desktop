@@ -3809,7 +3809,6 @@ RestartDomain(Main::Domain &domain,
 [[nodiscard]] MTPUser RegressionUser(UserId id, bool self, const QString &phone,
 									 bool premium = false);
 
-// A login has no session yet, so no Updates object sees the notification.
 [[nodiscard]] bool PendingSessionRejectsForcedLogout(Main::Domain &domain) {
 	const auto name = u"main-4773-pending-forced-logout-regression"_q;
 	const auto localKey = RegressionAuthKey(0x47);
@@ -3844,7 +3843,6 @@ RestartDomain(Main::Domain &domain,
 	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
 								std::make_unique<Main::SessionSettings>(),
 								[=](bool created) { *result = created; });
-	// Drain the cache binding, so that the authorization write gets queued.
 	static_cast<void>(Storage::details::Sync(account->local().basePath()));
 	QCoreApplication::processEvents();
 	if (*result
@@ -21870,7 +21868,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	qunsetenv(failCleanupVariable.constData());
 
-	// A later good write clears the recorded failure for this account path.
 	auto retried = false;
 	auto retrySucceeded = false;
 	account->local().ensureServerCacheBindingAsync(
@@ -22827,8 +22824,6 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 
 	{
-		// Logout keeps the authorization failure marker: only an account
-		// that had a failed write may come back blocked.
 		const auto logoutBinding = Storage::ServerCacheBinding{
 			.fingerprintKnown = true,
 			.fingerprint = originalFingerprint,

@@ -1942,12 +1942,10 @@ TEST_CASE(AccountResetDirectoryCleanupCompletesWhenQuitting) {
 	Storage::details::QueueAccountResetWrites(
 		basePath, [] { return true; }, [] { return true; }, [] { return true; },
 		[=] {
-			// Slow enough to be unfinished unless shutdown waits for it.
 			std::this_thread::sleep_for(std::chrono::milliseconds(200));
 			return QDir(tempPath).removeRecursively();
 		},
 		nullptr);
-	// No GUI event runs between the queued reset and the shutdown drain.
 	Storage::details::DrainWritesForShutdownForTest();
 	CHECK(!QDir(tempPath).exists());
 }

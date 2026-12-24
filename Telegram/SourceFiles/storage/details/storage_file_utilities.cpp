@@ -593,7 +593,6 @@ void AsyncWriteManager::drain() {
 		}
 		_manager.reset();
 	}
-	// The writes drained above may have started the last workers.
 	auto lock = std::unique_lock(WorkersMutex);
 	WorkersFinished.wait(lock, [] { return !RunningWorkers; });
 }

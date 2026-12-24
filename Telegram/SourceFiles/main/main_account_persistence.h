@@ -18,7 +18,6 @@ struct ServerCacheBinding;
 
 namespace Main::details {
 
-// Empty means the snapshot was rejected.
 [[nodiscard]] QByteArray
 WithMtpAuthorizationUserId(QByteArray serialized, uint64 userId, bool hasKeys);
 

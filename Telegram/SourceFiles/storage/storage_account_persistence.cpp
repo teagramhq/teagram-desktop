@@ -529,8 +529,6 @@ void details::QueueAccountResetWrites(const QString &basePath,
 		accepted = writeMtpData() && accepted;
 		details::QueueFileOperation(u"account-reset-cleanup"_q, basePath,
 									std::move(cleanupFiles));
-		// Started by the writer, not by a GUI callback, so that quitting
-		// with the reset still queued removes the directories too.
 		details::QueueWorkerOperation(u"account-reset-directories"_q, basePath,
 									  std::move(cleanupDirectories));
 	}
