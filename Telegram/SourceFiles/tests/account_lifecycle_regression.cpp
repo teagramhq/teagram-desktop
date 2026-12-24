@@ -24976,6 +24976,11 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 																		 : 0);
 		const auto clearTombstoneFailure = gsl::finally(
 			[] { Storage::SetServerReenrollmentWriteFailuresForTest(0); });
+		leaving->mtp().resume();
+		if (!leaving->mtp().isServerEnrollmentNetworkAllowed()) {
+			return failAccountLifecycle(
+				"account-switch re-enrollment fixture is not running");
+		}
 		Storage::details::PauseWriteSchedulingForTest();
 		auto switchWritesPaused = true;
 		const auto resumeSwitchWrites = gsl::finally([&] {
@@ -24984,10 +24989,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			}
 		});
 		auto switchCompletion = std::optional<bool>();
+		auto runningAtCompletion = false;
 		if (!leaving->beginServerReenrollment(
 				Main::details::ServerReenrollmentPrompt::
 					DestructiveConfirmation,
-				true, [&](bool written) { switchCompletion = written; })) {
+				true, [&](bool written) {
+					runningAtCompletion
+						= leaving->mtp().isServerEnrollmentNetworkAllowed();
+					switchCompletion = written;
+				})) {
 			return failAccountLifecycle(
 				"account-switch fixture did not start re-enrollment");
 		}
@@ -25010,6 +25020,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			|| !WaitForMainQueueBarrier()) {
 			return failAccountLifecycle(
 				"account-switch re-enrollment did not report its write");
+		}
+		if (runningAtCompletion != failTombstone) {
+			return failAccountLifecycle(
+				"re-enrollment stopped the account without its wipe intent");
 		}
 		if (failTombstone) {
 			Storage::details::ClearWriteFailuresForTest();

@@ -169,6 +169,8 @@ public:
 	[[nodiscard]] std::optional<QByteArray>
 	serializeMtpAuthorization(UserId userId) const;
 	void setMtpAuthorization(const QByteArray &serialized);
+	// Write the wipe intent before stopping the pinned account. The next
+	// launch owns the destructive cleanup and only then returns to enrollment.
 	[[nodiscard]] bool
 	beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 							bool accepted, Fn<void(bool)> done);

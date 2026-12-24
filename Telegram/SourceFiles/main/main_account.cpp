@@ -1887,12 +1887,15 @@ bool Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 				return false;
 			}
 			cancelPendingSessionCreation();
-			cancelServerEndpointRefresh();
-			_mtp->stopForServerEnrollment();
 			++_serverReenrollmentsQueued;
 			_local->writeServerReenrollmentTombstoneAsync(crl::guard(
 				this, [this, done = std::move(done)](bool written) mutable {
-					if (!written) {
+					if (written) {
+						// Stop the pinned account only once the wipe intent
+						// is written, so a failed write leaves it running.
+						cancelServerEndpointRefresh();
+						_mtp->stopForServerEnrollment();
+					} else {
 						--_serverReenrollmentsQueued;
 						if (&_domain->active() != this) {
 							const auto domain = _domain;
