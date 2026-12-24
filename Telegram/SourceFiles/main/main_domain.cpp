@@ -435,6 +435,12 @@ void Domain::addLinkedServerActivated(MTP::Environment environment,
 		Ui::Toast::Show(tr::lng_teagram_link_add_server_failed(tr::now));
 		return;
 	}
+	if (!keepPreferencesForLinkedServer()) {
+		LOG(("Fragment Link Error: could not persist the linked-server "
+			 "enrollment marker."));
+		Ui::Toast::Show(tr::lng_teagram_link_add_server_failed(tr::now));
+		return;
+	}
 	const auto account = addWithConfig(std::move(config), *mainDcId);
 	account->setPendingLinkedServer(std::move(linkedServer));
 	Core::App().ensureSeparateWindowFor(account);
@@ -531,6 +537,8 @@ void Domain::watchSession(not_null<Account*> account) {
 		| rpl::filter([=](Session *session) { return session != nullptr; })
 		| rpl::on_next(
 			[=](Session *session) {
+				// From here on a logout resets preferences as usual.
+				_local->clearLinkedEnrollmentMarker();
 				scheduleWriteAccounts();
 
 				session->data().unreadBadgeChanges()

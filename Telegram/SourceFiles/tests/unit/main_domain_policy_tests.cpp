@@ -916,6 +916,9 @@ TEST_CASE(RejectedPasscodeFallbackKeepsShutdownAccountSnapshot) {
 namespace Main {
 
 struct DomainTestAccess {
+	static bool keepPreferencesForLinkedServer(Domain &domain) {
+		return domain.keepPreferencesForLinkedServer();
+	}
 	template <typename App>
 	static void removePasscodeIfEmptyAfterStarting(Domain &domain, App &app) {
 		domain._active = domain.accounts().front().account.get();
@@ -1088,6 +1091,50 @@ TEST_CASE(MultipleSignedOutSlotsResetOnlyAfterLogout) {
 	CHECK_EQ(Local::resetCallCountForTest(), 0);
 	CHECK_EQ(enrollmentApp.settingsSaves, 0);
 	CHECK(enrollmentApp.locked);
+}
+
+TEST_CASE(LinkedServerEnrollmentPreservesPreferencesAcrossRestart) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto resetsAfterRestart = [](const QString &dataName, bool linked) {
+		{
+			auto domain = Main::Domain(dataName);
+			domain.local().startFromScratch();
+			if (linked) {
+				CHECK(Main::DomainTestAccess::keepPreferencesForLinkedServer(
+					domain));
+			}
+			CHECK(domain.local().writeAccounts(true));
+		}
+		Storage::details::Sync();
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(QByteArray())
+			  == Storage::StartResult::Success);
+		CHECK_EQ(int(restarted.accounts().size()), 1);
+		if (restarted.accounts().size() != 1) {
+			return -1;
+		}
+		CHECK(!restarted.accounts().front().account->sessionExists());
+		auto app = Main::MainDomainAppStub();
+		Local::clearResetCallCountForTest();
+		Main::DomainTestAccess::removePasscodeIfEmptyAfterStarting(restarted,
+																   app);
+		return Local::resetCallCountForTest();
+	};
+
+	CHECK_EQ(resetsAfterRestart(u"restart-without-link"_q, false), 1);
+	CHECK_EQ(resetsAfterRestart(u"restart-after-link"_q, true), 0);
+
+	// A forgotten passcode starts over, so the marker must not outlive it.
+	auto domain = Main::Domain(u"restart-after-link"_q);
+	domain.local().startFromScratch();
+	CHECK(!domain.local().hasLinkedEnrollmentMarker());
 }
 
 TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {

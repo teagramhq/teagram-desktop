@@ -192,6 +192,9 @@ public:
 	void writeAccountsAsync(Fn<void(bool)> done);
 	[[nodiscard]] bool writeAccountsSaveFailureMarker();
 	[[nodiscard]] bool consumeAccountsSaveFailureMarker();
+	[[nodiscard]] bool writeLinkedEnrollmentMarker();
+	[[nodiscard]] bool hasLinkedEnrollmentMarker() const;
+	void clearLinkedEnrollmentMarker();
 	void startFromScratch();
 
 	[[nodiscard]] bool checkPasscode(const QByteArray &passcode) const;

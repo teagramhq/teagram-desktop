@@ -119,6 +119,7 @@ private:
 								const AccountWindowCheck &hasSeparateWindow,
 								const PasscodeCleanup &removePasscodeIfEmpty);
   template <typename Application> bool removePasscodeIfEmpty(Application &app);
+  [[nodiscard]] bool keepPreferencesForLinkedServer();
   template <typename Application>
   void removePasscodeIfEmptyAfterStarting(Application &app);
   static void showPasscodeSaveFailure();

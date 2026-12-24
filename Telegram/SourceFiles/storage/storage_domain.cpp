@@ -47,24 +47,12 @@ using Core::MacProtectedPath::Operation;
 	return BaseGlobalPath() + u"accounts_save_failed"_q;
 }
 
-[[nodiscard]] QString ComputeKeyName(const QString &dataName) {
-	// We dropped old test authorizations when migrated to multi auth.
-	//return "key_" + dataName + (cTestMode() ? "[test]" : "");
-	return "key_" + dataName;
+[[nodiscard]] QString LinkedEnrollmentMarkerPath() {
+	return BaseGlobalPath() + u"linked_enrollment"_q;
 }
 
-} // namespace
-
-Domain::Domain(not_null<Main::Domain *> owner, const QString &dataName)
-	: _owner(owner), _dataName(dataName),
-	  _accountsWriteCoordinator(
-		  std::make_shared<AccountsWriteSnapshot::Coordinator>()) {}
-
-Domain::~Domain() = default;
-
-bool Domain::writeAccountsSaveFailureMarker() {
+[[nodiscard]] bool WriteGlobalMarker(const QString &path) {
 	const auto directory = BaseGlobalPath();
-	const auto path = AccountsSaveFailureMarkerPath();
 	if (!CheckDomainPath(Operation::Stat, directory, Q_FUNC_INFO)) {
 		return false;
 	} else if (!QDir().exists(directory)
@@ -83,22 +71,61 @@ bool Domain::writeAccountsSaveFailureMarker() {
 	return marker.commit();
 }
 
-bool Domain::consumeAccountsSaveFailureMarker() {
-	const auto path = AccountsSaveFailureMarkerPath();
-	if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)
-		|| !QFileInfo::exists(path)) {
+[[nodiscard]] bool GlobalMarkerExists(const QString &path) {
+	return CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)
+		   && QFileInfo::exists(path);
+}
+
+[[nodiscard]] bool RemoveGlobalMarker(const QString &path,
+									  const QString &name) {
+	if (!GlobalMarkerExists(path)) {
 		return false;
-	}
-	// A marker that stays would report the same failure on every launch.
-	if (!CheckDomainPath(Operation::Unlink, path, Q_FUNC_INFO)) {
-		LOG(("Storage Error: not allowed to remove accounts save failure "
-			 "marker."));
+	} else if (!CheckDomainPath(Operation::Unlink, path, Q_FUNC_INFO)) {
+		LOG(("Storage Error: not allowed to remove %1 marker.").arg(name));
 		return false;
 	} else if (!QFile::remove(path)) {
-		LOG(("Storage Error: could not remove accounts save failure marker."));
+		LOG(("Storage Error: could not remove %1 marker.").arg(name));
 		return false;
 	}
 	return true;
+}
+
+[[nodiscard]] QString ComputeKeyName(const QString &dataName) {
+	// We dropped old test authorizations when migrated to multi auth.
+	// return "key_" + dataName + (cTestMode() ? "[test]" : "");
+	return "key_" + dataName;
+}
+
+} // namespace
+
+Domain::Domain(not_null<Main::Domain *> owner, const QString &dataName)
+	: _owner(owner), _dataName(dataName),
+	  _accountsWriteCoordinator(
+		  std::make_shared<AccountsWriteSnapshot::Coordinator>()) {}
+
+Domain::~Domain() = default;
+
+bool Domain::writeAccountsSaveFailureMarker() {
+	return WriteGlobalMarker(AccountsSaveFailureMarkerPath());
+}
+
+bool Domain::consumeAccountsSaveFailureMarker() {
+	// A marker that stays would report the same failure on every launch.
+	return RemoveGlobalMarker(AccountsSaveFailureMarkerPath(),
+							  u"accounts save failure"_q);
+}
+
+bool Domain::writeLinkedEnrollmentMarker() {
+	return WriteGlobalMarker(LinkedEnrollmentMarkerPath());
+}
+
+bool Domain::hasLinkedEnrollmentMarker() const {
+	return GlobalMarkerExists(LinkedEnrollmentMarkerPath());
+}
+
+void Domain::clearLinkedEnrollmentMarker() {
+	static_cast<void>(RemoveGlobalMarker(LinkedEnrollmentMarkerPath(),
+										 u"linked enrollment"_q));
 }
 
 StartResult Domain::start(const QByteArray &passcode) {
@@ -571,6 +598,7 @@ AccountsWriteSnapshot::writeAccountsResult(bool sync) const {
 }
 
 void Domain::startFromScratch() {
+	clearLinkedEnrollmentMarker();
 	startWithSingleAccount(
 		QByteArray(),
 		std::make_unique<Main::Account>(_owner, _dataName, 0));

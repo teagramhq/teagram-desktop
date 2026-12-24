@@ -49,11 +49,22 @@ bool Domain::removePasscodeIfEmpty(Application &app) {
 	return true;
 }
 
+// Opening a linked server is not a logout, so the next launch must not treat
+// the signed-out slots it leaves behind as one.
+inline bool Domain::keepPreferencesForLinkedServer() {
+	for (const auto &entry : _accounts) {
+		if (entry.account->sessionExists()) {
+			return true;
+		}
+	}
+	return _local->writeLinkedEnrollmentMarker();
+}
+
 template <typename Application>
 void Domain::removePasscodeIfEmptyAfterStarting(Application &app) {
-	// No logout happened here, so several signed-out slots, as linked
-	// server enrollment leaves them, keep the global preferences.
-	if (_accounts.size() == 1) {
+	// No logout happened here, so several signed-out slots, or the one that
+	// linked server enrollment left, keep the global preferences.
+	if (_accounts.size() == 1 && !_local->hasLinkedEnrollmentMarker()) {
 		removePasscodeIfEmpty(app);
 	}
 }
