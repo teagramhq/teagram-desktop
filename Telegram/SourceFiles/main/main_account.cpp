@@ -875,23 +875,18 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 			}
 			return;
 		}
-		weak->_local->writeServerReenrollmentTombstoneAsync(
-			acceptedFingerprint,
-			[weak, done = std::move(done)](bool written) mutable {
+		details::WriteServerReenrollmentMarker(
+			weak->_local.get(), acceptedFingerprint,
+			[weak, done = std::move(done)](bool ready) {
 				if (!weak) {
 					return;
 				}
-				if (!written && !weak->_local->serverReenrollmentPending()) {
+				if (!ready) {
 					weak->_local->releaseServerReenrollmentSlot();
-					LOG(("MTP Error: could not persist a server re-enrollment "
-						 "marker."));
 					if (done) {
 						done(false);
 					}
 					return;
-				} else if (!written) {
-					LOG(("MTP Warning: server re-enrollment marker rewrite "
-						 "failed; the existing marker remains."));
 				}
 				if (!weak->_mtp) {
 					if (done) {

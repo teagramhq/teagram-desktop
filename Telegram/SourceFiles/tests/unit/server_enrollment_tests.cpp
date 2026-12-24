@@ -1702,6 +1702,67 @@ TEST_CASE(UnwritableAcceptedServerKeyStopsTheReenrollmentMarker) {
 	CHECK(!account->readServerReenrollmentPending());
 }
 
+// An earlier marker must not stand in for the key the user accepts now: the
+// wipe may go ahead only once that fingerprint is stored.
+TEST_CASE(EarlierReenrollmentMarkerDoesNotCoverAnUnstoredAcceptedKey) {
+	auto directory = QTemporaryDir();
+	const auto previous = QDir::currentPath();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restore = gsl::finally([&] { QDir::setCurrent(previous); });
+	const auto dataName = u"reenrollment-unstored-accepted-key"_q;
+	auto domain = Main::Domain(dataName);
+	auto owner = Main::Account(&domain, dataName, 0);
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	const auto dataNameKey = quint64(47);
+	auto account = std::make_unique<Storage::Account>(
+		tdataPath + u"account/"_q, MakeEnrollmentStorageKey(),
+		MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
+		tdataPath + u"temp/"_q, tdataPath + u"database/"_q,
+		Storage::FileKey(dataNameKey), false, &owner);
+	const auto write = [&](uint64 acceptedFingerprint) {
+		account->setServerReenrollmentTombstoneWriteRunnerForTest(
+			[](Fn<void()> task) {
+				auto worker = std::thread(
+					[task = std::move(task)]() mutable { task(); });
+				worker.join();
+			});
+		auto result = std::optional<bool>();
+		auto loop = QEventLoop();
+		Main::details::WriteServerReenrollmentMarker(
+			account.get(), acceptedFingerprint, [&](bool ready) {
+				result = ready;
+				loop.quit();
+			});
+		if (!result) {
+			QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+			loop.exec();
+		}
+		return result;
+	};
+	const auto fingerprint = MakeEnrollmentServerKey()->fingerprint();
+	CHECK(account->writeServerReenrollmentTombstone());
+
+	// With no key accepted the earlier marker is enough.
+	account->failServerReenrollmentTombstoneWriteForTest();
+	CHECK(write(0) == std::optional<bool>(true));
+
+	// Directories in place of both file names the writer tries make it fail.
+	const auto record = tdataPath + u"server_accepted_key_"_q
+						+ Storage::details::ToFilePart(dataNameKey);
+	CHECK(QDir().mkpath(record + u"s"_q));
+	CHECK(QDir().mkpath(record + u"0"_q));
+	CHECK(write(fingerprint) == std::optional<bool>(false));
+
+	CHECK(QDir(record + u"s"_q).removeRecursively());
+	CHECK(QDir(record + u"0"_q).removeRecursively());
+	CHECK(write(fingerprint) == std::optional<bool>(true));
+	CHECK(account->acceptedServerFingerprint()
+		  == std::optional<uint64>(fingerprint));
+}
+
 // Confirming a copied pin's identity change runs the account-local operations
 // the confirm box runs: the destructive gate, the durable tombstone and the
 // in-place completion. The presented key is then enrolled on the new account

@@ -34,6 +34,13 @@ enum class ServerReenrollmentPrompt {
 [[nodiscard]] bool CanReenrollServerPin(bool hasPinnedKey, bool pinAuthorized,
 										bool inheritedPinTrust);
 
+// Writes the accepted key and the marker that makes the account be wiped.
+// done(true) lets the wipe start now. A nonzero fingerprint must be written
+// by this call; without one an earlier marker is enough.
+void WriteServerReenrollmentMarker(not_null<Storage::Account *> local,
+								   uint64 acceptedFingerprint,
+								   Fn<void(bool)> done);
+
 template <typename OnRejected>
 [[nodiscard]] bool CanCompleteServerReenrollmentInPlace(
 	bool hasMtp, bool hasSession, bool hasInheritedPinTrust,

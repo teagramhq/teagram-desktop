@@ -26,6 +26,27 @@ bool CanReenrollServerPin(bool hasPinnedKey, bool pinAuthorized,
 	return hasPinnedKey && (pinAuthorized || inheritedPinTrust);
 }
 
+void WriteServerReenrollmentMarker(not_null<Storage::Account *> local,
+								   uint64 acceptedFingerprint,
+								   Fn<void(bool)> done) {
+	local->writeServerReenrollmentTombstoneAsync(
+		acceptedFingerprint, [=, done = std::move(done)](bool written) {
+			const auto ready = written
+							   || (!acceptedFingerprint
+								   && local->serverReenrollmentPending());
+			if (!ready) {
+				LOG(("MTP Error: could not persist a server re-enrollment "
+					 "marker."));
+			} else if (!written) {
+				LOG(("MTP Warning: server re-enrollment marker rewrite "
+					 "failed; the existing marker remains."));
+			}
+			if (done) {
+				done(ready);
+			}
+		});
+}
+
 bool ShouldBlockRestoredSessionWithoutServerPin(
 		bool hasRestoredUserId,
 		bool hasReadableServerPin) {
