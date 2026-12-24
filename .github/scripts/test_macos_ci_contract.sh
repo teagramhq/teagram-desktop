@@ -561,6 +561,19 @@ if [[ "$*" == *'/actions/workflows/mac.yml/runs'* ]]; then
   fi
   exit 0
 fi
+if [[ "$*" == *'/actions/workflows/macos_updater_fixtures.yml/runs'* ]]; then
+  printf '%s\n' "$*" >> "$FAKE_GH_LOG"
+  if [[ -n "${FAKE_GH_FIXTURE_RUNS_DIR:-}" ]]; then
+    branch=''
+    if [[ "$*" =~ branch=([^[:space:]]+) ]]; then
+      branch="${BASH_REMATCH[1]}"
+    fi
+    cat "$FAKE_GH_FIXTURE_RUNS_DIR/$branch.json" 2>/dev/null || printf '%s' '{"workflow_runs":[]}'
+  else
+    printf '{"workflow_runs":[%s]}' "${FAKE_GH_FIXTURE_RUNS:-}"
+  fi
+  exit 0
+fi
 if [[ "$*" == *'/compare/'* ]]; then
   cat "$FAKE_GH_COMPARE_FILE"
   exit 0
@@ -634,6 +647,8 @@ case "$*" in
   *'/runs/12/cancel'*) [[ "$FAKE_GH_CANCEL" == ok ]] && exit 0; printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2; exit 1 ;;
   *'/runs/19/cancel'*) [[ "$FAKE_GH_CANCEL" == ok ]] && exit 0; printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2; exit 1 ;;
   *'/runs/20/cancel'*) [[ "$FAKE_GH_CANCEL" == ok ]] && exit 0; printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2; exit 1 ;;
+  *'/runs/41/cancel'*) printf 'gh: Cannot cancel a workflow run that is completed. (HTTP 409)\n' >&2; exit 1 ;;
+  *'/runs/42/cancel'*) [[ "${FAKE_GH_FIXTURE_CANCEL:-ok}" == ok ]] && exit 0; printf 'gh: Resource not accessible by integration (HTTP 403)\n' >&2; exit 1 ;;
   *'/labels/macos-build'*) [[ "$FAKE_GH_LABEL" == present ]] && exit 0; printf 'gh: Label does not exist (HTTP 404)\n' >&2; exit 1 ;;
 esac
 exit 0
@@ -801,6 +816,17 @@ if ! grep -Fxq 'eligible=true' "$temp_dir/approval/output"; then
   printf 'The current approval workflow must retain an existing approval.\n' >&2
   exit 1
 fi
+# Both validators judge each open PR head. They must accept this workflow, and a
+# head from before it cancelled updater fixture runs.
+for validator_step in "$approval_guard_step" "$approval_rollout_step"; do
+  sed -n '/^ *approval_workflow_has_push_cleanup() {$/,/^ *}$/p' <<< "$validator_step" \
+    > "$temp_dir/approval/validator.sh"
+  for head_workflow in "$temp_dir/approval/fallback-workflow.yml" "$approval_workflow"; do
+    bash -c 'source "$1"; approval_workflow_has_push_cleanup "$2"' validator \
+      "$temp_dir/approval/validator.sh" "$head_workflow" \
+      || contract_fail "Both approval validators must accept $head_workflow."
+  done
+done
 mkdir -p "$temp_dir/approval/pull-requests"
 jq -cn --arg repo 'teagramhq/teagram-desktop' --arg sha "$approval_head_sha" \
   '{state:"open",base:{ref:"dev"},head:{sha:$sha,repo:{full_name:$repo}},labels:[{name:"macos-build"}]}' \
@@ -890,6 +916,7 @@ run_approval_step() {
     FAKE_GH_PULLS_FILE="$temp_dir/approval/pulls.json" \
     FAKE_GH_LIVE_HEADS="$temp_dir/approval/live_heads" \
     FAKE_GH_CANCEL="$2" FAKE_GH_LABEL="$3" FAKE_GH_JOBS_DIR="$temp_dir/approval" MACOS_APPROVAL_POLL_SECONDS=0 \
+    FAKE_GH_FIXTURE_RUNS="${FIXTURE_RUNS:-}" FAKE_GH_FIXTURE_CANCEL="${FIXTURE_CANCEL:-ok}" \
     GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME="$event_name" \
     HEAD_REF=feature HEAD_REPOSITORY=teagramhq/teagram-desktop HEAD_SHA=new PR_NUMBER="$pr_number" \
     bash -c "$approval_step" >/dev/null 2>&1
@@ -983,6 +1010,39 @@ if ! run_approval_step "" ok absent; then
 fi
 if run_approval_step "$old_head_runs" forbidden present || [[ "$(approval_calls)" == *labels/macos-build* ]]; then
   printf 'A cancel failure other than 409 must fail the macOS approval step before the label is cleared.\n' >&2
+  exit 1
+fi
+
+# A new head cancels the old heads' unfinished updater fixture runs too, after
+# the MacOS. runs and before the label. A fork run with the same branch name, a
+# finished run and a run at the new head stay.
+fixture_run() {
+  printf '{"id":%s,"status":"%s","head_sha":"%s","head_repository":{"full_name":"%s"}}' \
+    "$1" "$2" "$3" "${4:-teagramhq/teagram-desktop}"
+}
+old_fixture_runs="$(fixture_run 41 in_progress old1),$(fixture_run 42 queued old2)"
+old_fixture_runs+=",$(fixture_run 43 in_progress old1 other/teagram-desktop),$(fixture_run 44 completed old1)"
+old_fixture_runs+=",$(fixture_run 45 in_progress new)"
+for cleanup_event in pull_request push; do
+  if ! FIXTURE_RUNS="$old_fixture_runs" \
+      run_approval_step "$old_head_runs" ok present new "$cleanup_event" "$same_repo_open_pr"; then
+    printf 'A %s cleanup with updater fixture runs must succeed.\n' "$cleanup_event" >&2
+    exit 1
+  fi
+  if [[ "$(approval_calls)" != 'runs/11/cancel runs/12/cancel runs/41/cancel runs/42/cancel labels/macos-build ' ]]; then
+    printf 'A %s cleanup must cancel only the old-head MacOS. and fixture runs, got: %s\n' \
+      "$cleanup_event" "$(approval_calls)" >&2
+    exit 1
+  fi
+done
+if FIXTURE_RUNS="$old_fixture_runs" FIXTURE_CANCEL=forbidden run_approval_step "$old_head_runs" ok present \
+    || [[ "$(approval_calls)" == *labels/macos-build* ]]; then
+  printf 'A fixture cancel failure other than 409 must fail before the label is cleared.\n' >&2
+  exit 1
+fi
+if ! FIXTURE_RUNS="$(fixture_run 45 in_progress new)" run_approval_step "" ok present \
+    || [[ "$(approval_calls)" != 'labels/macos-build ' ]]; then
+  printf 'A current-head fixture run alone must not keep macos-build, got: %s\n' "$(approval_calls)" >&2
   exit 1
 fi
 
@@ -1151,6 +1211,48 @@ if grep -Fq 'runs/31/cancel' "$temp_dir/approval/calls" \
     || grep -Fq 'issues/403/labels/macos-build' "$temp_dir/approval/calls" \
     || grep -Fq 'branch=mergeability-pending' "$temp_dir/approval/calls"; then
   printf 'The conflict sweep must preserve mergeable approvals and defer unknown mergeability.\n' >&2
+  exit 1
+fi
+# The sweep ends the conflicted head's fixture run like its MacOS. run, with both
+# lists read before the PR is read again.
+mkdir -p "$temp_dir/approval/fixture-runs-by-branch"
+printf '{"workflow_runs":[%s,%s]}' \
+  "$(fixture_run 42 in_progress "$conflicted_sha")" \
+  "$(fixture_run 43 in_progress "$conflicted_sha" other/teagram-desktop)" \
+  > "$temp_dir/approval/fixture-runs-by-branch/legacy-conflicted.json"
+printf '{"workflow_runs":[%s]}' "$(fixture_run 46 in_progress "$mergeable_sha")" \
+  > "$temp_dir/approval/fixture-runs-by-branch/fallback-covered.json"
+run_conflict_sweep() {
+  : > "$temp_dir/approval/calls"
+  PATH="$temp_dir/approval:$PATH" \
+    FAKE_GH_LOG="$temp_dir/approval/calls" \
+    FAKE_GH_RUNS_DIR="$temp_dir/approval/runs-by-branch" \
+    FAKE_GH_FIXTURE_RUNS_DIR="$temp_dir/approval/fixture-runs-by-branch" \
+    FAKE_GH_PULLS_FILE="$temp_dir/approval/conflict_sweep_prs.json" \
+    FAKE_GH_PULL_REQUEST_JSON_DIR="$temp_dir/approval/pull-requests" \
+    FAKE_GH_CANCEL=ok FAKE_GH_FIXTURE_CANCEL="$1" FAKE_GH_LABEL=present \
+    GITHUB_REPOSITORY=teagramhq/teagram-desktop GITHUB_EVENT_NAME=schedule GITHUB_REF_NAME=dev \
+    HEAD_REF=dev HEAD_REPOSITORY=teagramhq/teagram-desktop HEAD_SHA=dev PR_NUMBER='' \
+    bash -c "$approval_step" >/dev/null 2>&1
+}
+if ! run_conflict_sweep ok; then
+  printf 'The conflict sweep must cancel a conflicted fixture run.\n' >&2
+  exit 1
+fi
+sweep_order="$(grep -E 'legacy-conflicted|pulls/401|runs/[0-9]+/cancel|issues/[0-9]+/labels' "$temp_dir/approval/calls" \
+  | grep -oE '[a-z_]+\.yml/runs|pulls/401|runs/[0-9]+/cancel|issues/[0-9]+/labels' | tr '\n' ' ')"
+expected_sweep_order='pulls/401 mac.yml/runs macos_updater_fixtures.yml/runs pulls/401 '
+expected_sweep_order+='runs/30/cancel runs/42/cancel pulls/401 issues/401/labels '
+if [[ "$sweep_order" != "$expected_sweep_order" ]]; then
+  printf 'The conflict sweep must list both, recheck, cancel MacOS. then fixtures, then clear: %s\n' "$sweep_order" >&2
+  exit 1
+fi
+if grep -Fq 'runs/46/cancel' "$temp_dir/approval/calls"; then
+  printf 'The conflict sweep must keep a mergeable PR fixture run.\n' >&2
+  exit 1
+fi
+if run_conflict_sweep forbidden || grep -Fq 'issues/401/labels' "$temp_dir/approval/calls"; then
+  printf 'A fixture cancel failure in the sweep must leave macos-build.\n' >&2
   exit 1
 fi
 jq -n --arg patch $'-before\n+after' \
@@ -3838,6 +3940,17 @@ for updater_path in \
 done
 require_permission_map "$updater_workflow" 'workflow: contents=read,packages=read
 test-updater-fixtures: inherit'
+# Only the macos-build label starts the job; a push asks for no Mac.
+require_workflow_field "$updater_workflow" '.on.pull_request.types | join(",")' 'labeled'
+require_workflow_field "$updater_workflow" '.on.pull_request.branches | join(",")' 'dev'
+require_job_field "$updater_workflow" test-updater-fixtures '.if' "github.event.label.name == 'macos-build'"
+# GitHub reports a skipped job as successful, so any other label must give the
+# job a different name.
+require_job_field "$updater_workflow" test-updater-fixtures '.name' \
+  "\${{ github.event.label.name == 'macos-build' && 'test: updater-fixtures (macos-arm64)' || 'ops: skip-updater-fixtures' }}"
+# Any other label runs in a group of its own and cannot cancel or replace a run.
+require_workflow_field "$updater_workflow" '.concurrency.group' \
+  "\${{ github.workflow }}-pr-\${{ github.event.pull_request.number }}\${{ github.event.label.name != 'macos-build' && format('-run-{0}', github.run_id) || '' }}"
 require_workflow_field "$updater_workflow" '.concurrency["cancel-in-progress"]' 'true'
 require_job_field "$updater_workflow" test-updater-fixtures '.["runs-on"]' 'macos-15'
 require_job_field "$updater_workflow" test-updater-fixtures '.["timeout-minutes"]' '180'

@@ -15,7 +15,8 @@ fake_bin="$temp_dir/bin"
 mkdir -p "$fake_bin"
 # The fake serves files from $FAKE_DIR. It applies --jq with the real jq, and
 # records every re-run request in rerun.log. Sequence variables list the value
-# each successive lookup returns; the last one repeats.
+# each successive lookup returns; the last one repeats. The run list and a newer
+# run's jobs each have a first and a later answer.
 cat > "$fake_bin/gh" <<'FAKE_GH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -48,24 +49,39 @@ next_value() {
   echo "${values[$index]}"
 }
 
+# first_or_later NAME: the file for the first call of the lookup, then the later one.
+first_or_later() {
+  echo "$FAKE_DIR/$1_$(next_value "$1" "1 2").json"
+}
+
 case "$endpoint" in
+  */actions/workflows/macos_updater_fixtures.yml/runs\?*)
+    [[ -z "${FAKE_RUNS_FAIL:-}" ]] || { echo "run list lookup failed" >&2; exit 1; }
+    # Only the runs of this head are a valid question.
+    [[ "$endpoint" == *head_sha=08d1f9a9b05a0eaacbce7e5225dd71d9bc387a0b* \
+      && "$endpoint" == *event=pull_request* ]] || exit 5
+    src="$(first_or_later runs)" ;;
   */attempts/*/jobs*)
     # Only the attempt's own job list exists, so a request for another attempt fails.
     [[ "$endpoint" =~ /attempts/([0-9]+)/jobs ]] || exit 4
     src="$FAKE_DIR/jobs_attempt_${BASH_REMATCH[1]}.json"
     [[ -f "$src" ]] || { echo "no job list for attempt ${BASH_REMATCH[1]}" >&2; exit 4; }
     [[ -z "${FAKE_JOBS_FAIL:-}" ]] || { echo "jobs lookup failed" >&2; exit 1; } ;;
-  */jobs*)
+  */actions/runs/48186613995/jobs*)
     [[ -z "${FAKE_JOBS_FAIL:-}" ]] || { echo "jobs lookup failed" >&2; exit 1; }
     src="$FAKE_DIR/jobs.json" ;;
+  */actions/runs/*/jobs*)
+    [[ -z "${FAKE_NEWER_JOBS_FAIL:-}" ]] || { echo "newer jobs lookup failed" >&2; exit 1; }
+    src="$(first_or_later newer_jobs)" ;;
   */annotations)
     [[ -z "${FAKE_ANNOTATIONS_FAIL:-}" ]] || { echo "annotations lookup failed" >&2; exit 1; }
     src="$FAKE_DIR/annotations.json" ;;
   */pulls/*)
     [[ -z "${FAKE_HEAD_FAIL:-}" ]] || { echo "pull lookup failed" >&2; exit 1; }
-    if [[ -n "${FAKE_HEAD_SEQUENCE:-}" ]]; then
-      sha="$(next_value head "$FAKE_HEAD_SEQUENCE")"
-      printf '{"head":{"sha":"%s"}}\n' "$sha" > "$FAKE_DIR/pull.json"
+    if [[ -n "${FAKE_HEAD_SEQUENCE:-}${FAKE_MERGEABLE_SEQUENCE:-}" ]]; then
+      sha="$(next_value head "${FAKE_HEAD_SEQUENCE:-08d1f9a9b05a0eaacbce7e5225dd71d9bc387a0b}")"
+      mergeable="$(next_value mergeable "${FAKE_MERGEABLE_SEQUENCE:-null}")"
+      printf '{"head":{"sha":"%s"},"mergeable":%s}\n' "$sha" "$mergeable" > "$FAKE_DIR/pull.json"
     fi
     src="$FAKE_DIR/pull.json" ;;
   */actions/runs/*)
@@ -88,13 +104,22 @@ head_sha=08d1f9a9b05a0eaacbce7e5225dd71d9bc387a0b
 cancelled_job='{"id":147903216451,"name":"test: updater-fixtures (macos-arm64)","conclusion":"cancelled","steps":[],"check_run_url":"https://api.github.com/repos/teagramhq/teagram-desktop/check-runs/147903216451"}'
 not_acquired='[{"message":"The job was not acquired by Runner of type hosted even after multiple attempts"}]'
 
+own_run='{"id":48186613995,"status":"completed"}'
+older_run='{"id":48186600000,"status":"in_progress"}'
+newer_run='{"id":48186700000,"status":"in_progress"}'
+newer_done_run='{"id":48186700000,"status":"completed"}'
+fixture_job='{"name":"test: updater-fixtures (macos-arm64)","status":"queued","conclusion":null}'
+skipped_job='{"name":"ops: skip-updater-fixtures","status":"completed","conclusion":"skipped"}'
+
 failures=0
 
 # run_case NAME EXPECTED_EXIT EXPECTED_RERUNS [env assignments...]
 # Environment read by the case: ATTEMPT (triggering attempt, default 1),
 # LATEST_ATTEMPT (the run's latest attempt, default ATTEMPT), JOBS (the job list of
 # the triggering attempt), LATEST_JOBS (the latest attempt's list, default JOBS),
-# ANNOTATIONS, HEAD_NOW, EVENT.
+# ANNOTATIONS, HEAD_NOW, EVENT. RUNS and LATER_RUNS are the fixture runs at the
+# head at the first and at every later lookup (default: only the triggering run);
+# NEWER_JOBS and LATER_NEWER_JOBS are a newer run's jobs, likewise.
 run_case() {
   local name="$1" expected_exit="$2" expected_reruns="$3"
   shift 3
@@ -108,12 +133,19 @@ run_case() {
   printf '{"run_attempt":%s}\n' "$latest" > "$case_dir/run.json"
   printf '%s\n' "${ANNOTATIONS:-$not_acquired}" > "$case_dir/annotations.json"
   printf '{"head":{"sha":"%s"}}\n' "${HEAD_NOW:-$head_sha}" > "$case_dir/pull.json"
+  local runs="${RUNS:-$own_run}"
+  printf '{"workflow_runs":[%s]}\n' "$runs" > "$case_dir/runs_1.json"
+  printf '{"workflow_runs":[%s]}\n' "${LATER_RUNS:-$runs}" > "$case_dir/runs_2.json"
+  printf '{"jobs":[%s]}\n' "${NEWER_JOBS-}" > "$case_dir/newer_jobs_1.json"
+  printf '{"jobs":[%s]}\n' "${LATER_NEWER_JOBS-${NEWER_JOBS-}}" > "$case_dir/newer_jobs_2.json"
 
   local exit_code=0
   env -i PATH="$fake_bin:/usr/bin:/bin" FAKE_DIR="$case_dir" \
     FAKE_JOBS_FAIL="${FAKE_JOBS_FAIL:-}" FAKE_ANNOTATIONS_FAIL="${FAKE_ANNOTATIONS_FAIL:-}" \
     FAKE_HEAD_FAIL="${FAKE_HEAD_FAIL:-}" FAKE_HEAD_SEQUENCE="${FAKE_HEAD_SEQUENCE:-}" \
     FAKE_RUN_ATTEMPT_SEQUENCE="${FAKE_RUN_ATTEMPT_SEQUENCE:-}" \
+    FAKE_RUNS_FAIL="${FAKE_RUNS_FAIL:-}" FAKE_NEWER_JOBS_FAIL="${FAKE_NEWER_JOBS_FAIL:-}" \
+    FAKE_MERGEABLE_SEQUENCE="${FAKE_MERGEABLE_SEQUENCE:-}" RUN_LOOKUP_POLL_SECONDS=0 \
     GITHUB_REPOSITORY=teagramhq/teagram-desktop \
     RUN_ID=48186613995 RUN_ATTEMPT="$attempt" MAX_ATTEMPTS="$max_attempts" RETRY_DELAY_SECONDS=0 \
     EVENT_NAME="${EVENT:-pull_request}" EVENT_HEAD_SHA="$head_sha" PR_NUMBER=314 \
@@ -162,6 +194,40 @@ EVENT=push run_case not_a_pull_request 0 0
 FAKE_ANNOTATIONS_FAIL=1 run_case annotations_lookup_fails 1 0
 FAKE_HEAD_FAIL=1 run_case head_lookup_fails 1 0
 FAKE_JOBS_FAIL=1 run_case jobs_lookup_fails 1 0
+
+# The label was added again at this head: only the newest fixture run is retried.
+RUNS="$newer_run,$own_run" NEWER_JOBS="$fixture_job" run_case newer_labelled_run 0 0
+RUNS="$newer_done_run,$own_run" NEWER_JOBS="$fixture_job" run_case newer_finished_labelled_run 0 0
+ATTEMPT="$max_attempts" RUNS="$newer_run,$own_run" NEWER_JOBS="$fixture_job" \
+  run_case newer_run_at_limit_stays_quiet 0 0
+RUNS="$own_run" LATER_RUNS="$newer_run,$own_run" NEWER_JOBS="$fixture_job" \
+  run_case labelled_run_appears_during_wait 0 0
+RUNS="$newer_done_run,$own_run" NEWER_JOBS="$skipped_job" run_case newer_skipped_run 0 1
+RUNS="$older_run,$own_run" NEWER_JOBS="$fixture_job" run_case older_run_does_not_count 0 1
+RUNS="$newer_done_run,$own_run" run_case newer_finished_run_without_jobs 0 1
+RUNS="$newer_run,$own_run" LATER_NEWER_JOBS="$skipped_job" run_case undecided_run_turns_out_skipped 0 1
+RUNS="$newer_run,$own_run" LATER_NEWER_JOBS="$fixture_job" run_case undecided_run_turns_out_labelled 0 0
+RUNS="$newer_run,$own_run" run_case newer_run_stays_without_jobs 1 0
+RUNS="$newer_run,$own_run" LATER_NEWER_JOBS="$skipped_job" \
+  FAKE_HEAD_SEQUENCE="$head_sha 6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268" \
+  run_case head_moved_while_run_undecided 0 0
+FAKE_RUNS_FAIL=1 run_case run_list_lookup_fails 1 0
+RUNS="$newer_run,$own_run" FAKE_NEWER_JOBS_FAIL=1 run_case newer_jobs_lookup_fails 1 0
+
+# A conflicted pull request has had macos-build withdrawn.
+FAKE_MERGEABLE_SEQUENCE="false" run_case conflicted_before_wait 0 0
+ATTEMPT="$max_attempts" FAKE_MERGEABLE_SEQUENCE="false" run_case conflicted_at_limit_stays_quiet 0 0
+FAKE_MERGEABLE_SEQUENCE="true false" run_case conflicted_during_wait 0 0
+FAKE_MERGEABLE_SEQUENCE="null" run_case mergeability_unknown 0 1
+FAKE_MERGEABLE_SEQUENCE="true" run_case mergeable_pull_request 0 1
+
+# A run started by another label is skipped and must start no retry job.
+retry_if="$(yq -r '.jobs["ops-retry-updater-fixtures"].if' \
+  "$scripts_dir/../workflows/macos_updater_fixtures_retry.yml")"
+if [[ "$retry_if" != *"github.event.workflow_run.conclusion != 'skipped'"* ]]; then
+  echo "FAIL skipped_run_not_retried: the retry job must exclude a skipped run"
+  failures=$((failures + 1))
+fi
 
 if ((failures)); then
   echo "$failures retry case(s) failed."

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Re-runs the updater fixture job of a MacOS updater fixtures. run when GitHub
-# cancelled it before any runner was assigned. Called by
+# cancelled it before any runner was assigned, unless a newer run at the same
+# head holds the job or the pull request moved on. Called by
 # macos_updater_fixtures_retry.yml, which runs from the default branch.
 #
 # Inputs (environment): GITHUB_REPOSITORY, RUN_ID, RUN_ATTEMPT, MAX_ATTEMPTS,
 # RETRY_DELAY_SECONDS, EVENT_NAME, EVENT_HEAD_SHA, PR_NUMBER. Optional:
-# GITHUB_STEP_SUMMARY. The gh CLI comes from PATH and needs actions:write.
+# GITHUB_STEP_SUMMARY, RUN_LOOKUP_POLL_SECONDS. The gh CLI comes from PATH and
+# needs actions:write.
 set -euo pipefail
+poll_seconds="${RUN_LOOKUP_POLL_SECONDS:-15}"
 
 require_number() {
   if [[ ! "$1" =~ ^[0-9]+$ ]]; then
@@ -43,8 +46,58 @@ find_job() {
       | .[0] // empty | [.id, (.check_run_url | split("/") | last)] | @tsv'
 }
 
-current_head() {
-  gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha'
+# Stops when the pull request has a newer head, or a merge conflict: the conflict
+# sweep withdraws macos-build then, and cannot cancel a run that already
+# completed. An unknown mergeability (null) does not stop the retry.
+stop_if_pr_moved_on() {
+  local pr head_sha mergeable
+  pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+    --jq '[.head.sha, (.mergeable | tostring)] | @tsv')"
+  IFS=$'\t' read -r head_sha mergeable <<< "$pr"
+  if [[ "$head_sha" != "$EVENT_HEAD_SHA" ]]; then
+    echo "::notice::The pull request moved to a newer head; not retrying run $RUN_ID."
+    exit 0
+  fi
+  if [[ "$mergeable" == false ]]; then
+    echo "::notice::The pull request has a merge conflict; not retrying run $RUN_ID."
+    exit 0
+  fi
+}
+
+# Stops when a newer run at this head holds the fixture job: re-running this one
+# would cancel or replace it. A run started by another label skips the job under
+# a different name and does not count. An unfinished run without jobs yet is
+# undecided. This only ever stops the retry; it never picks a run to re-run.
+stop_if_newer_fixture_run() {
+  local poll newer run_id status state undecided
+  for poll in $(seq 20); do
+    if ((poll > 1)); then
+      sleep "$poll_seconds"
+      stop_if_pr_moved_on
+    fi
+    newer="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/macos_updater_fixtures.yml/runs?event=pull_request&head_sha=$EVENT_HEAD_SHA&per_page=100" \
+      --jq '.workflow_runs[]' | jq -r --argjson id "$RUN_ID" 'select(.id > $id) | "\(.id) \(.status)"')"
+    undecided=""
+    while read -r run_id status; do
+      [[ -n "$run_id" ]] || continue
+      require_number "$run_id"
+      state="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
+        --jq '.jobs[]' | jq -s -r '
+          if any(.[]; .name | startswith("test: updater-fixtures (")) then "fixture"
+          elif length == 0 then "none"
+          else "other" end')"
+      if [[ "$state" == fixture ]]; then
+        echo "::notice::Run $run_id is a newer fixture run at this head; not retrying run $RUN_ID."
+        exit 0
+      fi
+      if [[ "$state" == none && "$status" != completed ]]; then
+        undecided="$run_id"
+      fi
+    done <<< "$newer"
+    [[ -n "$undecided" ]] || return 0
+  done
+  echo "::error::Run $undecided has not created its jobs; cannot tell whether it replaces run $RUN_ID."
+  exit 1
 }
 
 # The run's latest attempt. A newer attempt makes this event stale.
@@ -76,13 +129,10 @@ if [[ "$attempt_now" != "$RUN_ATTEMPT" ]]; then
   exit 0
 fi
 
-# A pull request whose head has moved has a newer run; leave this one alone. This
-# check comes before the budget, so a superseded run never reports exhaustion.
-head_sha="$(current_head)"
-if [[ "$head_sha" != "$EVENT_HEAD_SHA" ]]; then
-  echo "::notice::The pull request moved to a newer head; not retrying run $RUN_ID."
-  exit 0
-fi
+# A superseded or withdrawn run is left alone. These checks come before the
+# budget, so such a run never reports exhaustion.
+stop_if_pr_moved_on
+stop_if_newer_fixture_run
 
 if (( RUN_ATTEMPT >= MAX_ATTEMPTS )); then
   message="Run $RUN_ID attempt $RUN_ATTEMPT: the updater fixture job never got a runner after $MAX_ATTEMPTS attempts; the run stays red."
@@ -96,12 +146,8 @@ fi
 echo "Waiting $RETRY_DELAY_SECONDS seconds before retrying job $job_id of run $RUN_ID."
 sleep "$RETRY_DELAY_SECONDS"
 
-# Decide again after the wait: the head may have moved, or the job may have changed.
-head_sha="$(current_head)"
-if [[ "$head_sha" != "$EVENT_HEAD_SHA" ]]; then
-  echo "::notice::The pull request moved to a newer head; not retrying run $RUN_ID."
-  exit 0
-fi
+# Decide again after the wait: the pull request or the job may have changed.
+stop_if_pr_moved_on
 found="$(find_job)"
 if [[ "$found" != "$job_id"$'\t'"$check_run_id" ]]; then
   echo "::notice::Run $RUN_ID no longer needs a retry after the wait."
@@ -114,6 +160,8 @@ if [[ "$attempt_now" != "$RUN_ATTEMPT" ]]; then
   echo "::notice::Attempt $RUN_ATTEMPT is no longer the latest of run $RUN_ID; not retrying."
   exit 0
 fi
+# Last, because the label may have been added again during the wait.
+stop_if_newer_fixture_run
 
 gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY" --job "$job_id"
 echo "Re-ran job $job_id of run $RUN_ID (attempt $RUN_ATTEMPT)."
