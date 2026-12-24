@@ -1806,7 +1806,7 @@ TEST_CASE(MtpAuthorizationSnapshotPersistsUserIdWithKeys) {
 		CHECK_EQ(mainDcId, 2);
 		CHECK_EQ(keyCount, 1);
 		CHECK_EQ(keyDcId, 2);
-		CHECK_EQ(snapshot->mid(2 * sizeof(quint64)),
+		CHECK_EQ(snapshot.mid(2 * sizeof(quint64)),
 				 serialized.mid(2 * sizeof(quint64)));
 	}
 }
