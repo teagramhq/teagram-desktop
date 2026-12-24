@@ -68,7 +68,7 @@ cd Telegram
 cmake --build ../out --config Debug --parallel
 ```
 
-The library step downloads and builds the dependencies into `Libraries` and `ThirdParty` folders next to your clone, which takes a long time. The app is built at `out/Debug/Teagram.app` in the clone. A build made this way does not update itself.
+The library step downloads and builds the dependencies into `Libraries` and `ThirdParty` folders next to your clone, which takes a long time. The app is built at `out/Debug/Teagram.app` in the clone. A build made this way updates itself too, and it counts any published build as newer, so the newest one can replace it. To keep your own build, turn off Update automatically in Settings > Advanced when you first open it.
 
 ## Documentation
 
