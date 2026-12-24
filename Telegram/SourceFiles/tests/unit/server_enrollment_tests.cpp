@@ -2691,7 +2691,11 @@ TEST_CASE(StartupKeepsAnAcceptedServerKeySlotUntilItIsPinned) {
 			  == Storage::StartResult::Success);
 		CHECK_EQ(int(domain.accounts().size()), 2);
 		if (domain.accounts().size() == 2) {
-			check(domain.accounts().back().account->local());
+			auto &local = domain.accounts().back().account->local();
+			// The restart double hands over the storage key only while a wipe
+			// is pending, and reading the accepted fingerprint needs it.
+			static_cast<void>(local.startServerReenrollmentForTest(key));
+			check(local);
 		}
 		CHECK(domain.local().writeAccounts(true));
 		Storage::details::Sync();
