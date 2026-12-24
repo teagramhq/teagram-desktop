@@ -11266,6 +11266,9 @@ RunIncomingCallAnswerRegression(not_null<Main::Account *> account,
 
 void PrepareRegressionChannel(not_null<ChannelData *> channel) {
 	channel->setName(u"Regression channel"_q, QString());
+	// A new channel is forbidden until the server says otherwise, and links
+	// to a forbidden one are resolved again instead of opened.
+	channel->removeFlags(ChannelDataFlag::Forbidden);
 	channel->setLoadedStatus(PeerData::LoadedStatus::Normal);
 }
 

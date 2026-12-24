@@ -561,6 +561,9 @@ void Application::run() {
 	DEBUG_LOG(("Application Info: window created..."));
 
 	startDomain();
+	// Settings sections read this, so it must exist before any can be built,
+	// and it must follow startDomain() to see a locked launch.
+	_savedWindows = std::make_unique<Window::SavedWindows>(this);
 	refreshApplicationIcon();
 #if defined(Q_OS_MAC) && defined(TDESKTOP_TEAGRAM)
 	CompleteTeagramUpdateStartup();
@@ -641,7 +644,6 @@ void Application::run() {
 		});
 	}
 
-	_savedWindows = std::make_unique<Window::SavedWindows>(this);
 	processCreatedWindow(_lastActivePrimaryWindow);
 
 	_savedWindows->startRestore();
