@@ -69,7 +69,7 @@ stop_if_pr_moved_on() {
 # a different name and does not count. An unfinished run without jobs yet is
 # undecided. This only ever stops the retry; it never picks a run to re-run.
 stop_if_newer_fixture_run() {
-  local poll newer run_id status state undecided
+  local poll newer newer_id status state undecided
   for poll in $(seq 20); do
     if ((poll > 1)); then
       sleep "$poll_seconds"
@@ -78,20 +78,20 @@ stop_if_newer_fixture_run() {
     newer="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/macos_updater_fixtures.yml/runs?event=pull_request&head_sha=$EVENT_HEAD_SHA&per_page=100" \
       --jq '.workflow_runs[]' | jq -r --argjson id "$RUN_ID" 'select(.id > $id) | "\(.id) \(.status)"')"
     undecided=""
-    while read -r run_id status; do
-      [[ -n "$run_id" ]] || continue
-      require_number "$run_id"
-      state="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
+    while read -r newer_id status; do
+      [[ -n "$newer_id" ]] || continue
+      require_number "$newer_id"
+      state="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$newer_id/jobs?per_page=100" \
         --jq '.jobs[]' | jq -s -r '
           if any(.[]; .name | startswith("test: updater-fixtures (")) then "fixture"
           elif length == 0 then "none"
           else "other" end')"
       if [[ "$state" == fixture ]]; then
-        echo "::notice::Run $run_id is a newer fixture run at this head; not retrying run $RUN_ID."
+        echo "::notice::Run $newer_id is a newer fixture run at this head; not retrying run $RUN_ID."
         exit 0
       fi
       if [[ "$state" == none && "$status" != completed ]]; then
-        undecided="$run_id"
+        undecided="$newer_id"
       fi
     done <<< "$newer"
     [[ -n "$undecided" ]] || return 0
