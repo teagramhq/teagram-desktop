@@ -567,9 +567,12 @@ void Domain::watchSession(not_null<Account*> account) {
 			account->lifetime());
 
 	account->sessionChanges()
-		| rpl::filter([=](Session *session) { return !session; })
 		| rpl::on_next(
-			[=] {
+			[=](Session *session) {
+				Core::App().refreshGlobalProxy();
+				if (session) {
+					return;
+				}
 				scheduleUpdateUnreadBadge();
 				closeAccountWindows(account);
 				if (!Core::Quitting()) {
@@ -636,6 +639,23 @@ void Domain::cleanupRedundantAccounts(
 	const AccountWindowCheck &hasSeparateWindow,
 	const PasscodeCleanup &removePasscodeIfEmpty) {
 	Expects(started());
+
+	for (const auto &one : _accounts) {
+		if (one.account->destroyingSession()) {
+			// We were invoked from a crl::on_main drain that a nested
+			// event dispatch started from inside that account's own
+			// destroySession(). Erasing it now would free the object
+			// under its own stack frame. Retry after unwinding.
+			crl::on_main(&Core::App(), [=] {
+				if (reason == details::AccountCleanupReason::LastLogout) {
+					removeRedundantAccountsAfterLogout();
+				} else {
+					removeRedundantAccounts();
+				}
+			});
+			return;
+		}
+	}
 
 	auto removed = false;
 	auto passcodeWrite = false;

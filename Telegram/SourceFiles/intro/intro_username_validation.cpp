@@ -80,6 +80,10 @@ SigninPasswordValidation ValidateSigninPassword(const QString &input) {
 		: SigninPasswordValidation::Valid;
 }
 
+bool CanComputeSigninPasswordHash(const Core::CloudPasswordAlgo &algo) {
+	return !v::is_null(algo);
+}
+
 SigninPasswordDataFailure ClassifySigninPasswordDataFailure(
 		const QString &errorType) {
 	return errorType.startsWith(u"FLOOD_WAIT_"_q)

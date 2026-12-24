@@ -784,6 +784,18 @@ void TeagramUpdateManager::beginInstall(bool automatic) {
 								requestRestart);
 						} else {
 							_state.blockers = work;
+							if (decision
+								== TeagramUpdateRestartDecision::
+									WaitForActiveWork) {
+								LOG(("Teagram update relaunch deferred: active "
+									 "work "
+									 "call=%1 recording=%2 upload=%3 "
+									 "automatic=%4")
+										.arg(work.call ? 1 : 0)
+										.arg(work.recording ? 1 : 0)
+										.arg(work.upload ? 1 : 0)
+										.arg(automatic ? 1 : 0));
+							}
 							if (automatic) {
 								_automaticInstalledRestartPending = true;
 								setState(
@@ -832,7 +844,8 @@ void TeagramUpdateManager::beginInstall(bool automatic) {
 					break;
 				case TeagramUpdateInstallReason::
 					RelaunchFailedPreviousAvailable:
-					setState(TeagramUpdateUiState::AlreadyInstalled);
+					setState(TeagramUpdateStateForRelaunchFailure(
+						_pendingExplicitRestart));
 					break;
 				case TeagramUpdateInstallReason::InstalledBuildChanged:
 					setState(TeagramUpdateUiState::AlreadyInstalled);

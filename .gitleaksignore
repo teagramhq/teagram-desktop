@@ -1,0 +1,2 @@
+# Upstream canary workflow PEM template: each run supplies random bytes from /dev/urandom.
+77b0dab198d442d34ffde0fab60828261b337925:.github/workflows/canary.yml:private-key:247
