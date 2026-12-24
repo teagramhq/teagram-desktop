@@ -10,8 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QImage>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdint>
-#include <new>
 
 namespace FFmpeg {
 namespace {
@@ -27,8 +27,8 @@ struct AlignedFrameStorageLayout {
 };
 
 void AlignedImageBufferCleanupHandler(void *data) {
-	const auto buffer = static_cast<uchar *>(data);
-	delete[] buffer;
+	// Paired with the ::malloc() in CreateFrameStorage().
+	::free(data);
 }
 
 [[nodiscard]] bool
@@ -89,7 +89,11 @@ QImage CreateFrameStorage(QSize size, int minBytesPerLine) {
 	if (!ComputeAlignedFrameStorageLayout(size, minBytesPerLine, &layout)) {
 		return {};
 	}
-	const auto buffer = new (std::nothrow) uchar[layout.totalBytes];
+	// Not `new (std::nothrow)`: the operator new handler installed by
+	// CrashReports fires from inside operator new before the nothrow
+	// wrapper can return nullptr, so a recoverable out-of-memory here
+	// aborted the process instead of taking the null path below.
+	const auto buffer = static_cast<uchar *>(::malloc(layout.totalBytes));
 	if (!buffer) {
 		return {};
 	}

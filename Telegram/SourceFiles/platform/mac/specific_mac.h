@@ -27,6 +27,9 @@ inline bool SkipTaskbarSupported() {
 	return false;
 }
 
+[[nodiscard]] bool HasTouchBar();
+
+void ActivateThisProcess();
 void ActivateThisProcess(not_null<QWidget *> window);
 bool IsApplicationActiveForRegression();
 void LogWindowActivationStateForRegression(not_null<QWidget *> window);
