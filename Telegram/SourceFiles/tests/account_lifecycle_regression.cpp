@@ -4042,6 +4042,7 @@ class RegressionAccountCleanup final {
 	[[nodiscard]] bool cleanup() {
 		if (_cleaned) {
 			return (_released || _retainSession) && _cacheCleanupPassed
+				   && _forcedLogoutResetCountPassed
 				   && (!_retainSession
 					   || (retainedSession() && fallbackActive()));
 		}
@@ -4053,6 +4054,23 @@ class RegressionAccountCleanup final {
 		}
 		const auto guarded = not_null<Main::Account *>(account);
 		const auto hadSession = account->sessionExists();
+		const auto forceLogout = [&] {
+			auto instance = &guarded->mtp();
+			auto replacements = 0;
+			auto lifetime = rpl::lifetime();
+			guarded->mtpValue()
+				| rpl::on_next(
+					[&](not_null<MTP::Instance *> value) {
+						if (instance != value.get()) {
+							instance = value.get();
+							++replacements;
+						}
+					},
+					lifetime);
+			guarded->forcedLogOut();
+			QCoreApplication::processEvents();
+			_forcedLogoutResetCountPassed &= (replacements == 1);
+		};
 		auto cache
 			= hadSession ? account->session().data().cacheIfAllowed() : nullptr;
 		auto mediaCache
@@ -4079,7 +4097,7 @@ class RegressionAccountCleanup final {
 		if (!_retainSession) {
 			if (const auto current = _account.get();
 				current && current->sessionExists()) {
-				current->forcedLogOut();
+				forceLogout();
 			}
 		}
 #endif
@@ -4087,7 +4105,7 @@ class RegressionAccountCleanup final {
 		if (!_retainSession) {
 			if (const auto current = _account.get();
 				current && current->sessionExists()) {
-				current->forcedLogOut();
+				forceLogout();
 			}
 		}
 #endif
@@ -4110,7 +4128,7 @@ class RegressionAccountCleanup final {
 		}
 		_released = _account.empty();
 		_cleaned = _released || _retainSession;
-		return _cleaned && _cacheCleanupPassed
+		return _cleaned && _cacheCleanupPassed && _forcedLogoutResetCountPassed
 			   && (!_retainSession || (retainedSession() && fallbackActive()));
 	}
 
@@ -4122,6 +4140,7 @@ class RegressionAccountCleanup final {
 	bool _cleaned = false;
 	bool _released = false;
 	bool _cacheCleanupPassed = true;
+	bool _forcedLogoutResetCountPassed = true;
 };
 
 [[nodiscard]] bool WriteCachePayload(not_null<Main::Account *> account,
@@ -8635,6 +8654,9 @@ bool RegressionBoxCloseEventTrace::eventFilter(QObject *watched,
 					 sessionName, supported, what);
 		return false;
 	};
+	if (!currentVersionText().startsWith(u"Teagram "_q)) {
+		return fail("teagram_version_text");
+	}
 	auto &app = Core::App();
 	const auto targetWindow = &controller->window();
 	auto trace = std::make_shared<RegressionBoxCloseEventTrace>(
@@ -8709,6 +8731,28 @@ bool RegressionBoxCloseEventTrace::eventFilter(QObject *watched,
 		 .storiesSupported = supported,
 		 .callsSupported = callsSupported},
 	};
+	const auto hasWelcomeMessageLabel
+		= [](Data::AdminRightsSetOptions options, const QString &expected) {
+			  for (const auto &entry : AdminRightLabels(options)) {
+				  if ((entry.flags & Right::ManageWelcomeMessages)
+					  && entry.label == expected) {
+					  return true;
+				  }
+			  }
+			  return false;
+		  };
+	if (!hasWelcomeMessageLabel({.isBot = true},
+								tr::lng_rights_send_welcome_messages(tr::now))
+		|| !hasWelcomeMessageLabel(
+			{.isGroup = true, .isBot = true},
+			tr::lng_rights_group_send_welcome_messages(tr::now))
+		|| !hasWelcomeMessageLabel(
+			{}, tr::lng_rights_manage_welcome_messages(tr::now))
+		|| !hasWelcomeMessageLabel(
+			{.isGroup = true},
+			tr::lng_rights_manage_welcome_messages(tr::now))) {
+		return fail("admin_right_welcome_message_labels");
+	}
 	for (const auto &options : labelOptions) {
 		if (supported ? !labelsHaveStories(options)
 					  : !labelsHaveNoStories(options)) {
@@ -10170,6 +10214,36 @@ AddTranslationRegressionMessage(not_null<Main::Session *> session,
 		MTPlong(), MTPProfileTab(), MTPlong());
 }
 
+[[nodiscard]] bool RunWelcomeMessagesPolicyRegression(
+	not_null<Window::SessionController *> stockController,
+	not_null<Window::SessionController *> pinnedController) {
+	const auto creatorChat = [](Main::Session &session, ChatId id) {
+		const auto chat = MTP_chat(
+			MTP_flags(MTPDchat::Flag::f_creator), MTP_long(id.bare),
+			MTP_string(u"Welcome policy group"_q), MTP_chatPhotoEmpty(),
+			MTP_int(1), MTP_int(1), MTP_int(2), MTPInputChannel(),
+			MTPChatAdminRights(), MTPChatBannedRights());
+		session.data().processChats(MTP_vector<MTPChat>({chat}));
+		return session.data().chat(id);
+	};
+	const auto stockChat
+		= creatorChat(stockController->session(), ChatId(1195));
+	const auto pinnedChat
+		= creatorChat(pinnedController->session(), ChatId(1196));
+	if (!stockChat->canManageWelcomeMessages()) {
+		std::fprintf(stderr, "Welcome message policy regression failed: "
+							 "stock creator lost welcome-message controls.\n");
+		return false;
+	}
+	if (pinnedChat->canManageWelcomeMessages()) {
+		std::fprintf(stderr, "Welcome message policy regression failed: "
+							 "custom-server creator still gets "
+							 "welcome-message controls.\n");
+		return false;
+	}
+	return true;
+}
+
 [[nodiscard]] bool RunTranslationControlsLifecycleRegression(
 	not_null<Window::SessionController *> stockController,
 	not_null<Window::SessionController *> customController) {
@@ -11534,6 +11608,9 @@ RunIncomingCallAnswerRegression(not_null<Main::Account *> account,
 
 void PrepareRegressionChannel(not_null<ChannelData *> channel) {
 	channel->setName(u"Regression channel"_q, QString());
+	// A new channel is forbidden until the server says otherwise, and links
+	// to a forbidden one are resolved again instead of opened.
+	channel->removeFlags(ChannelDataFlag::Forbidden);
 	channel->setLoadedStatus(PeerData::LoadedStatus::Normal);
 }
 
@@ -20033,12 +20110,16 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	nativeLifecycleResults->StartCase("call-session-fixtures");
 	nativeLifecycleResults->Report("call-session-fixtures", true);
 	nativeLifecycleResults->StartCase("calls-instance-start");
+	const auto callRatingStateInitialized
+		= !stockCall->ratingRequested() && !stockCall->ratingInPanel()
+		  && (stockCall->discardedDuration() == 0);
 	const auto stockCallStartPassed
 		= RunCallsInstanceStartRegression(stock, stockWindow, stockCall, true);
 	const auto pinnedCallStartPassed = RunCallsInstanceStartRegression(
 		pinned, pinnedWindow, stockCall, false);
 	const auto callsInstanceStartPassed
-		= stockCallStartPassed && pinnedCallStartPassed
+		= callRatingStateInitialized && stockCallStartPassed
+		  && pinnedCallStartPassed
 		  && !shouldInjectFailure("calls-instance-start");
 	nativeLifecycleResults->Report("calls-instance-start",
 								   callsInstanceStartPassed);
@@ -20167,6 +20248,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			"test windows lost their owning sessions after activation checks");
 	}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	nativeLifecycleResults->StartCase("welcome-message-policy");
+	const auto welcomeMessagePolicyPassed
+		= !shouldInjectFailure("welcome-message-policy")
+		  && RunWelcomeMessagesPolicyRegression(stockController,
+												pinnedController);
+	nativeLifecycleResults->Report("welcome-message-policy",
+								   welcomeMessagePolicyPassed);
 	nativeLifecycleResults->StartCase("translation-controls");
 	const auto translationControlsPassed
 		= !shouldInjectFailure("translation-controls")
@@ -28018,7 +28106,7 @@ RunDesktopScaleSearchAndUpdates(Main::Domain &domain, int dialogCount,
 				Data::MessagePosition{
 					.fullId = FullMsgId(offsetPeer, MsgId(1)),
 				},
-				[&](Api::GlobalMediaResult result) {
+				false, [&](Api::GlobalMediaResult result) {
 					searchResult = std::move(result);
 				});
 			const auto searchReply = DesktopScaleMessagesReply(

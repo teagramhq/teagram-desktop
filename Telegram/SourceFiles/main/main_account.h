@@ -129,6 +129,7 @@ public:
 	[[nodiscard]] bool sessionExists() const;
 	[[nodiscard]] Session &session() const;
 	[[nodiscard]] Session *maybeSession() const;
+	[[nodiscard]] bool destroyingSession() const;
 	[[nodiscard]] rpl::producer<Session*> sessionValue() const;
 	[[nodiscard]] rpl::producer<Session*> sessionChanges() const;
 	[[nodiscard]] rpl::producer<> sessionRestored() const;
@@ -332,6 +333,7 @@ private:
 	rpl::variable<Session*> _sessionValue;
 	rpl::event_stream<> _sessionRestored;
 	rpl::event_stream<> _sessionRestoreFailed;
+	bool _destroyingSession = false;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
 	PendingSignupInvite _pendingSignupInvite;

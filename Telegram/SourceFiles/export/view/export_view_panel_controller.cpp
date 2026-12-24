@@ -107,6 +107,9 @@ Environment PrepareEnvironment(not_null<Main::Session*> session) {
 }
 
 base::weak_qptr<Ui::BoxContent> SuggestStart(not_null<Main::Session*> session) {
+	if (Core::App().passcodeLocked()) {
+		return {};
+	}
 	ClearSuggestStart(session);
 	auto originatingController = base::weak_ptr<Window::SessionController>();
 	if (const auto window = Core::App().activePrimaryWindow()) {

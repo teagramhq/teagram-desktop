@@ -175,11 +175,12 @@ void Controller::showAccount(
 		? base::make_weak(prevSession)
 		: base::weak_ptr<Main::Session>();
 	const auto prevAccount = _id.account;
-	const auto accountBeforeIntro = (prevAccount
-		&& prevAccount != account
-		&& prevAccount->sessionExists())
-		? prevAccount
-		: nullptr;
+	// Weak: the account can be destroyed by removeRedundantAccounts()
+	// before this subscription fires again.
+	const auto accountBeforeIntro = (prevAccount && prevAccount != account
+									 && prevAccount->sessionExists())
+										? base::make_weak(prevAccount)
+										: base::weak_ptr<Main::Account>();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	const auto deferredOnlineUpdateMutation
 		= _nextDeferredOnlineUpdateMutationForRegressionTest;
@@ -290,7 +291,8 @@ void Controller::showAccount(
 			if (account->storedSessionRestorePending()) {
 				_widget.clearWidgets();
 			} else {
-				setupIntro(accountBeforeIntro, std::move(oldContentCache));
+				setupIntro(accountBeforeIntro.get(),
+						   std::move(oldContentCache));
 			}
 			_widget.updateGlobalMenu();
 		}
@@ -306,7 +308,8 @@ void Controller::showAccount(
 				sideBarChanged();
 				const auto oldContentCache = _widget.grabForSlideAnimation();
 				_widget.updateWindowIcon();
-				setupIntro(accountBeforeIntro, std::move(oldContentCache));
+				setupIntro(accountBeforeIntro.get(),
+						   std::move(oldContentCache));
 				_widget.updateGlobalMenu();
 			},
 			_accountLifetime);
@@ -691,9 +694,15 @@ void Controller::invokeForSessionController(
 }
 
 QPoint Controller::getPointForCallPanelCenter() const {
-	return _widget.isActive()
-		? _widget.geometry().center()
-		: _widget.screen()->geometry().center();
+	if (_widget.isActive()) {
+		return _widget.geometry().center();
+	}
+	// When the last monitor is removed QGuiApplication has no screens at
+	// all, so screen() is nullptr.
+	const auto screen = _widget.screen();
+	return screen
+		? screen->geometry().center()
+		: _widget.geometry().center();
 }
 
 void Controller::showLogoutConfirmation() {

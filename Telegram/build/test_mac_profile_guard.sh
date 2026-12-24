@@ -1280,7 +1280,8 @@ else:
 		f"single-instance socket did not answer readiness probe: {last_error}")
 
 request(
-	"OPEN:" + pathlib.Path(target).as_uri() + ";",
+	# The socket protocol carries "%" as "%0025".
+	"OPEN:" + pathlib.Path(target).as_uri().replace("%", "%0025") + ";",
 	time.monotonic() + 10)
 PY
 

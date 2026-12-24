@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/basic_types.h"
+#include "core/core_cloud_password.h"
 #include "data/data_username_policy.h"
 
 #include <QtCore/QByteArray>
@@ -138,6 +139,11 @@ ClassifySignupPasswordUpdateFailure(const QString &errorType);
 
 [[nodiscard]] SigninPasswordValidation ValidateSigninPassword(
 	const QString &input);
+
+// Core::ComputeCloudPasswordHash() aborts on an empty algorithm, which is
+// what a removed password or an unknown algorithm leaves behind.
+[[nodiscard]] bool
+CanComputeSigninPasswordHash(const Core::CloudPasswordAlgo &algo);
 
 [[nodiscard]] SigninPasswordFailure
 ClassifySigninPasswordFailure(const QString &errorType, bool retried = false);
