@@ -50,14 +50,28 @@ bool Domain::removePasscodeIfEmpty(Application &app) {
 }
 
 // Opening a linked server is not a logout, so the next launch must not treat
-// the signed-out slots it leaves behind as one.
-inline bool Domain::keepPreferencesForLinkedServer() {
-	for (const auto &entry : _accounts) {
-		if (entry.account->sessionExists()) {
-			return true;
-		}
+// the signed-out slots it leaves behind as one. done() gets false when that
+// could not be recorded, and runs later when it has to wait for the disk.
+inline void Domain::keepPreferencesForLinkedServer(Fn<void(bool)> done) {
+	const auto signedIn = [](const AccountWithIndex &entry) {
+		return entry.account->sessionExists();
+	};
+	if (ranges::any_of(_accounts, signedIn)) {
+		done(true);
+		return;
 	}
-	return _local->writeLinkedEnrollmentMarker();
+	const auto weak = base::make_weak(this);
+	_local->writeLinkedEnrollmentMarkerAsync(
+		[weak, signedIn, done = std::move(done)](bool written) {
+			if (!weak) {
+				return;
+			}
+			// A sign-in during the write has already cleared the marker.
+			if (ranges::any_of(weak->_accounts, signedIn)) {
+				weak->_local->clearLinkedEnrollmentMarker();
+			}
+			done(written);
+		});
 }
 
 template <typename Application>

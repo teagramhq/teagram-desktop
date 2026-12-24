@@ -2657,6 +2657,70 @@ TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 	CHECK(QDir(activeDatabasePath).exists());
 }
 
+TEST_CASE(StartupKeepsAnAcceptedServerKeySlotUntilItIsPinned) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir = gsl::finally([&] {
+		QDir::setCurrent(previousWorkingDir);
+		Main::Account::setSignedOutSlotForTest(std::nullopt);
+	});
+	// Slot 0 stays signed in, slot 1 has no session.
+	Main::Account::setSignedOutSlotForTest(1);
+
+	const auto dataName = u"accepted-key-slot"_q;
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto fingerprint = uint64(0x1122334455667788ULL);
+	auto pending = std::make_unique<Storage::Account>(
+		Main::Account::storageBasePathForTest(dataName, 1), key,
+		MakeEnrollmentConfig(), false, [] { return QByteArray(); }, nullptr,
+		nullptr, Main::Account::storageTempPathForTest(dataName, 1),
+		Main::Account::storageDatabasePathForTest(dataName, 1),
+		Storage::FileKey(2));
+	CHECK(pending->writeServerReenrollmentTombstone(fingerprint));
+	pending = nullptr;
+	CHECK(WriteEnrollmentAccountList(dataName, tdataPath, key,
+									 std::vector<int>{0, 1}, 0));
+
+	const auto restart = [&](Fn<void(Storage::Account &)> check) {
+		auto domain = Main::Domain(dataName);
+		CHECK(domain.local().start(QByteArray())
+			  == Storage::StartResult::Success);
+		CHECK_EQ(int(domain.accounts().size()), 2);
+		if (domain.accounts().size() == 2) {
+			check(domain.accounts().back().account->local());
+		}
+		CHECK(domain.local().writeAccounts(true));
+		Storage::details::Sync();
+	};
+	const auto removable = [](Storage::Account &local) {
+		return Main::details::CanRemoveRedundantAccount(
+			false, false, false, local.serverReenrollmentSlotReserved(),
+			local.hasAcceptedServerKey());
+	};
+	const auto awaitingPin = [&](Storage::Account &local) {
+		CHECK(!local.serverReenrollmentPending());
+		CHECK(local.acceptedServerFingerprint()
+			  == std::optional<uint64>(fingerprint));
+		CHECK(!removable(local));
+	};
+	// The first launch finishes the wipe, the second finds no wipe marker.
+	restart(awaitingPin);
+	restart(awaitingPin);
+	restart([&](Storage::Account &local) {
+		// The pin commit drops the record, which frees the slot.
+		CHECK(local.clearAcceptedServerFingerprint());
+		CHECK(removable(local));
+	});
+
+	auto pinned = Main::Domain(dataName);
+	CHECK(pinned.local().start(QByteArray()) == Storage::StartResult::Success);
+	CHECK_EQ(int(pinned.accounts().size()), 1);
+}
+
 TEST_CASE(ServerReenrollmentTombstoneReplaysAfterInterruption) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

@@ -44,6 +44,8 @@ Instance::Fields::~Fields() = default;
 namespace Main {
 namespace {
 
+auto signedOutSlot = std::optional<int>();
+
 [[nodiscard]] QString SlotDataName(const QString &dataName, int index) {
 	auto result = dataName;
 	result.replace('#', QString());
@@ -130,7 +132,11 @@ void Account::start(std::unique_ptr<MTP::Config> config) {
 }
 
 uint64 Account::willHaveSessionUniqueId(MTP::Config *) const {
-	return uint64(42 + _testIndex);
+	return (signedOutSlot == _testIndex) ? 0 : uint64(42 + _testIndex);
+}
+
+void Account::setSignedOutSlotForTest(std::optional<int> index) {
+	signedOutSlot = index;
 }
 
 bool Account::startedUnenrolledForTest() const {

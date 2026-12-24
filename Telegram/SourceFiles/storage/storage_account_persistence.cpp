@@ -802,6 +802,11 @@ std::optional<uint64> Account::acceptedServerFingerprint() const {
 	return uint64(fingerprint);
 }
 
+bool Account::hasAcceptedServerKey() const {
+	return FileVariantsExist(BaseGlobalPath()
+							 + AcceptedServerKeyName(_dataNameKey));
+}
+
 bool Account::clearAcceptedServerFingerprint() {
 	return RemoveFileVariants(BaseGlobalPath(),
 							  AcceptedServerKeyName(_dataNameKey));

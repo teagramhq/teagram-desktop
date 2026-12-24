@@ -14,7 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_config.h"
 #include "main/main_domain.h"
 #include "main/main_account.h"
-#include "core/mac_protected_path_runtime.h"
+#include "core/mac_protected_path_access.h"
 #include "base/random.h"
 #include <crl/crl.h>
 
@@ -24,6 +24,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QMutexLocker>
 #include <QtCore/QSaveFile>
 
+#include <filesystem>
+#include <system_error>
+
 namespace Storage {
 namespace {
 
@@ -32,7 +35,7 @@ using Core::MacProtectedPath::Operation;
 
 [[nodiscard]] bool CheckDomainPath(Operation operation, const QString &path,
 								   const char *callsite) {
-	return Core::MacProtectedPath::CheckPath(operation, path, callsite);
+	return Core::MacProtectedPath::CheckPathForUse(operation, path, callsite);
 }
 
 [[nodiscard]] QString BaseGlobalPath() {
@@ -76,6 +79,23 @@ using Core::MacProtectedPath::Operation;
 		   && QFileInfo::exists(path);
 }
 
+// False only when the marker is confirmed absent, so a lookup that was refused
+// or failed never passes for a missing marker.
+[[nodiscard]] bool GlobalMarkerMayExist(const QString &path) {
+	if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)) {
+		return true;
+	}
+#ifdef Q_OS_WIN
+	const auto native = std::filesystem::path(path.toStdWString());
+#else  // Q_OS_WIN
+	const auto native
+		= std::filesystem::path(QFile::encodeName(path).toStdString());
+#endif // Q_OS_WIN
+	auto error = std::error_code();
+	const auto status = std::filesystem::status(native, error);
+	return status.type() != std::filesystem::file_type::not_found;
+}
+
 [[nodiscard]] bool RemoveGlobalMarker(const QString &path,
 									  const QString &name) {
 	if (!GlobalMarkerExists(path)) {
@@ -115,12 +135,29 @@ bool Domain::consumeAccountsSaveFailureMarker() {
 							  u"accounts save failure"_q);
 }
 
-bool Domain::writeLinkedEnrollmentMarker() {
-	return WriteGlobalMarker(LinkedEnrollmentMarkerPath());
+void Domain::writeLinkedEnrollmentMarkerAsync(Fn<void(bool)> done) {
+	auto operation = details::BeginWriteOperation();
+	if (!operation) {
+		done(false);
+		return;
+	}
+	auto task = [path = LinkedEnrollmentMarkerPath(),
+				 operation = std::move(operation),
+				 done = std::move(done)]() mutable {
+		const auto written = WriteGlobalMarker(path);
+		crl::on_main([written, done = std::move(done)] { done(written); });
+	};
+#ifdef TDESKTOP_UNIT_TESTS
+	if (const auto runner = base::take(_linkedEnrollmentWriteRunnerForTest)) {
+		runner(std::move(task));
+		return;
+	}
+#endif
+	crl::async(std::move(task));
 }
 
 bool Domain::hasLinkedEnrollmentMarker() const {
-	return GlobalMarkerExists(LinkedEnrollmentMarkerPath());
+	return GlobalMarkerMayExist(LinkedEnrollmentMarkerPath());
 }
 
 void Domain::clearLinkedEnrollmentMarker() {
@@ -277,8 +314,12 @@ Domain::StartModernResult Domain::startModern(
 					 : std::string();
 		// A pending wipe deliberately has no session id. Keep it even if
 		// another unenrolled slot already contributed the zero sentinel.
+		// The same holds after the wipe, until the accepted key is pinned:
+		// reusing the slot would forget that key.
 		const auto wasEmpty = selector.empty();
-		if (selector.keep(sessionId, serverIdentity, pendingServerReenrollment,
+		if (selector.keep(sessionId, serverIdentity,
+						  pendingServerReenrollment
+							  || account->local().hasAcceptedServerKey(),
 						  entry.isLast)) {
 			if (wasEmpty) {
 				active = entry.index;

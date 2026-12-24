@@ -160,6 +160,7 @@ int Domain::activeForStorage() const {
 }
 
 void Domain::resetWithForgottenPasscode() {
+	++_linkedEnrollmentAttempt;
 	if (_accounts.empty()) {
 		_local->startFromScratch();
 		activateAfterStarting();
@@ -408,6 +409,25 @@ Domain::addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId) {
 void Domain::addLinkedServerActivated(MTP::Environment environment,
 									  PendingLinkedServer linkedServer) {
 	Expects(started());
+	// A later confirmed link replaces one still waiting for the disk.
+	const auto attempt = ++_linkedEnrollmentAttempt;
+	keepPreferencesForLinkedServer(crl::guard(
+		this, [=, linkedServer = std::move(linkedServer)](bool kept) mutable {
+			if (attempt != _linkedEnrollmentAttempt || !started()) {
+				return;
+			} else if (!kept) {
+				LOG(("Fragment Link Error: could not persist the linked-server "
+					 "enrollment marker."));
+				Ui::Toast::Show(
+					tr::lng_teagram_link_add_server_failed(tr::now));
+				return;
+			}
+			addKeptLinkedServer(environment, std::move(linkedServer));
+		}));
+}
+
+void Domain::addKeptLinkedServer(MTP::Environment environment,
+								 PendingLinkedServer linkedServer) {
 	removeRedundantAccounts();
 	if (!details::CanAddLinkedServerAccount(accounts().size(), maxAccounts())) {
 		LOG(("Fragment Link Error: account limit reached while adding "
@@ -432,12 +452,6 @@ void Domain::addLinkedServerActivated(MTP::Environment environment,
 	if (!mainDcId) {
 		LOG(("Fragment Link Error: could not copy an existing "
 			 "linked-server pin."));
-		Ui::Toast::Show(tr::lng_teagram_link_add_server_failed(tr::now));
-		return;
-	}
-	if (!keepPreferencesForLinkedServer()) {
-		LOG(("Fragment Link Error: could not persist the linked-server "
-			 "enrollment marker."));
 		Ui::Toast::Show(tr::lng_teagram_link_add_server_failed(tr::now));
 		return;
 	}
@@ -635,7 +649,8 @@ void Domain::cleanupRedundantAccounts(
 						i->account.get() == _active.current(),
 						hasSeparateWindow(not_null(i->account.get())),
 						i->account->sessionExists(),
-						i->account->local().serverReenrollmentSlotReserved())) {
+						i->account->local().serverReenrollmentSlotReserved(),
+						i->account->local().hasAcceptedServerKey())) {
 					++i;
 					continue;
 				}

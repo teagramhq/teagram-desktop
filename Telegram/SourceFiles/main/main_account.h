@@ -234,6 +234,7 @@ public:
 		const QString &dataName,
 		int index);
 	[[nodiscard]] bool startedUnenrolledForTest() const;
+	static void setSignedOutSlotForTest(std::optional<int> index);
 #endif
 
 	[[nodiscard]] rpl::lifetime &lifetime() {

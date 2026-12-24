@@ -119,7 +119,9 @@ private:
 								const AccountWindowCheck &hasSeparateWindow,
 								const PasscodeCleanup &removePasscodeIfEmpty);
   template <typename Application> bool removePasscodeIfEmpty(Application &app);
-  [[nodiscard]] bool keepPreferencesForLinkedServer();
+  void keepPreferencesForLinkedServer(Fn<void(bool)> done);
+  void addKeptLinkedServer(MTP::Environment environment,
+						   PendingLinkedServer linkedServer);
   template <typename Application>
   void removePasscodeIfEmptyAfterStarting(Application &app);
   static void showPasscodeSaveFailure();
@@ -137,6 +139,7 @@ private:
   rpl::variable<Account *> _active = nullptr;
   int _accountToActivate = -1;
   int _lastActiveIndex = -1;
+  int _linkedEnrollmentAttempt = 0;
   bool _writeAccountsScheduled = false;
   bool _writeAccountsAgain = false;
 

@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "core/mac_protected_path_access.h"
 #include "main/main_app_config.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
@@ -35,6 +36,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif // Q_OS_UNIX
 
 namespace Local {
 
@@ -916,8 +921,9 @@ TEST_CASE(RejectedPasscodeFallbackKeepsShutdownAccountSnapshot) {
 namespace Main {
 
 struct DomainTestAccess {
-	static bool keepPreferencesForLinkedServer(Domain &domain) {
-		return domain.keepPreferencesForLinkedServer();
+	static void keepPreferencesForLinkedServer(Domain &domain,
+											   Fn<void(bool)> done) {
+		domain.keepPreferencesForLinkedServer(std::move(done));
 	}
 	template <typename App>
 	static void removePasscodeIfEmptyAfterStarting(Domain &domain, App &app) {
@@ -959,6 +965,25 @@ struct MainDomainAppStub {
 };
 
 } // namespace Main
+
+namespace {
+
+bool KeepPreferencesForLinkedServerAndWait(Main::Domain &domain) {
+	auto kept = std::optional<bool>();
+	auto loop = QEventLoop();
+	Main::DomainTestAccess::keepPreferencesForLinkedServer(domain,
+														   [&](bool result) {
+															   kept = result;
+															   loop.quit();
+														   });
+	if (!kept) {
+		QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+		loop.exec();
+	}
+	return kept.value_or(false);
+}
+
+} // namespace
 
 TEST_CASE(StartupLogoutClearsPasscodeLockWithoutRestart) {
 	const auto originalPath = QDir::currentPath();
@@ -1107,8 +1132,7 @@ TEST_CASE(LinkedServerEnrollmentPreservesPreferencesAcrossRestart) {
 			auto domain = Main::Domain(dataName);
 			domain.local().startFromScratch();
 			if (linked) {
-				CHECK(Main::DomainTestAccess::keepPreferencesForLinkedServer(
-					domain));
+				CHECK(KeepPreferencesForLinkedServerAndWait(domain));
 			}
 			CHECK(domain.local().writeAccounts(true));
 		}
@@ -1135,6 +1159,94 @@ TEST_CASE(LinkedServerEnrollmentPreservesPreferencesAcrossRestart) {
 	auto domain = Main::Domain(u"restart-after-link"_q);
 	domain.local().startFromScratch();
 	CHECK(!domain.local().hasLinkedEnrollmentMarker());
+}
+
+TEST_CASE(UnreadableLinkedEnrollmentMarkerKeepsPreferences) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	auto domain = Main::Domain(u"unreadable-enrollment-marker"_q);
+	domain.local().startFromScratch();
+	auto app = Main::MainDomainAppStub();
+	Local::clearResetCallCountForTest();
+	{
+		using Core::MacProtectedPath::Operation;
+		const auto denied = Core::MacProtectedPath::ScopedPathCheckerForTesting(
+			[](Operation operation, const QString &path, const char *) {
+				return operation != Operation::Stat
+					   || !path.endsWith(u"linked_enrollment"_q);
+			});
+		Main::DomainTestAccess::removePasscodeIfEmptyAfterStarting(domain, app);
+		CHECK_EQ(Local::resetCallCountForTest(), 0);
+	}
+#ifdef Q_OS_UNIX
+	// A link to itself makes the lookup fail, unlike a missing file.
+	const auto marker = QFile::encodeName(QDir::currentPath()
+										  + u"/tdata/linked_enrollment"_q);
+	CHECK(QDir().mkpath(u"tdata"_q));
+	CHECK_EQ(::symlink(marker.constData(), marker.constData()), 0);
+	Main::DomainTestAccess::removePasscodeIfEmptyAfterStarting(domain, app);
+	CHECK_EQ(Local::resetCallCountForTest(), 0);
+#endif // Q_OS_UNIX
+}
+
+TEST_CASE(LinkedEnrollmentWaitsForItsMarkerWithoutBlocking) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	auto domain = Main::Domain(u"delayed-enrollment-marker"_q);
+	domain.local().startFromScratch();
+
+	auto delayedWorker = Fn<void()>();
+	domain.local().setLinkedEnrollmentWriteRunnerForTest(
+		[&](Fn<void()> task) { delayedWorker = std::move(task); });
+	auto kept = std::optional<bool>();
+	auto loop = QEventLoop();
+	Main::DomainTestAccess::keepPreferencesForLinkedServer(domain,
+														   [&](bool result) {
+															   kept = result;
+															   loop.quit();
+														   });
+	CHECK(bool(delayedWorker));
+	CHECK(!kept.has_value());
+	CHECK(!domain.local().hasLinkedEnrollmentMarker());
+	if (!delayedWorker) {
+		return;
+	}
+	auto worker
+		= std::thread([task = std::move(delayedWorker)]() mutable { task(); });
+	worker.join();
+	if (!kept) {
+		QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+		loop.exec();
+	}
+	CHECK(kept == std::optional<bool>(true));
+	CHECK(domain.local().hasLinkedEnrollmentMarker());
+}
+
+TEST_CASE(LinkedEnrollmentReportsAMarkerItCouldNotWrite) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	auto domain = Main::Domain(u"failed-enrollment-marker"_q);
+	domain.local().startFromScratch();
+	CHECK(QDir().mkpath(u"tdata/linked_enrollment"_q));
+	CHECK(!KeepPreferencesForLinkedServerAndWait(domain));
 }
 
 TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
@@ -1181,7 +1293,7 @@ TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
 		CHECK(
 			!Main::details::CanReuseSessionlessAccount(false, true, reserved));
 		CHECK(!Main::details::CanRemoveRedundantAccount(false, false, false,
-														reserved));
+														reserved, false));
 		CHECK(!Main::details::CanActivateAccount(reserved));
 		if (delayedWorker) {
 			auto worker = std::thread(

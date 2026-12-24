@@ -172,6 +172,8 @@ class Account final : public base::has_weak_ptr {
 	// Zero when no key was accepted, nullopt when the record is unreadable.
 	[[nodiscard]] std::optional<uint64> acceptedServerFingerprint() const;
 	bool clearAcceptedServerFingerprint();
+	// True from the accepted wipe until that key is pinned.
+	[[nodiscard]] bool hasAcceptedServerKey() const;
 	void reserveServerReenrollmentSlot();
 	void releaseServerReenrollmentSlot();
 	bool completeServerReenrollment();

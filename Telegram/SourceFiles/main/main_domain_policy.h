@@ -119,9 +119,10 @@ ConfigureLinkedServerOptions(Config &config,
 
 [[nodiscard]] constexpr bool
 CanRemoveRedundantAccount(bool isActive, bool hasWindow, bool hasSession,
-						  bool serverReenrollmentReserved) {
-	return !isActive && !hasWindow && !hasSession
-		   && !serverReenrollmentReserved;
+						  bool serverReenrollmentReserved,
+						  bool hasAcceptedServerKey) {
+	return !isActive && !hasWindow && !hasSession && !serverReenrollmentReserved
+		   && !hasAcceptedServerKey;
 }
 
 enum class AccountCleanupReason {

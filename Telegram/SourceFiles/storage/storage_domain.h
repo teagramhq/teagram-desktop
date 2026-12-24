@@ -192,7 +192,8 @@ public:
 	void writeAccountsAsync(Fn<void(bool)> done);
 	[[nodiscard]] bool writeAccountsSaveFailureMarker();
 	[[nodiscard]] bool consumeAccountsSaveFailureMarker();
-	[[nodiscard]] bool writeLinkedEnrollmentMarker();
+	// done() runs on the main thread.
+	void writeLinkedEnrollmentMarkerAsync(Fn<void(bool)> done);
 	[[nodiscard]] bool hasLinkedEnrollmentMarker() const;
 	void clearLinkedEnrollmentMarker();
 	void startFromScratch();
@@ -213,6 +214,9 @@ public:
 	void setAccountsWriteBeforeCommitForTest(Fn<void()> callback);
 	void setAccountsWriteBeforePasscodeFallbackForTest(Fn<void()> callback);
 	void setAccountsWriteAsyncAfterWriteForTest(Fn<void()> callback);
+	void setLinkedEnrollmentWriteRunnerForTest(Fn<void(Fn<void()>)> runner) {
+		_linkedEnrollmentWriteRunnerForTest = std::move(runner);
+	}
 #endif
 
   private:
@@ -267,6 +271,7 @@ public:
 #ifdef TDESKTOP_UNIT_TESTS
 	Fn<void(Fn<void()>)> _accountsWriteAsyncRunnerForTest;
 	Fn<void()> _accountsWriteAsyncAfterWriteForTest;
+	Fn<void(Fn<void()>)> _linkedEnrollmentWriteRunnerForTest;
 #endif
 };
 
