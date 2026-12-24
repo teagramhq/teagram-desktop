@@ -509,7 +509,8 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			if (details::CanReuseSessionlessAccount(
 					account->sessionExists(),
 					account->mtp().environment() == environment,
-					account->local().serverReenrollmentSlotReserved())) {
+					account->local().serverReenrollmentSlotReserved(),
+					account->hasPendingLinkedServer())) {
 				added(account.get());
 				return true;
 			}

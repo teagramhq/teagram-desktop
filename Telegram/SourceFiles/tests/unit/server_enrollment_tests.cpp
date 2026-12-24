@@ -2728,7 +2728,7 @@ TEST_CASE(ServerReenrollmentFailedFileStepKeepsMarkerAndSlotReserved) {
 	CHECK(account->readServerReenrollmentPending());
 	CHECK(account->serverReenrollmentPending());
 	CHECK(!Main::details::CanReuseSessionlessAccount(
-		false, true, account->serverReenrollmentSlotReserved()));
+		false, true, account->serverReenrollmentSlotReserved(), false));
 }
 
 TEST_CASE(LinkedServerAccountLimitRejectsAtMaximum) {

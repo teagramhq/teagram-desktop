@@ -113,10 +113,11 @@ TEST_CASE(DefaultServerLinkPrefersAnAuthorizedPinnedAccount) {
 TEST_CASE(ReenrollmentAccountsAreNotReusableAtTheAccountLimit) {
 	using Main::details::CanReuseSessionlessAccount;
 
-	CHECK(CanReuseSessionlessAccount(false, true, false));
-	CHECK(!CanReuseSessionlessAccount(false, true, true));
-	CHECK(!CanReuseSessionlessAccount(true, true, false));
-	CHECK(!CanReuseSessionlessAccount(false, false, false));
+	CHECK(CanReuseSessionlessAccount(false, true, false, false));
+	CHECK(!CanReuseSessionlessAccount(false, true, true, false));
+	CHECK(!CanReuseSessionlessAccount(true, true, false, false));
+	CHECK(!CanReuseSessionlessAccount(false, false, false, false));
+	CHECK(!CanReuseSessionlessAccount(false, true, false, true));
 }
 
 TEST_CASE(ReenrollmentAccountsAreNotChosenForActivation) {
@@ -1290,8 +1291,8 @@ TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
 		const auto reserved = account->local().serverReenrollmentSlotReserved();
 		// Closing the last window leaves a sessionless account eligible for
 		// removal unless the pending marker reserves its index.
-		CHECK(
-			!Main::details::CanReuseSessionlessAccount(false, true, reserved));
+		CHECK(!Main::details::CanReuseSessionlessAccount(false, true, reserved,
+														 false));
 		CHECK(!Main::details::CanRemoveRedundantAccount(false, false, false,
 														reserved, false));
 		CHECK(!Main::details::CanActivateAccount(reserved));

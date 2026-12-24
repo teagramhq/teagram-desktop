@@ -362,21 +362,24 @@ SelectAccountForActivation(int preferred,
 	return std::nullopt;
 }
 
-[[nodiscard]] constexpr bool
-CanReuseSessionlessAccount(bool hasSession, bool sameEnvironment,
-						   bool serverReenrollmentReserved) {
-	return !hasSession && sameEnvironment && !serverReenrollmentReserved;
-}
-
 // An account waiting for a linked server belongs to that server, even while
 // it still looks like an unused default one.
+[[nodiscard]] constexpr bool
+CanReuseSessionlessAccount(bool hasSession, bool sameEnvironment,
+						   bool serverReenrollmentReserved,
+						   bool pendingLinkedServer) {
+	return !hasSession && sameEnvironment && !serverReenrollmentReserved
+		   && !pendingLinkedServer;
+}
+
 [[nodiscard]] constexpr bool
 SignupInviteSlotBlocked(bool configBlocked, bool pendingLinkedServer,
 						bool hasSession, bool sameEnvironment,
 						bool serverReenrollmentReserved) {
-	return configBlocked || pendingLinkedServer
+	return configBlocked
 		   || !CanReuseSessionlessAccount(hasSession, sameEnvironment,
-										  serverReenrollmentReserved);
+										  serverReenrollmentReserved,
+										  pendingLinkedServer);
 }
 
 template <typename ApplyToOpenIntro, typename QueueForIntro>
