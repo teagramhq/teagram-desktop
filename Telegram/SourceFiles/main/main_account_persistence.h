@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Storage {
 class Account;
+struct AcceptedServerKey;
 struct ServerCacheBinding;
 } // namespace Storage
 
@@ -35,10 +36,10 @@ enum class ServerReenrollmentPrompt {
 										bool inheritedPinTrust);
 
 // Writes the accepted key and the marker that makes the account be wiped.
-// done(true) lets the wipe start now. A nonzero fingerprint must be written
-// by this call; without one an earlier marker is enough.
+// done(true) lets the wipe start now. An accepted key must be written by this
+// call; without one an earlier marker is enough.
 void WriteServerReenrollmentMarker(not_null<Storage::Account *> local,
-								   uint64 acceptedFingerprint,
+								   const Storage::AcceptedServerKey &accepted,
 								   Fn<void(bool)> done);
 
 template <typename OnRejected>

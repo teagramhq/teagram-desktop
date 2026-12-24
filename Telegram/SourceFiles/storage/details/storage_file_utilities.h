@@ -171,6 +171,10 @@ bool ReadEncryptedFile(
 	const QString &basePath,
 	const MTP::AuthKeyPtr &key);
 
+// True only when the file system reports that nothing is there. A lookup that
+// failed is not that.
+[[nodiscard]] bool ConfirmedAbsent(const QString &path);
+
 void Sync();
 void Finish();
 #ifdef TDESKTOP_UNIT_TESTS

@@ -24,9 +24,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QMutexLocker>
 #include <QtCore/QSaveFile>
 
-#include <filesystem>
-#include <system_error>
-
 namespace Storage {
 namespace {
 
@@ -82,18 +79,8 @@ using Core::MacProtectedPath::Operation;
 // False only when the marker is confirmed absent, so a lookup that was refused
 // or failed never passes for a missing marker.
 [[nodiscard]] bool GlobalMarkerMayExist(const QString &path) {
-	if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)) {
-		return true;
-	}
-#ifdef Q_OS_WIN
-	const auto native = std::filesystem::path(path.toStdWString());
-#else  // Q_OS_WIN
-	const auto native
-		= std::filesystem::path(QFile::encodeName(path).toStdString());
-#endif // Q_OS_WIN
-	auto error = std::error_code();
-	const auto status = std::filesystem::status(native, error);
-	return status.type() != std::filesystem::file_type::not_found;
+	return !CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)
+		   || !details::ConfirmedAbsent(path);
 }
 
 [[nodiscard]] bool RemoveGlobalMarker(const QString &path,

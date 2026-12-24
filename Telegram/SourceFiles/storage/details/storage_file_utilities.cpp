@@ -16,10 +16,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <crl/crl_object_on_thread.h>
 #include <QtCore/QtEndian>
+#include <QtCore/QFile>
 #include <QtCore/QSaveFile>
 
 #include <condition_variable>
+#include <filesystem>
 #include <mutex>
+#include <system_error>
 
 namespace Storage {
 namespace details {
@@ -842,6 +845,18 @@ bool ReadEncryptedFile(
 		const QString &basePath,
 		const MTP::AuthKeyPtr &key) {
 	return ReadEncryptedFile(result, ToFilePart(fkey), basePath, key);
+}
+
+bool ConfirmedAbsent(const QString &path) {
+#ifdef Q_OS_WIN
+	const auto native = std::filesystem::path(path.toStdWString());
+#else  // Q_OS_WIN
+	const auto native
+		= std::filesystem::path(QFile::encodeName(path).toStdString());
+#endif // Q_OS_WIN
+	auto error = std::error_code();
+	const auto status = std::filesystem::status(native, error);
+	return status.type() == std::filesystem::file_type::not_found;
 }
 
 void Sync() {

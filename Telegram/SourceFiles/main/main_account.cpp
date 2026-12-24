@@ -857,10 +857,12 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 		return;
 	}
 	_local->reserveServerReenrollmentSlot();
+	// The user accepted this key in place of the pin being replaced.
+	const auto acceptedKey = Storage::AcceptedServerKey{
+		MTP::CustomServerDestination(pin), acceptedFingerprint};
 	const auto weak = base::make_weak(this);
 	_domain->local().writeAccountsAsync(
-		[weak, acceptedFingerprint,
-		 done = std::move(done)](bool saved) mutable {
+		[weak, acceptedKey, done = std::move(done)](bool saved) mutable {
 			if (!weak) {
 				return;
 			}
@@ -876,7 +878,7 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 				return;
 			}
 			details::WriteServerReenrollmentMarker(
-				weak->_local.get(), acceptedFingerprint,
+				weak->_local.get(), acceptedKey,
 				[weak, done = std::move(done)](bool ready) {
 					if (!weak) {
 						return;

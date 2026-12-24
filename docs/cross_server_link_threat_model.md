@@ -84,9 +84,12 @@ and any changed-key prompt is accepted, does the username/password
 flow send authentication requests through that account's MTProto connection.
 
 The key a user accepts to replace a pin is stored on disk before the account
-is wiped and kept until the new pin is committed. That account's slot is kept
-for as long, through startup and pruning. After a restart, a different presented
-key prompts again.
+is wiped, together with the normalized host and port it was accepted for, and
+kept until that server's new pin is committed. It is not applied to, or removed
+by, enrollment with another server. That account's slot is kept for as long,
+through startup and pruning; a lookup of the record that fails counts as
+present. After a restart, a different presented key for that server prompts
+again.
 
 A Type 5 secret is retained in the pending linked-signup flow after consent.
 Before sending it, signup checks that the linked destination matches the

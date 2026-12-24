@@ -71,6 +71,12 @@ enum class ServerCacheBindingStatus {
 	Mismatch,
 };
 
+// A server key the user accepted, and the server they accepted it for.
+struct AcceptedServerKey {
+	std::string destination; // As MTP::CustomServerDestination names it.
+	uint64 fingerprint = 0;	 // Zero when no key was accepted.
+};
+
 struct MessageDraft {
 	FullReplyTo reply;
 	SuggestOptions suggest;
@@ -164,16 +170,23 @@ class Account final : public base::has_weak_ptr {
 	// A durable marker is written before destructive re-enrollment. The
 	// cleanup remains pending until every server-scoped store has been
 	// removed and an empty account can be written back.
-	// A nonzero fingerprint is the server key the user accepted. It is stored
-	// before the marker and outlives the cleanup, until that key is pinned.
-	bool writeServerReenrollmentTombstone(uint64 acceptedFingerprint = 0);
-	void writeServerReenrollmentTombstoneAsync(uint64 acceptedFingerprint,
+	// An accepted key is stored before the marker and outlives the cleanup,
+	// until it is pinned.
+	bool writeServerReenrollmentTombstone(const AcceptedServerKey &accepted
+										  = {});
+	void writeServerReenrollmentTombstoneAsync(AcceptedServerKey accepted,
 											   Fn<void(bool)> done);
-	// Zero when no key was accepted, nullopt when the record is unreadable.
-	[[nodiscard]] std::optional<uint64> acceptedServerFingerprint() const;
+	// Zero when no key was accepted for this server, nullopt when the record
+	// is unreadable.
+	[[nodiscard]] std::optional<uint64>
+	acceptedServerFingerprint(const std::string &destination) const;
+	// Keeps a key accepted for another server.
+	bool clearAcceptedServerFingerprint(const std::string &destination);
 	bool clearAcceptedServerFingerprint();
-	// True from the accepted wipe until that key is pinned.
-	[[nodiscard]] bool hasAcceptedServerKey() const;
+	// True from the accepted wipe until that key is pinned. Never reads disk.
+	[[nodiscard]] bool hasAcceptedServerKey() const {
+		return _hasAcceptedServerKey;
+	}
 	void reserveServerReenrollmentSlot();
 	void releaseServerReenrollmentSlot();
 	bool completeServerReenrollment();
@@ -406,6 +419,9 @@ private:
 	// corrupted or truncated config blob on a pinned account still
 	// fails closed.
 	void readStoredCustomServerPin();
+	void readHasAcceptedServerKey();
+	[[nodiscard]] std::optional<AcceptedServerKey>
+	readAcceptedServerKey() const;
 	std::unique_ptr<Main::SessionSettings> applyReadContext(
 		details::ReadSettingsContext &&context);
 
@@ -470,6 +486,7 @@ private:
 	bool _mtpAuthorizationWriteFailed = false;
 	bool _serverForgetBlocked = false;
 	bool _serverReenrollmentPending = false;
+	bool _hasAcceptedServerKey = false;
 	bool _serverReenrollmentWritePending = false;
 	bool _serverReenrollmentCleanupInProgress = false;
 

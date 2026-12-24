@@ -413,6 +413,7 @@ Account::Account(not_null<Main::Account*> owner, const QString &dataName)
 , _writePrefsTimer([=] { writePrefs(); })
 , _writeLocationsTimer([=] { writeLocations(); })
 , _writeSearchSuggestionsTimer([=] { writeSearchSuggestions(); }) {
+	readHasAcceptedServerKey();
 }
 
 QString Account::tempDirectory() const {

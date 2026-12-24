@@ -272,12 +272,10 @@ bool IsDefaultTeagramServerForOrigin(const QString &expectedOrigin,
 		   && SamePublicDiscoveryOrigin(expectedOrigin, pinnedOrigin);
 }
 
-bool CustomServerMatchesSelection(const QString &selection,
-								  const CustomServer &server) {
-	if (!server.key || !server.key->valid()) {
-		return false;
-	}
-	const auto requested = CheckServerSelection(selection);
+namespace {
+
+[[nodiscard]] ServerSelectionCheck
+CheckStoredSelection(const CustomServer &server) {
 	auto storedSelection = server.serverSelection.empty()
 							   ? QString::fromStdString(server.hostname.empty()
 															? server.ip
@@ -289,7 +287,18 @@ bool CustomServerMatchesSelection(const QString &selection,
 		}
 		storedSelection += u":"_q + QString::number(server.port);
 	}
-	const auto stored = CheckServerSelection(storedSelection);
+	return CheckServerSelection(storedSelection);
+}
+
+} // namespace
+
+bool CustomServerMatchesSelection(const QString &selection,
+								  const CustomServer &server) {
+	if (!server.key || !server.key->valid()) {
+		return false;
+	}
+	const auto requested = CheckServerSelection(selection);
+	const auto stored = CheckStoredSelection(server);
 	return requested.valid() && stored.valid() && requested.host == stored.host
 		   && requested.operationalPort == stored.operationalPort;
 }
@@ -336,6 +345,16 @@ std::string CustomServerIdentity(const CustomServer &server) {
 	}
 	return name + '|' + std::to_string(port) + '|'
 		   + std::to_string(server.key->fingerprint());
+}
+
+std::string CustomServerDestination(const CustomServer &server) {
+	const auto stored = CheckStoredSelection(server);
+	if (stored.valid()) {
+		return stored.host.toStdString() + '|'
+			   + std::to_string(stored.operationalPort);
+	}
+	const auto &name = server.hostname.empty() ? server.ip : server.hostname;
+	return name + '|' + std::to_string(server.port);
 }
 
 uint64 CustomServerSessionTag(const CustomServer &server) {

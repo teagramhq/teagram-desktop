@@ -1146,7 +1146,9 @@ void ServerWidget::commitBinding(
 	}
 	const auto &held = account().mtp().dcOptions().customServer();
 	const auto *accepted = confirmedKey ? confirmedKey : held.key.get();
-	const auto reaccepted = account().local().acceptedServerFingerprint();
+	const auto destination = MTP::CustomServerDestination(*server);
+	const auto reaccepted
+		= account().local().acceptedServerFingerprint(destination);
 	// An accepted key that cannot be read back must not turn into a first use.
 	const auto check
 		= (!accepted && !reaccepted)
@@ -1283,7 +1285,7 @@ void ServerWidget::commitBinding(
 	_discoveryFlow.finish();
 	_connecting = false;
 	getData()->serverEndpoint = result.endpoint;
-	if (!account().local().clearAcceptedServerFingerprint()) {
+	if (!account().local().clearAcceptedServerFingerprint(destination)) {
 		LOG(("Intro Error: could not remove the accepted server key record."));
 	}
 	switchToBound();

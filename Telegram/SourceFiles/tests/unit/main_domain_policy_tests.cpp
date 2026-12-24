@@ -1280,7 +1280,7 @@ TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {
 		account->local().setServerReenrollmentTombstoneWriteRunnerForTest(
 			[&](Fn<void()> task) { delayedWorker = std::move(task); });
 		account->local().writeServerReenrollmentTombstoneAsync(
-			0, [&](bool written) {
+			{}, [&](bool written) {
 				markerDone = true;
 				markerWritten = written;
 				loop.quit();
@@ -1347,11 +1347,12 @@ TEST_CASE(FailedAsyncReenrollmentMarkerCachesWorkerObservedFileState) {
 	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
 	auto done = false;
 	auto written = true;
-	account->local().writeServerReenrollmentTombstoneAsync(0, [&](bool result) {
-		done = true;
-		written = result;
-		loop.quit();
-	});
+	account->local().writeServerReenrollmentTombstoneAsync({},
+														   [&](bool result) {
+															   done = true;
+															   written = result;
+															   loop.quit();
+														   });
 	CHECK(static_cast<bool>(delayedWorker));
 	if (!delayedWorker) {
 		return;

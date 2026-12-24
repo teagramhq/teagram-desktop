@@ -60,6 +60,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <thread>
 #include <vector>
 
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif // Q_OS_UNIX
+
 namespace Storage {
 
 struct AccountTestPeer {
@@ -1648,9 +1652,16 @@ TEST_CASE(AcceptedServerKeySurvivesRestartUntilItIsCleared) {
 		return result;
 	};
 
+	const auto pinB = MakeEndpointRefreshPin("100.124.236.66");
+	auto pinC = pinB;
+	pinC.serverSelection = "gamma.tailaa4918.ts.net";
+	const auto serverB = CustomServerDestination(pinB);
+	const auto serverC = CustomServerDestination(pinC);
+
 	auto account = open(key);
-	CHECK(account->acceptedServerFingerprint() == std::optional<uint64>(0));
-	CHECK(account->writeServerReenrollmentTombstone(fingerprint));
+	CHECK(account->acceptedServerFingerprint(serverB)
+		  == std::optional<uint64>(0));
+	CHECK(account->writeServerReenrollmentTombstone({serverB, fingerprint}));
 	account.reset();
 
 	// The process stops before the cleanup: the next launch wipes the account.
@@ -1662,14 +1673,146 @@ TEST_CASE(AcceptedServerKeySurvivesRestartUntilItIsCleared) {
 
 	// It stops again before any pin is committed.
 	auto again = open(key);
-	CHECK(again->acceptedServerFingerprint()
+	CHECK(again->acceptedServerFingerprint(serverB)
 		  == std::optional<uint64>(fingerprint));
 
 	const auto otherKey = MakeEndpointRefreshAuthKey(7);
-	CHECK(!open(otherKey)->acceptedServerFingerprint().has_value());
+	CHECK(!open(otherKey)->acceptedServerFingerprint(serverB).has_value());
 
-	CHECK(again->clearAcceptedServerFingerprint());
-	CHECK(again->acceptedServerFingerprint() == std::optional<uint64>(0));
+	// Another server typed into the same slot: B's key is not its pin, and
+	// pinning it must not forget what was accepted for B.
+	CHECK(again->acceptedServerFingerprint(serverC)
+		  == std::optional<uint64>(0));
+	CHECK(again->clearAcceptedServerFingerprint(serverC));
+	again.reset();
+	auto last = open(key);
+	CHECK(last->hasAcceptedServerKey());
+	CHECK(last->acceptedServerFingerprint(serverB)
+		  == std::optional<uint64>(fingerprint));
+
+	CHECK(last->clearAcceptedServerFingerprint(serverB));
+	CHECK(!last->hasAcceptedServerKey());
+	CHECK(last->acceptedServerFingerprint(serverB) == std::optional<uint64>(0));
+}
+
+TEST_CASE(ServerDestinationIsTheNormalizedHostAndPort) {
+	auto legacy = MakeEndpointRefreshPin("100.124.236.66");
+	legacy.serverSelection.clear();
+	legacy.hostname = "Alpha.Tailaa4918.ts.net";
+	legacy.port = 8443;
+	auto typed = legacy;
+	typed.hostname.clear();
+	typed.serverSelection = "alpha.tailaa4918.ts.net:8443";
+	CHECK(CustomServerDestination(legacy) == CustomServerDestination(typed));
+
+	auto otherPort = typed;
+	otherPort.serverSelection = "alpha.tailaa4918.ts.net:8444";
+	CHECK(CustomServerDestination(otherPort) != CustomServerDestination(typed));
+	auto otherHost = typed;
+	otherHost.serverSelection = "beta.tailaa4918.ts.net:8443";
+	CHECK(CustomServerDestination(otherHost) != CustomServerDestination(typed));
+}
+
+#ifdef Q_OS_UNIX
+TEST_CASE(FailedAcceptedServerKeyLookupIsNotReadAsAbsent) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto tdataPath = QDir::currentPath() + u"/tdata/"_q;
+	const auto dataNameKey = quint64(53);
+	// A link to itself makes the lookup fail, unlike a missing file.
+	const auto record = QFile::encodeName(
+		tdataPath + u"server_accepted_key_"_q
+		+ Storage::details::ToFilePart(dataNameKey) + u"s"_q);
+	CHECK(QDir().mkpath(tdataPath));
+	CHECK_EQ(::symlink(record.constData(), record.constData()), 0);
+
+	auto account = std::make_unique<Storage::Account>(
+		tdataPath + u"account/"_q, MakeEnrollmentStorageKey(),
+		MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
+		tdataPath + u"temp/"_q, tdataPath + u"database/"_q, dataNameKey);
+	const auto server
+		= CustomServerDestination(MakeEndpointRefreshPin("100.124.236.66"));
+	CHECK(account->hasAcceptedServerKey());
+	CHECK(!account->acceptedServerFingerprint(server).has_value());
+	CHECK(!account->clearAcceptedServerFingerprint(server));
+	CHECK(account->hasAcceptedServerKey());
+
+	CHECK(account->clearAcceptedServerFingerprint());
+	CHECK(!account->hasAcceptedServerKey());
+	CHECK(account->acceptedServerFingerprint(server)
+		  == std::optional<uint64>(0));
+}
+#endif // Q_OS_UNIX
+
+TEST_CASE(RedundantSlotPruningReadsTheAcceptedServerKeyFromMemory) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto tdataPath = QDir::currentPath() + u"/tdata/"_q;
+	const auto dataNameKey = quint64(59);
+	const auto record = tdataPath + u"server_accepted_key_"_q
+						+ Storage::details::ToFilePart(dataNameKey);
+	const auto key = MakeEnrollmentStorageKey();
+	const auto open = [&] {
+		return std::make_unique<Storage::Account>(
+			tdataPath + u"account/"_q, key, MakeEnrollmentConfig(), false,
+			nullptr, nullptr, nullptr, tdataPath + u"temp/"_q,
+			tdataPath + u"database/"_q, dataNameKey);
+	};
+
+	auto account = open();
+	CHECK(!account->hasAcceptedServerKey());
+	CHECK(account->writeServerReenrollmentTombstone(
+		{CustomServerDestination(MakeEndpointRefreshPin("100.124.236.66")),
+		 MakeEnrollmentServerKey()->fingerprint()}));
+	CHECK(account->hasAcceptedServerKey());
+	account = open();
+
+	auto lookups = 0;
+	{
+		Core::MacProtectedPath::ScopedPathCheckerForTesting checker(
+			[&](Core::MacProtectedPath::Operation, const QString &path,
+				const char *) {
+				if (path.startsWith(record)) {
+					++lookups;
+				}
+				return true;
+			});
+		// Removed behind its back: only a lookup could notice.
+		for (const auto suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+			QFile::remove(record + suffix);
+		}
+		CHECK(!Main::details::CanRemoveRedundantAccount(
+			false, false, false, false, account->hasAcceptedServerKey()));
+	}
+	CHECK_EQ(lookups, 0);
+
+	// A removal that fails leaves the key counted as present.
+	CHECK(QDir().mkpath(record + u"0"_q));
+	CHECK(!account->clearAcceptedServerFingerprint());
+	CHECK(account->hasAcceptedServerKey());
+	CHECK(QDir(record + u"0"_q).removeRecursively());
+	CHECK(account->clearAcceptedServerFingerprint());
+	CHECK(!account->hasAcceptedServerKey());
 }
 
 TEST_CASE(UnwritableAcceptedServerKeyStopsTheReenrollmentMarker) {
@@ -1732,7 +1875,7 @@ TEST_CASE(EarlierReenrollmentMarkerDoesNotCoverAnUnstoredAcceptedKey) {
 		auto result = std::optional<bool>();
 		auto loop = QEventLoop();
 		Main::details::WriteServerReenrollmentMarker(
-			account.get(), acceptedFingerprint, [&](bool ready) {
+			account.get(), {"alpha|443", acceptedFingerprint}, [&](bool ready) {
 				result = ready;
 				loop.quit();
 			});
@@ -1759,7 +1902,8 @@ TEST_CASE(EarlierReenrollmentMarkerDoesNotCoverAnUnstoredAcceptedKey) {
 	CHECK(QDir(record + u"s"_q).removeRecursively());
 	CHECK(QDir(record + u"0"_q).removeRecursively());
 	CHECK(write(fingerprint) == std::optional<bool>(true));
-	CHECK(account->acceptedServerFingerprint()
+	CHECK(account->hasAcceptedServerKey());
+	CHECK(account->acceptedServerFingerprint("alpha|443")
 		  == std::optional<uint64>(fingerprint));
 }
 
@@ -2118,7 +2262,7 @@ TEST_CASE(AsyncReenrollmentDropsRepliesAfterStorageDestruction) {
 		const auto account = open();
 		account->setServerReenrollmentTombstoneWriteRunnerForTest(run);
 		account->writeServerReenrollmentTombstoneAsync(
-			0, [](bool) { CHECK(false); });
+			{}, [](bool) { CHECK(false); });
 	}
 	{
 		const auto account = open();
@@ -2674,13 +2818,14 @@ TEST_CASE(StartupKeepsAnAcceptedServerKeySlotUntilItIsPinned) {
 	const auto tdataPath = directory.path() + u"/tdata/"_q;
 	const auto key = MakeEnrollmentStorageKey();
 	const auto fingerprint = uint64(0x1122334455667788ULL);
+	const auto server = std::string("alpha.tailaa4918.ts.net|443");
 	auto pending = std::make_unique<Storage::Account>(
 		Main::Account::storageBasePathForTest(dataName, 1), key,
 		MakeEnrollmentConfig(), false, [] { return QByteArray(); }, nullptr,
 		nullptr, Main::Account::storageTempPathForTest(dataName, 1),
 		Main::Account::storageDatabasePathForTest(dataName, 1),
 		Storage::FileKey(2));
-	CHECK(pending->writeServerReenrollmentTombstone(fingerprint));
+	CHECK(pending->writeServerReenrollmentTombstone({server, fingerprint}));
 	pending = nullptr;
 	CHECK(WriteEnrollmentAccountList(dataName, tdataPath, key,
 									 std::vector<int>{0, 1}, 0));
@@ -2707,7 +2852,7 @@ TEST_CASE(StartupKeepsAnAcceptedServerKeySlotUntilItIsPinned) {
 	};
 	const auto awaitingPin = [&](Storage::Account &local) {
 		CHECK(!local.serverReenrollmentPending());
-		CHECK(local.acceptedServerFingerprint()
+		CHECK(local.acceptedServerFingerprint(server)
 			  == std::optional<uint64>(fingerprint));
 		CHECK(!removable(local));
 	};
@@ -2716,7 +2861,7 @@ TEST_CASE(StartupKeepsAnAcceptedServerKeySlotUntilItIsPinned) {
 	restart(awaitingPin);
 	restart([&](Storage::Account &local) {
 		// The pin commit drops the record, which frees the slot.
-		CHECK(local.clearAcceptedServerFingerprint());
+		CHECK(local.clearAcceptedServerFingerprint(server));
 		CHECK(removable(local));
 	});
 

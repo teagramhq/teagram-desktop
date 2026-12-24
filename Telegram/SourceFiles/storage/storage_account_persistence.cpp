@@ -102,12 +102,12 @@ const auto kAcceptedServerKeyPrefix = u"server_accepted_key_"_q;
 	return kAcceptedServerKeyPrefix + ToFilePart(dataNameKey);
 }
 
-// A path that cannot be checked counts as existing.
+// A path that cannot be checked or looked up counts as existing.
 [[nodiscard]] bool FileVariantsExist(const QString &base) {
 	for (const auto suffix : {'s', '0', '1'}) {
 		const auto path = base + suffix;
 		if (!CheckPersistencePath(Operation::Stat, path, Q_FUNC_INFO)
-			|| QFileInfo::exists(path)) {
+			|| !details::ConfirmedAbsent(path)) {
 			return true;
 		}
 	}
@@ -133,7 +133,7 @@ const auto kAcceptedServerKeyPrefix = u"server_accepted_key_"_q;
 		const auto path = base + suffix;
 		if (!CheckPersistencePath(Operation::Stat, path, Q_FUNC_INFO)) {
 			result = false;
-		} else if (QFileInfo::exists(path)
+		} else if (!details::ConfirmedAbsent(path)
 				   && (!CheckPersistencePath(Operation::Unlink, path,
 											 Q_FUNC_INFO)
 					   || !QFile::remove(path))) {
@@ -365,6 +365,7 @@ Account::Account(const QString &basePath, MTP::AuthKeyPtr localKey,
 	  _writeMapTimer([this] { writeMap(); }),
 	  _writePrefsTimer([this] { writePrefs(); }) {
 	static_cast<void>(readServerReenrollmentPending());
+	readHasAcceptedServerKey();
 }
 
 #endif // TDESKTOP_UNIT_TESTS
@@ -689,13 +690,14 @@ bool Account::completeServerForget() {
 
 namespace {
 
-bool WriteAcceptedServerFingerprint(FileKey dataNameKey,
-									const QString &globalPath,
-									const MTP::AuthKeyPtr &localKey,
-									uint64 fingerprint) {
+bool WriteAcceptedServerKey(FileKey dataNameKey, const QString &globalPath,
+							const MTP::AuthKeyPtr &localKey,
+							const AcceptedServerKey &accepted) {
 	using namespace details;
-	EncryptedDescriptor record(sizeof(quint32) + sizeof(quint64));
-	record.stream << quint32(1) << quint64(fingerprint);
+	const auto destination = QByteArray::fromStdString(accepted.destination);
+	EncryptedDescriptor record(sizeof(quint32) + sizeof(quint64)
+							   + Serialize::bytearraySize(destination));
+	record.stream << quint32(1) << quint64(accepted.fingerprint) << destination;
 	FileWriteDescriptor file(AcceptedServerKeyName(dataNameKey), globalPath,
 							 true);
 	file.writeEncrypted(record, localKey);
@@ -705,16 +707,16 @@ bool WriteAcceptedServerFingerprint(FileKey dataNameKey,
 bool WriteServerReenrollmentTombstone(
 	FileKey dataNameKey, const QString &globalPath, const QString &databasePath,
 	const QString &webviewBots, const QString &webviewOther,
-	const MTP::AuthKeyPtr &localKey, uint64 acceptedFingerprint,
+	const MTP::AuthKeyPtr &localKey, const AcceptedServerKey &accepted,
 	bool failWriteForTest) {
 	using namespace details;
 	if (!IsKnownWebviewPath(webviewBots, databasePath, globalPath)
 		|| !IsKnownWebviewPath(webviewOther, databasePath, globalPath)) {
 		return false;
 	}
-	if (acceptedFingerprint
-		&& !WriteAcceptedServerFingerprint(dataNameKey, globalPath, localKey,
-										   acceptedFingerprint)) {
+	if (accepted.fingerprint
+		&& !WriteAcceptedServerKey(dataNameKey, globalPath, localKey,
+								   accepted)) {
 		return false;
 	}
 	EncryptedDescriptor marker(sizeof(quint32)
@@ -751,7 +753,8 @@ bool WriteServerReenrollmentTombstone(
 
 } // namespace
 
-bool Account::writeServerReenrollmentTombstone(uint64 acceptedFingerprint) {
+bool Account::writeServerReenrollmentTombstone(
+	const AcceptedServerKey &accepted) {
 	Expects(_localKey != nullptr);
 	const auto globalPath = BaseGlobalPath();
 	const auto webviewBots
@@ -765,7 +768,10 @@ bool Account::writeServerReenrollmentTombstone(uint64 acceptedFingerprint) {
 #endif
 	const auto written = WriteServerReenrollmentTombstone(
 		_dataNameKey, globalPath, _databasePath, webviewBots, webviewOther,
-		_localKey, acceptedFingerprint, failWrite);
+		_localKey, accepted, failWrite);
+	if (accepted.fingerprint) {
+		readHasAcceptedServerKey();
+	}
 	if (written) {
 		setServerReenrollmentPendingCache(true);
 	} else {
@@ -783,11 +789,11 @@ void Account::releaseServerReenrollmentSlot() {
 	_serverReenrollmentWritePending = false;
 }
 
-std::optional<uint64> Account::acceptedServerFingerprint() const {
+std::optional<AcceptedServerKey> Account::readAcceptedServerKey() const {
 	Expects(_localKey != nullptr);
 	const auto name = AcceptedServerKeyName(_dataNameKey);
 	if (!FileVariantsExist(BaseGlobalPath() + name)) {
-		return uint64(0);
+		return AcceptedServerKey();
 	}
 	FileReadDescriptor record;
 	if (!ReadEncryptedFile(record, name, BaseGlobalPath(), _localKey)) {
@@ -795,24 +801,46 @@ std::optional<uint64> Account::acceptedServerFingerprint() const {
 	}
 	quint32 version = 0;
 	quint64 fingerprint = 0;
-	record.stream >> version >> fingerprint;
-	if (!CheckStreamStatus(record.stream) || version != 1 || !fingerprint) {
+	auto destination = QByteArray();
+	record.stream >> version >> fingerprint >> destination;
+	if (!CheckStreamStatus(record.stream) || version != 1 || !fingerprint
+		|| destination.isEmpty()) {
 		return std::nullopt;
 	}
-	return uint64(fingerprint);
+	return AcceptedServerKey{destination.toStdString(), uint64(fingerprint)};
 }
 
-bool Account::hasAcceptedServerKey() const {
-	return FileVariantsExist(BaseGlobalPath()
-							 + AcceptedServerKeyName(_dataNameKey));
+std::optional<uint64>
+Account::acceptedServerFingerprint(const std::string &destination) const {
+	const auto accepted = readAcceptedServerKey();
+	if (!accepted) {
+		return std::nullopt;
+	}
+	return (accepted->destination == destination) ? accepted->fingerprint
+												  : uint64(0);
+}
+
+void Account::readHasAcceptedServerKey() {
+	_hasAcceptedServerKey = FileVariantsExist(
+		BaseGlobalPath() + AcceptedServerKeyName(_dataNameKey));
+}
+
+bool Account::clearAcceptedServerFingerprint(const std::string &destination) {
+	const auto accepted = readAcceptedServerKey();
+	// An unreadable record may be for this server or any other: keep it.
+	return accepted
+		   && (accepted->destination != destination
+			   || clearAcceptedServerFingerprint());
 }
 
 bool Account::clearAcceptedServerFingerprint() {
-	return RemoveFileVariants(BaseGlobalPath(),
-							  AcceptedServerKeyName(_dataNameKey));
+	const auto removed = RemoveFileVariants(
+		BaseGlobalPath(), AcceptedServerKeyName(_dataNameKey));
+	_hasAcceptedServerKey = !removed;
+	return removed;
 }
 
-void Account::writeServerReenrollmentTombstoneAsync(uint64 acceptedFingerprint,
+void Account::writeServerReenrollmentTombstoneAsync(AcceptedServerKey accepted,
 													Fn<void(bool)> done) {
 	Expects(_localKey != nullptr);
 	Expects(_owner != nullptr);
@@ -841,16 +869,23 @@ void Account::writeServerReenrollmentTombstoneAsync(uint64 acceptedFingerprint,
 	const auto weak = base::make_weak(this);
 	auto task
 		= [weak, dataNameKey, globalPath, databasePath, webviewBots,
-		   webviewOther, localKey, acceptedFingerprint, failWrite,
+		   webviewOther, localKey, accepted, failWrite,
 		   operation = std::move(operation), done = std::move(done)]() mutable {
 			  const auto written = WriteServerReenrollmentTombstone(
 				  dataNameKey, globalPath, databasePath, webviewBots,
-				  webviewOther, localKey, acceptedFingerprint, failWrite);
+				  webviewOther, localKey, accepted, failWrite);
+			  const auto stored
+				  = accepted.fingerprint
+					&& FileVariantsExist(globalPath
+										 + AcceptedServerKeyName(dataNameKey));
 			  const auto pending
 				  = written
 					|| ServerReenrollmentMarkerExists(dataNameKey, globalPath);
-			  crl::on_main(weak, [weak, written, pending,
+			  crl::on_main(weak, [weak, written, pending, stored,
 								  done = std::move(done)]() mutable {
+				  if (stored) {
+					  weak->_hasAcceptedServerKey = true;
+				  }
 				  weak->setServerReenrollmentPendingCache(pending);
 				  weak->_serverReenrollmentWritePending = false;
 				  if (done) {

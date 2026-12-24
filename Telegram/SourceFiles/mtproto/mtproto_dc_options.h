@@ -103,6 +103,9 @@ BuildCustomServerFromDiscovery(const ServerSelectionCheck &selection,
 [[nodiscard]] bool SameCustomServerEndpoint(const CustomServer &left,
 											const CustomServer &right);
 [[nodiscard]] std::string CustomServerIdentity(const CustomServer &server);
+// The normalized host and port the user reaches this server by, whatever key
+// it presents.
+[[nodiscard]] std::string CustomServerDestination(const CustomServer &server);
 // Session unique ids are bare user ids with the server slot and test flag
 // ORed in: bits 0-47 hold the user (PeerId's bare mask), bits 48-62 hold the
 // CustomServerSessionTag slot, bit 63 marks the test DC. The user id comes
