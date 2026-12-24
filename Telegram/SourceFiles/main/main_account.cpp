@@ -858,49 +858,49 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 	}
 	_local->reserveServerReenrollmentSlot();
 	const auto weak = base::make_weak(this);
-	_domain->local().writeAccountsAsync([weak, acceptedFingerprint,
-										 done = std::move(done)](
-											bool saved) mutable {
-		if (!weak) {
-			return;
-		}
-		if (!saved) {
-			weak->_local->releaseServerReenrollmentSlot();
-			LOG(("MTP Error: could not persist the account list before "
-				 "server re-enrollment."));
-			Main::details::RetryAccountsWriteAfterFailure(
-				false, [=] { weak->_domain->scheduleWriteAccounts(); });
-			if (done) {
-				done(false);
+	_domain->local().writeAccountsAsync(
+		[weak, acceptedFingerprint,
+		 done = std::move(done)](bool saved) mutable {
+			if (!weak) {
+				return;
 			}
-			return;
-		}
-		details::WriteServerReenrollmentMarker(
-			weak->_local.get(), acceptedFingerprint,
-			[weak, done = std::move(done)](bool ready) {
-				if (!weak) {
-					return;
-				}
-				if (!ready) {
-					weak->_local->releaseServerReenrollmentSlot();
-					if (done) {
-						done(false);
-					}
-					return;
-				}
-				if (!weak->_mtp) {
-					if (done) {
-						done(false);
-					}
-					return;
-				}
-				weak->cancelServerEndpointRefresh();
-				weak->_mtp->stopForServerEnrollment();
+			if (!saved) {
+				weak->_local->releaseServerReenrollmentSlot();
+				LOG(("MTP Error: could not persist the account list before "
+					 "server re-enrollment."));
+				Main::details::RetryAccountsWriteAfterFailure(
+					false, [=] { weak->_domain->scheduleWriteAccounts(); });
 				if (done) {
-					done(true);
+					done(false);
 				}
-			});
-	});
+				return;
+			}
+			details::WriteServerReenrollmentMarker(
+				weak->_local.get(), acceptedFingerprint,
+				[weak, done = std::move(done)](bool ready) {
+					if (!weak) {
+						return;
+					}
+					if (!ready) {
+						weak->_local->releaseServerReenrollmentSlot();
+						if (done) {
+							done(false);
+						}
+						return;
+					}
+					if (!weak->_mtp) {
+						if (done) {
+							done(false);
+						}
+						return;
+					}
+					weak->cancelServerEndpointRefresh();
+					weak->_mtp->stopForServerEnrollment();
+					if (done) {
+						done(true);
+					}
+				});
+		});
 }
 
 void Account::completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
