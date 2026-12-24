@@ -5,8 +5,8 @@
 # macos_updater_fixtures_retry.yml, which runs from the default branch.
 #
 # Inputs (environment): GITHUB_REPOSITORY, RUN_ID, RUN_ATTEMPT, MAX_ATTEMPTS,
-# RETRY_DELAY_SECONDS, EVENT_NAME, EVENT_HEAD_SHA, PR_NUMBER. Optional:
-# GITHUB_STEP_SUMMARY, RUN_LOOKUP_POLL_SECONDS. The gh CLI comes from PATH and
+# RETRY_DELAY_SECONDS, EVENT_NAME, EVENT_HEAD_SHA, EVENT_HEAD_BRANCH,
+# PR_NUMBER. Optional: GITHUB_STEP_SUMMARY, RUN_LOOKUP_POLL_SECONDS. The gh CLI comes from PATH and
 # needs actions:write.
 set -euo pipefail
 poll_seconds="${RUN_LOOKUP_POLL_SECONDS:-15}"
@@ -31,6 +31,10 @@ if [[ "$EVENT_NAME" != pull_request ]]; then
 fi
 if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
   echo "::error::Refusing to retry a pull request run without a PR number."
+  exit 1
+fi
+if [[ -z "$EVENT_HEAD_BRANCH" ]]; then
+  echo "::error::Refusing to retry a pull request run without a head branch."
   exit 1
 fi
 
@@ -64,22 +68,29 @@ stop_if_pr_moved_on() {
   fi
 }
 
-# Stops when a newer run at this head holds the fixture job: re-running this one
-# would cancel or replace it. A run started by another label skips the job under
-# a different name and does not count. An unfinished run without jobs yet is
-# undecided. This only ever stops the retry; it never picks a run to re-run.
+# Stops when a newer run of this pull request at this head holds the fixture job:
+# re-running this one would cancel or replace it. Its runs are those of its head
+# branch; another pull request at the same commit has its own concurrency group.
+# A run started by another label skips the job under a different name and does
+# not count. An unfinished run without jobs yet is undecided. The list is read
+# again until it holds no run left to look up, since the label can be added while
+# jobs are read. This only ever stops the retry; it never picks a run to re-run.
 stop_if_newer_fixture_run() {
-  local poll newer newer_id status state undecided
-  for poll in $(seq 20); do
-    if ((poll > 1)); then
+  local newer newer_id status state looked_up cleared=" " undecided=""
+  for _ in $(seq 20); do
+    if [[ -n "$undecided" ]]; then
       sleep "$poll_seconds"
       stop_if_pr_moved_on
     fi
     newer="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/macos_updater_fixtures.yml/runs?event=pull_request&head_sha=$EVENT_HEAD_SHA&per_page=100" \
-      --jq '.workflow_runs[]' | jq -r --argjson id "$RUN_ID" 'select(.id > $id) | "\(.id) \(.status)"')"
+      --jq '.workflow_runs[]' | jq -r --argjson id "$RUN_ID" \
+        --arg branch "$EVENT_HEAD_BRANCH" --arg repo "$GITHUB_REPOSITORY" \
+        'select(.id > $id and .head_branch == $branch and .head_repository.full_name == $repo)
+          | "\(.id) \(.status)"')"
+    looked_up=""
     undecided=""
     while read -r newer_id status; do
-      [[ -n "$newer_id" ]] || continue
+      [[ -n "$newer_id" && "$cleared" != *" $newer_id "* ]] || continue
       require_number "$newer_id"
       state="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$newer_id/jobs?per_page=100" \
         --jq '.jobs[]' | jq -s -r '
@@ -92,11 +103,15 @@ stop_if_newer_fixture_run() {
       fi
       if [[ "$state" == none && "$status" != completed ]]; then
         undecided="$newer_id"
+      else
+        cleared+="$newer_id "
+        looked_up="$newer_id"
       fi
     done <<< "$newer"
-    [[ -n "$undecided" ]] || return 0
+    # Nothing was looked up after this list was read, so it is still current.
+    [[ -n "$looked_up$undecided" ]] || return 0
   done
-  echo "::error::Run $undecided has not created its jobs; cannot tell whether it replaces run $RUN_ID."
+  echo "::error::The newer runs at this head are still unsettled; cannot tell whether one replaces run $RUN_ID."
   exit 1
 }
 

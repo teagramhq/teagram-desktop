@@ -108,8 +108,8 @@ a concurrency group of its own. A push also skips the job, but shares the pull
 request's group, so it cancels the older head's run; this is what stops a fork
 PR's run, because `mac_pr_approval.yml` leaves forks alone. That workflow also
 cancels the unfinished fixture runs of older and conflicted same-repository
-heads, as it does for `MacOS.`. A fork push that conflicts, or that still waits
-for workflow approval, starts no run and leaves the older one going.
+heads, as it does for `MacOS.`. A fork push that conflicts, or that still
+waits for workflow approval, starts no run and leaves the older one going.
 
 A completed `MacOS updater fixtures.` run that was not skipped starts
 `ops-retry-updater-fixtures`. It applies the same source validation: the run
@@ -140,19 +140,21 @@ The script re-runs a job only when all of these hold: the job is named `test:
 updater-fixtures (`, it was cancelled with no steps, GitHub's annotation says
 it was not acquired by a hosted runner, the PR head still equals the source
 run's head, the PR has no merge conflict (unknown mergeability does not stop
-it), and no newer run at that head holds the fixture job. The last three are
-checked before and after a wait. A newer run skipped for another label does
-not count; one that has not created its jobs is polled, and the script fails
-if it stays so. The run lookup can only stop a retry, never choose the run to
-re-run. A newer run that starts after the last lookup is not seen and can
-still be cancelled by the re-run; that gap is one API call wide. The job list
-is read from the triggering attempt, and the retry stops when that attempt is
-no longer the run's latest, both before the wait and immediately before
-queueing. A delayed event for an older attempt is therefore stopped whenever a
-newer attempt exists at either check. The race remains: a newer attempt that
-starts between the last check and `gh run rerun` is not seen, so the check
-narrows the window to that one API call and does not close it. At most 37
-attempts are allowed per run: 36 automatic retries, each after a 10 minute
-wait, so at least 6 hours of capacity cancels. A failed API call stops the
-script with an error, so the run stays red instead of silently skipping the
-retry.
+it), and no newer run of that PR at that head holds the fixture job. The PR's
+runs are those of its head branch, so a run of another PR at the same commit
+does not count. The last three are checked before and after a wait. A newer
+run skipped for another label does not count; one that has not created its
+jobs is polled, and the script fails if it stays so. The run list is read
+again until it holds no run left to look up. The run lookup can only stop a
+retry, never choose the run to re-run. A newer run that starts after the last
+lookup is not seen and can still be cancelled by the re-run; that gap is one
+API call wide. The job list is read from the triggering attempt, and the retry
+stops when that attempt is no longer the run's latest, both before the wait
+and immediately before queueing. A delayed event for an older attempt is
+therefore stopped whenever a newer attempt exists at either check. The race
+remains: a newer attempt that starts between the last check and `gh run rerun`
+is not seen, so the check narrows the window to that one API call and does not
+close it. At most 37 attempts are allowed per run: 36 automatic retries, each
+after a 10 minute wait, so at least 6 hours of capacity cancels. A failed API
+call stops the script with an error, so the run stays red instead of silently
+skipping the retry.
