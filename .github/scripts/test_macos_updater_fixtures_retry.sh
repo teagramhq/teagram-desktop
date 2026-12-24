@@ -208,8 +208,9 @@ RUNS="$newer_done_run,$own_run" run_case newer_finished_run_without_jobs 0 1
 RUNS="$newer_run,$own_run" LATER_NEWER_JOBS="$skipped_job" run_case undecided_run_turns_out_skipped 0 1
 RUNS="$newer_run,$own_run" LATER_NEWER_JOBS="$fixture_job" run_case undecided_run_turns_out_labelled 0 0
 RUNS="$newer_run,$own_run" run_case newer_run_stays_without_jobs 1 0
-RUNS="$newer_run,$own_run" LATER_NEWER_JOBS="$skipped_job" \
-  FAKE_HEAD_SEQUENCE="$head_sha 6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268" \
+# The head moves while the last lookup before the re-run is polling.
+RUNS="$own_run" LATER_RUNS="$newer_run,$own_run" LATER_NEWER_JOBS="$skipped_job" \
+  FAKE_HEAD_SEQUENCE="$head_sha $head_sha 6a99bfb2adc47acd90dea89c0e0ad41bb7ed8268" \
   run_case head_moved_while_run_undecided 0 0
 FAKE_RUNS_FAIL=1 run_case run_list_lookup_fails 1 0
 RUNS="$newer_run,$own_run" FAKE_NEWER_JOBS_FAIL=1 run_case newer_jobs_lookup_fails 1 0
