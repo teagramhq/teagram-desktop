@@ -3940,8 +3940,9 @@ for updater_path in \
 done
 require_permission_map "$updater_workflow" 'workflow: contents=read,packages=read
 test-updater-fixtures: inherit'
-# Only the macos-build label starts the job; a push asks for no Mac.
-require_workflow_field "$updater_workflow" '.on.pull_request.types | join(",")' 'labeled'
+# Only the macos-build label starts the job; a push asks for no Mac. The push
+# run still has to happen, to cancel the older head's run on a fork PR.
+require_workflow_field "$updater_workflow" '.on.pull_request.types | join(",")' 'labeled,synchronize'
 require_workflow_field "$updater_workflow" '.on.pull_request.branches | join(",")' 'dev'
 require_job_field "$updater_workflow" test-updater-fixtures '.if' "github.event.label.name == 'macos-build'"
 # GitHub reports a skipped job as successful, so any other label must give the
@@ -3949,8 +3950,9 @@ require_job_field "$updater_workflow" test-updater-fixtures '.if' "github.event.
 require_job_field "$updater_workflow" test-updater-fixtures '.name' \
   "\${{ github.event.label.name == 'macos-build' && 'test: updater-fixtures (macos-arm64)' || 'ops: skip-updater-fixtures' }}"
 # Any other label runs in a group of its own and cannot cancel or replace a run.
+# A push shares the pull request's group with macos-build and cancels its run.
 require_workflow_field "$updater_workflow" '.concurrency.group' \
-  "\${{ github.workflow }}-pr-\${{ github.event.pull_request.number }}\${{ github.event.label.name != 'macos-build' && format('-run-{0}', github.run_id) || '' }}"
+  "\${{ github.workflow }}-pr-\${{ github.event.pull_request.number }}\${{ github.event.action == 'labeled' && github.event.label.name != 'macos-build' && format('-run-{0}', github.run_id) || '' }}"
 require_workflow_field "$updater_workflow" '.concurrency["cancel-in-progress"]' 'true'
 require_job_field "$updater_workflow" test-updater-fixtures '.["runs-on"]' 'macos-15'
 require_job_field "$updater_workflow" test-updater-fixtures '.["timeout-minutes"]' '180'

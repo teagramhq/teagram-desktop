@@ -2,11 +2,11 @@ name: MacOS updater fixtures.
 
 on:
   # The same macos-build label that starts MacOS. asks for one run at the head it
-  # is added to; a push starts nothing. mac_pr_approval.yml cancels the runs of
-  # older and conflicted heads.
+  # is added to. A push (synchronize) skips the job: its run only cancels the
+  # older head's run, which mac_pr_approval.yml cannot do for a fork.
   pull_request:
     branches: [dev]
-    types: [labeled]
+    types: [labeled, synchronize]
     paths:
       - 'Telegram/SourceFiles/core/teagram_update_*'
       - 'Telegram/SourceFiles/core/mac_protected_path_access.h'
@@ -31,9 +31,9 @@ permissions:
   packages: read
 
 # Any other label gets a group of its own, so it never cancels, replaces or
-# delays a fixture run.
+# delays a fixture run. macos-build and a push share the pull request's group.
 concurrency:
-  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}${{ github.event.label.name != 'macos-build' && format('-run-{0}', github.run_id) || '' }}
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}${{ github.event.action == 'labeled' && github.event.label.name != 'macos-build' && format('-run-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
