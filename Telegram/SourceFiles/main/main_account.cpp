@@ -2161,6 +2161,17 @@ bool Account::checkForUpdates(const MTP::Response &message) {
 	if (!updates.read(from, from + message.reply.size())) {
 		return false;
 	}
+	// Until the session is published nothing else acts on a forced logout,
+	// so the pending attempt is rejected here, before its write can publish.
+	if (const auto pending = _pendingSessionCreation;
+		pending && Api::HasForceLogoutNotification(updates)
+		&& pending->recordAuthorizationFailure()) {
+		LOG(("MTP Error: forced logout during session creation."));
+		pending->cancellation()->cancel();
+		crl::on_main(this, [=] {
+			static_cast<void>(handlePendingAuthorizationFailure(pending));
+		});
+	}
 	_mtpUpdates.fire(std::move(updates));
 	return true;
 }

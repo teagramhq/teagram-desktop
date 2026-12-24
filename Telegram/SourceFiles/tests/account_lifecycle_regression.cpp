@@ -3809,6 +3809,80 @@ RestartDomain(Main::Domain &domain,
 [[nodiscard]] MTPUser RegressionUser(UserId id, bool self, const QString &phone,
 									 bool premium = false);
 
+// A login has no session yet, so no Updates object sees the notification.
+[[nodiscard]] bool PendingSessionRejectsForcedLogout(Main::Domain &domain) {
+	const auto name = u"main-4773-pending-forced-logout-regression"_q;
+	const auto localKey = RegressionAuthKey(0x47);
+	auto account = std::make_unique<Main::Account>(&domain, name, 0);
+	auto config = account->prepareToStart(localKey);
+	if (!config) {
+		config = std::make_unique<MTP::Config>(MTP::Environment::Production);
+	}
+	if (!config->dcOptions().setCustomServer(MTP::CustomServer{
+			.dcId = 2,
+			.ip = "127.0.0.1",
+			.port = 8443,
+			.key = RegressionServerKey(),
+		})) {
+		return false;
+	}
+	account->start(std::move(config));
+	if (!account->local().writeMtpConfig(true)) {
+		return false;
+	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x72));
+	static_cast<void>(Storage::details::Sync());
+
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto result = std::make_shared<std::optional<bool>>();
+	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
+								std::make_unique<Main::SessionSettings>(),
+								[=](bool created) { *result = created; });
+	// Drain the cache binding, so that the authorization write gets queued.
+	static_cast<void>(Storage::details::Sync(account->local().basePath()));
+	QCoreApplication::processEvents();
+	if (*result
+		|| !Tests::AccountLifecycleRegressionAccess::
+			   pendingAuthorizationWriteStarted(*account)) {
+		return false;
+	}
+
+	const MTPUpdates notification = MTP_updateShort(
+		MTP_updateServiceNotification(MTP_flags(0), MTPint(),
+									  MTP_string("AUTH_KEY_DROP_DUPLICATE"),
+									  MTP_string(), MTP_messageMediaEmpty(),
+									  MTP_vector<MTPMessageEntity>()),
+		MTP_int(0));
+	auto response = MTP::Response();
+	notification.write(response.reply);
+	account->mtp().processUpdate(response);
+
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			return result->has_value() && !account->sessionCreationPending()
+				   && !account->authorizationResetPending();
+		})
+		|| **result || account->sessionExists()
+		|| account->mtp().dcOptions().isAuthorized(2)) {
+		return false;
+	}
+	static_cast<void>(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	account = nullptr;
+
+	auto restarted = std::make_unique<Main::Account>(&domain, name, 0);
+	const auto restored = restarted->prepareToStart(localKey);
+	return restored && !restored->dcOptions().isAuthorized(2)
+		   && !restarted->willHaveSessionUniqueId(restored.get());
+}
+
 [[nodiscard]] bool CacheMismatchWaitsForDestructiveConfirmation(
 	not_null<Main::Account *> account,
 	std::shared_ptr<MTP::details::RSAPublicKey> candidateKey,
@@ -21945,6 +22019,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		nativeLifecycleResults->ReportSummary();
 		return 1;
 	};
+	if (!PendingSessionRejectsForcedLogout(domain)) {
+		return failAccountLifecycle(
+			"a forced logout during login did not reject the pending session");
+	}
 	const auto drainPausedAccountWritePhase = [](Main::Account &account) {
 		Storage::details::ResumeWriteSchedulingForTest();
 		const auto synced = Storage::details::Sync(account.local().basePath());

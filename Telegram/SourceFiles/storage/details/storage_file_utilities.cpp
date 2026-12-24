@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/openssl_help.h"
 #include "base/random.h"
 
+#include <crl/crl_async.h>
 #include <crl/crl_object_on_thread.h>
 #include <crl/crl_on_main.h>
 #include <QtCore/QtEndian>
@@ -21,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QFileInfo>
 
 #include <algorithm>
+#include <condition_variable>
 #include <utility>
 #include <vector>
 
@@ -157,6 +159,7 @@ public:
 	[[nodiscard]] bool writeSync(WriteEntry &&entry);
 	[[nodiscard]] bool sync(const QString &basePath);
 	[[nodiscard]] bool hasWriteFailure(const QString &basePath);
+	void drain();
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	void syncAsync(Fn<void(bool)> done, const QString &basePath);
 #endif
@@ -578,7 +581,11 @@ void AsyncWriteManager::syncAsync(Fn<void(bool)> done,
 }
 #endif
 
-void AsyncWriteManager::stop() {
+std::mutex WorkersMutex;
+std::condition_variable WorkersFinished;
+int RunningWorkers = 0;
+
+void AsyncWriteManager::drain() {
 	if (_manager) {
 		if (!sync(QString())) {
 			LOG(("Storage Error: could not flush pending storage writes "
@@ -586,6 +593,13 @@ void AsyncWriteManager::stop() {
 		}
 		_manager.reset();
 	}
+	// The writes drained above may have started the last workers.
+	auto lock = std::unique_lock(WorkersMutex);
+	WorkersFinished.wait(lock, [] { return !RunningWorkers; });
+}
+
+void AsyncWriteManager::stop() {
+	drain();
 	_finished = true;
 }
 
@@ -717,6 +731,27 @@ void QueueFileOperation(const QString &name, const QString &basePath,
 	};
 	entry.batch->add();
 	Manager.write(std::move(entry));
+}
+
+void QueueWorkerOperation(const QString &name, const QString &basePath,
+						  Fn<bool()> operation) {
+	Expects(ActiveWriteBatch != nullptr);
+	Expects(bool(operation));
+	const auto batch = ActiveWriteBatch;
+	batch->add();
+	QueueFileOperation(name, basePath, [=] {
+		{
+			const auto guard = std::lock_guard(WorkersMutex);
+			++RunningWorkers;
+		}
+		crl::async([=] {
+			batch->complete(operation());
+			const auto guard = std::lock_guard(WorkersMutex);
+			--RunningWorkers;
+			WorkersFinished.notify_all();
+		});
+		return true;
+	});
 }
 
 bool HasActiveWriteBatch() { return bool(ActiveWriteBatch); }
@@ -1223,6 +1258,10 @@ bool HasWriteFailure(const QString &basePath) {
 void SyncAsync(Fn<void(bool)> done, const QString &basePath) {
 	Manager.syncAsync(std::move(done), basePath);
 }
+#endif
+
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void DrainWritesForShutdownForTest() { Manager.drain(); }
 #endif
 
 void Finish() {

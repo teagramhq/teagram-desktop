@@ -1931,6 +1931,27 @@ TEST_CASE(AccountResetCacheRemovalDoesNotBlockSyncMtpWrite) {
 	CHECK(!QDir(tempPath).exists());
 }
 
+TEST_CASE(AccountResetDirectoryCleanupCompletesWhenQuitting) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto basePath = directory.filePath(u"account/"_q);
+	const auto tempPath = directory.filePath(u"temp/"_q);
+	CHECK(QDir().mkpath(tempPath));
+	Storage::details::PauseWriteSchedulingForTest();
+	Storage::details::QueueAccountResetWrites(
+		basePath, [] { return true; }, [] { return true; }, [] { return true; },
+		[=] {
+			// Slow enough to be unfinished unless shutdown waits for it.
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			return QDir(tempPath).removeRecursively();
+		},
+		nullptr);
+	// No GUI event runs between the queued reset and the shutdown drain.
+	Storage::details::DrainWritesForShutdownForTest();
+	CHECK(!QDir(tempPath).exists());
+}
+
 TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
@@ -1940,7 +1961,7 @@ TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	auto config = MakeEnrollmentConfig();
 	CHECK(config->dcOptions().markAuthorized(2));
@@ -2016,7 +2037,8 @@ TEST_CASE(PostAuthAuthorizationIntentPrecedesSnapshotWrite) {
 		if (prefsKey) {
 			Storage::AccountTestPeer::ReadPrefs(*fromPrefs, *prefsKey);
 		}
-		CHECK(!fromPrefs->mtpAuthorizationWriteFailed());
+		CHECK(
+			!fromPrefs->readPref<bool>("mtp_authorization_write_failed", true));
 	}
 	auto restarted = MakeEnrollmentStorageAccount(
 		basePath, key, [] { return QByteArray(); },
@@ -2046,7 +2068,7 @@ TEST_CASE(PostAuthAuthorizationAsyncFailureBlocksRestart) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	auto account = MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr,
 												[] { return false; });
@@ -2135,7 +2157,7 @@ TEST_CASE(PostAuthIntentFailureReportsIntentStage) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 
-	const auto blockerPath = directory.path() + u"not-a-directory"_q;
+	const auto blockerPath = directory.filePath(u"not-a-directory"_q);
 	QFile blocker(blockerPath);
 	CHECK(blocker.open(QIODevice::WriteOnly));
 	blocker.close();
@@ -2176,7 +2198,7 @@ TEST_CASE(ClearCanceledBeforeRemovalKeepsMarker) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	auto account = MakeEnrollmentStorageAccount(basePath, key);
 	CHECK(account->writeMtpAuthorizationFailure());
@@ -2224,7 +2246,7 @@ TEST_CASE(ClearCompletedBeforeCancelObservesMarkerAbsent) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	auto account = MakeEnrollmentStorageAccount(basePath, key);
 	CHECK(account->writeMtpAuthorizationFailure());
@@ -2261,7 +2283,7 @@ TEST_CASE(PostAuthAuthorizationSerializationFailureBlocksRestart) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	auto config = MakeEnrollmentConfig();
 	CHECK(config->dcOptions().markAuthorized(2));
@@ -2423,7 +2445,7 @@ TEST_CASE(PostAuthIntentFailureRetriesPrefsAndMapBeforeSnapshot) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	auto snapshotWrites = 0;
 	auto durableIntentSeenAtSnapshot = false;
@@ -2493,7 +2515,7 @@ TEST_CASE(ExistingServerCacheBindingAcceptsUnknownIdentity) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	const auto binding = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,
@@ -2518,7 +2540,7 @@ TEST_CASE(QueuedLoginDoesNotReplacePreservedServerCacheBinding) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	const auto preserved = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,
@@ -2589,7 +2611,7 @@ TEST_CASE(FailedServerCacheBindingRollbackBlocksQueuedLogin) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	const auto binding = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,
@@ -2645,7 +2667,7 @@ TEST_CASE(CorruptServerCacheBindingMarkerRefusesWrite) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	const auto binding = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,
@@ -2714,7 +2736,7 @@ TEST_CASE(CorruptServerCacheBindingMarkerRefusesWrite) {
 	if (!directory.isValid()) {
 		return false;
 	}
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto account
 		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey());
 	const auto stale = Storage::ServerCacheBinding{
@@ -2835,7 +2857,7 @@ TEST_CASE(ProvisionalServerCacheBindingRollbackPrecedesSlotReuse) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	const auto oldBinding = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,
@@ -2897,7 +2919,7 @@ TEST_CASE(PostAuthAuthorizationCancellationStopsSnapshot) {
 
 	auto snapshotWrites = 0;
 	auto account = MakeEnrollmentStorageAccount(
-		directory.path() + u"account/"_q, MakeEnrollmentStorageKey(), nullptr,
+		directory.filePath(u"account/"_q), MakeEnrollmentStorageKey(), nullptr,
 		nullptr, [&] {
 			++snapshotWrites;
 			return true;
@@ -2933,7 +2955,7 @@ TEST_CASE(PostAuthAuthorizationCancellationKeepsRestartBlocked) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	const auto cancellation
 		= std::make_shared<Storage::details::WriteCancellation>();
@@ -2978,7 +3000,7 @@ TEST_CASE(PostAuthAuthorizationTeardownBeforeCompletionKeepsRestartBlocked) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	auto loop = QEventLoop();
 	auto timeout = QTimer();
@@ -3087,7 +3109,7 @@ TEST_CASE(WritePrefsAndMapDelayedMarksBothChanged) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	auto account
 		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey());
 
@@ -3106,7 +3128,7 @@ TEST_CASE(PostAuthCurrentMapIsNotRewrittenByIntentOrClear) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	auto account
 		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
 									   nullptr, nullptr, [] { return true; });
@@ -3133,7 +3155,7 @@ TEST_CASE(PostAuthCanceledEarlierMapWriteIsIncludedInNextIntent) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	auto account
 		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
 									   nullptr, nullptr, [] { return true; });
@@ -3186,7 +3208,7 @@ TEST_CASE(PostAuthFailedEarlierMapWriteIsIncludedInNextIntent) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	CHECK(QDir().mkpath(basePath + u"maps"_q));
 	auto account
 		= MakeEnrollmentStorageAccount(basePath, MakeEnrollmentStorageKey(),
@@ -3214,7 +3236,7 @@ TEST_CASE(WriteBatchFailureDoesNotLeakIntoLaterSync) {
 	const auto resumeWriteScheduling = gsl::finally(
 		[] { Storage::details::ResumeWriteSchedulingForTest(); });
 
-	const auto blockerPath = directory.path() + u"not-a-directory"_q;
+	const auto blockerPath = directory.filePath(u"not-a-directory"_q);
 	const auto basePath = blockerPath + QDir::separator();
 	QFile blocker(blockerPath);
 	CHECK(blocker.open(QIODevice::WriteOnly));
@@ -3352,12 +3374,12 @@ TEST_CASE(BatchWriteFailureDrainedByBarrierDoesNotLeakIntoSync) {
 	const auto resumeWriteScheduling = gsl::finally(
 		[] { Storage::details::ResumeWriteSchedulingForTest(); });
 
-	const auto blockerPath = directory.path() + u"not-a-directory"_q;
+	const auto blockerPath = directory.filePath(u"not-a-directory"_q);
 	const auto baseA = blockerPath + QDir::separator();
 	QFile blocker(blockerPath);
 	CHECK(blocker.open(QIODevice::WriteOnly));
 	blocker.close();
-	const auto baseB = directory.path() + u"other"_q + QDir::separator();
+	const auto baseB = directory.filePath(u"other"_q) + QDir::separator();
 	CHECK(QDir().mkpath(baseB));
 
 	const auto batch = std::make_shared<Storage::details::WriteBatch>();
@@ -3949,7 +3971,7 @@ TEST_CASE(ForgetServerCompletesWithMismatchedCacheBinding) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	CHECK(QDir().mkpath(basePath));
 	const auto key = MakeEnrollmentStorageKey();
 	const auto pinFingerprint
@@ -3989,7 +4011,7 @@ TEST_CASE(CorruptServerCacheBindingMarkerRefusesForget) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
 	const auto binding = Storage::ServerCacheBinding{
 		.fingerprintKnown = true,
@@ -4029,8 +4051,8 @@ TEST_CASE(ForgetServerKeepsTombstoneAfterEarlierFailedWrite) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
-	const auto databasePath = directory.path() + u"database/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
+	const auto databasePath = directory.filePath(u"database/"_q);
 	CHECK(QDir().mkpath(basePath));
 	CHECK(QDir().mkpath(databasePath));
 
@@ -4110,8 +4132,8 @@ TEST_CASE(ServerReenrollmentKeepsTombstoneAfterEarlierFailedWrite) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
-	const auto databasePath = directory.path() + u"database/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
+	const auto databasePath = directory.filePath(u"database/"_q);
 	CHECK(QDir().mkpath(basePath));
 	CHECK(QDir().mkpath(databasePath));
 
@@ -4190,9 +4212,9 @@ TEST_CASE(ServerCleanupKeepsTombstonesWhenQueuedWriteFails) {
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto key = MakeEnrollmentStorageKey();
-	const auto reenrollmentBasePath = directory.path() + u"reenrollment/"_q;
+	const auto reenrollmentBasePath = directory.filePath(u"reenrollment/"_q);
 	const auto reenrollmentDatabasePath
-		= directory.path() + u"reenrollment-database/"_q;
+		= directory.filePath(u"reenrollment-database/"_q);
 	CHECK(QDir().mkpath(reenrollmentBasePath));
 	CHECK(QDir().mkpath(reenrollmentDatabasePath));
 	auto reenrollment = MakeEnrollmentStorageAccount(
@@ -4219,8 +4241,8 @@ TEST_CASE(ServerCleanupKeepsTombstonesWhenQueuedWriteFails) {
 		  + Storage::details::ToFilePart(Storage::FileKey(0));
 	CHECK(QFile::exists(reenrollmentTombstone + 's'));
 
-	const auto forgetBasePath = directory.path() + u"forget/"_q;
-	const auto forgetDatabasePath = directory.path() + u"forget-database/"_q;
+	const auto forgetBasePath = directory.filePath(u"forget/"_q);
+	const auto forgetDatabasePath = directory.filePath(u"forget-database/"_q);
 	CHECK(QDir().mkpath(forgetBasePath));
 	CHECK(QDir().mkpath(forgetDatabasePath));
 	auto forget = MakeEnrollmentStorageAccount(forgetBasePath, key, nullptr,
@@ -4300,9 +4322,9 @@ TEST_CASE(ForgetServerIgnoresFailedWriteOfAnotherAccount) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto failingBasePath = directory.path() + u"failing/"_q;
-	const auto basePath = directory.path() + u"account/"_q;
-	const auto databasePath = directory.path() + u"database/"_q;
+	const auto failingBasePath = directory.filePath(u"failing/"_q);
+	const auto basePath = directory.filePath(u"account/"_q);
+	const auto databasePath = directory.filePath(u"database/"_q);
 	CHECK(QDir().mkpath(failingBasePath));
 	CHECK(QDir().mkpath(basePath));
 	CHECK(QDir().mkpath(databasePath));
@@ -4374,8 +4396,8 @@ TEST_CASE(AuthorizationFailureMarkerRemovalIsAccountScoped) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto accountABasePath = directory.path() + u"account-a/"_q;
-	const auto accountBBasePath = directory.path() + u"account-b/"_q;
+	const auto accountABasePath = directory.filePath(u"account-a/"_q);
+	const auto accountBBasePath = directory.filePath(u"account-b/"_q);
 	CHECK(QDir().mkpath(accountABasePath));
 	CHECK(QDir().mkpath(accountBBasePath));
 
@@ -4440,7 +4462,7 @@ TEST_CASE(LogoutConfigWriteFailureKeepsAccountClosedAfterRestart) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
 	CHECK(QDir().mkpath(basePath));
 	const auto key = MakeEnrollmentStorageKey();
 	auto account = MakeEnrollmentStorageAccount(basePath, key);
@@ -4617,8 +4639,8 @@ TEST_CASE(ForgetServerPreservesCacheBindingWhenConfigIsMissing) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
-	const auto basePath = directory.path() + u"account/"_q;
-	const auto databasePath = directory.path() + u"database/"_q;
+	const auto basePath = directory.filePath(u"account/"_q);
+	const auto databasePath = directory.filePath(u"database/"_q);
 	CHECK(QDir().mkpath(basePath));
 	CHECK(QDir().mkpath(databasePath));
 	const auto key = MakeEnrollmentStorageKey();

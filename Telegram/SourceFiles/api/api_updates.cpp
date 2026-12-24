@@ -205,6 +205,8 @@ bool IsForceLogoutNotification(const MTPDupdateServiceNotification &data) {
 	return qs(data.vtype()).startsWith(u"AUTH_KEY_DROP_"_q);
 }
 
+} // namespace
+
 bool HasForceLogoutNotification(const MTPUpdates &updates) {
 	const auto checkUpdate = [](const MTPUpdate &update) {
 		if (update.type() != mtpc_updateServiceNotification) {
@@ -231,8 +233,6 @@ bool HasForceLogoutNotification(const MTPUpdates &updates) {
 	}
 	return false;
 }
-
-} // namespace
 
 namespace details {
 

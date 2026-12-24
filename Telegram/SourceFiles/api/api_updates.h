@@ -440,6 +440,7 @@ private:
 
 };
 
+[[nodiscard]] bool HasForceLogoutNotification(const MTPUpdates &updates);
 [[nodiscard]] bool IsWithdrawalNotification(
 	const MTPDupdateServiceNotification &);
 

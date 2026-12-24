@@ -529,30 +529,22 @@ void details::QueueAccountResetWrites(const QString &basePath,
 		accepted = writeMtpData() && accepted;
 		details::QueueFileOperation(u"account-reset-cleanup"_q, basePath,
 									std::move(cleanupFiles));
+		// Started by the writer, not by a GUI callback, so that quitting
+		// with the reset still queued removes the directories too.
+		details::QueueWorkerOperation(u"account-reset-directories"_q, basePath,
+									  std::move(cleanupDirectories));
 	}
-	batch->finish(accepted, [cleanupDirectories = std::move(cleanupDirectories),
-							 done = std::move(done),
-							 basePath](bool written) mutable {
-		if (!written) {
-			LOG(("Local Storage Error: could not flush account reset writes "
-				 "for '%1'.")
-					.arg(basePath));
-		}
-		crl::async([cleanupDirectories = std::move(cleanupDirectories),
-					done = std::move(done), written]() mutable {
-			const auto directoriesCleaned = cleanupDirectories();
-			if (!directoriesCleaned) {
-				LOG(("Local Storage Error: account reset directory cleanup "
-					 "failed."));
-			}
-			if (done) {
-				crl::on_main([done = std::move(done), written,
-							  directoriesCleaned]() mutable {
-					done(written && directoriesCleaned);
-				});
-			}
-		});
-	});
+	batch->finish(accepted,
+				  [done = std::move(done), basePath](bool cleaned) mutable {
+					  if (!cleaned) {
+						  LOG(("Local Storage Error: account reset did not "
+							   "complete for '%1'.")
+								  .arg(basePath));
+					  }
+					  if (done) {
+						  done(cleaned);
+					  }
+				  });
 }
 
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)

@@ -78,11 +78,18 @@ class WriteBatchScope final {
 void QueueFileRemovals(const QString &basePath, QStringList paths);
 void QueueFileOperation(const QString &name, const QString &basePath,
 						Fn<bool()> operation);
+// The ordered writer only starts the operation, on a separate worker, so
+// later writes do not wait for it. The batch completes after it does, and
+// Finish() waits for it.
+void QueueWorkerOperation(const QString &name, const QString &basePath,
+						  Fn<bool()> operation);
 [[nodiscard]] bool HasActiveWriteBatch();
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void PauseWriteSchedulingForTest();
 void ResumeWriteSchedulingForTest();
 void ClearWriteFailuresForTest();
+// What Finish() does, without closing the writer for later tests.
+void DrainWritesForShutdownForTest();
 #endif
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetWriteBeforeCommitForTest(Fn<void()> callback);
