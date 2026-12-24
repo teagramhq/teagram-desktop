@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "storage/file_download_mtproto.h"
 #include "storage/file_download_web.h"
+#include "storage/file_download_image_buffer.h"
 #include "platform/platform_file_utilities.h"
 #include "main/main_session.h"
 #include "apiwrap.h"
@@ -177,8 +178,7 @@ QImage FileLoader::imageData() const {
 }
 
 void FileLoader::readImage() const {
-	const auto buffer
-		= _loadSize ? QByteArray::fromRawData(_data.data(), _loadSize) : _data;
+	const auto buffer = Storage::details::ImageReadBuffer(_data, _loadSize);
 	auto read = Images::Read({.content = buffer});
 	if (!read.image.isNull()) {
 		_imageData = std::move(read.image);

@@ -2048,6 +2048,7 @@ PRIVATE
     storage/download_manager_mtproto.h
     storage/file_download.cpp
     storage/file_download.h
+    storage/file_download_image_buffer.h
     storage/file_download_mtproto.cpp
     storage/file_download_mtproto.h
     storage/file_download_web.cpp
