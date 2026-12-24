@@ -3639,6 +3639,38 @@ MtpRequestCompletesAfterEndpointRefresh(not_null<Main::Account *> account,
 		   && !account->mtp().isServerEnrollmentNetworkAllowed();
 }
 
+[[nodiscard]] bool StoredSessionWithoutMainDcKeyFailsAfterStart() {
+	auto &domain = Core::App().domain();
+	const auto primary = Core::App().activePrimaryWindow();
+	if (!primary) {
+		return false;
+	}
+	const auto hideError
+		= gsl::finally([&] { primary->hideLayer(anim::type::instant); });
+	auto account = std::make_unique<Main::Account>(
+		&domain, u"main-4773-stored-session-without-key-regression"_q, 0);
+	auto config = account->prepareToStart(RegressionAuthKey(0x46));
+	if (!config) {
+		config = std::make_unique<MTP::Config>(MTP::Environment::Production);
+	}
+	account->setSessionUserId(UserId(4242));
+	account->setSessionFromStorage(std::make_unique<Main::SessionSettings>(),
+								   QByteArray(), 0);
+	auto failures = 0;
+	auto lifetime = rpl::lifetime();
+	account->sessionRestoreFailed()
+		| rpl::on_next([&] { ++failures; }, lifetime);
+	account->start(std::move(config));
+	if (failures != 0 || !account->storedSessionRestorePending()) {
+		return false;
+	}
+	return WaitForRegressionCondition([&] { return failures != 0; })
+		   && failures == 1 && !account->storedSessionRestorePending()
+		   && !account->sessionCreationPending() && !account->sessionExists()
+		   && account->mtp().dcOptions().blocked()
+		   && !account->mtp().isServerEnrollmentNetworkAllowed();
+}
+
 [[nodiscard]] bool HasAuthKey(not_null<Main::Account *> account,
 							  MTP::AuthKey::KeyId keyId) {
 	const auto keys = account->mtp().getKeysForWrite();
@@ -11764,6 +11796,7 @@ struct NativeLifecycleResults {
 			"account-lifecycle-prerequisites",
 			"username-retry-unlock",
 			"username-mismatch-error-line",
+			"stored-session-without-main-dc-key",
 			"logout-cleanup-failure-message",
 			"legacy-cleanup-symlink",
 			"cache-callback-timeout",
@@ -21862,6 +21895,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		  && !shouldInjectFailure("username-mismatch-error-line");
 	nativeLifecycleResults->Report("username-mismatch-error-line",
 								   usernameMismatchErrorPassed);
+	nativeLifecycleResults->StartCase("stored-session-without-main-dc-key");
+	const auto storedSessionWithoutKeyPassed
+		= StoredSessionWithoutMainDcKeyFailsAfterStart()
+		  && !shouldInjectFailure("stored-session-without-main-dc-key");
+	nativeLifecycleResults->Report("stored-session-without-main-dc-key",
+								   storedSessionWithoutKeyPassed);
 	nativeLifecycleResults->StartCase("logout-cleanup-failure-message");
 	const auto logoutCleanupMessagePassed
 		= LogoutCleanupFailureShowsLocalSaveError()

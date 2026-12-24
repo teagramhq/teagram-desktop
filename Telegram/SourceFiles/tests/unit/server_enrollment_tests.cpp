@@ -1773,8 +1773,8 @@ TEST_CASE(MtpAuthorizationLifecycleWriteSurvivesCleanAccountRestart) {
 
 TEST_CASE(MtpAuthorizationSnapshotRejectsEmptyKeyLists) {
 	const auto serialized = QByteArray(20, '\0');
-	CHECK(!Main::details::WithMtpAuthorizationUserId(serialized, 4242, false)
-			   .has_value());
+	CHECK(Main::details::WithMtpAuthorizationUserId(serialized, 4242, false)
+			  .isEmpty());
 }
 
 TEST_CASE(MtpAuthorizationSnapshotPersistsUserIdWithKeys) {
@@ -1791,9 +1791,9 @@ TEST_CASE(MtpAuthorizationSnapshotPersistsUserIdWithKeys) {
 	const auto userId = uint64(4242);
 	const auto snapshot
 		= Main::details::WithMtpAuthorizationUserId(serialized, userId, true);
-	CHECK(snapshot.has_value());
-	if (snapshot) {
-		auto stream = QDataStream(*snapshot);
+	CHECK(!snapshot.isEmpty());
+	if (!snapshot.isEmpty()) {
+		auto stream = QDataStream(snapshot);
 		stream.setVersion(QDataStream::Qt_5_1);
 		auto tag = quint64(0);
 		auto storedUserId = quint64(0);
@@ -2121,6 +2121,14 @@ TEST_CASE(PostAuthStaleSnapshotIsNotReportedAsAWriteFailure) {
 	};
 	CHECK(report(u"stale"_q, std::nullopt) == Failure::Stale);
 	CHECK(report(u"empty"_q, QByteArray()) == Failure::Snapshot);
+	CHECK(report(u"no-keys"_q, Main::details::WithMtpAuthorizationUserId(
+								   QByteArray(20, '\0'), 4242, false))
+		  == Failure::Snapshot);
+
+	auto restarted
+		= MakeEnrollmentStorageAccount(directory.path() + u"/no-keys/"_q, key);
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
 
 TEST_CASE(PostAuthIntentFailureReportsIntentStage) {

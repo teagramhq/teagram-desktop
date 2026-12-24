@@ -14,26 +14,26 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QIODevice>
 
 namespace Main::details {
-std::optional<QByteArray>
-WithMtpAuthorizationUserId(QByteArray serialized, uint64 userId, bool hasKeys) {
+QByteArray WithMtpAuthorizationUserId(QByteArray serialized, uint64 userId,
+									  bool hasKeys) {
 	if (!hasKeys) {
 		LOG(("MTP Error: authorization snapshot has an empty key set."));
-		return std::nullopt;
+		return QByteArray();
 	}
 	auto stream = QDataStream(&serialized, QIODevice::ReadWrite);
 	stream.setVersion(QDataStream::Qt_5_1);
 	if (stream.skipRawData(sizeof(quint64)) != sizeof(quint64)) {
 		LOG(("MTP Error: authorization snapshot is too short to carry the "
 			 "user id."));
-		return std::nullopt;
+		return QByteArray();
 	}
 	stream << quint64(userId);
 	if (stream.status() != QDataStream::Ok) {
 		LOG(("MTP Error: authorization snapshot stream failed with status %1.")
 				.arg(int(stream.status())));
-		return std::nullopt;
+		return QByteArray();
 	}
-	return std::optional<QByteArray>(std::move(serialized));
+	return serialized;
 }
 
 bool CommitServerReenrollment(

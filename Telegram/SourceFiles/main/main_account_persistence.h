@@ -11,8 +11,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtCore/QByteArray>
 
-#include <optional>
-
 namespace Storage {
 class Account;
 struct ServerCacheBinding;
@@ -20,7 +18,8 @@ struct ServerCacheBinding;
 
 namespace Main::details {
 
-[[nodiscard]] std::optional<QByteArray>
+// Empty means the snapshot was rejected.
+[[nodiscard]] QByteArray
 WithMtpAuthorizationUserId(QByteArray serialized, uint64 userId, bool hasKeys);
 
 enum class ServerReenrollmentPrompt {

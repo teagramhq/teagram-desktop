@@ -166,8 +166,7 @@ public:
 
 	// Serialization.
 	[[nodiscard]] QByteArray serializeMtpAuthorization() const;
-	[[nodiscard]] std::optional<QByteArray>
-	serializeMtpAuthorization(UserId userId) const;
+	[[nodiscard]] QByteArray serializeMtpAuthorization(UserId userId) const;
 	void setMtpAuthorization(const QByteArray &serialized);
 	// Write the wipe intent before stopping the pinned account. The next
 	// launch owns the destructive cleanup and only then returns to enrollment.

@@ -1059,7 +1059,10 @@ bool Account::createSession(
 		const auto beginAuthorizationWrite = crl::guard(this, [=] {
 			if (_pendingSessionCreation != pending || _loggingOut
 				|| !isCurrentAuthorizationSnapshot(pending)) {
-				finishPendingSessionCreation(pending, false);
+				// done() must not run before createSession() has returned.
+				crl::on_main(this, [=] {
+					finishPendingSessionCreation(pending, false);
+				});
 				return;
 			}
 			if (!pending->transition(PendingSessionCreation::State::Writing)) {
@@ -1070,11 +1073,11 @@ bool Account::createSession(
 			}
 			_local->writeMtpAuthorizationAsync(
 				pending->cancellation(),
-				[=] {
+				[=]() -> std::optional<QByteArray> {
 					if (_pendingSessionCreation != pending || _loggingOut
 						|| pending->cancellation()->cancelled()
 						|| !isCurrentAuthorizationSnapshot(pending)) {
-						return std::optional<QByteArray>();
+						return std::nullopt;
 					}
 					return serializeMtpAuthorization(pending->userId());
 				},
@@ -1773,8 +1776,7 @@ QByteArray Account::serializeMtpAuthorization(bool *hasKeys) const {
 	return serialize(_mtpFields.mainDcId, keys, keysToDestroy);
 }
 
-std::optional<QByteArray>
-Account::serializeMtpAuthorization(UserId userId) const {
+QByteArray Account::serializeMtpAuthorization(UserId userId) const {
 	auto hasKeys = false;
 	auto serialized = serializeMtpAuthorization(&hasKeys);
 	return details::WithMtpAuthorizationUserId(std::move(serialized),
