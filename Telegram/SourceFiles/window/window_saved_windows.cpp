@@ -841,34 +841,10 @@ void SavedWindows::beginRestore() {
 			std::make_move_iterator(end(_undecided)));
 		_undecided.clear();
 	}
-	startQueuedSteps();
-	startQueuedStepsAfterSessionRestore();
-}
-
-void SavedWindows::startQueuedSteps() {
-	details::StartReadySavedWindows(
-		_toRestore,
-		[&](const SavedWindow &data) {
-			const auto account = accountFor(data);
-			return account && account->storedSessionRestorePending();
-		},
-		[&](SavedWindow &&data) { startStep(std::move(data)); });
-	checkRestoreFinished();
-}
-
-void SavedWindows::startQueuedStepsAfterSessionRestore() {
-	auto accounts = base::flat_set<not_null<Main::Account *>>();
-	for (const auto &data : _toRestore) {
-		const auto account = accountFor(data);
-		if (!account || !accounts.emplace(account).second) {
-			continue;
-		}
-		rpl::merge(account->sessionRestored(), account->sessionRestoreFailed())
-			| rpl::take(1)
-			| rpl::on_next(
-				[=] { crl::on_main(this, [=] { startQueuedSteps(); }); },
-				_lifetime);
-	}
+	details::StartSavedWindowsAsSessionsRestore(
+		_toRestore, [=](const SavedWindow &data) { return accountFor(data); },
+		[=](SavedWindow &&data) { startStep(std::move(data)); },
+		[=] { checkRestoreFinished(); }, this, _lifetime);
 }
 
 void SavedWindows::discardRestore() {

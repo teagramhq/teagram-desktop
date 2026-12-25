@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/flat_set.h"
 #include "base/timer.h"
 #include "core/core_settings.h"
 #include "data/data_msg_id.h"
@@ -114,21 +115,41 @@ RewriteSavedWindowsOnLocalPasscodeEnable(not_null<Storage::Domain *> domain,
 			lifetime);
 }
 
-// A window whose account is still restoring its session stays queued. The
-// queue stays whole while windows start, so restoration isn't seen as done.
-template <typename Waits, typename Start>
-void StartReadySavedWindows(std::vector<SavedWindow> &queued, Waits &&waits,
-							Start &&start) {
-	auto waiting = std::vector<SavedWindow>();
-	auto list = queued;
-	for (auto &data : list) {
-		if (waits(data)) {
-			waiting.push_back(std::move(data));
-		} else {
-			start(std::move(data));
+// A window whose account is still restoring its session stays queued until
+// that account reports the outcome. The queue stays whole while windows
+// start, so restoration isn't seen as done.
+template <typename AccountFor, typename Start, typename Finished,
+		  typename Guard>
+void StartSavedWindowsAsSessionsRestore(std::vector<SavedWindow> &queued,
+										AccountFor accountFor, Start start,
+										Finished finished, Guard *guard,
+										rpl::lifetime &lifetime) {
+	const auto startReady = [=, &queued] {
+		auto waiting = std::vector<SavedWindow>();
+		auto list = queued;
+		for (auto &data : list) {
+			const auto account = accountFor(data);
+			if (account && account->storedSessionRestorePending()) {
+				waiting.push_back(std::move(data));
+			} else {
+				start(std::move(data));
+			}
 		}
+		queued = std::move(waiting);
+		finished();
+	};
+	startReady();
+
+	auto accounts = base::flat_set<decltype(accountFor(queued.front()))>();
+	for (const auto &data : queued) {
+		const auto account = accountFor(data);
+		if (!account || !accounts.emplace(account).second) {
+			continue;
+		}
+		rpl::merge(account->sessionRestored(), account->sessionRestoreFailed())
+			| rpl::take(1)
+			| rpl::on_next([=] { crl::on_main(guard, startReady); }, lifetime);
 	}
-	queued = std::move(waiting);
 }
 
 } // namespace details
@@ -169,8 +190,6 @@ private:
 	[[nodiscard]] bool worthOffering() const;
 	void markAsked(bool restore);
 	void beginRestore();
-	void startQueuedSteps();
-	void startQueuedStepsAfterSessionRestore();
 	void discardRestore();
 	void stashUndecided();
 	void startStep(SavedWindow &&data);

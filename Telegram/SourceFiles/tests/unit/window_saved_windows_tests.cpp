@@ -7,15 +7,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "base/weak_ptr.h"
 #include "main/main_domain.h"
 #include "storage/details/storage_file_utilities.h"
 #include "storage/storage_domain.h"
 #include "window/window_saved_windows.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QTemporaryDir>
-
-#include <set>
 
 TEST_CASE(SavedWindowTitlesAreRedactedWhenLocalPasscodeIsSet) {
 	auto windows = std::vector<Window::SavedWindow>();
@@ -116,39 +116,83 @@ TEST_CASE(StoredSavedWindowTitlesAreRewrittenOnPasscodeLockedLaunch) {
 	CHECK_EQ(rewrites, 1);
 }
 
+namespace {
+
+class RestoringAccount final {
+  public:
+	explicit RestoringAccount(bool pending) : _pending(pending) {}
+
+	[[nodiscard]] bool storedSessionRestorePending() const { return _pending; }
+	[[nodiscard]] rpl::producer<> sessionRestored() const {
+		return _restored.events();
+	}
+	[[nodiscard]] rpl::producer<> sessionRestoreFailed() const {
+		return _failed.events();
+	}
+	void finishRestore(bool success) {
+		_pending = false;
+		(success ? _restored : _failed).fire({});
+	}
+
+  private:
+	rpl::event_stream<> _restored;
+	rpl::event_stream<> _failed;
+	bool _pending = false;
+};
+
+} // namespace
+
 TEST_CASE(SavedWindowsWaitForTheirAccountsSessionRestore) {
 	const auto window = [](int accountIndex) {
 		auto result = Window::SavedWindow();
 		result.accountIndex = accountIndex;
 		return result;
 	};
-	auto queued
-		= std::vector<Window::SavedWindow>{window(0), window(1), window(2)};
-	auto restoring = std::set<int>{0, 1};
+	auto restored = RestoringAccount(true);
+	auto failed = RestoringAccount(true);
+	auto ready = RestoringAccount(false);
+	auto queued = std::vector<Window::SavedWindow>{
+		window(0), window(1), window(2), window(0), window(3)};
 	auto started = std::vector<int>();
-	const auto run = [&] {
-		Window::details::StartReadySavedWindows(
-			queued,
-			[&](const Window::SavedWindow &data) {
-				return restoring.contains(data.accountIndex);
-			},
-			[&](Window::SavedWindow &&data) {
-				CHECK(!queued.empty());
-				started.push_back(data.accountIndex);
-			});
-	};
+	auto finishedChecks = 0;
+	auto guard = base::has_weak_ptr();
+	auto lifetime = rpl::lifetime();
+	const auto deliver = [] { QCoreApplication::processEvents(); };
 
-	run();
-	CHECK(started == std::vector<int>{2});
-	CHECK(queued.size() == 2);
+	Window::details::StartSavedWindowsAsSessionsRestore(
+		queued,
+		[&](const Window::SavedWindow &data) -> RestoringAccount * {
+			switch (data.accountIndex) {
+			case 0:
+				return &restored;
+			case 1:
+				return &failed;
+			case 2:
+				return &ready;
+			}
+			return nullptr;
+		},
+		[&](Window::SavedWindow &&data) {
+			CHECK(!queued.empty());
+			started.push_back(data.accountIndex);
+		},
+		[&] { ++finishedChecks; }, &guard, lifetime);
 
-	restoring.erase(1);
-	run();
-	CHECK((started == std::vector<int>{2, 1}));
-	CHECK(queued.size() == 1);
+	CHECK((started == std::vector<int>{2, 3}));
+	CHECK_EQ(int(queued.size()), 3);
+	CHECK_EQ(finishedChecks, 1);
 
-	restoring.erase(0);
-	run();
-	CHECK((started == std::vector<int>{2, 1, 0}));
+	failed.finishRestore(false);
+	deliver();
+
+	CHECK((started == std::vector<int>{2, 3, 1}));
+	CHECK_EQ(int(queued.size()), 2);
+	CHECK_EQ(finishedChecks, 2);
+
+	restored.finishRestore(true);
+	deliver();
+
+	CHECK((started == std::vector<int>{2, 3, 1, 0, 0}));
 	CHECK(queued.empty());
+	CHECK_EQ(finishedChecks, 3);
 }
