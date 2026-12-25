@@ -82,7 +82,7 @@ TEST_CASE(StoredSavedWindowTitlesAreRewrittenOnPasscodeLockedLaunch) {
 			  == Storage::StartResult::Success);
 		domain.local().setPasscode("passcode");
 		// The key file is written on a background thread.
-		Storage::details::Sync();
+		CHECK(Storage::details::Sync());
 	}
 	auto relaunched = Main::Domain(u"saved_windows"_q);
 	const auto locked = (relaunched.local().start(QByteArray())
