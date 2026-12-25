@@ -1357,6 +1357,8 @@ void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
 void Account::setLocalKeyForTest(MTP::AuthKeyPtr localKey) {
 	Expects(localKey != nullptr);
 	_localKey = std::move(localKey);
+	// As in start(), the accepted key record is read once the key is here.
+	readHasAcceptedServerKey();
 }
 
 void Account::setServerReenrollmentCleanupRunnerForTest(

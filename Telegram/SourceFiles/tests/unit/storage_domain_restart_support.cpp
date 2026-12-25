@@ -117,6 +117,8 @@ Storage::StartResult Account::legacyStart(const QByteArray &) {
 
 std::unique_ptr<MTP::Config> Account::prepareToStart(
 		std::shared_ptr<MTP::AuthKey> localKey) {
+	// Storage::Account::start() takes the key before anything else.
+	_local->setLocalKeyForTest(localKey);
 	if (_local->serverReenrollmentPending()) {
 		return _local->startServerReenrollmentForTest(std::move(localKey));
 	}
