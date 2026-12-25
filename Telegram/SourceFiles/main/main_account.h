@@ -354,6 +354,7 @@ private:
 	std::optional<Storage::ServerCacheBinding> _forgetBindingForRegressionTest;
 	Fn<void()> _beforePendingSessionPublicationForRegressionTest;
 	Fn<void()> _beforePendingSessionRollbackResumeForRegressionTest;
+	Fn<void(Fn<void()>)> _holdPendingSessionCompletionForRegressionTest;
 	bool _interceptLogoutForRegressionTest = false;
 	Fn<void()> _logoutDoneForRegressionTest;
 #endif

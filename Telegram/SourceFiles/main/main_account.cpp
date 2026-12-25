@@ -1313,6 +1313,16 @@ void Account::finishPendingSessionCreation(
 	if (!pending || pending->isCompleted()) {
 		return;
 	}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	if (auto hold
+		= base::take(_holdPendingSessionCompletionForRegressionTest)) {
+		hold([=] {
+			finishPendingSessionCreation(pending, committed,
+										 cacheBindingFailed);
+		});
+		return;
+	}
+#endif
 	if (handlePendingAuthorizationFailure(pending)
 		|| pending->state() == PendingSessionCreation::State::RestoringIntent) {
 		return;

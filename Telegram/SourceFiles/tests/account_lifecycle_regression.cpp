@@ -293,6 +293,11 @@ class AccountLifecycleRegressionAccess {
 	static void recordPendingAuthorizationFailure(Main::Account &account) {
 		account.recordPendingAuthorizationFailureForRegressionTest();
 	}
+	static void holdPendingSessionCompletion(Main::Account &account,
+											 Fn<void(Fn<void()>)> hold) {
+		account._holdPendingSessionCompletionForRegressionTest
+			= std::move(hold);
+	}
 	static void failBeforePendingSessionPublication(Main::Account &account) {
 		account._beforePendingSessionPublicationForRegressionTest = [&account] {
 			account.recordPendingAuthorizationFailureForRegressionTest();
@@ -3886,22 +3891,33 @@ RestartDomain(Main::Domain &domain,
 	app.settings().writePref<QByteArray>(stateKey, stored);
 	app.settings().writePref<bool>("windows_state.asked", true);
 	app.settings().writePref<bool>("windows_state.restore", true);
+	auto releaseSecond = Fn<void()>();
+	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+		*second, [&](Fn<void()> resume) { releaseSecond = std::move(resume); });
 	auto passed = false;
 	{
 		auto restore = Window::SavedWindows(&app);
 		restore.startRestore();
-		const auto restoreAccount = [&](int index) {
-			return WaitForRegressionCondition([&] {
-				static_cast<void>(Storage::details::Sync(
-					accountAt(index)->local().basePath()));
-				return archiveWindows(index) == 1;
-			});
+		const auto windowOpened = [&](int index) {
+			static_cast<void>(Storage::details::Sync());
+			return archiveWindows(index) == 1;
 		};
 		passed = !archiveWindows(indices[0]) && !archiveWindows(indices[1])
-				 && restoreAccount(indices[0])
+				 && WaitForRegressionCondition(
+					 [&] { return windowOpened(indices[0]) && releaseSecond; })
 				 && second->storedSessionRestorePending()
-				 && !archiveWindows(indices[1]) && restoreAccount(indices[1])
-				 && archiveWindows(indices[0]) == 1;
+				 && !archiveWindows(indices[1]);
+		AccountLifecycleRegressionAccess::holdPendingSessionCompletion(*second,
+																	   nullptr);
+		if (const auto release = base::take(releaseSecond)) {
+			release();
+		}
+		passed = passed && WaitForRegressionCondition([&] {
+					 return windowOpened(indices[1]);
+				 });
+		QCoreApplication::processEvents();
+		passed = passed && archiveWindows(indices[0]) == 1
+				 && archiveWindows(indices[1]) == 1;
 	}
 	app.settings().clearPref(stateKey);
 	app.settings().clearPref("windows_state.asked");
