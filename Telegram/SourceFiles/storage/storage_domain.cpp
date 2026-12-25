@@ -783,6 +783,7 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 	_pendingPasscodeKeySalt = passcodeKeySalt;
 	_pendingPasscodeKeyEncrypted = passcodeKeyEncrypted;
 	_pendingPasscodeVersion = ++_passcodeAttemptVersion;
+	_pendingPasscodeRemoval = passcode.isEmpty();
 	_passcodeWriteInProgress = true;
 	const auto passcodeVersion = _pendingPasscodeVersion;
 	const auto snapshot = prepareAccountsWrite();
@@ -791,7 +792,7 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 	writePasscodeAccountsAsync(
 		snapshot, passcodeVersion,
 		[=, done = std::move(done)](bool saved) mutable {
-			// finishQueuedPasscodeRemoval() may have written a newer one.
+			// finishPasscodeRemoval() may have written a newer one.
 			if (!weak || _passcodeVersion > passcodeVersion) {
 				return;
 			}
@@ -847,9 +848,13 @@ bool Domain::passcodeChangePending() const {
 	return _passcodeWriteInProgress || !_queuedPasscodeChanges.empty();
 }
 
-void Domain::finishQueuedPasscodeRemoval() {
-	if (_queuedPasscodeChanges.empty()
-		|| !_queuedPasscodeChanges.back().passcode.isEmpty()) {
+void Domain::finishPasscodeRemoval() {
+	// The newest requested change decides what the passcode should be.
+	const auto removal
+		= _queuedPasscodeChanges.empty()
+			  ? (_passcodeWriteInProgress && _pendingPasscodeRemoval)
+			  : _queuedPasscodeChanges.back().passcode.isEmpty();
+	if (!removal) {
 		return;
 	}
 	_queuedPasscodeChanges.clear();
@@ -857,9 +862,13 @@ void Domain::finishQueuedPasscodeRemoval() {
 	_pendingPasscodeKeyEncrypted.clear();
 	_pendingPasscodeVersion = 0;
 	_passcodeWriteInProgress = false;
-	// The newer version supersedes the write still in flight.
-	if (setPasscode(QByteArray()) != PasscodeChangeResult::Saved) {
+	// Committed in memory first, so a later retry of a failed write keeps the
+	// removal. The newer version supersedes the write still in flight.
+	encryptLocalKey(QByteArray());
+	_passcodeVersion = ++_passcodeAttemptVersion;
+	if (!writeAccounts(true)) {
 		LOG(("App Error: could not remove the passcode before shutdown."));
+		_owner->scheduleWriteAccounts();
 	}
 }
 

@@ -1355,7 +1355,7 @@ TEST_CASE(QuitAfterLastLogoutDuringAPasscodeSaveLeavesNoPasscode) {
 			if (committedBeforeQuit) {
 				std::thread(base::take(worker)).join();
 			}
-			domain.local().finishQueuedPasscodeRemoval();
+			domain.local().finishPasscodeRemoval();
 			if (!committedBeforeQuit) {
 				std::thread(base::take(worker)).join();
 			}
@@ -1370,6 +1370,65 @@ TEST_CASE(QuitAfterLastLogoutDuringAPasscodeSaveLeavesNoPasscode) {
 			  == Storage::StartResult::Success);
 		CHECK(!restarted.local().hasLocalPasscode());
 	}
+}
+
+// Nothing is queued behind the removal, which runs on its worker between the
+// shutdown flush's snapshot and its commit.
+TEST_CASE(QuitDuringARunningPasscodeRemovalLeavesNoPasscode) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"passcode-quit-during-removal"_q;
+	auto app = Main::MainDomainAppStub();
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode("old passcode")
+			  == Storage::PasscodeChangeResult::Saved);
+		auto worker = Fn<void()>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { worker = std::move(task); });
+		CHECK(Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
+		CHECK(static_cast<bool>(worker));
+		if (!worker) {
+			return;
+		}
+
+		struct ShutdownStorage {
+			Storage::Domain &domain;
+			Fn<void()> &worker;
+			auto beginWriteOperation() {
+				return Storage::Domain::beginWriteOperation();
+			}
+			bool writeAccounts(bool sync) {
+				auto snapshot = domain.prepareAccountsWrite();
+				if (worker) {
+					std::thread(base::take(worker)).join();
+				}
+				return domain.writeAccounts(snapshot, sync);
+			}
+			bool writeAccountsSaveFailureMarker() {
+				return domain.writeAccountsSaveFailureMarker();
+			}
+		};
+		domain.local().finishPasscodeRemoval();
+		auto storage = ShutdownStorage{domain.local(), worker};
+		CHECK(Main::details::FlushPendingAccountsWriteBeforeFinish(
+			true, storage, [](int) {}, [] {}));
+		CHECK(!worker);
+		QCoreApplication::processEvents();
+		CHECK(!domain.local().hasLocalPasscode());
+	}
+	Storage::details::Sync();
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start(QByteArray())
+		  == Storage::StartResult::Success);
+	CHECK(!restarted.local().hasLocalPasscode());
 }
 
 TEST_CASE(LinkedServerEnrollmentPreservesPreferencesWithOneSignedOutAccount) {

@@ -85,7 +85,7 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 
 void Domain::finish() {
 	if (started()) {
-		_local->finishQueuedPasscodeRemoval();
+		_local->finishPasscodeRemoval();
 	}
 	if (started() && (_writeAccountsScheduled || _writeAccountsAgain)) {
 		const auto flushed

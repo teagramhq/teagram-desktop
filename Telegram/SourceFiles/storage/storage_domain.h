@@ -210,8 +210,8 @@ public:
 
 	// True until every started or queued change has finished.
 	[[nodiscard]] bool passcodeChangePending() const;
-	// Shutdown cannot wait for a removal queued behind another change.
-	void finishQueuedPasscodeRemoval();
+	// Shutdown cannot wait for a removal that is queued or still on its worker.
+	void finishPasscodeRemoval();
 
 	[[nodiscard]] int oldVersion() const;
 	void clearOldVersion();
@@ -284,6 +284,7 @@ public:
 	quint64 _passcodeVersion = 0;
 	quint64 _pendingPasscodeVersion = 0;
 	quint64 _passcodeAttemptVersion = 0;
+	bool _pendingPasscodeRemoval = false;
 
 	bool _hasLocalPasscode = false;
 	rpl::event_stream<> _passcodeKeyChanged;
