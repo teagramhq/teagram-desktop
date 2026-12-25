@@ -21631,12 +21631,21 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		|| relogin->completed) {
 		return false;
 	}
+	const auto duplicate = std::make_shared<std::optional<bool>>();
+	account->createSessionAsync(
+		RegressionUser(UserId(userId.bare + 1), true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[duplicate](bool created) { *duplicate = created; });
+	if (*duplicate != false || !account->sessionCreationPending()
+		|| account->sessionExists() || relogin->completed) {
+		return false;
+	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	reloginWritesPaused = false;
 	if (!WaitForRegressionCondition(
 			[&] { return relogin->completed && bindingCleanup->completed; })
 		|| !relogin->succeeded || !bindingCleanup->succeeded
-		|| !account->sessionExists()
+		|| !account->sessionExists() || account->session().userId() != userId
 		|| account->local().checkServerCacheBinding(
 			   RegressionServerKey()->fingerprint(), userId.bare)
 			   != Storage::ServerCacheBindingStatus::Match) {
