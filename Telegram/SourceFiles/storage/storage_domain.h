@@ -190,6 +190,9 @@ public:
 	[[nodiscard]] bool writeAccounts(AccountsWriteSnapshot &snapshot,
 									 bool sync);
 	void writeAccountsAsync(Fn<void(bool)> done);
+	// Runs write() now, or once no passcode change is on its worker: a newer
+	// snapshot taken before then would make the worker reject the change.
+	void runAfterPasscodeChange(Fn<void()> write);
 	[[nodiscard]] bool writeAccountsSaveFailureMarker();
 	[[nodiscard]] bool consumeAccountsSaveFailureMarker();
 	// done() runs on the main thread.
@@ -287,6 +290,7 @@ public:
 	bool _passcodeWriteInProgress = false;
 	bool _queuedAccountsWrite = false;
 	std::vector<Fn<void(bool)>> _queuedAccountsWriteCallbacks;
+	Fn<void()> _writeAfterPasscodeChange;
 	std::vector<QueuedPasscodeChange> _queuedPasscodeChanges;
 #ifdef TDESKTOP_UNIT_TESTS
 	Fn<void(Fn<void()>)> _accountsWriteAsyncRunnerForTest;

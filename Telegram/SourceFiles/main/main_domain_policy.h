@@ -152,6 +152,14 @@ void RunAccountCleanup(AccountCleanupReason reason,
 	}
 }
 
+// Whether another window is a reason not to quit when one is closed. With
+// nobody signed in, a signed-out window counts too, such as a linked server's.
+[[nodiscard]] constexpr bool
+OtherWindowKeepsAppRunning(bool primary, bool closing, bool hasSession,
+						   bool anyAccountHasSession) {
+	return primary && !closing && (hasSession || !anyAccountHasSession);
+}
+
 [[nodiscard]] constexpr bool
 CanActivateAccount(bool serverReenrollmentReserved) {
 	return !serverReenrollmentReserved;

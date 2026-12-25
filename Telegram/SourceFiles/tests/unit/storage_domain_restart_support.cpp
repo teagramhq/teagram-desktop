@@ -154,6 +154,8 @@ Domain::~Domain() = default;
 
 void Domain::showPasscodeSaveFailure() {}
 
+void Domain::showAccountsSaveFailure() {}
+
 const std::vector<Domain::AccountWithIndex> &Domain::accounts() const {
 	return _accounts;
 }

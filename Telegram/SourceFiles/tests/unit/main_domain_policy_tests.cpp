@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_app_config.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
+#include "main/main_domain_accounts_write.h"
 #include "main/main_domain_passcode.h"
 #include "main/main_domain_policy.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
@@ -71,6 +72,22 @@ constexpr char kLinkedPinTestKey[]
 static_assert(!std::is_default_constructible_v<Main::PendingLinkedServer>);
 static_assert(!std::is_aggregate_v<Main::PendingLinkedServer>);
 static_assert(!std::is_default_constructible_v<Storage::AccountsWriteSnapshot>);
+
+// The last logout closes its window while a linked server window is open.
+TEST_CASE(SignedOutWindowKeepsTheAppRunningWhenNoAccountIsSignedIn) {
+	using Main::details::OtherWindowKeepsAppRunning;
+	CHECK(OtherWindowKeepsAppRunning(true, false, false, false));
+	CHECK(!OtherWindowKeepsAppRunning(false, false, false, false));
+	CHECK(!OtherWindowKeepsAppRunning(true, true, false, false));
+}
+
+TEST_CASE(OnlySignedInWindowKeepsTheAppRunningBesideASignedInAccount) {
+	using Main::details::OtherWindowKeepsAppRunning;
+	CHECK(OtherWindowKeepsAppRunning(true, false, true, true));
+	CHECK(!OtherWindowKeepsAppRunning(true, false, false, true));
+	CHECK(!OtherWindowKeepsAppRunning(false, false, true, true));
+	CHECK(!OtherWindowKeepsAppRunning(true, true, true, true));
+}
 
 TEST_CASE(SignupInviteSlotSelectionSkipsSessionedAccounts) {
 	using Main::details::SelectSignupInviteSlot;
@@ -971,6 +988,10 @@ struct DomainTestAccess {
 	static bool removePasscodeIfEmpty(Domain &domain, App &app) {
 		return domain.removePasscodeIfEmpty(app);
 	}
+	template <typename RunAsync>
+	static void scheduleWriteAccounts(Domain &domain, RunAsync runAsync) {
+		domain.scheduleWriteAccountsOn(std::move(runAsync));
+	}
 	template <typename App>
 	static void removePasscodeIfEmptyAfterStarting(Domain &domain, App &app) {
 		domain._active = domain.accounts().front().account.get();
@@ -1100,6 +1121,70 @@ TEST_CASE(LastLogoutDuringTheFirstPasscodeSaveLeavesNoPasscode) {
 	CHECK(restarted.local().start(QByteArray())
 		  == Storage::StartResult::Success);
 	CHECK(!restarted.local().hasLocalPasscode());
+}
+
+// An account list write scheduled just before the logout removes the passcode
+// must not take its snapshot until the removal has been committed.
+TEST_CASE(ScheduledAccountsWriteWaitsForThePasscodeRemoval) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"passcode-logout-with-scheduled-write"_q;
+	auto app = Main::MainDomainAppStub();
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode("old passcode")
+			  == Storage::PasscodeChangeResult::Saved);
+		auto passcodeWorkers = std::vector<Fn<void()>>();
+		domain.local().setAccountsWriteAsyncRunnerForTest([&](Fn<void()> task) {
+			passcodeWorkers.push_back(std::move(task));
+		});
+		auto listWorkers = std::vector<Fn<void()>>();
+		Main::DomainTestAccess::scheduleWriteAccounts(
+			domain,
+			[&](Fn<void()> task) { listWorkers.push_back(std::move(task)); });
+		CHECK(Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
+		CHECK_EQ(int(passcodeWorkers.size()), 1);
+		if (passcodeWorkers.size() != 1) {
+			return;
+		}
+		// Added after the removal took its snapshot, so only the scheduled
+		// write can save it.
+		domain.accountAddedInStorage({
+			.index = 1,
+			.account = std::make_unique<Main::Account>(&domain, dataName, 1),
+		});
+		// Queued after the scheduled write's main-thread step, so that step
+		// has run once this one has.
+		auto reached = false;
+		crl::on_main([&] { reached = true; });
+		CHECK(ProcessEventsUntil([&] { return reached; }));
+		CHECK(listWorkers.empty());
+
+		std::thread(base::take(passcodeWorkers[0])).join();
+		CHECK(ProcessEventsUntil(
+			[&] { return !domain.local().passcodeChangePending(); }));
+		CHECK(!app.locked);
+		CHECK(!domain.local().hasLocalPasscode());
+		CHECK_EQ(int(listWorkers.size()), 1);
+		if (listWorkers.size() != 1) {
+			return;
+		}
+		std::thread(base::take(listWorkers[0])).join();
+		QCoreApplication::processEvents();
+	}
+	Storage::details::Sync();
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start(QByteArray())
+		  == Storage::StartResult::Success);
+	CHECK(!restarted.local().hasLocalPasscode());
+	CHECK_EQ(int(restarted.accounts().size()), 2);
 }
 
 // The queued removal has not started when the app quits.

@@ -487,8 +487,22 @@ void Domain::writeAccountsAsync(Fn<void(bool)> done) {
 	});
 }
 
+void Domain::runAfterPasscodeChange(Fn<void()> write) {
+	if (_passcodeWriteInProgress) {
+		_writeAfterPasscodeChange = std::move(write);
+		return;
+	}
+	write();
+}
+
 void Domain::writeQueuedAccountsAsync() {
-	if (_passcodeWriteInProgress || !_queuedAccountsWrite) {
+	if (_passcodeWriteInProgress) {
+		return;
+	}
+	if (const auto write = base::take(_writeAfterPasscodeChange)) {
+		write();
+	}
+	if (!_queuedAccountsWrite) {
 		return;
 	}
 	_queuedAccountsWrite = false;

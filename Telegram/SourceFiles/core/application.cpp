@@ -70,6 +70,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/crash_reports.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "main/main_session.h"
 #include "media/view/media_view_overlay_widget.h"
 #include "media/view/media_view_open_common.h"
@@ -1839,11 +1840,13 @@ Window::Controller *Application::activeWindow() const {
 
 bool Application::closeNonLastAsync(not_null<Window::Controller*> window) {
 	const auto hasOther = [&] {
+		const auto signedIn = (domain().accountsAuthedCount() > 0);
 		for (const auto &[id, controller] : _windows) {
-			if (id.primary()
-				&& !_closingAsyncWindows.contains(controller.get())
-				&& controller.get() != window
-				&& controller->maybeSession()) {
+			if (controller.get() != window
+				&& Main::details::OtherWindowKeepsAppRunning(
+					id.primary(),
+					_closingAsyncWindows.contains(controller.get()),
+					controller->maybeSession() != nullptr, signedIn)) {
 				return true;
 			}
 		}

@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/shortcuts.h"
 #include "core/crash_reports.h"
 #include "main/main_account.h"
+#include "main/main_domain_accounts_write.h"
 #include "main/main_session.h"
 #include "data/data_session.h"
 #include "data/data_changes.h"
@@ -759,41 +760,11 @@ void Domain::activate(not_null<Main::Account*> account) {
 }
 
 void Domain::scheduleWriteAccounts() {
-	if (_writeAccountsScheduled) {
-		_writeAccountsAgain = true;
-		return;
-	}
-	_writeAccountsScheduled = true;
-	crl::on_main(this, [=] {
-		if (!started()) {
-			_writeAccountsScheduled = false;
-			_writeAccountsAgain = false;
-			return;
-		}
-		Main::details::ScheduleDomainAccountsWrite(
-			this, [](auto task) { crl::async(std::move(task)); },
-			Main::details::MakeAsyncAccountsWriteSnapshotAdapter(
-				*_local, _local->prepareAccountsWrite()),
-			[=](int attempt) {
-				LOG(("App Error: could not write accounts list (attempt "
-					 "%1).")
-						.arg(attempt));
-			},
-			[=](bool succeeded) {
-				_writeAccountsScheduled = false;
-				if (!started()) {
-					_writeAccountsAgain = false;
-					return;
-				}
-				if (!succeeded) {
-					Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
-				}
-				if (_writeAccountsAgain) {
-					_writeAccountsAgain = false;
-					scheduleWriteAccounts();
-				}
-			});
-	});
+	scheduleWriteAccountsOn([](auto task) { crl::async(std::move(task)); });
+}
+
+void Domain::showAccountsSaveFailure() {
+	Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
 }
 
 int Domain::maxAccounts() const {

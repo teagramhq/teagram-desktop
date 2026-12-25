@@ -145,6 +145,9 @@ private:
   template <typename Application>
   void removePasscodeIfEmptyAfterStarting(Application &app);
   static void showPasscodeSaveFailure();
+  // The body of scheduleWriteAccounts(), in a header for the unit target.
+  template <typename RunAsync> void scheduleWriteAccountsOn(RunAsync runAsync);
+  static void showAccountsSaveFailure();
   void watchSession(not_null<Account *> account);
   void checkForLastProductionConfig(not_null<Main::Account *> account);
   void updateUnreadBadge();
