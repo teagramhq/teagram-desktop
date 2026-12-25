@@ -428,7 +428,12 @@ void Domain::addLinkedServerActivated(MTP::Environment environment,
 
 void Domain::addKeptLinkedServer(MTP::Environment environment,
 								 PendingLinkedServer linkedServer) {
-	removeRedundantAccounts();
+	const auto pinnedServer = pruneAndSelectLinkedServerPin(
+		linkedServer.selection(),
+		[](not_null<Account *> account) {
+			return account->mtp().config().customServer();
+		},
+		[&] { removeRedundantAccounts(); });
 	if (!details::CanAddLinkedServerAccount(accounts().size(), maxAccounts())) {
 		LOG(("Fragment Link Error: account limit reached while adding "
 			 "linked server %1.")
@@ -436,16 +441,6 @@ void Domain::addKeptLinkedServer(MTP::Environment environment,
 		Ui::Toast::Show(tr::lng_accounts_limit_title(tr::now));
 		return;
 	}
-	auto candidates = std::vector<MTP::CustomServer>();
-	candidates.reserve(_accounts.size());
-	for (const auto &[index, account] : _accounts) {
-		candidates.push_back(account->mtp().config().customServer());
-	}
-	const auto pinnedServer = details::SelectLinkedServerPin(
-		linkedServer.selection(), candidates,
-		[](const QString &selection, const MTP::CustomServer &candidate) {
-			return MTP::CustomServerMatchesSelection(selection, candidate);
-		});
 	auto config = std::make_unique<MTP::Config>(environment);
 	const auto mainDcId = details::ConfigureLinkedServerOptions(
 		*config, pinnedServer, MTP::Instance::Fields::kNotSetMainDc);

@@ -7,12 +7,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "tests/unit/unit_test.h"
 
+#include "base/bytes.h"
 #include "core/mac_protected_path_access.h"
 #include "main/main_app_config.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_domain_passcode.h"
 #include "main/main_domain_policy.h"
+#include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/mtproto_config.h"
 #include "mtproto/mtproto_dc_options.h"
 #include "mtproto/mtp_instance.h"
@@ -47,6 +49,20 @@ int resetCallCountForTest();
 void clearResetCallCountForTest();
 
 } // namespace Local
+
+namespace {
+
+constexpr char kLinkedPinTestKey[]
+	= "-----BEGIN RSA PUBLIC KEY-----\n"
+	  "MIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g\n"
+	  "5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO\n"
+	  "62cECs5HKhT5DZ98K33vmWiLowc621dQuwKWSQKjWf50XYFw42h21P2KXUGyp2y/\n"
+	  "+aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5gpYc397aYp438fsJoHIgJ2lgMv5h7WY9\n"
+	  "t6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs\n"
+	  "5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB\n"
+	  "-----END RSA PUBLIC KEY-----";
+
+} // namespace
 
 static_assert(!std::is_default_constructible_v<Main::PendingLinkedServer>);
 static_assert(!std::is_aggregate_v<Main::PendingLinkedServer>);
@@ -926,6 +942,27 @@ struct DomainTestAccess {
 											   Fn<void(bool)> done) {
 		domain.keepPreferencesForLinkedServer(std::move(done));
 	}
+	// Stands in for the app cleanup, which needs windows: it drops every
+	// inactive session-less account.
+	template <typename ReadPin>
+	static auto pruneAndSelectLinkedServerPin(Domain &domain, int activeSlot,
+											  const QString &selection,
+											  ReadPin &&readPin) {
+		domain._active = domain._accounts[activeSlot].account.get();
+		return domain.pruneAndSelectLinkedServerPin(selection, readPin, [&] {
+			auto &list = domain._accounts;
+			for (auto i = list.begin(); i != list.end();) {
+				const auto account = i->account.get();
+				if (details::CanRemoveRedundantAccount(
+						account == domain._active.current(), false,
+						account->sessionExists(), false, false)) {
+					i = list.erase(i);
+				} else {
+					++i;
+				}
+			}
+		});
+	}
 	template <typename App>
 	static void removePasscodeIfEmptyAfterStarting(Domain &domain, App &app) {
 		domain._active = domain.accounts().front().account.get();
@@ -1059,6 +1096,70 @@ TEST_CASE(LastLogoutStillResetsGlobalPreferences) {
 	Main::DomainTestAccess::removeRedundantAccountsAfterLogout(domain, app);
 	CHECK_EQ(Local::resetCallCountForTest(), 1);
 	CHECK_EQ(app.settingsSaves, 1);
+}
+
+TEST_CASE(LinkedServerPinIsReadBeforeItsSignedOutAccountIsPruned) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto selection = u"server.example.com:8443"_q;
+	const auto makePin = [&](int dcId) {
+		auto result = MTP::CustomServer();
+		result.key = std::make_shared<MTP::details::RSAPublicKey>(
+			bytes::make_span(kLinkedPinTestKey, sizeof(kLinkedPinTestKey) - 1));
+		result.dcId = dcId;
+		result.hostname = "server.example.com";
+		result.port = 8443;
+		result.serverSelection = selection.toStdString();
+		return result;
+	};
+	const auto makeDomainWithTwoSlots = [](const QString &dataName) {
+		auto domain = std::make_unique<Main::Domain>(dataName);
+		domain->local().startFromScratch();
+		auto added = std::make_unique<Main::Account>(domain.get(), dataName, 1);
+		domain->accountAddedInStorage(
+			{.index = 1, .account = std::move(added)});
+		return domain;
+	};
+
+	// Only the inactive signed-out account holds the pin.
+	auto domain = makeDomainWithTwoSlots(u"linked-pin-only-pruned"_q);
+	CHECK_EQ(int(domain->accounts().size()), 2);
+	if (domain->accounts().size() != 2) {
+		return;
+	}
+	const auto holder = domain->accounts().back().account.get();
+	const auto copied = Main::DomainTestAccess::pruneAndSelectLinkedServerPin(
+		*domain, 0, selection, [&](not_null<Main::Account *> account) {
+			return (account.get() == holder) ? makePin(2) : MTP::CustomServer();
+		});
+	CHECK_EQ(int(domain->accounts().size()), 1);
+	CHECK(copied.has_value());
+	if (copied) {
+		CHECK(MTP::SameCustomServerPin(*copied, makePin(2)));
+	}
+
+	// A surviving account's pin wins over the pruned account's one.
+	auto other = makeDomainWithTwoSlots(u"linked-pin-survivor"_q);
+	CHECK_EQ(int(other->accounts().size()), 2);
+	if (other->accounts().size() != 2) {
+		return;
+	}
+	const auto pruned = other->accounts().front().account.get();
+	const auto kept = Main::DomainTestAccess::pruneAndSelectLinkedServerPin(
+		*other, 1, selection, [&](not_null<Main::Account *> account) {
+			return makePin((account.get() == pruned) ? 2 : 3);
+		});
+	CHECK_EQ(int(other->accounts().size()), 1);
+	CHECK(kept.has_value());
+	if (kept) {
+		CHECK_EQ(int(kept->dcId), 3);
+	}
 }
 
 TEST_CASE(MultipleSignedOutSlotsResetOnlyAfterLogout) {

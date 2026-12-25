@@ -119,6 +119,26 @@ private:
 								const AccountWindowCheck &hasSeparateWindow,
 								const PasscodeCleanup &removePasscodeIfEmpty);
   template <typename Application> bool removePasscodeIfEmpty(Application &app);
+  // Pruning can drop a signed-out account that alone holds the linked
+  // server's pin, so pins are read first. A surviving account's pin wins.
+  template <typename ReadPin, typename Prune>
+  [[nodiscard]] auto pruneAndSelectLinkedServerPin(const QString &selection,
+												   ReadPin &&readPin,
+												   Prune &&prune) {
+	  const auto select = [&] {
+		  auto candidates = std::vector<MTP::CustomServer>();
+		  candidates.reserve(_accounts.size());
+		  for (const auto &[index, account] : _accounts) {
+			  candidates.push_back(readPin(not_null(account.get())));
+		  }
+		  return details::SelectLinkedServerPin(
+			  selection, candidates, MTP::CustomServerMatchesSelection);
+	  };
+	  const auto before = select();
+	  prune();
+	  const auto after = select();
+	  return after ? after : before;
+  }
   void keepPreferencesForLinkedServer(Fn<void(bool)> done);
   void addKeptLinkedServer(MTP::Environment environment,
 						   PendingLinkedServer linkedServer);
