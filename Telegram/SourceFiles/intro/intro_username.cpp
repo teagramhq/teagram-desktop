@@ -129,9 +129,45 @@ void UsernameWidget::resizeEvent(QResizeEvent *e) {
 	}
 }
 
+void UsernameWidget::sessionCreationFailed() {
+	stopPending();
+	describeState(Lang::Hard::ServerError());
+	announceStatus();
+}
+
 QWidget *UsernameWidget::firstTabWidget() const {
 	return _username.data();
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void UsernameWidget::startPendingForRegressionTest() { startPending(); }
+
+void UsernameWidget::setUsernameForRegressionTest(const QString &username) {
+	_username->setText(username);
+}
+
+void UsernameWidget::finishAuthenticationForRegressionTest(
+	const MTPUser &user) {
+	if (_sentRequest) {
+		api().request(base::take(_sentRequest)).cancel();
+	}
+	finish(user, QImage());
+}
+
+bool UsernameWidget::pendingForRegressionTest() { return _pending.current(); }
+
+bool UsernameWidget::usernameFieldReadOnlyForRegressionTest() {
+	return _username->rawTextEdit()->isReadOnly();
+}
+
+QString UsernameWidget::stepAccessibleDescriptionForRegressionTest() const {
+	return accessibleDescription();
+}
+
+QString UsernameWidget::fieldAccessibleDescriptionForRegressionTest() const {
+	return _username->accessibleDescription();
+}
+#endif
 
 void UsernameWidget::usernameChanged() {
 	hideError();

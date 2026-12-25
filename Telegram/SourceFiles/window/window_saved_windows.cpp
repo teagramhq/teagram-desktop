@@ -829,25 +829,10 @@ bool SavedWindows::worthOffering() const {
 }
 
 void SavedWindows::beginRestore() {
-	if (_restoring || Core::Quitting()) {
-		return;
-	}
-	hideOffer();
-	_restoring = true;
-	if (!_undecided.empty()) {
-		_toRestore.insert(
-			begin(_toRestore),
-			std::make_move_iterator(begin(_undecided)),
-			std::make_move_iterator(end(_undecided)));
-		_undecided.clear();
-	}
-	auto list = _toRestore;
-	for (auto &data : list) {
-		startStep(std::move(data));
-	}
-	_toRestore.clear();
-	checkRestoreFinished();
+	details::SavedWindowsRestore<SavedWindows>::Begin(this);
 }
+
+bool SavedWindows::quitting() const { return Core::Quitting(); }
 
 void SavedWindows::discardRestore() {
 	hideOffer();
@@ -870,14 +855,17 @@ void SavedWindows::stashUndecided() {
 	_toRestore.clear();
 }
 
-Main::Session *SavedWindows::sessionFor(const SavedWindow &data) const {
-	auto account = (Main::Account*)nullptr;
+Main::Account *SavedWindows::accountFor(const SavedWindow &data) const {
 	for (const auto &entry : _app->domain().accounts()) {
 		if (entry.index == data.accountIndex) {
-			account = entry.account.get();
-			break;
+			return entry.account.get();
 		}
 	}
+	return nullptr;
+}
+
+Main::Session *SavedWindows::sessionFor(const SavedWindow &data) const {
+	const auto account = accountFor(data);
 	const auto session = account ? account->maybeSession() : nullptr;
 	if (!session
 		|| (data.userPeer != 0

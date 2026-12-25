@@ -12,7 +12,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_server_enrollment.h"
 #include "mtproto/mtp_instance.h"
 #include "base/weak_ptr.h"
+#include "rpl/event_stream.h"
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "storage/storage_account.h"
+#endif
 
+#include <atomic>
 #include <optional>
 
 class QTimer;
@@ -20,6 +25,9 @@ class QTimer;
 namespace Storage {
 class Account;
 class Domain;
+namespace details {
+class WriteCancellation;
+} // namespace details
 enum class StartResult : uchar;
 } // namespace Storage
 
@@ -42,6 +50,7 @@ namespace Main {
 
 namespace details {
 enum class ServerReenrollmentPrompt;
+struct PendingSessionCreation;
 } // namespace details
 
 class Domain;
@@ -78,6 +87,21 @@ public:
 	void start(std::unique_ptr<MTP::Config> config);
 
 	[[nodiscard]] uint64 willHaveSessionUniqueId(MTP::Config *config) const;
+	[[nodiscard]] bool storedSessionRestorePending() const {
+		return _storedSessionRestorePending;
+	}
+	[[nodiscard]] bool authorizationResetPending() const {
+		return _authorizationResetWritesPending != 0;
+	}
+	[[nodiscard]] bool sessionCreationPending() const {
+		return bool(_pendingSessionCreation);
+	}
+	[[nodiscard]] bool sessionPending() const {
+		return sessionCreationPending() || storedSessionRestorePending();
+	}
+	[[nodiscard]] bool serverReenrollmentQueued() const {
+		return _serverReenrollmentsQueued != 0;
+	}
 	bool createSession(
 		const MTPUser &user,
 		std::unique_ptr<SessionSettings> settings = nullptr);
@@ -86,6 +110,10 @@ public:
 		QByteArray serialized,
 		int streamVersion,
 		std::unique_ptr<SessionSettings> settings);
+	void createSessionAsync(const MTPUser &user,
+							std::unique_ptr<SessionSettings> settings,
+							Fn<void(bool)> done);
+	void cancelPendingSessionCreation();
 
 	void logOut();
 	void forcedLogOut();
@@ -107,6 +135,8 @@ public:
 	[[nodiscard]] bool destroyingSession() const;
 	[[nodiscard]] rpl::producer<Session*> sessionValue() const;
 	[[nodiscard]] rpl::producer<Session*> sessionChanges() const;
+	[[nodiscard]] rpl::producer<> sessionRestored() const;
+	[[nodiscard]] rpl::producer<> sessionRestoreFailed() const;
 
 	[[nodiscard]] MTP::Instance &mtp() const {
 		return *_mtp;
@@ -125,6 +155,7 @@ public:
 
 	void setMtpMainDcId(MTP::DcId mainDcId);
 	void setSessionUserId(UserId userId);
+	[[nodiscard]] UserId takeSessionUserId();
 	void setSessionFromStorage(
 		std::unique_ptr<SessionSettings> data,
 		QByteArray &&selfSerialized,
@@ -139,12 +170,13 @@ public:
 
 	// Serialization.
 	[[nodiscard]] QByteArray serializeMtpAuthorization() const;
+	[[nodiscard]] QByteArray serializeMtpAuthorization(UserId userId) const;
 	void setMtpAuthorization(const QByteArray &serialized);
 	// Write the wipe intent before stopping the pinned account. The next
 	// launch owns the destructive cleanup and only then returns to enrollment.
-	[[nodiscard]] bool beginServerReenrollment(
-		details::ServerReenrollmentPrompt prompt,
-		bool accepted);
+	[[nodiscard]] bool
+	beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
+							bool accepted, Fn<void(bool)> done);
 
 	void suggestMainDcId(MTP::DcId mainDcId);
 	void destroyStaleAuthorizationKeys();
@@ -199,6 +231,12 @@ private:
 		QByteArray serialized,
 		int streamVersion,
 		std::unique_ptr<SessionSettings> settings);
+	bool createSession(
+		const MTPUser &user, QByteArray serialized, int streamVersion,
+		std::unique_ptr<SessionSettings> settings, Fn<void(bool)> done,
+		bool retryCacheBindingRollback = true,
+		std::shared_ptr<details::PendingSessionCreation> replacingPending
+		= nullptr);
 	void watchProxyChanges();
 	void watchSessionChanges();
 	bool checkForUpdates(const MTP::Response &message);
@@ -206,9 +244,21 @@ private:
 
 	void destroyMtpKeys(MTP::AuthKeysList &&keys);
 	void discardStaleAuthorizationState();
+	[[nodiscard]] bool isCurrent(
+		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
+	[[nodiscard]] bool isCurrentAuthorizationSnapshot(
+		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
+	[[nodiscard]] bool handlePendingAuthorizationFailure(
+		const std::shared_ptr<details::PendingSessionCreation> &pending);
+	void rollbackPendingServerCacheBinding(
+		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	[[nodiscard]] bool authorizationStateMatchesCurrentPin(
 		const std::optional<MTP::CustomServer> &pin) const;
-	void resetAuthorizationKeys();
+	[[nodiscard]] bool
+	isCurrentAuthorizationReset(uint64 generation,
+								const MTP::Instance *instance,
+								const MTP::CustomServer &pin) const;
+	void resetAuthorizationKeys(UserId sessionUserId = UserId());
 	[[nodiscard]] MTP::ServerEndpointRefreshEligibility
 	serverEndpointRefreshEligibility(const MTP::CustomServer &pin) const;
 	[[nodiscard]] bool canRefreshServerEndpoint() const;
@@ -219,13 +269,45 @@ private:
 	void scheduleServerEndpointRefreshRetry();
 	void cancelServerEndpointRefresh();
 
-	void loggedOut();
+	[[nodiscard]] UserId loggedOutUserId();
+	void loggedOut(UserId sessionUserId, bool storedSessionRestoreWasPending);
 	void destroySession(DestroyReason reason);
+	void finishPendingSessionCreation(
+		const std::shared_ptr<details::PendingSessionCreation> &pending,
+		bool committed, bool cacheBindingFailed = false);
+	void clearPendingSessionCreationIntent(
+		const std::shared_ptr<details::PendingSessionCreation> &pending,
+		int retriesLeft);
+	void setPendingSessionCreation(
+		std::shared_ptr<details::PendingSessionCreation> pending,
+		std::shared_ptr<details::PendingSessionCreation> replacing = nullptr);
+	void clearPendingSessionCreation(
+		const std::shared_ptr<details::PendingSessionCreation> &pending);
+	[[nodiscard]] QByteArray serializeMtpAuthorization(bool *hasKeys) const;
+	void finishPendingSessionCreationAfterFailureMarker(
+		const std::shared_ptr<details::PendingSessionCreation> &pending,
+		bool written);
+	void writePendingSessionCreationFailureMarker(
+		const std::shared_ptr<details::PendingSessionCreation> &pending);
+	void finishAuthorizationResetWrite(uint64 generation,
+									   MTP::Instance *instance,
+									   MTP::CustomServer pin, bool written);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void recordPendingAuthorizationFailureForRegressionTest();
+	[[nodiscard]] bool
+	pendingAuthorizationFailureObservedForRegressionTest() const;
+	[[nodiscard]] bool
+	pendingAuthorizationWriteStartedForRegressionTest() const;
+	[[nodiscard]] bool
+	pendingAuthorizationIntentClearingForRegressionTest() const;
+#endif
 
 	const not_null<Domain*> _domain;
 	const std::unique_ptr<Storage::Account> _local;
 
 	std::unique_ptr<MTP::Instance> _mtp;
+	uint64 _mtpGeneration = 0;
+	std::atomic<uint64> _sessionCreationAttemptGeneration = 0;
 	rpl::variable<MTP::Instance*> _mtpValue;
 	std::unique_ptr<MTP::Instance> _mtpForKeysDestroy;
 	std::unique_ptr<MTP::Instance> _mtpForEndpointVerification;
@@ -241,7 +323,19 @@ private:
 	Owned<AppConfig> _appConfig;
 
 	Owned<Session> _session;
+	std::shared_ptr<details::PendingSessionCreation> _pendingSessionCreation;
+	std::shared_ptr<details::PendingSessionCreation>
+		_pendingSessionCreationFailureTarget;
+	uint64 _authorizationResetWritesPending = 0;
+	int _serverReenrollmentsQueued = 0;
+	uint64 _authorizationResetBlockedGeneration = 0;
+	MTP::CustomServer _authorizationResetBlockedPin;
+	uint64 _authorizationResetSucceededGeneration = 0;
+	MTP::Instance *_authorizationResetSucceededMtp = nullptr;
+	MTP::CustomServer _authorizationResetSucceededPin;
 	rpl::variable<Session*> _sessionValue;
+	rpl::event_stream<> _sessionRestored;
+	rpl::event_stream<> _sessionRestoreFailed;
 	bool _destroyingSession = false;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
@@ -251,12 +345,22 @@ private:
 	QByteArray _sessionUserSerialized;
 	int32 _sessionUserStreamVersion = 0;
 	Owned<SessionSettings> _storedSessionSettings;
+	bool _storedSessionRestorePending = false;
+	bool _storedSessionRestoreCancelled = false;
 	MTP::Instance::Fields _mtpFields;
 	MTP::AuthKeysList _mtpKeysToDestroy;
 	std::optional<MTP::CustomServer> _mtpKeysToDestroyPin;
 	std::optional<MTP::CustomServer> _mtpForKeysDestroyPin;
 	MTP::ServerEndpointRefreshTransaction _endpointRefresh;
 	bool _loggingOut = false;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	std::optional<Storage::ServerCacheBinding> _forgetBindingForRegressionTest;
+	Fn<void()> _beforePendingSessionPublicationForRegressionTest;
+	Fn<void()> _beforePendingSessionRollbackResumeForRegressionTest;
+	Fn<void(Fn<void()>)> _holdPendingSessionCompletionForRegressionTest;
+	bool _interceptLogoutForRegressionTest = false;
+	Fn<void()> _logoutDoneForRegressionTest;
+#endif
 	bool _restoredSession = false;
 	bool _serverCacheBindingMismatchPending = false;
 	bool _serverEndpointRefreshIdentityFailure = false;

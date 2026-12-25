@@ -45,6 +45,15 @@ public:
 
 	[[nodiscard]] rpl::producer<QString> nextButtonText() const override;
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void startPendingForRegressionTest();
+	void setUsernameForRegressionTest(const QString &username);
+	void finishAuthenticationForRegressionTest(const MTPUser &user);
+	[[nodiscard]] bool pendingForRegressionTest();
+	[[nodiscard]] bool usernameFieldReadOnlyForRegressionTest();
+	[[nodiscard]] QString stepAccessibleDescriptionForRegressionTest() const;
+	[[nodiscard]] QString fieldAccessibleDescriptionForRegressionTest() const;
+#endif
 	[[nodiscard]] QWidget *firstTabWidget() const override;
 
 protected:
@@ -61,6 +70,7 @@ private:
 	void carryForwardAndFinish(const MTPauth_Authorization &result);
 	void passwordNeeded();
 	void reissueAndRetry();
+	void sessionCreationFailed() override;
 
 	// Pending state: the field stays readable (read-only, not disabled),
 	// the button says why nothing happens, and a status line sits in the

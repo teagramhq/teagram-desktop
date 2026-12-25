@@ -54,6 +54,70 @@ TEST_CASE(SignupInviteSlotSelectionRequiresAnUnsessionedDefaultOriginSlot) {
 	}
 }
 
+TEST_CASE(SignupInviteSlotSelectionSkipsPendingSessions) {
+	using Main::details::SelectSignupInviteSlot;
+	using Main::details::SignupInviteSlot;
+
+	auto slots = std::vector<SignupInviteSlot>{
+		{.sessionPending = true,
+		 .sameEnvironment = true,
+		 .defaultServer = true},
+		{.sameEnvironment = true, .defaultServer = true},
+	};
+	const auto selected = SelectSignupInviteSlot(slots);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(*selected == 1U);
+	}
+	slots.pop_back();
+	CHECK(!SelectSignupInviteSlot(slots).has_value());
+}
+
+TEST_CASE(SignupInviteAccountFallsBackToPendingPrimary) {
+	using Main::details::SelectSignupInviteAccount;
+	struct AccountStub {
+		bool pending = false;
+		bool sessionPending() const { return pending; }
+	};
+	auto controller = AccountStub();
+	auto authed = AccountStub();
+	auto primary = AccountStub{.pending = true};
+	auto authedLookups = 0;
+	auto primaryLookups = 0;
+	const auto select = [&](AccountStub *fromController,
+							AccountStub *fromAuthed, AccountStub *fromPrimary) {
+		return SelectSignupInviteAccount(
+			fromController,
+			[&] {
+				++authedLookups;
+				return fromAuthed;
+			},
+			[&] {
+				++primaryLookups;
+				return fromPrimary;
+			});
+	};
+
+	CHECK(select(&controller, &authed, &primary) == &controller);
+	CHECK_EQ(authedLookups, 0);
+	CHECK_EQ(primaryLookups, 0);
+	CHECK(select(nullptr, &authed, &primary) == &authed);
+	CHECK_EQ(primaryLookups, 0);
+	CHECK(select(nullptr, nullptr, &primary) == &primary);
+	CHECK(select(nullptr, nullptr, nullptr) == nullptr);
+	primary.pending = false;
+	CHECK(select(nullptr, nullptr, &primary) == nullptr);
+}
+
+TEST_CASE(AddingAccountDoesNotReusePendingSession) {
+	using Main::details::CanReuseAccountForAdding;
+
+	CHECK(CanReuseAccountForAdding(false, false, true));
+	CHECK(!CanReuseAccountForAdding(false, true, true));
+	CHECK(!CanReuseAccountForAdding(true, false, true));
+	CHECK(!CanReuseAccountForAdding(false, false, false));
+}
+
 TEST_CASE(SignupInviteMayBeRetainedOnlyBeforeEnrollmentOrOnDefaultOrigin) {
 	using Main::details::CanReceiveDefaultServerSignupInvite;
 

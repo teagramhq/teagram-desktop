@@ -183,9 +183,6 @@ Session::Session(
 , _saveSettingsTimer([=] { saveSettings(); }) {
 	Expects(_settings != nullptr);
 
-	_api->requestTermsUpdate();
-	_api->requestFullPeer(_user);
-
 	_api->instance().setUserPhone(_user->phone());
 
 	// Load current userpic and keep it loaded.
@@ -263,9 +260,19 @@ Session::Session(
 	Spellchecker::Start(this);
 #endif // TDESKTOP_DISABLE_SPELLCHECK
 
-	_api->requestNotifySettings(MTP_inputNotifyUsers());
-	_api->requestNotifySettings(MTP_inputNotifyChats());
-	_api->requestNotifySettings(MTP_inputNotifyBroadcasts());
+	const auto requestInitialData = [this] {
+		_api->requestTermsUpdate();
+		_api->requestFullPeer(_user);
+		_api->requestNotifySettings(MTP_inputNotifyUsers());
+		_api->requestNotifySettings(MTP_inputNotifyChats());
+		_api->requestNotifySettings(MTP_inputNotifyBroadcasts());
+	};
+	if (mtp().isServerEnrollmentNetworkAllowed()) {
+		requestInitialData();
+	} else {
+		mtp().resumed() | rpl::take(1)
+			| rpl::on_next(requestInitialData, _lifetime);
+	}
 
 	appConfig().value(
 	) | rpl::on_next([=] {

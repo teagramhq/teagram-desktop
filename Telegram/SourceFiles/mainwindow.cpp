@@ -252,6 +252,11 @@ void MainWindow::clearSetupEmailLock() {
 }
 
 void MainWindow::clearPasscodeLock() {
+	if (!_intro && !_main
+		&& controller().account().storedSessionRestorePending()) {
+		_passcodeLock.destroy();
+		return;
+	}
 	Expects(_intro || _main);
 
 	if (!_passcodeLock) {
@@ -323,6 +328,16 @@ bool MainWindow::setSignupInviteSecret(const QString &secret,
 }
 
 bool MainWindow::hasIntro() const { return _intro != nullptr; }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+bool MainWindow::submitPasscodeForRegressionTest(const QString &passcode) {
+	if (!_passcodeLock) {
+		return false;
+	}
+	_passcodeLock->submitForRegressionTest(passcode);
+	return !_passcodeLock && !Core::App().passcodeLocked();
+}
+#endif
 
 void MainWindow::setupMain(
 		MsgId singlePeerShowAtMsgId,

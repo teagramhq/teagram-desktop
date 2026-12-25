@@ -1428,6 +1428,10 @@ void Application::checkStartUrls() {
 	if (_setupEmailLock.current()) {
 		return;
 	}
+	if (_lastActivePrimaryWindow && _lastActivePrimaryWindow->id().account
+		&& _lastActivePrimaryWindow->account().storedSessionRestorePending()) {
+		return;
+	}
 	if (!Core::App().passcodeLocked()) {
 		cRefStartUrls()
 			= ranges::views::all(cRefStartUrls())

@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_signup.h"
 #include "intro/intro_turnstile.h"
 #include "intro/intro_turnstile_panel.h"
+#include "storage/details/storage_file_utilities.h"
 #include "storage/localstorage.h"
 #include "storage/storage_account.h"
 #include "lang/lang_keys.h"
@@ -47,6 +48,18 @@ namespace Intro {
 namespace details {
 namespace {
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+Fn<void()> PostAuthBatchWriteForRegressionTest;
+
+void RunPostAuthBatchWriteForRegressionTest() {
+	auto callback = std::move(PostAuthBatchWriteForRegressionTest);
+	PostAuthBatchWriteForRegressionTest = Fn<void()>();
+	if (callback) {
+		callback();
+	}
+}
+#endif
+
 void PrepareSupportMode(not_null<Main::Session*> session) {
 	using ::Data::AutoDownload::Full;
 
@@ -61,6 +74,12 @@ void PrepareSupportMode(not_null<Main::Session*> session) {
 }
 
 } // namespace
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void SetPostAuthBatchWriteForRegressionTest(Fn<void()> callback) {
+	PostAuthBatchWriteForRegressionTest = std::move(callback);
+}
+#endif
 
 Step::CoverAnimation::~CoverAnimation() = default;
 
@@ -81,6 +100,10 @@ Step::Step(
 		_hasCover
 			? st::introCoverDescription
 			: st::introDescription)) {
+	_account->mtpValue()
+		| rpl::on_next([=](not_null<MTP::Instance *>) { apiClear(); },
+					   lifetime());
+
 	hide();
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
@@ -277,31 +300,60 @@ void Step::createSession(
 	settings->setDialogsFiltersEnabled(hasFilters);
 
 	const auto account = _account;
-	if (!account->createSession(user, std::move(settings))) {
-		if (!account->serverCacheBindingMismatchPending()) {
+	const auto weakAccount = base::make_weak(account);
+	const auto showSessionError = crl::guard(this, [=] {
+		sessionCreationFailed();
+		const auto strong = weakAccount.get();
+		if (!strong || !strong->sessionExists()) {
 			showError(rpl::single(Lang::Hard::ServerError()));
 		}
-		return;
-	}
-
-	// "this" is already deleted here by creating the main widget.
-	account->local().enforceModernStorageIdBots();
-	auto &session = account->session();
-	session.data().chatsFilters().setPreloaded(filters, tagsEnabled);
-	if (hasFilters) {
-		session.saveSettingsDelayed();
-	}
-	if (!photo.isNull()) {
-		session.api().peerPhoto().upload(
-			session.user(),
-			{ std::move(photo) });
-	}
-	account->appConfig().start();
-	account->appConfig().refresh();
-	if (session.supportMode()) {
-		PrepareSupportMode(&session);
-	}
-	Local::sync();
+	});
+	account->createSessionAsync(
+		user, std::move(settings),
+		[=, photo = std::move(photo)](bool created) mutable {
+			if (!created) {
+				showSessionError();
+				return;
+			}
+			auto batch = std::make_shared<Storage::details::WriteBatch>();
+			{
+				Storage::details::WriteBatchScope scope(batch, nullptr);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+				RunPostAuthBatchWriteForRegressionTest();
+#endif
+				account->local().enforceModernStorageIdBots();
+				auto &session = account->session();
+				session.data().chatsFilters().setPreloaded(filters,
+														   tagsEnabled);
+				if (hasFilters) {
+					session.saveSettingsDelayed();
+				}
+				if (!photo.isNull()) {
+					session.api().peerPhoto().upload(session.user(),
+													 {std::move(photo)});
+				}
+				account->appConfig().start();
+				account->appConfig().refresh();
+				if (session.supportMode()) {
+					PrepareSupportMode(&session);
+				}
+			}
+			const auto dataName = account->local().dataName();
+			const auto weak = base::make_weak(account);
+			batch->finish(true, [dataName, weak](bool written) {
+				if (!written) {
+					LOG(("Local Storage Error: could not flush post-auth "
+						 "state for account '%1'.")
+							.arg(dataName));
+					if (const auto strong = weak.get();
+						strong && strong->sessionExists()) {
+						strong->session().saveSettingsDelayed();
+						Ui::show(
+							Ui::MakeInformBox(Lang::Hard::SecureSaveError()));
+					}
+				}
+			});
+		});
 }
 
 void Step::paintEvent(QPaintEvent *e) {

@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/toast/toast.h"
 #include "ui/emoji_config.h"
 #include "chat_helpers/emoji_sets_manager.h"
+#include "window/window_saved_windows.h"
 #include "window/window_session_controller.h"
 #include "window/themes/window_theme_editor.h"
 #include "ui/boxes/confirm_box.h"
@@ -288,11 +289,31 @@ void Controller::showAccount(
 #endif
 		} else {
 			sideBarChanged();
-			setupIntro(accountBeforeIntro.get(), std::move(oldContentCache));
+			if (account->storedSessionRestorePending()) {
+				_widget.clearWidgets();
+			} else {
+				setupIntro(accountBeforeIntro.get(),
+						   std::move(oldContentCache));
+			}
 			_widget.updateGlobalMenu();
 		}
 
 	}, _accountLifetime);
+
+	account->sessionRestoreFailed()
+		| rpl::on_next(
+			[=] {
+				if (account->sessionExists()) {
+					return;
+				}
+				sideBarChanged();
+				const auto oldContentCache = _widget.grabForSlideAnimation();
+				_widget.updateWindowIcon();
+				setupIntro(accountBeforeIntro.get(),
+						   std::move(oldContentCache));
+				_widget.updateGlobalMenu();
+			},
+			_accountLifetime);
 
 	account->mtp().pinnedServerFailure(
 	) | rpl::on_next([=](
@@ -530,6 +551,17 @@ void Controller::setupMain(
 }
 
 void Controller::showSettings() {
+	if (_id.account && _id.account->storedSessionRestorePending()) {
+		details::WhenSessionRestored(
+			_id.account,
+			[this] {
+				if (!locked()) {
+					_widget.showSettings();
+				}
+			},
+			_accountLifetime);
+		return;
+	}
 	_widget.showSettings();
 }
 

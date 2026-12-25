@@ -1808,9 +1808,10 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	if (decoded->type == FragmentLinkV1::Type::SignUpInvite) {
 		const auto secret = QString::fromLatin1(decoded->secret.toHex());
 		const auto origin = MTP::DefaultTeagramServerDiscoveryOrigin();
-		const auto account
-			= controller ? &controller->session().account()
-						 : Core::App().domain().maybeLastOrSomeAuthedAccount();
+		const auto account = Main::details::SelectSignupInviteAccount(
+			controller ? &controller->session().account() : nullptr,
+			[] { return Core::App().domain().maybeLastOrSomeAuthedAccount(); },
+			[&] { return primary ? &primary->account() : nullptr; });
 		if (account) {
 			if (!Core::App().domain().addActivated(account->mtp().environment(),
 												   false, secret, origin)) {

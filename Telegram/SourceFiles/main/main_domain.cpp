@@ -70,7 +70,6 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 	const auto result = _local->start(passcode);
 	if (result == Storage::StartResult::Success) {
 		activateAfterStarting();
-		crl::on_main(&Core::App(), [=] { suggestExportIfNeeded(); });
 	} else {
 		Assert(!started());
 	}
@@ -83,19 +82,6 @@ void Domain::finish() {
 	base::take(_accounts);
 }
 
-void Domain::suggestExportIfNeeded() {
-	Expects(started());
-
-	for (const auto &[index, account] : _accounts) {
-		if (const auto session = account->maybeSession()) {
-			const auto settings = session->local().readExportSettings();
-			if (const auto availableAt = settings.availableAt) {
-				session->data().suggestStartExport(availableAt);
-			}
-		}
-	}
-}
-
 void Domain::accountAddedInStorage(AccountWithIndex accountWithIndex) {
 	Expects(accountWithIndex.account != nullptr);
 
@@ -104,7 +90,21 @@ void Domain::accountAddedInStorage(AccountWithIndex accountWithIndex) {
 			Unexpected("Repeated account index.");
 		}
 	}
+	const auto account = accountWithIndex.account.get();
 	_accounts.push_back(std::move(accountWithIndex));
+	account->sessionRestored() | rpl::take(1)
+		| rpl::on_next(
+			[=] {
+				const auto session = account->maybeSession();
+				if (!session) {
+					return;
+				}
+				const auto settings = session->local().readExportSettings();
+				if (const auto availableAt = settings.availableAt) {
+					session->data().suggestStartExport(availableAt);
+				}
+			},
+			_lifetime);
 }
 
 void Domain::activateFromStorage(int index) {
@@ -367,8 +367,9 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 		return true;
 	} else if (signupInviteSecret.isEmpty()) {
 		for (auto &[index, account] : accounts()) {
-			if (!account->sessionExists()
-				&& account->mtp().environment() == environment) {
+			if (details::CanReuseAccountForAdding(
+					account->sessionExists(), account->sessionPending(),
+					account->mtp().environment() == environment)) {
 				added(account.get());
 				return true;
 			}
@@ -383,6 +384,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			const auto pin = config.customServer();
 			slots.push_back({
 				.hasSession = account->sessionExists(),
+				.sessionPending = account->sessionPending(),
 				.sameEnvironment = account->mtp().environment() == environment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
 				.blocked = config.blocked(),
@@ -452,7 +454,16 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 }
 
 bool Domain::removePasscodeIfEmpty() {
-	if (_accounts.size() != 1 || _active.current()->sessionExists()) {
+	if (_accounts.size() != 1) {
+		return false;
+	}
+	const auto account = _active.current();
+	if (!account || account->sessionExists()
+		|| account->sessionCreationPending()
+		|| account->authorizationResetPending()
+		|| account->serverReenrollmentQueued()
+		|| account->willHaveSessionUniqueId(nullptr) != 0
+		|| account->local().mtpAuthorizationWriteFailed()) {
 		return false;
 	}
 	Local::reset();
@@ -492,7 +503,13 @@ void Domain::removeRedundantAccounts() {
 		// headless regression, but dropping it invalidates _active.
 		if (i->account.get() == _active.current()
 			|| Core::App().separateWindowFor(not_null(i->account.get()))
-			|| i->account->sessionExists()) {
+			|| i->account->sessionExists()
+			|| i->account->willHaveSessionUniqueId(nullptr) != 0
+			|| i->account->local().mtpAuthorizationWriteFailed()
+			|| i->account->sessionCreationPending()
+			|| i->account->storedSessionRestorePending()
+			|| i->account->authorizationResetPending()
+			|| i->account->serverReenrollmentQueued()) {
 			++i;
 			continue;
 		}
@@ -505,6 +522,27 @@ void Domain::removeRedundantAccounts() {
 		_accountsChanges.fire({});
 	}
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+bool Domain::removePendingAccountForRegressionTest(
+	not_null<Account *> account) {
+	if (account.get() == _active.current()
+		|| !account->sessionCreationPending()) {
+		return false;
+	}
+	const auto i = ranges::find(
+		_accounts, account.get(),
+		[](const AccountWithIndex &entry) { return entry.account.get(); });
+	if (i == end(_accounts)) {
+		return false;
+	}
+	checkForLastProductionConfig(i->account.get());
+	_accounts.erase(i);
+	scheduleWriteAccounts();
+	_accountsChanges.fire({});
+	return true;
+}
+#endif
 
 void Domain::checkForLastProductionConfig(
 		not_null<Main::Account*> account) {

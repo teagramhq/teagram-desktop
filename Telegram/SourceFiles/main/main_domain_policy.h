@@ -15,6 +15,7 @@ namespace Main::details {
 
 struct SignupInviteSlot {
 	bool hasSession = false;
+	bool sessionPending = false;
 	bool sameEnvironment = false;
 	bool defaultServer = false;
 	bool blocked = false;
@@ -39,6 +40,29 @@ SelectSignupInviteWindow(Window *separateWindow, bool isActiveAccount,
 	return isActiveAccount ? activePrimaryWindow() : nullptr;
 }
 
+// A pending primary account has no session yet, so neither of the earlier
+// sources returns it.
+template <typename Account, typename LastOrSomeAuthedAccount,
+		  typename PrimaryAccount>
+[[nodiscard]] Account *
+SelectSignupInviteAccount(Account *controllerAccount,
+						  LastOrSomeAuthedAccount &&lastOrSomeAuthedAccount,
+						  PrimaryAccount &&primaryAccount) {
+	if (controllerAccount) {
+		return controllerAccount;
+	} else if (Account *authed = lastOrSomeAuthedAccount()) {
+		return authed;
+	}
+	Account *primary = primaryAccount();
+	return (primary && primary->sessionPending()) ? primary : nullptr;
+}
+
+[[nodiscard]] constexpr bool CanReuseAccountForAdding(bool hasSession,
+													  bool sessionPending,
+													  bool sameEnvironment) {
+	return !hasSession && !sessionPending && sameEnvironment;
+}
+
 [[nodiscard]] constexpr bool
 CanReceiveDefaultServerSignupInvite(bool hasCustomServer, bool defaultServer,
 									bool blocked) {
@@ -49,8 +73,8 @@ CanReceiveDefaultServerSignupInvite(bool hasCustomServer, bool defaultServer,
 SelectSignupInviteSlot(const std::vector<SignupInviteSlot> &slots) {
 	for (auto i = std::size_t(0); i != slots.size(); ++i) {
 		const auto &slot = slots[i];
-		if (!slot.hasSession && slot.sameEnvironment && slot.defaultServer
-			&& !slot.blocked) {
+		if (!slot.hasSession && !slot.sessionPending && slot.sameEnvironment
+			&& slot.defaultServer && !slot.blocked) {
 			return i;
 		}
 	}

@@ -1054,6 +1054,8 @@ void ServerWidget::commitBinding(
 	if (state.browserOnlyServerRefused) {
 		previousMainDcId = account().mtp().mainDcId();
 	}
+	account().cancelPendingSessionCreation();
+	const auto previousUserId = account().takeSessionUserId();
 	const auto previousOptions = account().mtp().dcOptions().serialize();
 	const auto previousWasBlocked = account().mtp().dcOptions().blocked();
 	const auto previousWasUnenrolled = account().mtp().dcOptions().unenrolled();
@@ -1076,7 +1078,10 @@ void ServerWidget::commitBinding(
 				return account().local().writeMtpData(true)
 					   && account().local().writeMtpConfig(true);
 			},
-			[&] { account().mtp().resume(); },
+			[&] {
+				account().mtp().dropPersistentKeys();
+				account().mtp().resume();
+			},
 			[&] {
 				if (previousWasBlocked) {
 					account().mtp().dcOptions().constructBlocked();
@@ -1090,6 +1095,7 @@ void ServerWidget::commitBinding(
 					account().mtp().setMainDcId(previousMainDcId);
 				}
 			})) {
+		account().setSessionUserId(previousUserId);
 		_discoveryFlow.finish();
 		_connecting = false;
 		_discoveryAttempt.reset();
@@ -1118,6 +1124,15 @@ void ServerWidget::commitBinding(
 	switchToBound();
 	goNext<UsernameWidget>();
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void ServerWidget::commitBindingForRegressionTest(
+	const MTP::ServerSelectionCheck &selection,
+	const MTP::ServerDiscoveryResult &result) {
+	_selection = selection;
+	commitBinding(result);
+}
+#endif
 
 } // namespace details
 } // namespace Intro

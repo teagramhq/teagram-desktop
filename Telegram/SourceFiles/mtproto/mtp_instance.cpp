@@ -99,6 +99,7 @@ public:
 	void dcTemporaryKeyChanged(DcId dcId);
 	[[nodiscard]] rpl::producer<DcId> dcTemporaryKeyChanged() const;
 	[[nodiscard]] AuthKeysList getKeysForWrite() const;
+	void dropPersistentKeys();
 	void addKeysForDestroy(AuthKeysList &&keys);
 	[[nodiscard]] rpl::producer<> allKeysDestroyed() const;
 
@@ -207,6 +208,9 @@ public:
 	void setUpdatesHandler(Fn<void(const Response&)> handler);
 	void setGlobalFailHandler(
 		Fn<void(const Error&, const Response&)> handler);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void triggerGlobalFailHandlerForRegressionTest();
+#endif
 	void setStateChangedHandler(Fn<void(ShiftedDcId shiftedDcId, int32 state)> handler);
 	void setSessionResetHandler(Fn<void(ShiftedDcId shiftedDcId)> handler);
 	void clearGlobalHandlers();
@@ -1024,6 +1028,16 @@ AuthKeysList Instance::Private::getKeysForWrite() const {
 		result.push_back(key.second);
 	}
 	return result;
+}
+
+void Instance::Private::dropPersistentKeys() {
+	Expects(!isKeysDestroyer());
+
+	for (const auto &[dcId, key] : base::take(_keysForWrite)) {
+		if (const auto dc = findDc(dcId)) {
+			dc->destroyConfirmedForgottenKey(key->keyId());
+		}
+	}
 }
 
 void Instance::Private::addKeysForDestroy(AuthKeysList &&keys) {
@@ -2168,6 +2182,17 @@ void Instance::Private::setGlobalFailHandler(
 	_globalFailHandler = std::move(handler);
 }
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void Instance::Private::triggerGlobalFailHandlerForRegressionTest() {
+	if (_globalFailHandler) {
+		_globalFailHandler(
+			Error::Local("AUTH_KEY_UNREGISTERED",
+						 "Regression test revoked the main DC authorization."),
+			Response{});
+	}
+}
+#endif
+
 void Instance::Private::setStateChangedHandler(
 		Fn<void(ShiftedDcId shiftedDcId, int32 state)> handler) {
 	_stateChangedHandler = std::move(handler);
@@ -2441,6 +2466,8 @@ AuthKeysList Instance::getKeysForWrite() const {
 	return _private->getKeysForWrite();
 }
 
+void Instance::dropPersistentKeys() { _private->dropPersistentKeys(); }
+
 void Instance::addKeysForDestroy(AuthKeysList &&keys) {
 	_private->addKeysForDestroy(std::move(keys));
 }
@@ -2481,6 +2508,12 @@ void Instance::setGlobalFailHandler(
 		Fn<void(const Error&, const Response&)> handler) {
 	_private->setGlobalFailHandler(std::move(handler));
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void Instance::triggerGlobalFailHandlerForRegressionTest() {
+	_private->triggerGlobalFailHandlerForRegressionTest();
+}
+#endif
 
 void Instance::setStateChangedHandler(
 		Fn<void(ShiftedDcId shiftedDcId, int32 state)> handler) {
@@ -2549,6 +2582,7 @@ void Instance::sendRequest(
 		mtpRequestId afterRequestId) {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	Tests::RecordSettingsDeepLinkRequestForRegressionTest(this, request);
+	Tests::RecordStartupUrlResolveRequestForRegressionTest(this, request);
 	if (Tests::CaptureChannelSaveRequestForRegressionTest(this, requestId,
 														  request, callbacks)) {
 		return;

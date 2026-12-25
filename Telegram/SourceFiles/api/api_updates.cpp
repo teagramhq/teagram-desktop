@@ -205,6 +205,8 @@ bool IsForceLogoutNotification(const MTPDupdateServiceNotification &data) {
 	return qs(data.vtype()).startsWith(u"AUTH_KEY_DROP_"_q);
 }
 
+} // namespace
+
 bool HasForceLogoutNotification(const MTPUpdates &updates) {
 	const auto checkUpdate = [](const MTPUpdate &update) {
 		if (update.type() != mtpc_updateServiceNotification) {
@@ -231,8 +233,6 @@ bool HasForceLogoutNotification(const MTPUpdates &updates) {
 	}
 	return false;
 }
-
-} // namespace
 
 namespace details {
 
@@ -290,6 +290,9 @@ Updates::Updates(not_null<Main::Session *> session)
 	session->account().mtp().resumed(
 	) | rpl::on_next([=] {
 		recoverAfterEnrollment();
+		if (const auto lastNonIdleTime = base::take(_pendingOnlineUpdate)) {
+			updateOnline(*lastNonIdleTime);
+		}
 	}, _lifetime);
 
 	requestState();
@@ -1287,6 +1290,10 @@ void Updates::recordDeferredOnlineUpdateExecutedForRegressionTest(
 
 void Updates::updateOnlineImpl(crl::time lastNonIdleTime,
 							   UpdateOnlineReason reason) {
+	if (session().account().storedSessionRestorePending()) {
+		_pendingOnlineUpdate = lastNonIdleTime;
+		return;
+	}
 	if (!lastNonIdleTime) {
 		lastNonIdleTime = Core::App().lastNonIdleTime();
 	}

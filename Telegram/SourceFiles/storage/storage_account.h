@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/flags.h"
 #include "base/flat_set.h"
+#include "base/weak_ptr.h"
 #include "storage/cache/storage_cache_database.h"
 #include "data/stickers/data_stickers_set.h"
 #include "data/data_drafts.h"
@@ -17,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/telegram_sticker_import.h"
 #include "webview/webview_common.h"
 
+#include <atomic>
 #include <QtCore/QStringList>
 
 class History;
@@ -44,6 +46,13 @@ namespace Storage {
 namespace details {
 struct ReadSettingsContext;
 struct FileReadDescriptor;
+class WriteBatch;
+class WriteCancellation;
+
+void QueueAccountResetWrites(const QString &basePath, Fn<bool()> writeMap,
+							 Fn<bool()> writeMtpData, Fn<bool()> cleanupFiles,
+							 Fn<bool()> cleanupDirectories,
+							 Fn<void(bool)> done);
 } // namespace details
 
 class EncryptionKey;
@@ -64,11 +73,34 @@ struct ServerCacheBinding {
 	uint64 userId = 0;
 };
 
+struct ServerCacheBindingRollback {
+	ServerCacheBinding binding;
+	std::shared_ptr<std::atomic_bool> created;
+};
+
 enum class ServerCacheBindingStatus {
 	None,
 	Match,
 	Mismatch,
+	Unreadable,
 };
+
+enum class MtpAuthorizationWriteFailure {
+	Intent,
+	Stale,
+	Snapshot,
+};
+
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void SetServerCacheBindingRollbackFailuresForTest(int failures);
+void SetMtpConfigWriteFailuresForTest(int failures);
+void SetMtpDataCommitFailuresForTest(int failures);
+void SetServerReenrollmentWriteFailuresForTest(int failures);
+#endif
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+void SetMtpAuthorizationClearFailuresForTest(int failures);
+[[nodiscard]] int MtpAuthorizationClearFailuresRemainingForTest();
+#endif
 
 struct MessageDraft {
 	FullReplyTo reply;
@@ -82,8 +114,8 @@ struct MessageDraftSource {
 	Fn<MessageCursor()> cursor;
 };
 
-class Account final {
-public:
+class Account final : public base::has_weak_ptr {
+  public:
 	Account(not_null<Main::Account*> owner, const QString &dataName);
 #ifdef TDESKTOP_UNIT_TESTS
 	Account(
@@ -108,6 +140,10 @@ public:
 	[[nodiscard]] int oldMapVersion() const {
 		return _oldMapVersion;
 	}
+	[[nodiscard]] const QString &dataName() const { return _dataName; }
+	[[nodiscard]] const QString &basePath() const { return _basePath; }
+
+	void reset(Fn<void(bool)> done = nullptr);
 
 	[[nodiscard]] QString tempDirectory() const;
 	[[nodiscard]] QString supportModePath() const;
@@ -143,30 +179,61 @@ public:
 	[[nodiscard]] bool beginServerForget(ServerCacheBinding binding);
 	[[nodiscard]] bool serverForgetPending() const;
 	[[nodiscard]] bool ensureServerCacheBinding(ServerCacheBinding binding);
+	void ensureServerCacheBindingAsync(
+		ServerCacheBinding binding,
+		std::shared_ptr<details::WriteCancellation> cancellation,
+		Fn<void(bool)> done,
+		std::shared_ptr<std::atomic_bool> created = nullptr);
+	void rollbackServerCacheBindingAsync(
+		ServerCacheBinding binding, Fn<void(bool)> done = nullptr,
+		std::shared_ptr<std::atomic_bool> created = nullptr);
 	[[nodiscard]] ServerCacheBindingStatus checkServerCacheBinding(
 		uint64 fingerprint,
 		uint64 userId) const;
+	[[nodiscard]] bool serverCacheBindingRollbackBlocked() const;
+	[[nodiscard]] std::optional<ServerCacheBindingRollback>
+	serverCacheBindingRollbackBinding() const;
 
 	void writeSessionSettings();
+	void writePrefsAndMapDelayed();
 	[[nodiscard]] std::optional<Core::TelegramBotToken>
 	telegramStickerBotToken() const;
 	[[nodiscard]] bool
 	writeTelegramStickerBotToken(const Core::TelegramBotToken &token);
 	[[nodiscard]] bool clearTelegramStickerBotToken();
-	// The durable authorization boundary used by post-auth and clean teardown.
-	// Both the pin marker/config and the current authorization snapshot are
-	// written synchronously before either lifecycle path exposes or closes it.
+	void clearTelegramStickerBotTokenAsync(Fn<void(bool)> done);
 	bool writeMtpAuthorization();
-	// Persist a fail-closed marker when the final authorization snapshot could
-	// not be written. This marker is independent of the config blob and must
-	// survive a restart before any network or account request is admitted.
+	void writeMtpAuthorizationAsync(
+		std::shared_ptr<details::WriteCancellation> cancellation,
+		Fn<void(bool)> done);
+	void writeMtpAuthorizationAsync(
+		std::shared_ptr<details::WriteCancellation> cancellation,
+		Fn<std::optional<QByteArray>()> serializeMtpAuthorization,
+		Fn<void(bool)> done,
+		Fn<void(MtpAuthorizationWriteFailure)> failed = nullptr);
+	void clearMtpAuthorizationFailureAsync(Fn<void(bool)> done);
+	void clearMtpAuthorizationFailureAsync(
+		std::shared_ptr<details::WriteCancellation> cancellation,
+		Fn<void(bool)> done);
 	bool writeMtpAuthorizationFailure();
+	void writeMtpAuthorizationFailureAsync(Fn<void(bool)> done);
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	[[nodiscard]] bool mtpAuthorizationFailureMarkerPresent() const;
+#endif
 	bool writeMtpData(bool sync = false);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool writeMtpConfig(bool sync = false,
+						Fn<void(bool)> beforeConfigCommit = nullptr);
+#else
 	bool writeMtpConfig(bool sync = false);
+#endif
+	void writeMtpConfigAsync(Fn<void(bool)> done);
+	void writeMtpConfigAndDataAsync(Fn<void(bool)> done);
 	// A durable marker is written before destructive re-enrollment. The
 	// cleanup remains pending until every server-scoped store has been
 	// removed and an empty account can be written back.
 	bool writeServerReenrollmentTombstone();
+	void writeServerReenrollmentTombstoneAsync(Fn<void(bool)> done);
 	bool completeServerReenrollment();
 	[[nodiscard]] bool serverReenrollmentPending() const;
 #ifdef TDESKTOP_UNIT_TESTS
@@ -180,7 +247,16 @@ public:
 	void setServerForgetInterruptionForTest(int point);
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] std::unique_ptr<MTP::Config> readMtpConfigForRegressionTest();
+	[[nodiscard]] uint64
+	postAuthPrefsAndMapDelayCountForRegressionTest() const {
+		return _postAuthPrefsAndMapDelayCountForRegressionTest;
+	}
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
+	[[nodiscard]] bool removeMtpAuthorizationDataForRegressionTest();
+	[[nodiscard]] std::optional<uint64>
+	storedMtpAuthorizationUserIdForRegressionTest(qint32 *keyCount
+												  = nullptr) const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
 #endif
 
@@ -316,8 +392,6 @@ public:
 		uint32 len,
 		const void *key128) const;
 
-	void reset();
-
 private:
 #ifdef TDESKTOP_UNIT_TESTS
 	friend struct AccountTestPeer;
@@ -346,6 +420,10 @@ private:
 	void writeMapDelayed();
 	void writeMapQueued();
 	bool writeMap(bool sync = false);
+	bool writeMtpData(bool sync, const QByteArray &serialized);
+	bool writeServerReenrollmentTombstone(bool sync);
+	void finishMtpConfigBatch(const std::shared_ptr<details::WriteBatch> &batch,
+							  bool accepted, Fn<void(bool)> done);
 
 	void readLocations();
 	void writeLocations();
@@ -364,7 +442,6 @@ private:
 	void readMtpAuthorizationFailureMarker();
 	[[nodiscard]] std::unique_ptr<MTP::Config> startServerReenrollment();
 	[[nodiscard]] bool completeServerForget();
-	[[nodiscard]] std::optional<ServerCacheBinding> readServerCacheBinding() const;
 	bool clearMtpAuthorizationFailureMarker();
 	// Read the persisted pin marker before readMtpConfig(), so that a
 	// corrupted or truncated config blob on a pinned account still
@@ -430,6 +507,8 @@ private:
 	bool _prefsReadFailed = false;
 	bool _telegramStickerBotTokenClearPending = false;
 	bool _hasStoredCustomServer = false;
+	bool _customServerPinWritePending = false;
+	uint64 _customServerPinWriteSerial = 0;
 	bool _customServerPinUnknown = false;
 	bool _mtpAuthorizationWriteFailed = false;
 	bool _serverForgetBlocked = false;
@@ -515,11 +594,15 @@ private:
 	base::Timer _writeLocationsTimer;
 	base::Timer _writeSearchSuggestionsTimer;
 	bool _mapChanged = false;
+	uint64 _mapWriteSerial = 0;
+	uint64 _mapWriteConfirmedSerial = 0;
 	bool _prefsChanged = false;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	uint64 _postAuthPrefsAndMapDelayCountForRegressionTest = 0;
+#endif
 	bool _locationsChanged = false;
 
 	QImage _roundPlaceholder;
-
 };
 
 [[nodiscard]] Webview::StorageId TonSiteStorageId();
