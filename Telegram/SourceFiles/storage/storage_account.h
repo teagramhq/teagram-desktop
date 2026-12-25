@@ -114,12 +114,8 @@ struct MessageDraftSource {
 	Fn<MessageCursor()> cursor;
 };
 
-// clang-format off
 class Account final : public base::has_weak_ptr {
-// clang-format on
-// clang-format off
-public:
-	// clang-format on
+  public:
 	Account(not_null<Main::Account*> owner, const QString &dataName);
 #ifdef TDESKTOP_UNIT_TESTS
 	Account(
@@ -146,6 +142,8 @@ public:
 	}
 	[[nodiscard]] const QString &dataName() const { return _dataName; }
 	[[nodiscard]] const QString &basePath() const { return _basePath; }
+
+	void reset(Fn<void(bool)> done = nullptr);
 
 	[[nodiscard]] QString tempDirectory() const;
 	[[nodiscard]] QString supportModePath() const;
@@ -394,9 +392,7 @@ public:
 		uint32 len,
 		const void *key128) const;
 
-	void reset(Fn<void(bool)> done = nullptr);
-
-  private:
+private:
 #ifdef TDESKTOP_UNIT_TESTS
 	friend struct AccountTestPeer;
 #endif

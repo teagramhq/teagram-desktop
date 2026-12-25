@@ -140,11 +140,11 @@ class RestoringAccount final {
 	bool _pending = false;
 };
 
-class RestoreHost final
-	: public base::has_weak_ptr,
-	  public Window::details::SavedWindowsRestore<RestoreHost> {
+class RestoreHost final : public base::has_weak_ptr {
   public:
-	using SavedWindowsRestore::beginRestore;
+	void beginRestore() {
+		Window::details::SavedWindowsRestore<RestoreHost>::Begin(this);
+	}
 
 	[[nodiscard]] bool quitting() const { return _quitting; }
 	void hideOffer() { ++_offersHidden; }

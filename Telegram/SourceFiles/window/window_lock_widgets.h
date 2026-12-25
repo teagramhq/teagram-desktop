@@ -73,12 +73,12 @@ class PasscodeLockWidget : public LockWidget {
 public:
 	PasscodeLockWidget(QWidget *parent, not_null<Controller*> window);
 
-	void setInnerFocus() override;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void submitForRegressionTest(const QString &passcode);
 #endif
+	void setInnerFocus() override;
 
-  protected:
+protected:
 	void resizeEvent(QResizeEvent *e) override;
 
 private:

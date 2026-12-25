@@ -45,8 +45,6 @@ public:
 
 	[[nodiscard]] rpl::producer<QString> nextButtonText() const override;
 
-	[[nodiscard]] QWidget *firstTabWidget() const override;
-
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void startPendingForRegressionTest();
 	void setUsernameForRegressionTest(const QString &username);
@@ -56,8 +54,9 @@ public:
 	[[nodiscard]] QString stepAccessibleDescriptionForRegressionTest() const;
 	[[nodiscard]] QString fieldAccessibleDescriptionForRegressionTest() const;
 #endif
+	[[nodiscard]] QWidget *firstTabWidget() const override;
 
-  protected:
+protected:
 	void resizeEvent(QResizeEvent *e) override;
 
 private:

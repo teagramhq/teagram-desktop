@@ -134,16 +134,16 @@ public:
 	bool showTurnstileChallenge(TurnstileChallenge challenge,
 								Fn<void(QString)> token, Fn<void()> failed,
 								Fn<void(QString)> unavailable);
-	void hideError() {
-		showError(rpl::single(QString()));
-	}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] QString errorTextForRegressionTest() {
 		return _errorText.current();
 	}
 #endif
+	void hideError() {
+		showError(rpl::single(QString()));
+	}
 
-  protected:
+protected:
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
 

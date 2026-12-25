@@ -828,6 +828,10 @@ bool SavedWindows::worthOffering() const {
 	return (_toRestore.size() > 1);
 }
 
+void SavedWindows::beginRestore() {
+	details::SavedWindowsRestore<SavedWindows>::Begin(this);
+}
+
 bool SavedWindows::quitting() const { return Core::Quitting(); }
 
 void SavedWindows::discardRestore() {
