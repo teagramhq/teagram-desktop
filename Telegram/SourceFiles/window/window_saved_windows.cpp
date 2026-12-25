@@ -841,12 +841,34 @@ void SavedWindows::beginRestore() {
 			std::make_move_iterator(end(_undecided)));
 		_undecided.clear();
 	}
-	auto list = _toRestore;
-	for (auto &data : list) {
-		startStep(std::move(data));
-	}
-	_toRestore.clear();
+	startQueuedSteps();
+	startQueuedStepsAfterSessionRestore();
+}
+
+void SavedWindows::startQueuedSteps() {
+	details::StartReadySavedWindows(
+		_toRestore,
+		[&](const SavedWindow &data) {
+			const auto account = accountFor(data);
+			return account && account->storedSessionRestorePending();
+		},
+		[&](SavedWindow &&data) { startStep(std::move(data)); });
 	checkRestoreFinished();
+}
+
+void SavedWindows::startQueuedStepsAfterSessionRestore() {
+	auto accounts = base::flat_set<not_null<Main::Account *>>();
+	for (const auto &data : _toRestore) {
+		const auto account = accountFor(data);
+		if (!account || !accounts.emplace(account).second) {
+			continue;
+		}
+		rpl::merge(account->sessionRestored(), account->sessionRestoreFailed())
+			| rpl::take(1)
+			| rpl::on_next(
+				[=] { crl::on_main(this, [=] { startQueuedSteps(); }); },
+				_lifetime);
+	}
 }
 
 void SavedWindows::discardRestore() {
@@ -870,14 +892,17 @@ void SavedWindows::stashUndecided() {
 	_toRestore.clear();
 }
 
-Main::Session *SavedWindows::sessionFor(const SavedWindow &data) const {
-	auto account = (Main::Account*)nullptr;
+Main::Account *SavedWindows::accountFor(const SavedWindow &data) const {
 	for (const auto &entry : _app->domain().accounts()) {
 		if (entry.index == data.accountIndex) {
-			account = entry.account.get();
-			break;
+			return entry.account.get();
 		}
 	}
+	return nullptr;
+}
+
+Main::Session *SavedWindows::sessionFor(const SavedWindow &data) const {
+	const auto account = accountFor(data);
 	const auto session = account ? account->maybeSession() : nullptr;
 	if (!session
 		|| (data.userPeer != 0

@@ -184,6 +184,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_controller.h"
 #include "window/window_main_menu.h"
 #include "window/window_peer_menu.h"
+#include "window/window_saved_windows.h"
 #include "window/section_widget.h"
 #include "window/window_session_controller.h"
 #include "window/window_session_controller_link_info.h"
@@ -3808,6 +3809,128 @@ RestartDomain(Main::Domain &domain,
 
 [[nodiscard]] MTPUser RegressionUser(UserId id, bool self, const QString &phone,
 									 bool premium = false);
+
+[[nodiscard]] bool SavedWindowsReopenAsStoredSessionsRestore() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto accountAt = [&](int index) -> Main::Account * {
+		for (const auto &entry : domain.accounts()) {
+			if (entry.index == index) {
+				return entry.account.get();
+			}
+		}
+		return nullptr;
+	};
+	const auto originalIndex = domain.accounts().front().index;
+	const auto archiveWindows = [&](int index) {
+		auto result = 0;
+		app.enumerateWindows([&](not_null<Window::Controller *> window) {
+			const auto id = window->id();
+			if (id.account == accountAt(index)
+				&& id.type == Window::SeparateType::Archive) {
+				++result;
+			}
+		});
+		return result;
+	};
+
+	auto indices = std::array<int, 2>();
+	for (auto i = 0; i != 2; ++i) {
+		const auto account = domain.add(MTP::Environment::Production);
+		for (const auto &entry : domain.accounts()) {
+			if (entry.account.get() == account.get()) {
+				indices[i] = entry.index;
+			}
+		}
+		account->mtp().stopForServerEnrollment();
+		if (!ConfigurePinnedServer(account, RegressionServerKey())) {
+			return false;
+		}
+		account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x4A + i));
+		const auto userId = UserId(54561 + i);
+		account->setSessionUserId(userId);
+		if (!account->createSession(
+				RegressionUser(userId, true, QString()),
+				std::make_unique<Main::SessionSettings>())) {
+			return false;
+		}
+		app.ensureSeparateWindowFor(Window::SeparateId(
+			Window::SeparateType::Archive, &account->session()));
+	}
+	QCoreApplication::processEvents();
+	app.savedWindows()->writeNow();
+	const auto stateKey = std::string_view("windows_state");
+	const auto stored = app.settings().readPref<QByteArray>(stateKey);
+	domain.activate(accountAt(originalIndex));
+	QCoreApplication::processEvents();
+
+	auto writesPaused = false;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &writesPaused)) {
+		return false;
+	}
+	const auto first = accountAt(indices[0]);
+	const auto second = accountAt(indices[1]);
+	if (!first || !second || !first->storedSessionRestorePending()
+		|| !second->storedSessionRestorePending()) {
+		return false;
+	}
+	app.settings().writePref<QByteArray>(stateKey, stored);
+	app.settings().writePref<bool>("windows_state.asked", true);
+	app.settings().writePref<bool>("windows_state.restore", true);
+	auto passed = false;
+	{
+		auto restore = Window::SavedWindows(&app);
+		restore.startRestore();
+		const auto restoreAccount = [&](int index) {
+			return WaitForRegressionCondition([&] {
+				static_cast<void>(Storage::details::Sync(
+					accountAt(index)->local().basePath()));
+				return archiveWindows(index) == 1;
+			});
+		};
+		passed = !archiveWindows(indices[0]) && !archiveWindows(indices[1])
+				 && restoreAccount(indices[0])
+				 && second->storedSessionRestorePending()
+				 && !archiveWindows(indices[1]) && restoreAccount(indices[1])
+				 && archiveWindows(indices[0]) == 1;
+	}
+	app.settings().clearPref(stateKey);
+	app.settings().clearPref("windows_state.asked");
+	app.settings().clearPref("windows_state.restore");
+
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	auto paths = QStringList();
+	for (const auto index : indices) {
+		const auto account = accountAt(index);
+		if (!WaitForRegressionCondition(
+				[&] { return !account->storedSessionRestorePending(); })) {
+			return false;
+		}
+		paths.push_back(account->local().basePath());
+		account->forcedLogOut();
+		if (!WaitForRegressionCondition(
+				[&] { return !account->authorizationResetPending(); })) {
+			return false;
+		}
+	}
+	static_cast<void>(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	for (const auto &path : paths) {
+		QDir(path).removeRecursively();
+	}
+	return passed && domain.accounts().size() == 1;
+}
 
 [[nodiscard]] bool PendingSessionRejectsForcedLogout(Main::Domain &domain) {
 	const auto name = u"main-4773-pending-forced-logout-regression"_q;
@@ -11946,6 +12069,7 @@ struct NativeLifecycleResults {
 			"username-retry-unlock",
 			"username-mismatch-error-line",
 			"stored-session-without-main-dc-key",
+			"saved-windows-session-restore",
 			"logout-cleanup-failure-message",
 			"legacy-cleanup-symlink",
 			"cache-callback-timeout",
@@ -22060,6 +22184,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		  && !shouldInjectFailure("stored-session-without-main-dc-key");
 	nativeLifecycleResults->Report("stored-session-without-main-dc-key",
 								   storedSessionWithoutKeyPassed);
+	nativeLifecycleResults->StartCase("saved-windows-session-restore");
+	const auto savedWindowsRestorePassed
+		= SavedWindowsReopenAsStoredSessionsRestore()
+		  && !shouldInjectFailure("saved-windows-session-restore");
+	nativeLifecycleResults->Report("saved-windows-session-restore",
+								   savedWindowsRestorePassed);
 	nativeLifecycleResults->StartCase("logout-cleanup-failure-message");
 	const auto logoutCleanupMessagePassed
 		= LogoutCleanupFailureShowsLocalSaveError()

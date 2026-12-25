@@ -15,6 +15,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDir>
 #include <QtCore/QTemporaryDir>
 
+#include <set>
+
 TEST_CASE(SavedWindowTitlesAreRedactedWhenLocalPasscodeIsSet) {
 	auto windows = std::vector<Window::SavedWindow>();
 	auto window = Window::SavedWindow();
@@ -112,4 +114,41 @@ TEST_CASE(StoredSavedWindowTitlesAreRewrittenOnPasscodeLockedLaunch) {
 															 rewrite);
 
 	CHECK_EQ(rewrites, 1);
+}
+
+TEST_CASE(SavedWindowsWaitForTheirAccountsSessionRestore) {
+	const auto window = [](int accountIndex) {
+		auto result = Window::SavedWindow();
+		result.accountIndex = accountIndex;
+		return result;
+	};
+	auto queued
+		= std::vector<Window::SavedWindow>{window(0), window(1), window(2)};
+	auto restoring = std::set<int>{0, 1};
+	auto started = std::vector<int>();
+	const auto run = [&] {
+		Window::details::StartReadySavedWindows(
+			queued,
+			[&](const Window::SavedWindow &data) {
+				return restoring.contains(data.accountIndex);
+			},
+			[&](Window::SavedWindow &&data) {
+				CHECK(!queued.empty());
+				started.push_back(data.accountIndex);
+			});
+	};
+
+	run();
+	CHECK(started == std::vector<int>{2});
+	CHECK(queued.size() == 2);
+
+	restoring.erase(1);
+	run();
+	CHECK((started == std::vector<int>{2, 1}));
+	CHECK(queued.size() == 1);
+
+	restoring.erase(0);
+	run();
+	CHECK((started == std::vector<int>{2, 1, 0}));
+	CHECK(queued.empty());
 }

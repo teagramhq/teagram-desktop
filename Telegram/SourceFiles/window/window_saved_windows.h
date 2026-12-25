@@ -25,6 +25,7 @@ class Thread;
 } // namespace Data
 
 namespace Main {
+class Account;
 class Session;
 } // namespace Main
 
@@ -113,6 +114,23 @@ RewriteSavedWindowsOnLocalPasscodeEnable(not_null<Storage::Domain *> domain,
 			lifetime);
 }
 
+// A window whose account is still restoring its session stays queued. The
+// queue stays whole while windows start, so restoration isn't seen as done.
+template <typename Waits, typename Start>
+void StartReadySavedWindows(std::vector<SavedWindow> &queued, Waits &&waits,
+							Start &&start) {
+	auto waiting = std::vector<SavedWindow>();
+	auto list = queued;
+	for (auto &data : list) {
+		if (waits(data)) {
+			waiting.push_back(std::move(data));
+		} else {
+			start(std::move(data));
+		}
+	}
+	queued = std::move(waiting);
+}
+
 } // namespace details
 
 class SavedWindows final : public base::has_weak_ptr {
@@ -151,6 +169,8 @@ private:
 	[[nodiscard]] bool worthOffering() const;
 	void markAsked(bool restore);
 	void beginRestore();
+	void startQueuedSteps();
+	void startQueuedStepsAfterSessionRestore();
 	void discardRestore();
 	void stashUndecided();
 	void startStep(SavedWindow &&data);
@@ -183,6 +203,7 @@ private:
 		PeerId peerId,
 		Fn<void(PeerData*)> done);
 
+	[[nodiscard]] Main::Account *accountFor(const SavedWindow &data) const;
 	[[nodiscard]] Main::Session *sessionFor(const SavedWindow &data) const;
 	[[nodiscard]] not_null<BatchResolve*> ensureBatchResolve(
 		not_null<Main::Session*> session);
