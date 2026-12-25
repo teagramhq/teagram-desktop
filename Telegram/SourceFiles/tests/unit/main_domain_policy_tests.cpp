@@ -22,8 +22,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/details/storage_file_utilities.h"
 #include "storage/storage_domain.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QEventLoop>
 #include <QtCore/QMutex>
 #include <QtCore/QTemporaryDir>
@@ -964,6 +966,10 @@ struct DomainTestAccess {
 		});
 	}
 	template <typename App>
+	static bool removePasscodeIfEmpty(Domain &domain, App &app) {
+		return domain.removePasscodeIfEmpty(app);
+	}
+	template <typename App>
 	static void removePasscodeIfEmptyAfterStarting(Domain &domain, App &app) {
 		domain._active = domain.accounts().front().account.get();
 		domain.removePasscodeIfEmptyAfterStarting(app);
@@ -1021,6 +1027,15 @@ bool KeepPreferencesForLinkedServerAndWait(Main::Domain &domain) {
 	return kept.value_or(false);
 }
 
+template <typename Predicate> bool ProcessEventsUntil(Predicate &&done) {
+	auto timer = QElapsedTimer();
+	timer.start();
+	while (!done() && timer.elapsed() < 5000) {
+		QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+	}
+	return done();
+}
+
 } // namespace
 
 TEST_CASE(StartupLogoutClearsPasscodeLockWithoutRestart) {
@@ -1040,6 +1055,95 @@ TEST_CASE(StartupLogoutClearsPasscodeLockWithoutRestart) {
 	CHECK(!app.locked);
 	CHECK(!app.systemUnlockEnabled);
 	CHECK_EQ(app.settingsSaves, 1);
+}
+
+TEST_CASE(LastLogoutDuringTheFirstPasscodeSaveLeavesNoPasscode) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"passcode-logout-during-first-save"_q;
+	const auto passcode = QByteArray("first passcode");
+	auto app = Main::MainDomainAppStub();
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		auto workers = std::vector<Fn<void()>>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { workers.push_back(std::move(task)); });
+		domain.local().setPasscodeAsync(passcode,
+										[](Storage::PasscodeChangeResult) {});
+		CHECK(!domain.local().hasLocalPasscode());
+
+		CHECK(Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
+		CHECK_EQ(int(workers.size()), 1);
+		CHECK(app.locked);
+
+		std::thread(base::take(workers[0])).join();
+		CHECK(ProcessEventsUntil([&] { return workers.size() == 2; }));
+		if (workers.size() != 2) {
+			return;
+		}
+		std::thread(base::take(workers[1])).join();
+		CHECK(ProcessEventsUntil([&] { return !app.locked; }));
+		CHECK(!domain.local().hasLocalPasscode());
+		CHECK(!app.systemUnlockEnabled);
+	}
+	Storage::details::Sync();
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start(QByteArray())
+		  == Storage::StartResult::Success);
+	CHECK(!restarted.local().hasLocalPasscode());
+}
+
+// The queued removal has not started when the app quits.
+TEST_CASE(QuitAfterLastLogoutDuringAPasscodeSaveLeavesNoPasscode) {
+	for (const auto committedBeforeQuit : {false, true}) {
+		const auto originalPath = QDir::currentPath();
+		auto directory = QTemporaryDir();
+		if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+			CHECK(false);
+			return;
+		}
+		const auto restoreWorkingDir
+			= gsl::finally([&] { QDir::setCurrent(originalPath); });
+		const auto dataName = u"passcode-quit-during-first-save"_q;
+		auto app = Main::MainDomainAppStub();
+		{
+			auto domain = Main::Domain(dataName);
+			domain.local().startFromScratch();
+			auto worker = Fn<void()>();
+			domain.local().setAccountsWriteAsyncRunnerForTest(
+				[&](Fn<void()> task) { worker = std::move(task); });
+			domain.local().setPasscodeAsync(
+				"first passcode", [](Storage::PasscodeChangeResult) {});
+			CHECK(Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
+			CHECK(static_cast<bool>(worker));
+			if (!worker) {
+				return;
+			}
+			if (committedBeforeQuit) {
+				std::thread(base::take(worker)).join();
+			}
+			domain.local().finishQueuedPasscodeRemoval();
+			if (!committedBeforeQuit) {
+				std::thread(base::take(worker)).join();
+			}
+			// The first save's completion must not bring the passcode back.
+			QCoreApplication::processEvents();
+			CHECK(!domain.local().hasLocalPasscode());
+			CHECK(domain.local().checkPasscode(QByteArray()));
+		}
+		Storage::details::Sync();
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(QByteArray())
+			  == Storage::StartResult::Success);
+		CHECK(!restarted.local().hasLocalPasscode());
+	}
 }
 
 TEST_CASE(LinkedServerEnrollmentPreservesPreferencesWithOneSignedOutAccount) {

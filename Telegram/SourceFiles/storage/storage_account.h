@@ -177,11 +177,14 @@ class Account final : public base::has_weak_ptr {
 	void writeServerReenrollmentTombstoneAsync(AcceptedServerKey accepted,
 											   Fn<void(bool)> done);
 	// Zero when no key was accepted for this server, nullopt when the record
-	// is unreadable.
-	[[nodiscard]] std::optional<uint64>
-	acceptedServerFingerprint(const std::string &destination) const;
-	// Keeps a key accepted for another server.
-	bool clearAcceptedServerFingerprint(const std::string &destination);
+	// is unreadable. done() runs on the main thread.
+	void acceptedServerFingerprintAsync(const std::string &destination,
+										Fn<void(std::optional<uint64>)> done);
+	// Removes this server's key only while it is still |recorded|, so a later
+	// acceptance stays. Keeps a key accepted for another server.
+	void clearAcceptedServerFingerprintAsync(const std::string &destination,
+											 uint64 recorded,
+											 Fn<void(bool)> done);
 	bool clearAcceptedServerFingerprint();
 	// True from the accepted wipe until that key is pinned. Never reads disk.
 	[[nodiscard]] bool hasAcceptedServerKey() const {
@@ -208,6 +211,7 @@ class Account final : public base::has_weak_ptr {
 	void setServerReenrollmentTombstoneWriteRunnerForTest(
 		Fn<void(Fn<void()>)> runner);
 	void setServerReenrollmentCleanupRunnerForTest(Fn<void(Fn<void()>)> runner);
+	void setAcceptedServerKeyRunnerForTest(Fn<void(Fn<void()>)> runner);
 	[[nodiscard]] std::unique_ptr<MTP::Config> startServerReenrollmentForTest(
 		MTP::AuthKeyPtr localKey);
 	[[nodiscard]] bool completeServerForgetForTest(
@@ -420,6 +424,7 @@ private:
 	// fails closed.
 	void readStoredCustomServerPin();
 	void readHasAcceptedServerKey();
+	void runAcceptedServerKeyTask(Fn<void()> task);
 	std::unique_ptr<Main::SessionSettings> applyReadContext(
 		details::ReadSettingsContext &&context);
 
@@ -510,6 +515,7 @@ private:
 	Fn<bool()> _writeMtpAuthorizationOverride;
 	Fn<void(Fn<void()>)> _serverReenrollmentTombstoneWriteRunnerForTest;
 	Fn<void(Fn<void()>)> _serverReenrollmentCleanupRunnerForTest;
+	Fn<void(Fn<void()>)> _acceptedServerKeyRunnerForTest;
 	int _serverReenrollmentInterruptionForTest = 0;
 	int _serverForgetInterruptionForTest = 0;
 #endif

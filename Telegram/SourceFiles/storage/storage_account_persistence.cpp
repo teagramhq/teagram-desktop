@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QMutex>
 
 namespace Storage {
 namespace {
@@ -492,6 +493,10 @@ void Account::failServerReenrollmentTombstoneWriteForTest() {
 #endif
 
 #ifdef TDESKTOP_UNIT_TESTS
+void Account::setAcceptedServerKeyRunnerForTest(Fn<void(Fn<void()>)> runner) {
+	_acceptedServerKeyRunnerForTest = std::move(runner);
+}
+
 void Account::setServerReenrollmentTombstoneWriteRunnerForTest(
 	Fn<void(Fn<void()>)> runner) {
 	_serverReenrollmentTombstoneWriteRunnerForTest = std::move(runner);
@@ -694,6 +699,9 @@ namespace {
 // when the record is unreadable.
 using AcceptedServerKeys = base::flat_map<std::string, uint64>;
 
+// The record is read and rewritten from worker threads too.
+QMutex AcceptedServerKeysMutex;
+
 [[nodiscard]] std::optional<AcceptedServerKeys>
 ReadAcceptedServerKeys(FileKey dataNameKey, const QString &globalPath,
 					   const MTP::AuthKeyPtr &localKey) {
@@ -752,12 +760,35 @@ bool WriteAcceptedServerKeys(FileKey dataNameKey, const QString &globalPath,
 bool AddAcceptedServerKey(FileKey dataNameKey, const QString &globalPath,
 						  const MTP::AuthKeyPtr &localKey,
 						  const AcceptedServerKey &accepted) {
+	QMutexLocker lock(&AcceptedServerKeysMutex);
 	auto keys = ReadAcceptedServerKeys(dataNameKey, globalPath, localKey);
 	if (!keys) {
 		return false;
 	}
 	(*keys)[accepted.destination] = accepted.fingerprint;
 	return WriteAcceptedServerKeys(dataNameKey, globalPath, localKey, *keys);
+}
+
+[[nodiscard]] bool RemoveAcceptedServerKey(FileKey dataNameKey,
+										   const QString &globalPath,
+										   const MTP::AuthKeyPtr &localKey,
+										   const std::string &destination,
+										   uint64 recorded) {
+	QMutexLocker lock(&AcceptedServerKeysMutex);
+	auto keys = ReadAcceptedServerKeys(dataNameKey, globalPath, localKey);
+	if (!keys) {
+		// It may hold keys for this server or any other: keep it.
+		return false;
+	}
+	const auto i = keys->find(destination);
+	if (i == keys->end() || i->second != recorded) {
+		return true;
+	}
+	keys->erase(i);
+	return keys->empty() ? RemoveFileVariants(
+							   globalPath, AcceptedServerKeyName(dataNameKey))
+						 : WriteAcceptedServerKeys(dataNameKey, globalPath,
+												   localKey, *keys);
 }
 
 bool WriteServerReenrollmentTombstone(
@@ -844,40 +875,73 @@ void Account::releaseServerReenrollmentSlot() {
 	_serverReenrollmentWritePending = false;
 }
 
-std::optional<uint64>
-Account::acceptedServerFingerprint(const std::string &destination) const {
-	Expects(_localKey != nullptr);
-	const auto keys
-		= ReadAcceptedServerKeys(_dataNameKey, BaseGlobalPath(), _localKey);
-	if (!keys) {
-		return std::nullopt;
-	}
-	const auto i = keys->find(destination);
-	return (i != keys->end()) ? i->second : uint64(0);
-}
-
 void Account::readHasAcceptedServerKey() {
 	_hasAcceptedServerKey = FileVariantsExist(
 		BaseGlobalPath() + AcceptedServerKeyName(_dataNameKey));
 }
 
-bool Account::clearAcceptedServerFingerprint(const std::string &destination) {
-	Expects(_localKey != nullptr);
-	auto keys
-		= ReadAcceptedServerKeys(_dataNameKey, BaseGlobalPath(), _localKey);
-	if (!keys) {
-		// It may hold keys for this server or any other: keep it.
-		return false;
-	} else if (!keys->remove(destination)) {
-		return true;
+void Account::runAcceptedServerKeyTask(Fn<void()> task) {
+#ifdef TDESKTOP_UNIT_TESTS
+	if (const auto runner = base::take(_acceptedServerKeyRunnerForTest)) {
+		runner(std::move(task));
+		return;
 	}
-	return keys->empty()
-			   ? clearAcceptedServerFingerprint()
-			   : WriteAcceptedServerKeys(_dataNameKey, BaseGlobalPath(),
-										 _localKey, *keys);
+#endif
+	crl::async(std::move(task));
+}
+
+void Account::acceptedServerFingerprintAsync(
+	const std::string &destination, Fn<void(std::optional<uint64>)> done) {
+	Expects(_localKey != nullptr);
+	runAcceptedServerKeyTask(
+		[weak = base::make_weak(this), dataNameKey = _dataNameKey,
+		 globalPath = BaseGlobalPath(), localKey = _localKey, destination,
+		 done = std::move(done)]() mutable {
+			auto result = std::optional<uint64>();
+			{
+				QMutexLocker lock(&AcceptedServerKeysMutex);
+				const auto keys
+					= ReadAcceptedServerKeys(dataNameKey, globalPath, localKey);
+				if (keys) {
+					const auto i = keys->find(destination);
+					result = (i != keys->end()) ? i->second : uint64(0);
+				}
+			}
+			crl::on_main(weak, [result, done = std::move(done)]() mutable {
+				done(result);
+			});
+		});
+}
+
+void Account::clearAcceptedServerFingerprintAsync(
+	const std::string &destination, uint64 recorded, Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	const auto operation = details::BeginWriteOperation();
+	if (!operation) {
+		done(false);
+		return;
+	}
+	runAcceptedServerKeyTask(
+		[weak = base::make_weak(this), dataNameKey = _dataNameKey,
+		 globalPath = BaseGlobalPath(), localKey = _localKey, destination,
+		 recorded, operation, done = std::move(done)]() mutable {
+			const auto removed = RemoveAcceptedServerKey(
+				dataNameKey, globalPath, localKey, destination, recorded);
+			const auto remains = FileVariantsExist(
+				globalPath + AcceptedServerKeyName(dataNameKey));
+			crl::on_main(weak, [weak, removed, remains,
+								done = std::move(done)]() mutable {
+				// An acceptance being written now sets the flag itself.
+				if (remains || !weak->_serverReenrollmentWritePending) {
+					weak->_hasAcceptedServerKey = remains;
+				}
+				done(removed);
+			});
+		});
 }
 
 bool Account::clearAcceptedServerFingerprint() {
+	QMutexLocker lock(&AcceptedServerKeysMutex);
 	const auto removed = RemoveFileVariants(
 		BaseGlobalPath(), AcceptedServerKeyName(_dataNameKey));
 	_hasAcceptedServerKey = !removed;

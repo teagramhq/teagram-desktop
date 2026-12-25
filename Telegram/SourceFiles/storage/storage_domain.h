@@ -203,6 +203,11 @@ public:
 	void setPasscodeAsync(const QByteArray &passcode,
 						  Fn<void(PasscodeChangeResult)> done);
 
+	// True until every started or queued change has finished.
+	[[nodiscard]] bool passcodeChangePending() const;
+	// Shutdown cannot wait for a removal queued behind another change.
+	void finishQueuedPasscodeRemoval();
+
 	[[nodiscard]] int oldVersion() const;
 	void clearOldVersion();
 

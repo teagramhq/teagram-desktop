@@ -1127,7 +1127,7 @@ void ServerWidget::announceStatus() {
 
 void ServerWidget::commitBinding(
 	const MTP::ServerDiscoveryResult &result,
-	const MTP::details::RSAPublicKey *confirmedKey) {
+	std::shared_ptr<const MTP::details::RSAPublicKey> confirmedKey) {
 	const auto server = MTP::BuildCustomServerFromDiscovery(_selection, result);
 	if (!server) {
 		LOG(("Server discovery result could not be bound to a server."));
@@ -1135,6 +1135,24 @@ void ServerWidget::commitBinding(
 		return;
 	}
 	_deadline->stop();
+	const auto weak = base::make_weak(this);
+	const auto attempt = _attempt;
+	LookupAcceptedServerKey(
+		account().local(), MTP::CustomServerDestination(*server),
+		[=] {
+			return weak
+				   && details::CanConfirmServerFingerprint(
+					   weak->_connecting, weak->_attempt, attempt);
+		},
+		[=, server = *server](std::optional<uint64> reaccepted) {
+			weak->finishBinding(result, server, confirmedKey.get(), reaccepted);
+		});
+}
+
+void ServerWidget::finishBinding(const MTP::ServerDiscoveryResult &result,
+								 const MTP::CustomServer &server,
+								 const MTP::details::RSAPublicKey *confirmedKey,
+								 std::optional<uint64> reaccepted) {
 	const auto state = serverStepState();
 	if (!CanCommitServerSelection(state)) {
 		// Another flow may have bound this account while discovery ran.
@@ -1144,12 +1162,9 @@ void ServerWidget::commitBinding(
 		discoveryFailed(false);
 		return;
 	}
-	const auto destination = MTP::CustomServerDestination(*server);
-	const auto reaccepted
-		= account().local().acceptedServerFingerprint(destination);
 	const auto held = account().mtp().dcOptions().customServer();
 	const auto [accepted, check] = details::CheckSelectedServerKey(
-		confirmedKey, held, *server, reaccepted);
+		confirmedKey, held, server, reaccepted);
 	if (check == details::ServerKeyCheck::InvalidPresented
 		|| check == details::ServerKeyCheck::InvalidPinned) {
 		const auto invalidPinned
@@ -1159,8 +1174,8 @@ void ServerWidget::commitBinding(
 				  ? QString::number(qint64(accepted->fingerprint()))
 				  : u"unavailable"_q;
 		const auto presentedFingerprint
-			= server->key && server->key->valid()
-				  ? QString::number(qint64(server->key->fingerprint()))
+			= server.key && server.key->valid()
+				  ? QString::number(qint64(server.key->fingerprint()))
 				  : u"unavailable"_q;
 		LOG(("Intro Error: server key check refused enrollment (%1; accepted "
 			 "fingerprint %2, presented fingerprint %3).")
@@ -1189,17 +1204,17 @@ void ServerWidget::commitBinding(
 			QString::number(qint64(accepted ? accepted->fingerprint()
 											: reaccepted.value_or(0))),
 			lt_presented_fingerprint,
-			QString::number(qint64(server->key->fingerprint())));
+			QString::number(qint64(server.key->fingerprint())));
 		_fingerprintBox = getData()->controller->show(Ui::MakeConfirmBox({
 			.text = text,
 			.confirmed =
-				[weak, attempt, confirmed = server->key,
+				[weak, attempt, confirmed = server.key,
 				 result](Fn<void()> &&close) {
 					if (weak
 						&& details::CanConfirmServerFingerprint(
 							weak->_connecting, weak->_attempt, attempt)) {
 						weak->_fingerprintBox = nullptr;
-						weak->commitBinding(result, confirmed.get());
+						weak->commitBinding(result, confirmed);
 					}
 					close();
 				},
@@ -1223,7 +1238,7 @@ void ServerWidget::commitBinding(
 	const auto previousWasUnenrolled = account().mtp().dcOptions().unenrolled();
 	if (!MTP::CommitServerEnrollment(
 			[&] {
-				if (!account().mtp().dcOptions().setCustomServer(*server)) {
+				if (!account().mtp().dcOptions().setCustomServer(server)) {
 					return false;
 				}
 				MTP::ReinitializeMainDcAfterServerReplacement(
@@ -1232,7 +1247,7 @@ void ServerWidget::commitBinding(
 						= details::ServerStepWasBrowserOnlyRefused(state),
 						.hasAuthenticatedSession = account().sessionExists(),
 						.currentMainDcId = previousMainDcId,
-						.replacementDcId = server->dcId,
+						.replacementDcId = server.dcId,
 					},
 					[&](MTP::DcId dcId) { account().mtp().setMainDcId(dcId); });
 				return true;
@@ -1280,8 +1295,16 @@ void ServerWidget::commitBinding(
 	_discoveryFlow.finish();
 	_connecting = false;
 	getData()->serverEndpoint = result.endpoint;
-	if (!account().local().clearAcceptedServerFingerprint(destination)) {
-		LOG(("Intro Error: could not remove the accepted server key record."));
+	// Nothing to remove when no key was recorded for this server.
+	if (reaccepted != std::optional<uint64>(0)) {
+		account().local().clearAcceptedServerFingerprintAsync(
+			MTP::CustomServerDestination(server), reaccepted.value_or(0),
+			[](bool removed) {
+				if (!removed) {
+					LOG(("Intro Error: could not remove the accepted server "
+						 "key record."));
+				}
+			});
 	}
 	switchToBound();
 	goNext<UsernameWidget>();

@@ -30,7 +30,9 @@ bool Domain::removePasscodeIfEmpty(Application &app) {
 		app.settings().setSystemUnlockEnabled(false);
 		app.saveSettingsDelayed();
 	};
-	if (!_local->hasLocalPasscode()) {
+	// A save still in flight would otherwise restore the lock after logout.
+	// The removal below waits behind it.
+	if (!_local->hasLocalPasscode() && !_local->passcodeChangePending()) {
 		clearLock();
 		return false;
 	}

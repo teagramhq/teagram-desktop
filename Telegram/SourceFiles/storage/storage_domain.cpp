@@ -723,7 +723,8 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 	writePasscodeAccountsAsync(
 		snapshot, passcodeVersion,
 		[=, done = std::move(done)](bool saved) mutable {
-			if (!weak) {
+			// finishQueuedPasscodeRemoval() may have written a newer one.
+			if (!weak || _passcodeVersion > passcodeVersion) {
 				return;
 			}
 			if (saved) {
@@ -772,6 +773,26 @@ void Domain::startQueuedPasscodeChange() {
 	auto change = std::move(_queuedPasscodeChanges.front());
 	_queuedPasscodeChanges.erase(_queuedPasscodeChanges.begin());
 	setPasscodeAsync(change.passcode, std::move(change.done));
+}
+
+bool Domain::passcodeChangePending() const {
+	return _passcodeWriteInProgress || !_queuedPasscodeChanges.empty();
+}
+
+void Domain::finishQueuedPasscodeRemoval() {
+	if (_queuedPasscodeChanges.empty()
+		|| !_queuedPasscodeChanges.back().passcode.isEmpty()) {
+		return;
+	}
+	_queuedPasscodeChanges.clear();
+	_pendingPasscodeKeySalt.clear();
+	_pendingPasscodeKeyEncrypted.clear();
+	_pendingPasscodeVersion = 0;
+	_passcodeWriteInProgress = false;
+	// The newer version supersedes the write still in flight.
+	if (setPasscode(QByteArray()) != PasscodeChangeResult::Saved) {
+		LOG(("App Error: could not remove the passcode before shutdown."));
+	}
 }
 
 int Domain::oldVersion() const {

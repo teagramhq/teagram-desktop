@@ -18,7 +18,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QList>
 #include <QtCore/QString>
 
+#include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 
 class QNetworkAccessManager;
@@ -138,6 +140,20 @@ CheckServerKey(const MTP::details::RSAPublicKey *accepted,
 			   : ServerKeyCheck::Confirm;
 }
 
+// The record is read off the GUI thread, so the attempt that asked for it may
+// be gone by the time it arrives.
+template <typename Store, typename IsCurrent, typename Continue>
+void LookupAcceptedServerKey(Store &store, const std::string &destination,
+							 IsCurrent isCurrent, Continue next) {
+	store.acceptedServerFingerprintAsync(
+		destination, [isCurrent = std::move(isCurrent), next = std::move(next)](
+						 std::optional<uint64> recorded) mutable {
+			if (isCurrent()) {
+				next(recorded);
+			}
+		});
+}
+
 struct SelectedServerKeyCheck {
 	const MTP::details::RSAPublicKey *accepted = nullptr;
 	ServerKeyCheck check = ServerKeyCheck::Enroll;
@@ -217,9 +233,14 @@ private:
 	void showStatus(const QString &text, bool error);
 	void clearStatus();
 	void announceStatus();
-	void commitBinding(const MTP::ServerDiscoveryResult &result,
-					   const MTP::details::RSAPublicKey *confirmedKey
-					   = nullptr);
+	void
+	commitBinding(const MTP::ServerDiscoveryResult &result,
+				  std::shared_ptr<const MTP::details::RSAPublicKey> confirmedKey
+				  = nullptr);
+	void finishBinding(const MTP::ServerDiscoveryResult &result,
+					   const MTP::CustomServer &server,
+					   const MTP::details::RSAPublicKey *confirmedKey,
+					   std::optional<uint64> reaccepted);
 	[[nodiscard]] QString
 	selectionError(MTP::ServerSelectionStatus status) const;
 	[[nodiscard]] bool readOnly() const;
