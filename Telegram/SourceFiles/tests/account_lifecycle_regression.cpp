@@ -24441,6 +24441,27 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failAccountLifecycle(
 			"startup URL remained queued after its lookup was admitted");
 	}
+	if (!RestartDomain(domain, nullptr, true, &startupRestoreWritesPaused,
+					   restorePasscode, true)) {
+		return failAccountLifecycle(
+			"could not restart to restore a session behind the passcode lock");
+	}
+	account
+		= not_null<Main::Account *>(domain.accounts().front().account.get());
+	const auto lockedWindow = Core::App().activePrimaryWindow();
+	Storage::details::ResumeWriteSchedulingForTest();
+	startupRestoreWritesPaused = false;
+	if (!lockedWindow
+		|| !WaitForRegressionCondition([&] { return account->sessionExists(); })
+		|| !Core::App().passcodeLocked()
+		|| !lockedWindow->widget()->submitPasscodeForRegressionTest(
+			QString::fromUtf8(restorePasscode))
+		|| Core::App().passcodeLocked()
+		|| !lockedWindow->widget()->sessionContent()
+		|| lockedWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"unlock after a locked restore did not show the main window");
+	}
 	domain.local().setPasscode(QByteArray());
 	Core::App().settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
 	auto failedRestoreWritesPaused = false;

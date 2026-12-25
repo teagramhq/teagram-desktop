@@ -115,6 +115,18 @@ RewriteSavedWindowsOnLocalPasscodeEnable(not_null<Storage::Domain *> domain,
 			lifetime);
 }
 
+// Calls back once the account's stored session is restored. A failed restore
+// drops the request, the window shows the intro instead.
+template <typename Account, typename Callback>
+void WhenSessionRestored(Account *account, Callback callback,
+						 rpl::lifetime &lifetime) {
+	rpl::merge(account->sessionRestored() | rpl::map_to(true),
+			   account->sessionRestoreFailed() | rpl::map_to(false))
+		| rpl::take(1) | rpl::filter([](bool restored) { return restored; })
+		| rpl::on_next([callback = std::move(callback)](bool) { callback(); },
+					   lifetime);
+}
+
 // SavedWindows::beginRestore lives here so the unit test runs the same code:
 // test_unit doesn't link the rest of that class. A window whose account is
 // still restoring its session stays queued until that account reports the

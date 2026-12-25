@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/toast/toast.h"
 #include "ui/emoji_config.h"
 #include "chat_helpers/emoji_sets_manager.h"
+#include "window/window_saved_windows.h"
 #include "window/window_session_controller.h"
 #include "window/themes/window_theme_editor.h"
 #include "ui/boxes/confirm_box.h"
@@ -551,16 +552,14 @@ void Controller::setupMain(
 
 void Controller::showSettings() {
 	if (_id.account && _id.account->storedSessionRestorePending()) {
-		rpl::merge(_id.account->sessionRestored(),
-				   _id.account->sessionRestoreFailed())
-			| rpl::take(1)
-			| rpl::on_next(
-				[this] {
-					if (!locked()) {
-						_widget.showSettings();
-					}
-				},
-				_accountLifetime);
+		details::WhenSessionRestored(
+			_id.account,
+			[this] {
+				if (!locked()) {
+					_widget.showSettings();
+				}
+			},
+			_accountLifetime);
 		return;
 	}
 	_widget.showSettings();

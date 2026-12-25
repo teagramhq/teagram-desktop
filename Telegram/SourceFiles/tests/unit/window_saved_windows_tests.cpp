@@ -187,6 +187,26 @@ class RestoreHost final : public base::has_weak_ptr {
 
 } // namespace
 
+TEST_CASE(SessionRestoreRequestIsDroppedWhenTheRestoreFails) {
+	auto restored = RestoringAccount(true);
+	auto failed = RestoringAccount(true);
+	auto lifetime = rpl::lifetime();
+	auto restoredCalls = 0;
+	auto failedCalls = 0;
+	Window::details::WhenSessionRestored(
+		&restored, [&] { ++restoredCalls; }, lifetime);
+	Window::details::WhenSessionRestored(
+		&failed, [&] { ++failedCalls; }, lifetime);
+
+	restored.finishRestore(true);
+	restored.finishRestore(true);
+	failed.finishRestore(false);
+	failed.finishRestore(true);
+
+	CHECK_EQ(restoredCalls, 1);
+	CHECK_EQ(failedCalls, 0);
+}
+
 TEST_CASE(SavedWindowsWaitForTheirAccountsSessionRestore) {
 	auto host = RestoreHost();
 	host._undecided = {WindowOfAccount(0)};
