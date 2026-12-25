@@ -186,6 +186,9 @@ class Account final : public base::has_weak_ptr {
 											 uint64 recorded,
 											 Fn<void(bool)> done);
 	bool clearAcceptedServerFingerprint();
+	// For a new account: drops the record a removed account left under the same
+	// data name. Never waits for the disk; later record tasks run after it.
+	void discardStaleAcceptedServerKey();
 	// True from the accepted wipe until that key is pinned. Never reads disk.
 	[[nodiscard]] bool hasAcceptedServerKey() const {
 		return _hasAcceptedServerKey;

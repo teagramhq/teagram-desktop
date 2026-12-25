@@ -1992,6 +1992,81 @@ TEST_CASE(FailedAcceptedServerKeyLookupIsNotReadAsAbsent) {
 }
 #endif // Q_OS_UNIX
 
+TEST_CASE(NewAccountSlotDoesNotWaitForADelayedAcceptedKeyWrite) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto tdataPath = QDir::currentPath() + u"/tdata/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto open = [&](quint64 dataNameKey) {
+		return std::make_unique<Storage::Account>(
+			tdataPath + u"account%1/"_q.arg(dataNameKey), key,
+			MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
+			tdataPath + u"temp/"_q, tdataPath + u"database/"_q, dataNameKey);
+	};
+	const auto server = std::string("beta.tailaa4918.ts.net|443");
+	const auto fingerprint = MakeEnrollmentServerKey()->fingerprint();
+
+	// Left by a removed account that used the new slot's data name.
+	CHECK(open(79)->writeServerReenrollmentTombstone({server, fingerprint}));
+	auto slot = open(79);
+	CHECK(slot->hasAcceptedServerKey());
+	auto other = open(83);
+
+	QSemaphore entered;
+	QSemaphore release;
+	std::atomic<bool> timedOut = false;
+	auto written = false;
+	auto write = std::thread([&] {
+		const auto record
+			= u"server_accepted_key_"_q + Storage::details::ToFilePart(83);
+		auto held = false;
+		// The first lookup of the record happens under its lock.
+		Core::MacProtectedPath::ScopedPathCheckerForTesting checker(
+			[&](Core::MacProtectedPath::Operation, const QString &path,
+				const char *) {
+				if (!held && path.contains(record)) {
+					held = true;
+					entered.release();
+					timedOut = !release.tryAcquire(1, 5000);
+				}
+				return true;
+			});
+		written
+			= other->writeServerReenrollmentTombstone({server, fingerprint});
+	});
+	CHECK(entered.tryAcquire(1, 5000));
+
+	slot->discardStaleAcceptedServerKey();
+	CHECK(!slot->hasAcceptedServerKey());
+	auto recorded = std::optional<std::optional<uint64>>();
+	slot->acceptedServerFingerprintAsync(
+		server, [&](std::optional<uint64> value) { recorded = value; });
+	auto ticked = false;
+	QTimer::singleShot(0, QCoreApplication::instance(), [&] { ticked = true; });
+	WaitForRecordOperation([&] { return ticked; });
+	CHECK(!recorded.has_value());
+	CHECK(!timedOut);
+
+	release.release();
+	write.join();
+	CHECK(written);
+	// The lookup was queued behind the removal, so it cannot see the old key.
+	WaitForRecordOperation([&] { return recorded.has_value(); });
+	CHECK(recorded
+		  == std::optional<std::optional<uint64>>(std::optional<uint64>(0)));
+	CHECK(!slot->hasAcceptedServerKey());
+}
+
 TEST_CASE(RedundantSlotPruningReadsTheAcceptedServerKeyFromMemory) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

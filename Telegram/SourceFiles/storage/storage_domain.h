@@ -195,6 +195,7 @@ public:
 	// done() runs on the main thread.
 	void writeLinkedEnrollmentMarkerAsync(Fn<void(bool)> done);
 	[[nodiscard]] bool hasLinkedEnrollmentMarker() const;
+	// Queued behind earlier marker writes and ahead of later ones.
 	void clearLinkedEnrollmentMarker();
 	void startFromScratch();
 
@@ -221,6 +222,10 @@ public:
 	void setAccountsWriteAsyncAfterWriteForTest(Fn<void()> callback);
 	void setLinkedEnrollmentWriteRunnerForTest(Fn<void(Fn<void()>)> runner) {
 		_linkedEnrollmentWriteRunnerForTest = std::move(runner);
+	}
+	// Runs on the worker, before the next queued marker task.
+	void setLinkedEnrollmentTaskBeforeRunForTest(Fn<void()> callback) {
+		_linkedEnrollmentTaskBeforeRunForTest = std::move(callback);
 	}
 #endif
 
@@ -250,6 +255,7 @@ public:
 									Fn<void(bool)> done);
 	void writeQueuedAccountsAsync();
 	void startQueuedPasscodeChange();
+	void queueLinkedEnrollmentTask(Fn<void()> task);
 
 	const not_null<Main::Domain*> _owner;
 	const QString _dataName;
@@ -277,6 +283,7 @@ public:
 	Fn<void(Fn<void()>)> _accountsWriteAsyncRunnerForTest;
 	Fn<void()> _accountsWriteAsyncAfterWriteForTest;
 	Fn<void(Fn<void()>)> _linkedEnrollmentWriteRunnerForTest;
+	Fn<void()> _linkedEnrollmentTaskBeforeRunForTest;
 #endif
 };
 

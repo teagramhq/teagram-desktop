@@ -439,6 +439,7 @@ std::unique_ptr<MTP::Config> Account::start(MTP::AuthKeyPtr localKey) {
 	Expects(localKey != nullptr);
 
 	_localKey = std::move(localKey);
+	readHasAcceptedServerKey();
 	if (serverReenrollmentPending()) {
 		return startServerReenrollment();
 	}
@@ -472,10 +473,7 @@ void Account::startAdded(MTP::AuthKeyPtr localKey) {
 
 	_localKey = std::move(localKey);
 	clearLegacyFiles();
-	// Left by a removed account that used the same data name.
-	if (!clearAcceptedServerFingerprint()) {
-		LOG(("Storage Error: could not remove a stale accepted server key."));
-	}
+	discardStaleAcceptedServerKey();
 }
 
 void Account::clearLegacyFiles() {

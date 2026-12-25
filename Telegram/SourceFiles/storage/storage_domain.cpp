@@ -76,6 +76,14 @@ using Core::MacProtectedPath::Operation;
 		   && QFileInfo::exists(path);
 }
 
+// Linked enrollment marker writes and removals run one at a time in the order
+// they were asked for, so an older removal cannot erase a newer marker.
+[[nodiscard]] crl::queue &LinkedEnrollmentQueue() {
+	// Never destroyed: a task may still be queued while statics are.
+	static const auto result = new crl::queue();
+	return *result;
+}
+
 // False only when the marker is confirmed absent, so a lookup that was refused
 // or failed never passes for a missing marker.
 [[nodiscard]] bool GlobalMarkerMayExist(const QString &path) {
@@ -146,7 +154,19 @@ void Domain::writeLinkedEnrollmentMarkerAsync(Fn<void(bool)> done) {
 		return;
 	}
 #endif
-	crl::async(std::move(task));
+	queueLinkedEnrollmentTask(std::move(task));
+}
+
+void Domain::queueLinkedEnrollmentTask(Fn<void()> task) {
+#ifdef TDESKTOP_UNIT_TESTS
+	if (auto before = base::take(_linkedEnrollmentTaskBeforeRunForTest)) {
+		task = [before = std::move(before), task = std::move(task)] {
+			before();
+			task();
+		};
+	}
+#endif
+	LinkedEnrollmentQueue().async(std::move(task));
 }
 
 bool Domain::hasLinkedEnrollmentMarker() const {
@@ -154,8 +174,15 @@ bool Domain::hasLinkedEnrollmentMarker() const {
 }
 
 void Domain::clearLinkedEnrollmentMarker() {
-	static_cast<void>(RemoveGlobalMarker(LinkedEnrollmentMarkerPath(),
-										 u"linked enrollment"_q));
+	auto operation = details::BeginWriteOperation();
+	if (!operation) {
+		LOG(("Storage Error: shutting down, linked enrollment marker stays."));
+		return;
+	}
+	queueLinkedEnrollmentTask([path = LinkedEnrollmentMarkerPath(),
+							   operation = std::move(operation)] {
+		static_cast<void>(RemoveGlobalMarker(path, u"linked enrollment"_q));
+	});
 }
 
 StartResult Domain::start(const QByteArray &passcode) {
@@ -632,7 +659,11 @@ AccountsWriteSnapshot::writeAccountsResult(bool sync) const {
 }
 
 void Domain::startFromScratch() {
-	clearLinkedEnrollmentMarker();
+	// The marker is read again right after this, so wait for the removal. The
+	// rest of the reset writes synchronously too.
+	LinkedEnrollmentQueue().sync([path = LinkedEnrollmentMarkerPath()] {
+		static_cast<void>(RemoveGlobalMarker(path, u"linked enrollment"_q));
+	});
 	startWithSingleAccount(
 		QByteArray(),
 		std::make_unique<Main::Account>(_owner, _dataName, 0));

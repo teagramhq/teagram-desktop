@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QEventLoop>
 #include <QtCore/QMutex>
+#include <QtCore/QSemaphore>
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
 #include <QtCore/QWaitCondition>
@@ -1453,6 +1454,43 @@ TEST_CASE(LinkedEnrollmentReportsAMarkerItCouldNotWrite) {
 	domain.local().startFromScratch();
 	CHECK(QDir().mkpath(u"tdata/linked_enrollment"_q));
 	CHECK(!KeepPreferencesForLinkedServerAndWait(domain));
+}
+
+TEST_CASE(QueuedEnrollmentMarkerRemovalCannotEraseANewerMarker) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	auto domain = Main::Domain(u"queued-enrollment-removal"_q);
+	domain.local().startFromScratch();
+	CHECK(KeepPreferencesForLinkedServerAndWait(domain));
+
+	QSemaphore release;
+	std::atomic<bool> timedOut = false;
+	domain.local().setLinkedEnrollmentTaskBeforeRunForTest(
+		[&] { timedOut = !release.tryAcquire(1, 5000); });
+	domain.local().clearLinkedEnrollmentMarker();
+	// The caller got control back before the disk did anything.
+	CHECK(domain.local().hasLinkedEnrollmentMarker());
+
+	auto written = std::optional<bool>();
+	domain.local().writeLinkedEnrollmentMarkerAsync(
+		[&](bool result) { written = result; });
+	auto waited = false;
+	QTimer::singleShot(200, QCoreApplication::instance(),
+					   [&] { waited = true; });
+	CHECK(ProcessEventsUntil([&] { return waited; }));
+	CHECK(!written.has_value());
+	CHECK(!timedOut);
+
+	release.release();
+	CHECK(ProcessEventsUntil([&] { return written.has_value(); }));
+	CHECK(written == std::optional<bool>(true));
+	CHECK(domain.local().hasLinkedEnrollmentMarker());
 }
 
 TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {

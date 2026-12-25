@@ -21,6 +21,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/serialize_peer.h"
 #include "settings.h"
 
+#include <crl/crl_queue.h>
+
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -702,6 +704,14 @@ using AcceptedServerKeys = base::flat_map<std::string, uint64>;
 // The record is read and rewritten from worker threads too.
 QMutex AcceptedServerKeysMutex;
 
+// Record tasks run one at a time in the order they were asked for, so a removal
+// never erases a key accepted after it, and no lookup overtakes it.
+[[nodiscard]] crl::queue &AcceptedServerKeysQueue() {
+	// Never destroyed: a task may still be queued while statics are.
+	static const auto result = new crl::queue();
+	return *result;
+}
+
 [[nodiscard]] std::optional<AcceptedServerKeys>
 ReadAcceptedServerKeys(FileKey dataNameKey, const QString &globalPath,
 					   const MTP::AuthKeyPtr &localKey) {
@@ -877,6 +887,11 @@ void Account::releaseServerReenrollmentSlot() {
 }
 
 void Account::readHasAcceptedServerKey() {
+	// Without a local key the slot is still being built: a restored one is
+	// probed by start(), and a new one has accepted nothing.
+	if (!_localKey) {
+		return;
+	}
 	_hasAcceptedServerKey = FileVariantsExist(
 		BaseGlobalPath() + AcceptedServerKeyName(_dataNameKey));
 }
@@ -888,7 +903,35 @@ void Account::runAcceptedServerKeyTask(Fn<void()> task) {
 		return;
 	}
 #endif
-	crl::async(std::move(task));
+	AcceptedServerKeysQueue().async(std::move(task));
+}
+
+void Account::discardStaleAcceptedServerKey() {
+	// Nothing was accepted for this account yet. A UI thread caller must not
+	// wait here: another account may hold the record lock through a slow write.
+	_hasAcceptedServerKey = false;
+	const auto operation = details::BeginWriteOperation();
+	if (!operation) {
+		LOG(("Storage Error: shutting down, a stale accepted server key "
+			 "stays."));
+		return;
+	}
+	runAcceptedServerKeyTask([weak = base::make_weak(this),
+							  dataNameKey = _dataNameKey,
+							  globalPath = BaseGlobalPath(), operation] {
+		auto removed = false;
+		{
+			QMutexLocker lock(&AcceptedServerKeysMutex);
+			removed = RemoveFileVariants(globalPath,
+										 AcceptedServerKeyName(dataNameKey));
+		}
+		if (removed) {
+			return;
+		}
+		LOG(("Storage Error: could not remove a stale accepted server "
+			 "key."));
+		crl::on_main(weak, [weak] { weak->_hasAcceptedServerKey = true; });
+	});
 }
 
 void Account::acceptedServerFingerprintAsync(
@@ -1014,7 +1057,7 @@ void Account::writeServerReenrollmentTombstoneAsync(AcceptedServerKey accepted,
 		return;
 	}
 #endif
-	crl::async(std::move(task));
+	AcceptedServerKeysQueue().async(std::move(task));
 }
 
 bool Account::readServerReenrollmentPending() {
