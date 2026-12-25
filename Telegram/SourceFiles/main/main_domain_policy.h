@@ -40,6 +40,29 @@ SelectSignupInviteWindow(Window *separateWindow, bool isActiveAccount,
 	return isActiveAccount ? activePrimaryWindow() : nullptr;
 }
 
+// A pending primary account has no session yet, so neither of the earlier
+// sources returns it.
+template <typename Account, typename LastOrSomeAuthedAccount,
+		  typename PrimaryAccount>
+[[nodiscard]] Account *
+SelectSignupInviteAccount(Account *controllerAccount,
+						  LastOrSomeAuthedAccount &&lastOrSomeAuthedAccount,
+						  PrimaryAccount &&primaryAccount) {
+	if (controllerAccount) {
+		return controllerAccount;
+	} else if (Account *authed = lastOrSomeAuthedAccount()) {
+		return authed;
+	}
+	Account *primary = primaryAccount();
+	return (primary && primary->sessionPending()) ? primary : nullptr;
+}
+
+[[nodiscard]] constexpr bool CanReuseAccountForAdding(bool hasSession,
+													  bool sessionPending,
+													  bool sameEnvironment) {
+	return !hasSession && !sessionPending && sameEnvironment;
+}
+
 [[nodiscard]] constexpr bool
 CanReceiveDefaultServerSignupInvite(bool hasCustomServer, bool defaultServer,
 									bool blocked) {

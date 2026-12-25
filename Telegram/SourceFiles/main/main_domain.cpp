@@ -367,8 +367,9 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 		return true;
 	} else if (signupInviteSecret.isEmpty()) {
 		for (auto &[index, account] : accounts()) {
-			if (!account->sessionExists() && !account->sessionPending()
-				&& account->mtp().environment() == environment) {
+			if (details::CanReuseAccountForAdding(
+					account->sessionExists(), account->sessionPending(),
+					account->mtp().environment() == environment)) {
 				added(account.get());
 				return true;
 			}
