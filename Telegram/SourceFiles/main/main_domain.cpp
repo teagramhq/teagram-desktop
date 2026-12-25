@@ -417,6 +417,10 @@ void Domain::addLinkedServerActivated(MTP::Environment environment,
 	keepPreferencesForLinkedServer(crl::guard(
 		this, [=, linkedServer = std::move(linkedServer)](bool kept) mutable {
 			if (attempt != _linkedEnrollmentAttempt || !started()) {
+				LOG(("Fragment Link Error: dropping linked server %1, "
+					 "superseded before its enrollment could start.")
+						.arg(linkedServer.displayHost()));
+				Ui::Toast::Show(tr::lng_teagram_link_superseded(tr::now));
 				return;
 			} else if (!kept) {
 				LOG(("Fragment Link Error: could not persist the linked-server "

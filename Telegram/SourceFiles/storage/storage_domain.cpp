@@ -117,9 +117,15 @@ bool Domain::writeAccountsSaveFailureMarker() {
 }
 
 bool Domain::consumeAccountsSaveFailureMarker() {
-	// A marker that stays would report the same failure on every launch.
-	return RemoveGlobalMarker(AccountsSaveFailureMarkerPath(),
-							  u"accounts save failure"_q);
+	const auto path = AccountsSaveFailureMarkerPath();
+	if (!GlobalMarkerMayExist(path)) {
+		return false;
+	} else if (!RemoveGlobalMarker(path, u"accounts save failure"_q)) {
+		// Repeating the warning on the next launch beats losing it.
+		LOG(("Storage Error: reporting an accounts save failure whose marker "
+			 "stays."));
+	}
+	return true;
 }
 
 void Domain::writeLinkedEnrollmentMarkerAsync(Fn<void(bool)> done) {

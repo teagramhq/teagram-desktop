@@ -418,6 +418,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_teagram_link_not_started" = "Finish starting Teagram, then open the link again.";
 "lng_teagram_link_route_failed" = "Couldn't open this link on {server}. Open it again.";
 "lng_teagram_link_add_server_failed" = "Couldn't add this server. Restart Teagram, then open the link again.";
+"lng_teagram_link_superseded" = "The earlier server link wasn't opened.";
 "lng_intro_server_address_label"     = "Server address";
 "lng_intro_server_address_ph"        = "server.example.com:443";
 "lng_intro_server_continue"          = "Continue";

@@ -1677,6 +1677,51 @@ TEST_CASE(ShutdownAccountsFlushFailurePersistsAMarker) {
 	Storage::details::Sync();
 }
 
+TEST_CASE(FailedPasscodeRemovalAtLastLogoutKeepsTheLockAndLogsWhy) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto keyPath = QDir(directory.path())
+							 .filePath(u"tdata/key_passcode-removal-failed"_q);
+	auto app = Main::MainDomainAppStub();
+	auto domain = Main::Domain(u"passcode-removal-failed"_q);
+	domain.local().startFromScratch();
+	CHECK(domain.local().setPasscode("old passcode")
+		  == Storage::PasscodeChangeResult::Saved);
+	CHECK(QFile::rename(keyPath + u"s"_q, keyPath + u"1"_q));
+	for (const auto &suffix : {u"s"_q, u"0"_q}) {
+		CHECK(QDir().mkpath(keyPath + suffix));
+	}
+	auto worker = Fn<void()>();
+	domain.local().setAccountsWriteAsyncRunnerForTest(
+		[&](Fn<void()> task) { worker = std::move(task); });
+	Test::Unit::ClearCapturedLogs();
+	CHECK(Main::DomainTestAccess::removePasscodeIfEmpty(domain, app));
+	CHECK(static_cast<bool>(worker));
+	if (!worker) {
+		return;
+	}
+	std::thread(base::take(worker)).join();
+	auto logged = false;
+	CHECK(ProcessEventsUntil([&] {
+		logged = logged
+				 || Test::Unit::TakeCapturedLogs().contains(
+					 u"could not remove the passcode at last logout"_q);
+		return logged;
+	}));
+	CHECK(app.locked);
+	CHECK(domain.local().hasLocalPasscode());
+}
+
 TEST_CASE(FailedPasscodeWriteKeepsPreviousPasscodeUntilRetry) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();
@@ -2122,7 +2167,7 @@ TEST_CASE(PendingLinkedServerAccountIsNotOfferedADefaultInvite) {
 	CHECK(!Main::details::SelectSignupInviteSlot(slots).has_value());
 }
 
-TEST_CASE(UnremovableAccountsSaveFailureMarkerIsNotReportedAgain) {
+TEST_CASE(UnremovableAccountsSaveFailureMarkerIsStillReported) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();
 	CHECK(directory.isValid());
@@ -2143,7 +2188,17 @@ TEST_CASE(UnremovableAccountsSaveFailureMarkerIsNotReportedAgain) {
 
 	auto domain = Main::Domain(u"accounts-marker-unremovable"_q);
 	Test::Unit::ClearCapturedLogs();
-	CHECK(!domain.local().consumeAccountsSaveFailureMarker());
+	CHECK(domain.local().consumeAccountsSaveFailureMarker());
 	CHECK(Test::Unit::TakeCapturedLogs().contains(
 		u"could not remove accounts save failure marker"_q));
+	{
+		using Core::MacProtectedPath::Operation;
+		const auto denied = Core::MacProtectedPath::ScopedPathCheckerForTesting(
+			[](Operation operation, const QString &path, const char *) {
+				return operation != Operation::Stat
+					   || !path.endsWith(u"accounts_save_failed"_q);
+			});
+		CHECK(domain.local().consumeAccountsSaveFailureMarker());
+		CHECK(Test::Unit::TakeCapturedLogs().contains(u"whose marker stays"_q));
+	}
 }

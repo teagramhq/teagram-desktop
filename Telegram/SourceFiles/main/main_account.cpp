@@ -887,6 +887,16 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 				}
 				return;
 			}
+			// Refuse while refusing is still possible: once the marker is on
+			// disk the next launch wipes the account data.
+			if (!weak->_mtp) {
+				weak->_local->releaseServerReenrollmentSlot();
+				LOG(("MTP Error: no MTP instance for server re-enrollment."));
+				if (done) {
+					done(false);
+				}
+				return;
+			}
 			details::WriteServerReenrollmentMarker(
 				weak->_local.get(), acceptedKey,
 				[weak, done = std::move(done)](bool ready) {
@@ -900,14 +910,15 @@ void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 						}
 						return;
 					}
-					if (!weak->_mtp) {
-						if (done) {
-							done(false);
-						}
-						return;
-					}
 					weak->cancelServerEndpointRefresh();
-					weak->_mtp->stopForServerEnrollment();
+					// The wipe is committed, so it is not reported as refused
+					// even with nothing left to stop.
+					if (weak->_mtp) {
+						weak->_mtp->stopForServerEnrollment();
+					} else {
+						LOG(("MTP Error: no MTP instance to stop after the "
+							 "server re-enrollment marker was written."));
+					}
 					if (done) {
 						done(true);
 					}

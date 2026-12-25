@@ -43,6 +43,9 @@ bool Domain::removePasscodeIfEmpty(Application &app) {
 				return;
 			}
 			if (result != Storage::PasscodeChangeResult::Saved) {
+				LOG(("App Error: could not remove the passcode at last logout, "
+					 "result %1.")
+						.arg(int(result)));
 				showPasscodeSaveFailure();
 				return;
 			}
