@@ -197,6 +197,7 @@ public:
 	[[nodiscard]] bool hasLinkedEnrollmentMarker() const;
 	// Queued behind earlier marker writes and ahead of later ones.
 	void clearLinkedEnrollmentMarker();
+	// Never waits for queued marker tasks.
 	void startFromScratch();
 
 	[[nodiscard]] bool checkPasscode(const QByteArray &passcode) const;
@@ -227,6 +228,8 @@ public:
 	void setLinkedEnrollmentTaskBeforeRunForTest(Fn<void()> callback) {
 		_linkedEnrollmentTaskBeforeRunForTest = std::move(callback);
 	}
+	// Blocks until every queued marker task has finished.
+	static void drainLinkedEnrollmentTasksForTest();
 #endif
 
   private:
@@ -256,11 +259,17 @@ public:
 	void writeQueuedAccountsAsync();
 	void startQueuedPasscodeChange();
 	void queueLinkedEnrollmentTask(Fn<void()> task);
+	void queueLinkedEnrollmentMarkerRemoval(
+		std::shared_ptr<std::atomic<int>> pending);
 
 	const not_null<Main::Domain*> _owner;
 	const QString _dataName;
 	const std::shared_ptr<AccountsWriteSnapshot::Coordinator>
 		_accountsWriteCoordinator;
+	// Queued removals after which the marker already counts as gone. Shared,
+	// because a removal may outlive this object.
+	const std::shared_ptr<std::atomic<int>> _pendingMarkerDiscards
+		= std::make_shared<std::atomic<int>>(0);
 
 	MTP::AuthKeyPtr _localKey;
 	MTP::AuthKeyPtr _passcodeKey;

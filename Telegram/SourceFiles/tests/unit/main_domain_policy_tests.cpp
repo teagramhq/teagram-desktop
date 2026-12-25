@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QElapsedTimer>
+#include <QtCore/QFileInfo>
 #include <QtCore/QEventLoop>
 #include <QtCore/QMutex>
 #include <QtCore/QSemaphore>
@@ -1366,6 +1367,8 @@ TEST_CASE(LinkedServerEnrollmentPreservesPreferencesAcrossRestart) {
 	auto domain = Main::Domain(u"restart-after-link"_q);
 	domain.local().startFromScratch();
 	CHECK(!domain.local().hasLinkedEnrollmentMarker());
+	Storage::Domain::drainLinkedEnrollmentTasksForTest();
+	CHECK(!domain.local().hasLinkedEnrollmentMarker());
 }
 
 TEST_CASE(UnreadableLinkedEnrollmentMarkerKeepsPreferences) {
@@ -1379,6 +1382,7 @@ TEST_CASE(UnreadableLinkedEnrollmentMarkerKeepsPreferences) {
 		= gsl::finally([&] { QDir::setCurrent(originalPath); });
 	auto domain = Main::Domain(u"unreadable-enrollment-marker"_q);
 	domain.local().startFromScratch();
+	Storage::Domain::drainLinkedEnrollmentTasksForTest();
 	auto app = Main::MainDomainAppStub();
 	Local::clearResetCallCountForTest();
 	{
@@ -1413,6 +1417,7 @@ TEST_CASE(LinkedEnrollmentWaitsForItsMarkerWithoutBlocking) {
 		= gsl::finally([&] { QDir::setCurrent(originalPath); });
 	auto domain = Main::Domain(u"delayed-enrollment-marker"_q);
 	domain.local().startFromScratch();
+	Storage::Domain::drainLinkedEnrollmentTasksForTest();
 
 	auto delayedWorker = Fn<void()>();
 	domain.local().setLinkedEnrollmentWriteRunnerForTest(
@@ -1491,6 +1496,44 @@ TEST_CASE(QueuedEnrollmentMarkerRemovalCannotEraseANewerMarker) {
 	CHECK(ProcessEventsUntil([&] { return written.has_value(); }));
 	CHECK(written == std::optional<bool>(true));
 	CHECK(domain.local().hasLinkedEnrollmentMarker());
+}
+
+TEST_CASE(StartingFromScratchDoesNotWaitForQueuedEnrollmentMarkerTasks) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	auto domain = Main::Domain(u"reset-behind-enrollment-marker"_q);
+	auto written = 0;
+	const auto writeMarker = [&] {
+		domain.local().writeLinkedEnrollmentMarkerAsync(
+			[&](bool result) { written += result ? 1 : 0; });
+	};
+	writeMarker();
+	CHECK(ProcessEventsUntil([&] { return written == 1; }));
+
+	QSemaphore release;
+	std::atomic<bool> timedOut = false;
+	domain.local().setLinkedEnrollmentTaskBeforeRunForTest(
+		[&] { timedOut = !release.tryAcquire(1, 5000); });
+	writeMarker();
+	domain.local().startFromScratch();
+	CHECK(!timedOut);
+
+	// The removal is still queued, yet the reset already ignores the marker.
+	auto app = Main::MainDomainAppStub();
+	Local::clearResetCallCountForTest();
+	Main::DomainTestAccess::removePasscodeIfEmptyAfterStarting(domain, app);
+	CHECK_EQ(Local::resetCallCountForTest(), 1);
+
+	release.release();
+	Storage::Domain::drainLinkedEnrollmentTasksForTest();
+	CHECK(!QFileInfo::exists(u"tdata/linked_enrollment"_q));
+	CHECK(ProcessEventsUntil([&] { return written == 2; }));
 }
 
 TEST_CASE(DelayedReenrollmentMarkerReservesClosedAccountSlotAcrossRestart) {

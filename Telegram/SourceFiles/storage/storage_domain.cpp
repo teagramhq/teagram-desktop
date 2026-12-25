@@ -170,20 +170,39 @@ void Domain::queueLinkedEnrollmentTask(Fn<void()> task) {
 }
 
 bool Domain::hasLinkedEnrollmentMarker() const {
-	return GlobalMarkerMayExist(LinkedEnrollmentMarkerPath());
+	return !_pendingMarkerDiscards->load()
+		   && GlobalMarkerMayExist(LinkedEnrollmentMarkerPath());
 }
 
 void Domain::clearLinkedEnrollmentMarker() {
+	queueLinkedEnrollmentMarkerRemoval(nullptr);
+}
+
+void Domain::queueLinkedEnrollmentMarkerRemoval(
+	std::shared_ptr<std::atomic<int>> pending) {
 	auto operation = details::BeginWriteOperation();
 	if (!operation) {
 		LOG(("Storage Error: shutting down, linked enrollment marker stays."));
 		return;
 	}
+	if (pending) {
+		++*pending;
+	}
 	queueLinkedEnrollmentTask([path = LinkedEnrollmentMarkerPath(),
-							   operation = std::move(operation)] {
+							   operation = std::move(operation),
+							   pending = std::move(pending)] {
 		static_cast<void>(RemoveGlobalMarker(path, u"linked enrollment"_q));
+		if (pending) {
+			--*pending;
+		}
 	});
 }
+
+#ifdef TDESKTOP_UNIT_TESTS
+void Domain::drainLinkedEnrollmentTasksForTest() {
+	LinkedEnrollmentQueue().sync([] {});
+}
+#endif
 
 StartResult Domain::start(const QByteArray &passcode) {
 	const auto modern = startModern(passcode);
@@ -659,11 +678,9 @@ AccountsWriteSnapshot::writeAccountsResult(bool sync) const {
 }
 
 void Domain::startFromScratch() {
-	// The marker is read again right after this, so wait for the removal. The
-	// rest of the reset writes synchronously too.
-	LinkedEnrollmentQueue().sync([path = LinkedEnrollmentMarkerPath()] {
-		static_cast<void>(RemoveGlobalMarker(path, u"linked enrollment"_q));
-	});
+	// The marker is read again right after this, on the UI thread, so it
+	// counts as gone while its removal is still queued.
+	queueLinkedEnrollmentMarkerRemoval(_pendingMarkerDiscards);
 	startWithSingleAccount(
 		QByteArray(),
 		std::make_unique<Main::Account>(_owner, _dataName, 0));
