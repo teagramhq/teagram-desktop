@@ -1839,20 +1839,18 @@ Window::Controller *Application::activeWindow() const {
 }
 
 bool Application::closeNonLastAsync(not_null<Window::Controller*> window) {
-	const auto hasOther = [&] {
-		const auto signedIn = (domain().accountsAuthedCount() > 0);
-		for (const auto &[id, controller] : _windows) {
-			if (controller.get() != window
-				&& Main::details::OtherWindowKeepsAppRunning(
-					id.primary(),
-					_closingAsyncWindows.contains(controller.get()),
-					controller->maybeSession() != nullptr, signedIn)) {
-				return true;
-			}
+	auto others = std::vector<Main::details::OtherWindowState>();
+	for (const auto &[id, controller] : _windows) {
+		if (controller.get() != window) {
+			others.push_back({
+				.primary = id.primary(),
+				.closing = _closingAsyncWindows.contains(controller.get()),
+				.hasSession = (controller->maybeSession() != nullptr),
+			});
 		}
-		return false;
-	}();
-	if (!hasOther) {
+	}
+	if (!Main::details::OtherWindowKeepsAppRunning(
+			others, domain().accountsAuthedCount())) {
 		return false;
 	}
 	_closingAsyncWindows.emplace(window);

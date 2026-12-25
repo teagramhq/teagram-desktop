@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "logs.h"
 #include "mtproto/mtproto_dc_options.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <map>
 #include <optional>
@@ -152,12 +153,22 @@ void RunAccountCleanup(AccountCleanupReason reason,
 	}
 }
 
+struct OtherWindowState {
+	bool primary = false;
+	bool closing = false;
+	bool hasSession = false;
+};
+
 // Whether another window is a reason not to quit when one is closed. With
 // nobody signed in, a signed-out window counts too, such as a linked server's.
-[[nodiscard]] constexpr bool
-OtherWindowKeepsAppRunning(bool primary, bool closing, bool hasSession,
-						   bool anyAccountHasSession) {
-	return primary && !closing && (hasSession || !anyAccountHasSession);
+// The count covers every account, since one may have no window of its own.
+[[nodiscard]] inline bool
+OtherWindowKeepsAppRunning(const std::vector<OtherWindowState> &others,
+						   int accountsWithSession) {
+	return std::any_of(others.begin(), others.end(), [&](const auto &other) {
+		return other.primary && !other.closing
+			   && (other.hasSession || !accountsWithSession);
+	});
 }
 
 [[nodiscard]] constexpr bool

@@ -73,20 +73,24 @@ static_assert(!std::is_default_constructible_v<Main::PendingLinkedServer>);
 static_assert(!std::is_aggregate_v<Main::PendingLinkedServer>);
 static_assert(!std::is_default_constructible_v<Storage::AccountsWriteSnapshot>);
 
-// The last logout closes its window while a linked server window is open.
-TEST_CASE(SignedOutWindowKeepsTheAppRunningWhenNoAccountIsSignedIn) {
+TEST_CASE(LastLogoutWithALinkedServerWindowOpenKeepsTheAppRunning) {
 	using Main::details::OtherWindowKeepsAppRunning;
-	CHECK(OtherWindowKeepsAppRunning(true, false, false, false));
-	CHECK(!OtherWindowKeepsAppRunning(false, false, false, false));
-	CHECK(!OtherWindowKeepsAppRunning(true, true, false, false));
+	// The only account logged out and the linked server's window is open.
+	CHECK(OtherWindowKeepsAppRunning({{.primary = true}}, 0));
+	CHECK(!OtherWindowKeepsAppRunning({}, 0));
+	CHECK(!OtherWindowKeepsAppRunning({{.primary = false}}, 0));
+	CHECK(!OtherWindowKeepsAppRunning({{.primary = true, .closing = true}}, 0));
 }
 
 TEST_CASE(OnlySignedInWindowKeepsTheAppRunningBesideASignedInAccount) {
 	using Main::details::OtherWindowKeepsAppRunning;
-	CHECK(OtherWindowKeepsAppRunning(true, false, true, true));
-	CHECK(!OtherWindowKeepsAppRunning(true, false, false, true));
-	CHECK(!OtherWindowKeepsAppRunning(false, false, true, true));
-	CHECK(!OtherWindowKeepsAppRunning(true, true, true, true));
+	CHECK(OtherWindowKeepsAppRunning(
+		{{.primary = true}, {.primary = true, .hasSession = true}}, 1));
+	// The signed-in account need not have a window of its own.
+	CHECK(!OtherWindowKeepsAppRunning({{.primary = true}}, 1));
+	CHECK(!OtherWindowKeepsAppRunning({{.hasSession = true}}, 1));
+	CHECK(!OtherWindowKeepsAppRunning(
+		{{.primary = true, .closing = true, .hasSession = true}}, 1));
 }
 
 TEST_CASE(SignupInviteSlotSelectionSkipsSessionedAccounts) {
@@ -1184,6 +1188,141 @@ TEST_CASE(ScheduledAccountsWriteWaitsForThePasscodeRemoval) {
 	CHECK(restarted.local().start(QByteArray())
 		  == Storage::StartResult::Success);
 	CHECK(!restarted.local().hasLocalPasscode());
+	CHECK_EQ(int(restarted.accounts().size()), 2);
+}
+
+// The held list write must not start between two queued passcode changes: its
+// snapshot would supersede the second one.
+TEST_CASE(ScheduledAccountsWriteWaitsForAQueuedPasscodeChange) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"passcode-queued-with-scheduled-write"_q;
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		auto passcodeWorkers = std::vector<Fn<void()>>();
+		domain.local().setAccountsWriteAsyncRunnerForTest([&](Fn<void()> task) {
+			passcodeWorkers.push_back(std::move(task));
+		});
+		auto first = std::optional<Storage::PasscodeChangeResult>();
+		auto second = std::optional<Storage::PasscodeChangeResult>();
+		domain.local().setPasscodeAsync(
+			"first passcode",
+			[&](Storage::PasscodeChangeResult result) { first = result; });
+		auto listWorkers = std::vector<Fn<void()>>();
+		Main::DomainTestAccess::scheduleWriteAccounts(
+			domain,
+			[&](Fn<void()> task) { listWorkers.push_back(std::move(task)); });
+		domain.local().setPasscodeAsync(
+			"second passcode",
+			[&](Storage::PasscodeChangeResult result) { second = result; });
+		auto reached = false;
+		crl::on_main([&] { reached = true; });
+		CHECK(ProcessEventsUntil([&] { return reached; }));
+		CHECK(listWorkers.empty());
+		CHECK_EQ(int(passcodeWorkers.size()), 1);
+		if (passcodeWorkers.size() != 1) {
+			return;
+		}
+
+		std::thread(base::take(passcodeWorkers[0])).join();
+		CHECK(ProcessEventsUntil([&] { return first.has_value(); }));
+		CHECK(first == Storage::PasscodeChangeResult::Saved);
+		CHECK(listWorkers.empty());
+		CHECK_EQ(int(passcodeWorkers.size()), 2);
+		if (passcodeWorkers.size() != 2) {
+			return;
+		}
+		// Added after the second change took its snapshot, so only the held
+		// write can save it.
+		domain.accountAddedInStorage({
+			.index = 1,
+			.account = std::make_unique<Main::Account>(&domain, dataName, 1),
+		});
+
+		std::thread(base::take(passcodeWorkers[1])).join();
+		CHECK(ProcessEventsUntil([&] { return second.has_value(); }));
+		CHECK(second == Storage::PasscodeChangeResult::Saved);
+		CHECK_EQ(int(listWorkers.size()), 1);
+		if (listWorkers.size() != 1) {
+			return;
+		}
+		std::thread(base::take(listWorkers[0])).join();
+		QCoreApplication::processEvents();
+	}
+	Storage::details::Sync();
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start("second passcode")
+		  == Storage::StartResult::Success);
+	CHECK_EQ(int(restarted.accounts().size()), 2);
+}
+
+TEST_CASE(ScheduledAccountsWriteRunsAfterAFailedPasscodeChange) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"passcode-failed-with-scheduled-write"_q;
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode("old passcode")
+			  == Storage::PasscodeChangeResult::Saved);
+		auto passcodeWorker = Fn<void()>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { passcodeWorker = std::move(task); });
+		auto changed = std::optional<Storage::PasscodeChangeResult>();
+		domain.local().setPasscodeAsync(
+			"new passcode",
+			[&](Storage::PasscodeChangeResult result) { changed = result; });
+		auto listWorkers = std::vector<Fn<void()>>();
+		const auto runList
+			= [&](Fn<void()> task) { listWorkers.push_back(std::move(task)); };
+		Main::DomainTestAccess::scheduleWriteAccounts(domain, runList);
+		auto reached = false;
+		crl::on_main([&] { reached = true; });
+		CHECK(ProcessEventsUntil([&] { return reached; }));
+		CHECK(listWorkers.empty());
+		CHECK(static_cast<bool>(passcodeWorker));
+		if (!passcodeWorker) {
+			return;
+		}
+		domain.accountAddedInStorage({
+			.index = 1,
+			.account = std::make_unique<Main::Account>(&domain, dataName, 1),
+		});
+		// A newer snapshot supersedes the passcode write, which then fails.
+		[[maybe_unused]] const auto newer
+			= domain.local().prepareAccountsWrite();
+
+		std::thread(base::take(passcodeWorker)).join();
+		CHECK(ProcessEventsUntil([&] { return changed.has_value(); }));
+		CHECK(changed == Storage::PasscodeChangeResult::WriteFailed);
+		CHECK_EQ(int(listWorkers.size()), 1);
+		if (listWorkers.size() != 1) {
+			return;
+		}
+		std::thread(base::take(listWorkers[0])).join();
+		QCoreApplication::processEvents();
+
+		// The finished write leaves later ones able to start.
+		Main::DomainTestAccess::scheduleWriteAccounts(domain, runList);
+		CHECK(ProcessEventsUntil([&] { return listWorkers.size() == 2; }));
+	}
+	Storage::details::Sync();
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start("old passcode")
+		  == Storage::StartResult::Success);
 	CHECK_EQ(int(restarted.accounts().size()), 2);
 }
 
