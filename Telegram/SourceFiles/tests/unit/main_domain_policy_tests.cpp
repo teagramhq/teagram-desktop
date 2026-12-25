@@ -1711,13 +1711,11 @@ TEST_CASE(FailedPasscodeRemovalAtLastLogoutKeepsTheLockAndLogsWhy) {
 		return;
 	}
 	std::thread(base::take(worker)).join();
-	auto logged = false;
-	CHECK(ProcessEventsUntil([&] {
-		logged = logged
-				 || Test::Unit::TakeCapturedLogs().contains(
-					 u"could not remove the passcode at last logout"_q);
-		return logged;
-	}));
+	// Taking the logs ends the capture, so wait for the result first.
+	CHECK(ProcessEventsUntil(
+		[&] { return !domain.local().passcodeChangePending(); }));
+	CHECK(Test::Unit::TakeCapturedLogs().contains(
+		u"could not remove the passcode at last logout"_q));
 	CHECK(app.locked);
 	CHECK(domain.local().hasLocalPasscode());
 }
@@ -2198,6 +2196,7 @@ TEST_CASE(UnremovableAccountsSaveFailureMarkerIsStillReported) {
 				return operation != Operation::Stat
 					   || !path.endsWith(u"accounts_save_failed"_q);
 			});
+		Test::Unit::ClearCapturedLogs();
 		CHECK(domain.local().consumeAccountsSaveFailureMarker());
 		CHECK(Test::Unit::TakeCapturedLogs().contains(u"whose marker stays"_q));
 	}
