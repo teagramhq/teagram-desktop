@@ -54,6 +54,25 @@ TEST_CASE(SignupInviteSlotSelectionRequiresAnUnsessionedDefaultOriginSlot) {
 	}
 }
 
+TEST_CASE(SignupInviteSlotSelectionSkipsPendingSessions) {
+	using Main::details::SelectSignupInviteSlot;
+	using Main::details::SignupInviteSlot;
+
+	auto slots = std::vector<SignupInviteSlot>{
+		{.sessionPending = true,
+		 .sameEnvironment = true,
+		 .defaultServer = true},
+		{.sameEnvironment = true, .defaultServer = true},
+	};
+	const auto selected = SelectSignupInviteSlot(slots);
+	CHECK(selected.has_value());
+	if (selected) {
+		CHECK(*selected == 1U);
+	}
+	slots.pop_back();
+	CHECK(!SelectSignupInviteSlot(slots).has_value());
+}
+
 TEST_CASE(SignupInviteMayBeRetainedOnlyBeforeEnrollmentOrOnDefaultOrigin) {
 	using Main::details::CanReceiveDefaultServerSignupInvite;
 

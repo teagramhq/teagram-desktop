@@ -15,6 +15,7 @@ namespace Main::details {
 
 struct SignupInviteSlot {
 	bool hasSession = false;
+	bool sessionPending = false;
 	bool sameEnvironment = false;
 	bool defaultServer = false;
 	bool blocked = false;
@@ -49,8 +50,8 @@ CanReceiveDefaultServerSignupInvite(bool hasCustomServer, bool defaultServer,
 SelectSignupInviteSlot(const std::vector<SignupInviteSlot> &slots) {
 	for (auto i = std::size_t(0); i != slots.size(); ++i) {
 		const auto &slot = slots[i];
-		if (!slot.hasSession && slot.sameEnvironment && slot.defaultServer
-			&& !slot.blocked) {
+		if (!slot.hasSession && !slot.sessionPending && slot.sameEnvironment
+			&& slot.defaultServer && !slot.blocked) {
 			return i;
 		}
 	}

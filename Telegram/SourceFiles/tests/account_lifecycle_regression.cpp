@@ -42,6 +42,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/click_handler_types.h"
 #include "core/core_settings.h"
 #include "core/deep_links/deep_links_router.h"
+#include "core/fragment_link_v1.h"
 #include "core/local_url_conversion.h"
 #include "core/local_url_handlers.h"
 #include "core/mac_protected_path_runtime.h"
@@ -132,6 +133,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_auth_key.h"
 #include "mtproto/mtproto_config.h"
 #include "mtproto/mtproto_response.h"
+#include "mtproto/mtproto_server_discovery.h"
 #include "mtproto/mtproto_server_enrollment.h"
 #include "mtproto/sender.h"
 #include "payments/payments_checkout_process.h"
@@ -3946,6 +3948,148 @@ RestartDomain(Main::Domain &domain,
 		QDir(path).removeRecursively();
 	}
 	return passed && domain.accounts().size() == 1;
+}
+
+[[nodiscard]] bool SignupInviteSkipsRestoringAccount() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto environment = MTP::Environment::Production;
+	const auto origin = MTP::DefaultTeagramServerDiscoveryOrigin();
+	const auto secret = QByteArray(32, 's');
+	const auto invite = QString::fromLatin1(secret.toHex());
+	const auto fragment = Core::FragmentLinkV1::Encode({
+		.type = Core::FragmentLinkV1::Type::SignUpInvite,
+		.secret = secret,
+	});
+	if (!fragment) {
+		return false;
+	}
+	const auto pinDefaultServer = [&](not_null<Main::Account *> account) {
+		return account->mtp().dcOptions().setCustomServer(MTP::CustomServer{
+				   .dcId = 2,
+				   .ip = "127.0.0.1",
+				   .port = 8443,
+				   .key = RegressionServerKey(),
+				   .serverSelection = "server.teagram.io",
+				   .discoveryPolicy = MTP::ServerDiscoveryPolicy::PublicHttps,
+				   .discoveryOrigin = origin.toStdString(),
+			   })
+			   && account->local().writeMtpConfig(true);
+	};
+
+	const auto restoring = domain.add(environment);
+	restoring->mtp().stopForServerEnrollment();
+	if (!pinDefaultServer(restoring)) {
+		return false;
+	}
+	restoring->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x4C));
+	const auto userId = UserId(54563);
+	restoring->setSessionUserId(userId);
+	if (!restoring->createSession(RegressionUser(userId, true, QString()),
+								  std::make_unique<Main::SessionSettings>())) {
+		return false;
+	}
+	domain.activate(restoring);
+	QCoreApplication::processEvents();
+
+	auto release = Fn<void()>();
+	auto writesPaused = false;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &writesPaused)
+		|| domain.accounts().size() != 1) {
+		return false;
+	}
+	const auto held = &domain.active();
+	if (!held->storedSessionRestorePending()) {
+		return false;
+	}
+	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+		*held, [&](Fn<void()> resume) { release = std::move(resume); });
+	const auto weakHeld = base::make_weak(held);
+	const auto resetHold = gsl::finally([&] {
+		if (const auto strong = weakHeld.get()) {
+			AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+				*strong, nullptr);
+		}
+	});
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			static_cast<void>(Storage::details::Sync());
+			return bool(release);
+		})) {
+		return false;
+	}
+	const auto untouched
+		= [&] { return held->takePendingSignupInvite().secret.isEmpty(); };
+	const auto failed = [](const char *step) {
+		std::fprintf(stderr, "Signup invite restore regression: %s\n", step);
+		return false;
+	};
+
+	if (!Core::TryOpenFragmentLinkV1(u"https://web.teagram.io/"_q + *fragment,
+									 {})
+		|| domain.accounts().size() != 2 || &domain.active() == held
+		|| !untouched()) {
+		return failed("a link opened before any restore reached the pending "
+					  "account.");
+	}
+	const auto fresh = &domain.active();
+	fresh->mtp().stopForServerEnrollment();
+	const auto other = domain.add(environment);
+	other->mtp().stopForServerEnrollment();
+	if (int(domain.accounts().size()) != domain.maxAccounts()) {
+		return failed("could not reach the account limit.");
+	}
+	if (domain.addActivated(environment, false, invite, origin)
+		|| &domain.active() != fresh || !untouched()) {
+		return failed("the account limit was not reported.");
+	}
+	domain.activate(other);
+	if (!domain.addActivated(environment) || &domain.active() != fresh) {
+		return failed("adding an account reused the pending one.");
+	}
+	if (!pinDefaultServer(other)
+		|| !domain.addActivated(environment, false, invite, origin)
+		|| &domain.active() != other.get() || !untouched()) {
+		return failed("the invite did not reach the free slot.");
+	}
+
+	domain.activate(fresh);
+	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(*held,
+																   nullptr);
+	base::take(release)();
+	if (!WaitForRegressionCondition([&] {
+			static_cast<void>(Storage::details::Sync());
+			return !held->sessionPending();
+		})) {
+		return false;
+	}
+	const auto path = held->local().basePath();
+	held->forcedLogOut();
+	if (!WaitForRegressionCondition([&] {
+			const auto strong = weakHeld.get();
+			return !strong || !strong->authorizationResetPending();
+		})) {
+		return false;
+	}
+	static_cast<void>(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	const auto clean = domain.add(environment);
+	domain.activate(clean);
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	QDir(path).removeRecursively();
+	return domain.accounts().size() == 1;
 }
 
 [[nodiscard]] bool PendingSessionRejectsForcedLogout(Main::Domain &domain) {
@@ -12086,6 +12230,7 @@ struct NativeLifecycleResults {
 			"username-mismatch-error-line",
 			"stored-session-without-main-dc-key",
 			"saved-windows-session-restore",
+			"signup-invite-pending-restore",
 			"logout-cleanup-failure-message",
 			"legacy-cleanup-symlink",
 			"cache-callback-timeout",
@@ -22206,6 +22351,12 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		  && !shouldInjectFailure("saved-windows-session-restore");
 	nativeLifecycleResults->Report("saved-windows-session-restore",
 								   savedWindowsRestorePassed);
+	nativeLifecycleResults->StartCase("signup-invite-pending-restore");
+	const auto signupInviteRestorePassed
+		= SignupInviteSkipsRestoringAccount()
+		  && !shouldInjectFailure("signup-invite-pending-restore");
+	nativeLifecycleResults->Report("signup-invite-pending-restore",
+								   signupInviteRestorePassed);
 	nativeLifecycleResults->StartCase("logout-cleanup-failure-message");
 	const auto logoutCleanupMessagePassed
 		= LogoutCleanupFailureShowsLocalSaveError()

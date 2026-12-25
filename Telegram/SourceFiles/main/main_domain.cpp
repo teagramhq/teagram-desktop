@@ -367,7 +367,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 		return true;
 	} else if (signupInviteSecret.isEmpty()) {
 		for (auto &[index, account] : accounts()) {
-			if (!account->sessionExists()
+			if (!account->sessionExists() && !account->sessionPending()
 				&& account->mtp().environment() == environment) {
 				added(account.get());
 				return true;
@@ -383,6 +383,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			const auto pin = config.customServer();
 			slots.push_back({
 				.hasSession = account->sessionExists(),
+				.sessionPending = account->sessionPending(),
 				.sameEnvironment = account->mtp().environment() == environment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
 				.blocked = config.blocked(),

@@ -96,6 +96,9 @@ public:
 	[[nodiscard]] bool sessionCreationPending() const {
 		return bool(_pendingSessionCreation);
 	}
+	[[nodiscard]] bool sessionPending() const {
+		return sessionCreationPending() || storedSessionRestorePending();
+	}
 	[[nodiscard]] bool serverReenrollmentQueued() const {
 		return _serverReenrollmentsQueued != 0;
 	}
