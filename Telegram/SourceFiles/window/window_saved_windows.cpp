@@ -828,24 +828,7 @@ bool SavedWindows::worthOffering() const {
 	return (_toRestore.size() > 1);
 }
 
-void SavedWindows::beginRestore() {
-	if (_restoring || Core::Quitting()) {
-		return;
-	}
-	hideOffer();
-	_restoring = true;
-	if (!_undecided.empty()) {
-		_toRestore.insert(
-			begin(_toRestore),
-			std::make_move_iterator(begin(_undecided)),
-			std::make_move_iterator(end(_undecided)));
-		_undecided.clear();
-	}
-	details::StartSavedWindowsAsSessionsRestore(
-		_toRestore, [=](const SavedWindow &data) { return accountFor(data); },
-		[=](SavedWindow &&data) { startStep(std::move(data)); },
-		[=] { checkRestoreFinished(); }, this, _lifetime);
-}
+bool SavedWindows::quitting() const { return Core::Quitting(); }
 
 void SavedWindows::discardRestore() {
 	hideOffer();

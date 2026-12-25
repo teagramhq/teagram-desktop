@@ -115,47 +115,70 @@ RewriteSavedWindowsOnLocalPasscodeEnable(not_null<Storage::Domain *> domain,
 			lifetime);
 }
 
-// A window whose account is still restoring its session stays queued until
-// that account reports the outcome. The queue stays whole while windows
-// start, so restoration isn't seen as done.
-template <typename AccountFor, typename Start, typename Finished,
-		  typename Guard>
-void StartSavedWindowsAsSessionsRestore(std::vector<SavedWindow> &queued,
-										AccountFor accountFor, Start start,
-										Finished finished, Guard *guard,
-										rpl::lifetime &lifetime) {
-	const auto startReady = [=, &queued] {
+// SavedWindows::beginRestore lives here so the unit test runs the same code:
+// test_unit doesn't link the rest of that class. A window whose account is
+// still restoring its session stays queued until that account reports the
+// outcome. The queue stays whole while windows start, so restoration isn't
+// seen as done.
+template <typename Host> class SavedWindowsRestore {
+  protected:
+	void beginRestore() {
+		const auto host = static_cast<Host *>(this);
+		if (host->_restoring || host->quitting()) {
+			return;
+		}
+		host->hideOffer();
+		host->_restoring = true;
+		if (!host->_undecided.empty()) {
+			host->_toRestore.insert(
+				begin(host->_toRestore),
+				std::make_move_iterator(begin(host->_undecided)),
+				std::make_move_iterator(end(host->_undecided)));
+			host->_undecided.clear();
+		}
+		startReady();
+
+		auto accounts = base::flat_set<decltype(host->accountFor(
+			host->_toRestore.front()))>();
+		for (const auto &data : host->_toRestore) {
+			const auto account = host->accountFor(data);
+			if (!account || !accounts.emplace(account).second) {
+				continue;
+			}
+			rpl::merge(account->sessionRestored(),
+					   account->sessionRestoreFailed())
+				| rpl::take(1)
+				| rpl::on_next(
+					[this, host] {
+						crl::on_main(host, [this] { startReady(); });
+					},
+					host->_lifetime);
+		}
+	}
+
+  private:
+	void startReady() {
+		const auto host = static_cast<Host *>(this);
 		auto waiting = std::vector<SavedWindow>();
-		auto list = queued;
+		auto list = host->_toRestore;
 		for (auto &data : list) {
-			const auto account = accountFor(data);
+			const auto account = host->accountFor(data);
 			if (account && account->storedSessionRestorePending()) {
 				waiting.push_back(std::move(data));
 			} else {
-				start(std::move(data));
+				host->startStep(std::move(data));
 			}
 		}
-		queued = std::move(waiting);
-		finished();
-	};
-	startReady();
-
-	auto accounts = base::flat_set<decltype(accountFor(queued.front()))>();
-	for (const auto &data : queued) {
-		const auto account = accountFor(data);
-		if (!account || !accounts.emplace(account).second) {
-			continue;
-		}
-		rpl::merge(account->sessionRestored(), account->sessionRestoreFailed())
-			| rpl::take(1)
-			| rpl::on_next([=] { crl::on_main(guard, startReady); }, lifetime);
+		host->_toRestore = std::move(waiting);
+		host->checkRestoreFinished();
 	}
-}
+};
 
 } // namespace details
 
-class SavedWindows final : public base::has_weak_ptr {
-public:
+class SavedWindows final : public base::has_weak_ptr,
+						   private details::SavedWindowsRestore<SavedWindows> {
+  public:
 	explicit SavedWindows(not_null<Core::Application*> app);
 	~SavedWindows();
 
@@ -176,89 +199,79 @@ public:
 	-> std::optional<Core::WindowPosition>;
 
 private:
-	struct Step;
-	struct BatchResolve;
+  friend class details::SavedWindowsRestore<SavedWindows>;
 
-	void save();
-	[[nodiscard]] QByteArray collect() const;
-	[[nodiscard]] std::optional<SavedWindow> serializeWindow(
-		not_null<Controller*> window) const;
+  struct Step;
+  struct BatchResolve;
 
-	void maybeBeginRestore();
-	void maybeOfferRestore();
-	void hideOffer();
-	[[nodiscard]] bool worthOffering() const;
-	void markAsked(bool restore);
-	void beginRestore();
-	void discardRestore();
-	void stashUndecided();
-	void startStep(SavedWindow &&data);
-	[[nodiscard]] Step *stepById(int stepId) const;
-	[[nodiscard]] QString shellTitle(
-		const SavedWindow &data,
-		not_null<Main::Session*> session) const;
-	void createShell(not_null<Step*> step);
-	void queueFinishStep(int stepId);
-	void finishStep(not_null<Step*> step);
-	void finishStepWhenUnlocked(not_null<Step*> step);
-	void abortStep(not_null<Step*> step, bool intoClosed);
-	void markUnavailable(std::unique_ptr<Step> step);
-	void pushClosed(SavedWindow &&data, RestoreShell *shell);
-	void checkRestoreFinished();
-	void finishRestore();
-	void createWindow(const Step &step);
-	void ensureStepWindow(
-		not_null<Step*> step,
-		SeparateId id,
-		Core::WindowPosition position);
-	void replayChats(
-		not_null<Controller*> window,
-		not_null<SessionController*> controller,
-		const Step &step,
-		Data::Thread *windowThread);
-	void resolveSlot(not_null<Step*> step, int index);
-	void waitPeer(
-		not_null<Step*> step,
-		PeerId peerId,
-		Fn<void(PeerData*)> done);
+  void save();
+  [[nodiscard]] QByteArray collect() const;
+  [[nodiscard]] std::optional<SavedWindow>
+  serializeWindow(not_null<Controller *> window) const;
 
-	[[nodiscard]] Main::Account *accountFor(const SavedWindow &data) const;
-	[[nodiscard]] Main::Session *sessionFor(const SavedWindow &data) const;
-	[[nodiscard]] not_null<BatchResolve*> ensureBatchResolve(
-		not_null<Main::Session*> session);
-	[[nodiscard]] bool batchResolveDone(
-		not_null<Main::Session*> session) const;
-	[[nodiscard]] bool batchResolveCovered(
-		not_null<Main::Session*> session,
-		PeerId peerId) const;
-	void rearmBatchResolve(not_null<Main::Session*> session);
-	void sendBatchResolve(not_null<Main::Session*> session);
-	void sendNextBatchRequest(not_null<Main::Session*> session);
+  void maybeBeginRestore();
+  void maybeOfferRestore();
+  void hideOffer();
+  [[nodiscard]] bool worthOffering() const;
+  void markAsked(bool restore);
+  [[nodiscard]] bool quitting() const;
+  void discardRestore();
+  void stashUndecided();
+  void startStep(SavedWindow &&data);
+  [[nodiscard]] Step *stepById(int stepId) const;
+  [[nodiscard]] QString shellTitle(const SavedWindow &data,
+								   not_null<Main::Session *> session) const;
+  void createShell(not_null<Step *> step);
+  void queueFinishStep(int stepId);
+  void finishStep(not_null<Step *> step);
+  void finishStepWhenUnlocked(not_null<Step *> step);
+  void abortStep(not_null<Step *> step, bool intoClosed);
+  void markUnavailable(std::unique_ptr<Step> step);
+  void pushClosed(SavedWindow &&data, RestoreShell *shell);
+  void checkRestoreFinished();
+  void finishRestore();
+  void createWindow(const Step &step);
+  void ensureStepWindow(not_null<Step *> step, SeparateId id,
+						Core::WindowPosition position);
+  void replayChats(not_null<Controller *> window,
+				   not_null<SessionController *> controller, const Step &step,
+				   Data::Thread *windowThread);
+  void resolveSlot(not_null<Step *> step, int index);
+  void waitPeer(not_null<Step *> step, PeerId peerId,
+				Fn<void(PeerData *)> done);
 
-	const not_null<Core::Application*> _app;
-	base::Timer _saveTimer;
+  [[nodiscard]] Main::Account *accountFor(const SavedWindow &data) const;
+  [[nodiscard]] Main::Session *sessionFor(const SavedWindow &data) const;
+  [[nodiscard]] not_null<BatchResolve *>
+  ensureBatchResolve(not_null<Main::Session *> session);
+  [[nodiscard]] bool batchResolveDone(not_null<Main::Session *> session) const;
+  [[nodiscard]] bool batchResolveCovered(not_null<Main::Session *> session,
+										 PeerId peerId) const;
+  void rearmBatchResolve(not_null<Main::Session *> session);
+  void sendBatchResolve(not_null<Main::Session *> session);
+  void sendNextBatchRequest(not_null<Main::Session *> session);
 
-	std::vector<SavedWindow> _toRestore;
-	std::vector<SavedWindow> _undecided;
-	std::vector<SavedWindow> _closed;
-	std::vector<std::unique_ptr<Step>> _steps;
-	std::vector<std::unique_ptr<RestoreShell>> _deadShells;
-	base::flat_map<
-		Main::Session*,
-		std::unique_ptr<BatchResolve>> _batches;
-	std::optional<Core::WindowPosition> _restorePosition;
-	Fn<void()> _hideOffer;
-	int _stepIdCounter = 0;
-	bool _domainReady = false;
-	bool _offered = false;
-	bool _announceOnFinish = false;
-	bool _activatedOnce = false;
-	bool _deferUntilActivated = false;
-	bool _restoring = false;
-	bool _restoreFinished = false;
+  const not_null<Core::Application *> _app;
+  base::Timer _saveTimer;
 
-	rpl::lifetime _lifetime;
+  std::vector<SavedWindow> _toRestore;
+  std::vector<SavedWindow> _undecided;
+  std::vector<SavedWindow> _closed;
+  std::vector<std::unique_ptr<Step>> _steps;
+  std::vector<std::unique_ptr<RestoreShell>> _deadShells;
+  base::flat_map<Main::Session *, std::unique_ptr<BatchResolve>> _batches;
+  std::optional<Core::WindowPosition> _restorePosition;
+  Fn<void()> _hideOffer;
+  int _stepIdCounter = 0;
+  bool _domainReady = false;
+  bool _offered = false;
+  bool _announceOnFinish = false;
+  bool _activatedOnce = false;
+  bool _deferUntilActivated = false;
+  bool _restoring = false;
+  bool _restoreFinished = false;
 
+  rpl::lifetime _lifetime;
 };
 
 } // namespace Window

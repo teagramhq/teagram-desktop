@@ -140,59 +140,97 @@ class RestoringAccount final {
 	bool _pending = false;
 };
 
+class RestoreHost final
+	: public base::has_weak_ptr,
+	  public Window::details::SavedWindowsRestore<RestoreHost> {
+  public:
+	using SavedWindowsRestore::beginRestore;
+
+	[[nodiscard]] bool quitting() const { return _quitting; }
+	void hideOffer() { ++_offersHidden; }
+	[[nodiscard]] RestoringAccount *
+	accountFor(const Window::SavedWindow &data) {
+		switch (data.accountIndex) {
+		case 0:
+			return &_restored;
+		case 1:
+			return &_failed;
+		case 2:
+			return &_ready;
+		}
+		return nullptr;
+	}
+	void startStep(Window::SavedWindow &&data) {
+		CHECK(!_toRestore.empty());
+		_started.push_back(data.accountIndex);
+	}
+	void checkRestoreFinished() { ++_finishedChecks; }
+
+	RestoringAccount _restored{true};
+	RestoringAccount _failed{true};
+	RestoringAccount _ready{false};
+	std::vector<Window::SavedWindow> _toRestore;
+	std::vector<Window::SavedWindow> _undecided;
+	std::vector<int> _started;
+	int _offersHidden = 0;
+	int _finishedChecks = 0;
+	bool _restoring = false;
+	bool _quitting = false;
+	rpl::lifetime _lifetime;
+};
+
+[[nodiscard]] Window::SavedWindow WindowOfAccount(int accountIndex) {
+	auto result = Window::SavedWindow();
+	result.accountIndex = accountIndex;
+	return result;
+}
+
 } // namespace
 
 TEST_CASE(SavedWindowsWaitForTheirAccountsSessionRestore) {
-	const auto window = [](int accountIndex) {
-		auto result = Window::SavedWindow();
-		result.accountIndex = accountIndex;
-		return result;
-	};
-	auto restored = RestoringAccount(true);
-	auto failed = RestoringAccount(true);
-	auto ready = RestoringAccount(false);
-	auto queued = std::vector<Window::SavedWindow>{
-		window(0), window(1), window(2), window(0), window(3)};
-	auto started = std::vector<int>();
-	auto finishedChecks = 0;
-	auto guard = base::has_weak_ptr();
-	auto lifetime = rpl::lifetime();
+	auto host = RestoreHost();
+	host._undecided = {WindowOfAccount(0)};
+	host._toRestore = {WindowOfAccount(1), WindowOfAccount(2),
+					   WindowOfAccount(0), WindowOfAccount(3)};
 	const auto deliver = [] { QCoreApplication::processEvents(); };
 
-	Window::details::StartSavedWindowsAsSessionsRestore(
-		queued,
-		[&](const Window::SavedWindow &data) -> RestoringAccount * {
-			switch (data.accountIndex) {
-			case 0:
-				return &restored;
-			case 1:
-				return &failed;
-			case 2:
-				return &ready;
-			}
-			return nullptr;
-		},
-		[&](Window::SavedWindow &&data) {
-			CHECK(!queued.empty());
-			started.push_back(data.accountIndex);
-		},
-		[&] { ++finishedChecks; }, &guard, lifetime);
+	host.beginRestore();
 
-	CHECK((started == std::vector<int>{2, 3}));
-	CHECK_EQ(int(queued.size()), 3);
-	CHECK_EQ(finishedChecks, 1);
+	CHECK(host._restoring);
+	CHECK_EQ(host._offersHidden, 1);
+	CHECK(host._undecided.empty());
+	CHECK((host._started == std::vector<int>{2, 3}));
+	CHECK_EQ(int(host._toRestore.size()), 3);
+	CHECK_EQ(host._finishedChecks, 1);
 
-	failed.finishRestore(false);
+	host.beginRestore();
+
+	CHECK_EQ(host._offersHidden, 1);
+	CHECK_EQ(host._finishedChecks, 1);
+
+	host._failed.finishRestore(false);
 	deliver();
 
-	CHECK((started == std::vector<int>{2, 3, 1}));
-	CHECK_EQ(int(queued.size()), 2);
-	CHECK_EQ(finishedChecks, 2);
+	CHECK((host._started == std::vector<int>{2, 3, 1}));
+	CHECK_EQ(int(host._toRestore.size()), 2);
+	CHECK_EQ(host._finishedChecks, 2);
 
-	restored.finishRestore(true);
+	host._restored.finishRestore(true);
 	deliver();
 
-	CHECK((started == std::vector<int>{2, 3, 1, 0, 0}));
-	CHECK(queued.empty());
-	CHECK_EQ(finishedChecks, 3);
+	CHECK((host._started == std::vector<int>{2, 3, 1, 0, 0}));
+	CHECK(host._toRestore.empty());
+	CHECK_EQ(host._finishedChecks, 3);
+}
+
+TEST_CASE(SavedWindowsAreNotRestoredWhileQuitting) {
+	auto host = RestoreHost();
+	host._quitting = true;
+	host._toRestore = {WindowOfAccount(2)};
+
+	host.beginRestore();
+
+	CHECK(!host._restoring);
+	CHECK(host._started.empty());
+	CHECK_EQ(int(host._toRestore.size()), 1);
 }
