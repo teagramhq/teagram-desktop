@@ -856,6 +856,7 @@ bool Account::writeServerReenrollmentTombstone(
 		_dataNameKey, globalPath, _databasePath, webviewBots, webviewOther,
 		_localKey, accepted, failWrite);
 	if (accepted.fingerprint) {
+		++_acceptedServerKeyWrites;
 		readHasAcceptedServerKey();
 	}
 	if (written) {
@@ -924,15 +925,19 @@ void Account::clearAcceptedServerFingerprintAsync(
 	runAcceptedServerKeyTask(
 		[weak = base::make_weak(this), dataNameKey = _dataNameKey,
 		 globalPath = BaseGlobalPath(), localKey = _localKey, destination,
-		 recorded, operation, done = std::move(done)]() mutable {
+		 recorded, operation, writes = _acceptedServerKeyWrites,
+		 done = std::move(done)]() mutable {
 			const auto removed = RemoveAcceptedServerKey(
 				dataNameKey, globalPath, localKey, destination, recorded);
 			const auto remains = FileVariantsExist(
 				globalPath + AcceptedServerKeyName(dataNameKey));
-			crl::on_main(weak, [weak, removed, remains,
+			crl::on_main(weak, [weak, removed, remains, writes,
 								done = std::move(done)]() mutable {
-				// An acceptance being written now sets the flag itself.
-				if (remains || !weak->_serverReenrollmentWritePending) {
+				// |remains| is stale once a later acceptance is stored, and
+				// one being written now sets the flag itself.
+				if (remains
+					|| (writes == weak->_acceptedServerKeyWrites
+						&& !weak->_serverReenrollmentWritePending)) {
 					weak->_hasAcceptedServerKey = remains;
 				}
 				done(removed);
@@ -992,6 +997,7 @@ void Account::writeServerReenrollmentTombstoneAsync(AcceptedServerKey accepted,
 			  crl::on_main(weak, [weak, written, pending, stored,
 								  done = std::move(done)]() mutable {
 				  if (stored) {
+					  ++weak->_acceptedServerKeyWrites;
 					  weak->_hasAcceptedServerKey = true;
 				  }
 				  weak->setServerReenrollmentPendingCache(pending);

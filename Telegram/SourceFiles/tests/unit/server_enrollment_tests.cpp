@@ -1884,6 +1884,52 @@ TEST_CASE(DelayedAcceptedServerKeyCleanupKeepsALaterAcceptance) {
 		  == std::optional<uint64>(later));
 }
 
+// The cleanup found no record, and its result arrives only after a later
+// acceptance has been stored.
+TEST_CASE(StaleAcceptedServerKeyCleanupResultKeepsALaterAcceptance) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	auto account = std::make_unique<Storage::Account>(
+		tdataPath + u"account/"_q, MakeEnrollmentStorageKey(),
+		MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
+		tdataPath + u"temp/"_q, tdataPath + u"database/"_q, quint64(73));
+	const auto server = std::string("beta.tailaa4918.ts.net|443");
+	const auto pinned = MakeEnrollmentServerKey()->fingerprint();
+	const auto later = pinned + 1;
+	CHECK(account->writeServerReenrollmentTombstone({server, pinned}));
+
+	auto task = Fn<void()>();
+	auto removed = std::optional<bool>();
+	account->setAcceptedServerKeyRunnerForTest(
+		[&](Fn<void()> value) { task = std::move(value); });
+	account->clearAcceptedServerFingerprintAsync(
+		server, pinned, [&](bool result) { removed = result; });
+	CHECK(static_cast<bool>(task));
+	if (!task) {
+		return;
+	}
+	std::thread(std::move(task)).join();
+	CHECK(!removed.has_value());
+	CHECK(account->writeServerReenrollmentTombstone({server, later}));
+	WaitForRecordOperation([&] { return removed.has_value(); });
+
+	CHECK(removed == std::optional<bool>(true));
+	CHECK(account->hasAcceptedServerKey());
+	CHECK(AcceptedFingerprint(*account, server)
+		  == std::optional<uint64>(later));
+}
+
 TEST_CASE(ServerDestinationIsTheNormalizedHostAndPort) {
 	auto legacy = MakeEndpointRefreshPin("100.124.236.66");
 	legacy.serverSelection.clear();

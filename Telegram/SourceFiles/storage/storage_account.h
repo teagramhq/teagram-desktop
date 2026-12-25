@@ -490,6 +490,7 @@ private:
 	bool _serverForgetBlocked = false;
 	bool _serverReenrollmentPending = false;
 	bool _hasAcceptedServerKey = false;
+	uint32 _acceptedServerKeyWrites = 0;
 	bool _serverReenrollmentWritePending = false;
 	bool _serverReenrollmentCleanupInProgress = false;
 
