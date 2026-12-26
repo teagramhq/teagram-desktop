@@ -194,6 +194,13 @@ class Account final : public base::has_weak_ptr {
 	// For a new account: drops the records left under the same data name.
 	// Never waits for the disk; later record tasks run after it.
 	void discardStaleServerRecords();
+	// True from discardStaleServerRecords() until the wipe marker is gone.
+	[[nodiscard]] bool staleServerRecordsPending() const {
+		return _staleServerRecordsPending.current();
+	}
+	[[nodiscard]] rpl::producer<bool> staleServerRecordsPendingValue() const {
+		return _staleServerRecordsPending.value();
+	}
 	// True from the accepted wipe until that key is pinned. Never reads disk.
 	[[nodiscard]] bool hasAcceptedServerKey() const {
 		return _hasAcceptedServerKey;
@@ -503,6 +510,7 @@ private:
 	bool _serverForgetBlocked = false;
 	bool _serverReenrollmentPending = false;
 	bool _hasAcceptedServerKey = false;
+	rpl::variable<bool> _staleServerRecordsPending = false;
 	rpl::variable<bool> _staleServerMarkerStuck = false;
 	uint32 _acceptedServerKeyWrites = 0;
 	bool _serverReenrollmentWritePending = false;

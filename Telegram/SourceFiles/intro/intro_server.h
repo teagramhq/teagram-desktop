@@ -83,6 +83,15 @@ inline void SubmitSavedServer(ServerStepMode mode,
 	continueToUsername();
 }
 
+// A wipe marker left under a new account's data name blocks its session at
+// restart, so nothing may resume the account until the marker is gone.
+template <typename Store, typename Submit>
+void SubmitAfterServerCleanup(const Store &store, Submit &&submit) {
+	if (!store.staleServerRecordsPending()) {
+		std::forward<Submit>(submit)();
+	}
+}
+
 template <typename Show, typename Restart>
 void ShowServerReenrollmentFailure(Show &&show, Restart &&restart) {
 	std::forward<Show>(show)(
@@ -211,6 +220,7 @@ private:
 	void setupBound();
 	void switchToBound();
 	void switchToSelection();
+	void holdContinueForServerCleanup();
 	void showStaleMarkerFailure();
 	void selectionChanged();
 	void submitSelection();

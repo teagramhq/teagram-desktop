@@ -153,6 +153,7 @@ ServerWidget::ServerWidget(
 	}, lifetime());
 	layoutContent();
 
+	holdContinueForServerCleanup();
 	account->local().staleServerMarkerStuckValue()
 		| rpl::filter([](bool stuck) { return stuck; })
 		| rpl::on_next([=] { showStaleMarkerFailure(); }, lifetime());
@@ -439,6 +440,23 @@ void ServerWidget::switchToSelection() {
 	layoutContent();
 }
 
+void ServerWidget::holdContinueForServerCleanup() {
+	if (!account().local().staleServerRecordsPending()) {
+		return;
+	}
+	_continue->setDisabled(true);
+	_savedContinue->setDisabled(true);
+	account().local().staleServerRecordsPendingValue()
+		| rpl::filter([](bool pending) { return !pending; }) | rpl::take(1)
+		| rpl::on_next(
+			[=] {
+				_continue->setDisabled(false);
+				_savedContinue->setDisabled(
+					!CanResumeSavedServer(serverStepState()));
+			},
+			lifetime());
+}
+
 // The linked intro has no way back, so it has to say how to recover.
 void ServerWidget::showStaleMarkerFailure() {
 	cancelDiscovery();
@@ -509,7 +527,8 @@ void ServerWidget::submit() {
 			= CustomServerEndpoint(account().mtp().dcOptions().customServer());
 		goNext<UsernameWidget>();
 	};
-	SubmitSavedServer(state, show, next);
+	SubmitAfterServerCleanup(account().local(),
+							 [&] { SubmitSavedServer(state, show, next); });
 }
 
 void ServerWidget::cancelled() {
@@ -625,6 +644,9 @@ QString ServerWidget::selectionError(MTP::ServerSelectionStatus status) const {
 }
 
 void ServerWidget::submitSelection() {
+	if (account().local().staleServerRecordsPending()) {
+		return;
+	}
 	if (serverStepState() == ServerStepMode::ReenrollmentPending) {
 		refreshMode();
 		return;

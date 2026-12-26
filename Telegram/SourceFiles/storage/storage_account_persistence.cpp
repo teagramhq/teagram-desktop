@@ -910,6 +910,7 @@ void Account::discardStaleServerRecords() {
 	// Nothing was accepted for this account yet. A UI thread caller must not
 	// wait here: another account may hold the record lock through a slow write.
 	_hasAcceptedServerKey = false;
+	_staleServerRecordsPending = true;
 	const auto operation = details::BeginWriteOperation();
 	if (!operation) {
 		LOG(("Storage Error: shutting down, stale server records stay."));
@@ -926,10 +927,9 @@ void Account::discardStaleServerRecords() {
 		}
 		const auto markerRemoved = RemoveFileVariants(
 			globalPath, ServerReenrollmentTombstoneName(dataNameKey));
-		if (keyRemoved && markerRemoved) {
-			return;
+		if (!keyRemoved || !markerRemoved) {
+			LOG(("Storage Error: could not remove stale server records."));
 		}
-		LOG(("Storage Error: could not remove stale server records."));
 		crl::on_main(weak, [weak, keyRemoved, markerRemoved] {
 			if (!keyRemoved) {
 				weak->_hasAcceptedServerKey = true;
@@ -937,6 +937,8 @@ void Account::discardStaleServerRecords() {
 			if (!markerRemoved) {
 				weak->setServerReenrollmentPendingCache(true);
 				weak->_staleServerMarkerStuck = true;
+			} else {
+				weak->_staleServerRecordsPending = false;
 			}
 		});
 	});
