@@ -57,11 +57,18 @@ enum class SystemSettingsType {
 void SetApplicationIcon(const QIcon &icon);
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 [[nodiscard]] bool SetApplicationIcon(const QImage &image);
+// Reads and hashes the bundle's custom icon, so call it off the main thread.
+// Zero without one, empty when it can't be read.
+[[nodiscard]] std::optional<uint64> ApplicationBundleIconDigest();
+// False when the protected path policy keeps Teagram from the bundle's icon.
+[[nodiscard]] bool ApplicationBundleIconAccessAllowed();
 // A pick replaces whatever icon the bundle carries, except the rounded one.
+// Otherwise `current` decides, and is empty when the icon was not read.
 [[nodiscard]] Core::TeagramIconBundleUpdate
 UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 							Core::TeagramIconFileState written,
-							bool roundIconActive, bool picked);
+							bool roundIconActive, bool picked,
+							std::optional<uint64> current);
 #endif
 [[nodiscard]] QString SingleInstanceLocalServerName(const QString &hash,
 													QString *errorMessage

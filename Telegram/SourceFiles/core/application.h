@@ -394,6 +394,10 @@ private:
 	void processCreatedWindow(not_null<Window::Controller*> window);
 	void refreshApplicationIcon(Main::Session *session);
 	void updateApplicationIcon(bool iconPicked);
+	void refreshActiveApplicationIcon();
+#if defined Q_OS_MAC && !defined OS_MAC_STORE
+	void applyTeagramIcon(bool iconPicked, std::optional<uint64> current);
+#endif // Q_OS_MAC && !OS_MAC_STORE
 
 	friend void QuitAttempt();
 	void quitDelayed();
@@ -486,6 +490,8 @@ private:
 	// Decided when the bundle icon is updated, so switching accounts reads
 	// nothing from the disk.
 	std::optional<TeagramIconChoice> _teagramDockIcon;
+	// Drops the icon read of a request that a newer one has replaced.
+	int _teagramIconRequest = 0;
 
 	struct LeaveFilter {
 		std::vector<QPointer<QWidget>> registered;

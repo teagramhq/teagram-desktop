@@ -2248,17 +2248,52 @@ void Application::applyPickedApplicationIcon() { updateApplicationIcon(true); }
 
 void Application::updateApplicationIcon(bool iconPicked) {
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
+	const auto request = ++_teagramIconRequest;
+	auto &appSettings = settings();
+	// An automatic update has to know what the bundle carries. Reading and
+	// hashing it happens off the main thread.
+	const auto read = !iconPicked
+					  && !appSettings.macRoundIconDigest().has_value()
+					  && (ReadStoredTeagramIconChoice(appSettings)
+						  || ReadTeagramIconFileState(appSettings).written)
+					  && Platform::ApplicationBundleIconAccessAllowed();
+	if (read) {
+		auto apply = crl::guard(this, [=](std::optional<uint64> current) {
+			if (request == _teagramIconRequest) {
+				applyTeagramIcon(false, current);
+				refreshActiveApplicationIcon();
+			}
+		});
+		crl::async([apply = std::move(apply)]() mutable {
+			const auto current = Platform::ApplicationBundleIconDigest();
+			crl::on_main(
+				[=, apply = std::move(apply)]() mutable { apply(current); });
+		});
+	} else {
+		applyTeagramIcon(iconPicked, std::nullopt);
+	}
+#endif // Q_OS_MAC && !OS_MAC_STORE
+	refreshActiveApplicationIcon();
+}
+
+#if defined Q_OS_MAC && !defined OS_MAC_STORE
+void Application::applyTeagramIcon(bool iconPicked,
+								   std::optional<uint64> current) {
 	auto &appSettings = settings();
 	const auto stored = ReadStoredTeagramIconChoice(appSettings);
 	const auto round = appSettings.macRoundIconDigest().has_value();
 	const auto update = Platform::UpdateApplicationBundleIcon(
-		stored, ReadTeagramIconFileState(appSettings), round, iconPicked);
+		stored, ReadTeagramIconFileState(appSettings), round, iconPicked,
+		current);
 	if (update.written) {
 		WriteTeagramIconFileState(appSettings, *update.written);
 		saveSettingsDelayed();
 	}
 	_teagramDockIcon = TeagramDockIconChoice(stored, round, update.foreignIcon);
+}
 #endif // Q_OS_MAC && !OS_MAC_STORE
+
+void Application::refreshActiveApplicationIcon() {
 	const auto session = (domain().started() && domain().active().sessionExists())
 		? &domain().active().session()
 		: nullptr;

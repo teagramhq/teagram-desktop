@@ -45,11 +45,15 @@ inline constexpr auto kTeagramIconFileOwnedPreference
 	= std::string_view("teagram-icon-file-owned");
 inline constexpr auto kTeagramIconFileDigestPreference
 	= std::string_view("teagram-icon-file-digest");
+inline constexpr auto kTeagramIconFileChoicePreference
+	= std::string_view("teagram-icon-file-choice");
 
 struct TeagramIconFileWrite {
 	// Empty when the digest was not recorded: an earlier build wrote the icon,
 	// or the digest could not be read or parsed.
 	std::optional<unsigned long long> digest;
+	// The choice the icon was drawn for, empty when that was not recorded.
+	std::optional<TeagramIconChoice> choice;
 };
 
 // What Teagram last wrote as the bundle's custom Finder icon.
@@ -60,11 +64,22 @@ struct TeagramIconFileState {
 // A write is claimed even when its digest can't be read. That icon can't be
 // verified later, so only a new pick replaces it.
 [[nodiscard]] constexpr TeagramIconFileState
-TeagramIconFileStateAfterWrite(std::optional<unsigned long long> digest) {
+TeagramIconFileStateAfterWrite(std::optional<unsigned long long> digest,
+							   std::optional<TeagramIconChoice> choice
+							   = std::nullopt) {
 	if (!digest || !*digest) {
-		return {TeagramIconFileWrite()};
+		return {TeagramIconFileWrite{std::nullopt, choice}};
 	}
-	return {TeagramIconFileWrite{digest}};
+	return {TeagramIconFileWrite{digest, choice}};
+}
+
+// Whether the bundle already carries the icon written for this choice.
+[[nodiscard]] constexpr bool
+IsTeagramFileIconUpToDate(std::optional<unsigned long long> current,
+						  TeagramIconFileState state,
+						  TeagramIconChoice choice) {
+	return current && state.written && (state.written->digest == current)
+		   && (state.written->choice == choice);
 }
 
 struct TeagramIconBundleUpdate {
@@ -101,10 +116,10 @@ IsForeignTeagramFileIcon(std::optional<unsigned long long> current,
 [[nodiscard]] constexpr TeagramIconFileAction TeagramIconFileActionForChoice(
 	std::optional<TeagramIconChoice> stored, bool bundleWritable,
 	bool fileIconOwned, bool roundIconActive,
-	std::optional<bool> foreignFileIcon, bool picked) {
+	std::optional<bool> foreignFileIcon, bool picked, bool upToDate = false) {
 	if (!bundleWritable || roundIconActive) {
 		return TeagramIconFileAction::Skip;
-	} else if (!picked && foreignFileIcon.value_or(true)) {
+	} else if (!picked && (upToDate || foreignFileIcon.value_or(true))) {
 		return TeagramIconFileAction::Skip;
 	} else if (!stored) {
 		return fileIconOwned ? TeagramIconFileAction::Clear
@@ -226,8 +241,13 @@ ReadTeagramIconFileState(Settings &settings) {
 		= settings
 			  .template readPref<QByteArray>(kTeagramIconFileDigestPreference)
 			  .toULongLong(&ok);
-	return TeagramIconFileStateAfterWrite(ok ? std::make_optional(digest)
-											 : std::nullopt);
+	const auto choice
+		= settings.template readPref<int>(kTeagramIconFileChoicePreference, -1);
+	return TeagramIconFileStateAfterWrite(
+		ok ? std::make_optional(digest) : std::nullopt,
+		(choice >= 0 && choice < kTeagramIconChoiceCount)
+			? std::make_optional(static_cast<TeagramIconChoice>(choice))
+			: std::nullopt);
 }
 
 template <typename Settings>
@@ -239,6 +259,9 @@ void WriteTeagramIconFileState(Settings &settings, TeagramIconFileState state) {
 		kTeagramIconFileDigestPreference,
 		(written && written->digest) ? QByteArray::number(*written->digest)
 									 : QByteArray());
+	settings.template writePref<int>(
+		kTeagramIconFileChoicePreference,
+		(written && written->choice) ? static_cast<int>(*written->choice) : -1);
 }
 
 } // namespace Core

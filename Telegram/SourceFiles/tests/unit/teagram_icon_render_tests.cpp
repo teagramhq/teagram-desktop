@@ -27,12 +27,15 @@ struct TeagramIconPreferences {
 	std::optional<bool> legacyIsT;
 	bool fileIconOwned = false;
 	QByteArray fileIconDigest;
+	int fileIconChoice = -1;
 
 	template <typename Type>
 	Type readPref(std::string_view key, Type fallback = Type{}) const {
 		if constexpr (std::is_same_v<Type, int>) {
 			if (key == kTeagramIconChoicePreference) {
 				return savedChoice.value_or(fallback);
+			} else if (key == kTeagramIconFileChoicePreference) {
+				return fileIconChoice;
 			}
 		} else if constexpr (std::is_same_v<Type, bool>) {
 			if (key == kLegacyTeagramIconChoicePreference) {
@@ -52,6 +55,8 @@ struct TeagramIconPreferences {
 		if constexpr (std::is_same_v<Type, int>) {
 			if (key == kTeagramIconChoicePreference) {
 				savedChoice = value;
+			} else if (key == kTeagramIconFileChoicePreference) {
+				fileIconChoice = value;
 			}
 		} else if constexpr (std::is_same_v<Type, bool>) {
 			if (key == kLegacyTeagramIconChoicePreference) {
@@ -248,13 +253,41 @@ TEST_CASE(TeagramDockIconFollowsTheStoredChoice) {
 		  == TeagramIconChoice::TNavy);
 }
 
+TEST_CASE(TeagramFileIconAlreadyWrittenForTheChoiceIsNotRewritten) {
+	for (const auto choice : kTeagramIconPickerOrder) {
+		const auto state = TeagramIconFileStateAfterWrite(7, choice);
+		const auto upToDate = IsTeagramFileIconUpToDate(7, state, choice);
+		CHECK(upToDate);
+		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, true, false,
+													  false, false, upToDate)),
+				 Value(TeagramIconFileAction::Skip));
+		CHECK(TeagramDockIconChoice(choice, false, false) == choice);
+	}
+}
+
+TEST_CASE(TeagramFileIconIsWrittenWhenItIsNotTheOneForTheChoice) {
+	const auto state
+		= TeagramIconFileStateAfterWrite(7, TeagramIconChoice::TNavy);
+	// A pick whose write failed leaves the icon of the previous choice.
+	CHECK(!IsTeagramFileIconUpToDate(7, state, TeagramIconChoice::MugSignal));
+	// The app was replaced, so the bundle carries no custom icon.
+	CHECK(!IsTeagramFileIconUpToDate(0, state, TeagramIconChoice::TNavy));
+	CHECK(!IsTeagramFileIconUpToDate(std::nullopt, state,
+									 TeagramIconChoice::TNavy));
+	CHECK(!IsTeagramFileIconUpToDate(7, TeagramIconFileStateAfterWrite(7),
+									 TeagramIconChoice::TNavy));
+}
+
 TEST_CASE(TeagramFileIconStatePersists) {
 	auto settings = TeagramIconPreferences();
 	CHECK(!ReadTeagramIconFileState(settings).written);
 	WriteTeagramIconFileState(
-		settings, TeagramIconFileStateAfterWrite(0xFFFFFFFFFFFFFFFFULL));
+		settings, TeagramIconFileStateAfterWrite(0xFFFFFFFFFFFFFFFFULL,
+												 TeagramIconChoice::MugSky));
 	CHECK(ReadTeagramIconFileState(settings).written->digest
 		  == 0xFFFFFFFFFFFFFFFFULL);
+	CHECK(ReadTeagramIconFileState(settings).written->choice
+		  == TeagramIconChoice::MugSky);
 	WriteTeagramIconFileState(settings, {});
 	CHECK(!ReadTeagramIconFileState(settings).written);
 }
