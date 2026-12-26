@@ -2253,11 +2253,10 @@ void Application::updateApplicationIcon(bool iconPicked) {
 	if (IsTeagramIconFileDigestCorrupt(appSettings)) {
 		LOG(("Teagram icon file: stored digest is corrupt"));
 	}
-	const auto read
-		= !iconPicked && !appSettings.macRoundIconDigest().has_value()
-		  && (ReadStoredTeagramIconChoice(appSettings)
-			  || (ReadTeagramIconFileState(appSettings).verification()
-				  != TeagramIconFileVerification::NothingWritten));
+	const auto read = NeedsTeagramIconRead(
+		ReadStoredTeagramIconChoice(appSettings),
+		ReadTeagramIconFileState(appSettings),
+		appSettings.macRoundIconDigest().has_value(), iconPicked);
 	if (read) {
 		const auto path = Platform::ApplicationBundleIconPath();
 		auto apply = crl::guard(this, [=](TeagramIconRead read) {
@@ -2270,12 +2269,12 @@ void Application::updateApplicationIcon(bool iconPicked) {
 			case TeagramIconReadResult::Superseded:
 				return;
 			case TeagramIconReadResult::Changed:
-				updateApplicationIcon(false);
+				updateApplicationIcon(iconPicked);
 				return;
 			case TeagramIconReadResult::Current:
 				break;
 			}
-			applyTeagramIcon(false, read.digest, read.stamp);
+			applyTeagramIcon(iconPicked, read.digest, read.stamp);
 			refreshActiveApplicationIcon();
 		});
 		ReadTeagramIconAsync(
@@ -2299,7 +2298,8 @@ void Application::applyTeagramIcon(bool iconPicked, TeagramIconDigest current,
 								   std::optional<TeagramIconFileStamp> read) {
 	auto &appSettings = settings();
 	const auto stored = ReadStoredTeagramIconChoice(appSettings);
-	const auto round = appSettings.macRoundIconDigest().has_value();
+	const auto round
+		= IsTeagramRoundIconActive(appSettings.macRoundIconDigest(), current);
 	const auto update = Platform::UpdateApplicationBundleIcon(
 		stored, ReadTeagramIconFileState(appSettings), round, iconPicked,
 		current, read);
@@ -2308,7 +2308,7 @@ void Application::applyTeagramIcon(bool iconPicked, TeagramIconDigest current,
 								 stored.value_or(kDefaultTeagramIconChoice),
 								 [&] { readWrittenTeagramIconDigest(); });
 	UpdateTeagramDockIcon(_teagramDockIcon, stored, round, update,
-						  [&] { updateApplicationIcon(false); });
+						  [&] { updateApplicationIcon(iconPicked); });
 }
 
 void Application::readWrittenTeagramIconDigest() {

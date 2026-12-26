@@ -151,6 +151,26 @@ IsTeagramFileIconUpToDate(TeagramIconDigest current, TeagramIconFileState state,
 		   && (current.value() == state.digest()) && (state.choice() == choice);
 }
 
+// WHY: a clean copy of the app replaces the rounded icon and leaves its stored
+// digest behind. An unreadable icon may still be the rounded one.
+[[nodiscard]] constexpr bool
+IsTeagramRoundIconActive(std::optional<unsigned long long> round,
+						 TeagramIconDigest current) {
+	return round
+		   && (current.kind() == TeagramIconDigestKind::Unreadable
+			   || current.value() == round);
+}
+
+// A pick replaces any icon but the rounded one, so it reads only to find that.
+[[nodiscard]] constexpr bool
+NeedsTeagramIconRead(std::optional<TeagramIconChoice> stored,
+					 TeagramIconFileState written, bool roundStored,
+					 bool picked) {
+	const auto wrote
+		= written.verification() != TeagramIconFileVerification::NothingWritten;
+	return roundStored || (!picked && (stored || wrote));
+}
+
 enum class TeagramIconBundleChange : int {
 	None,
 	Written,

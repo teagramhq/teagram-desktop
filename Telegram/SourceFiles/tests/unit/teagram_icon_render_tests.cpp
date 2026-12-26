@@ -353,6 +353,53 @@ TEST_CASE(TeagramFileIconSkipsWhenRoundIconOwnsBundle) {
 	}
 }
 
+TEST_CASE(TeagramRoundIconMissingFromTheBundleRestoresTheMug) {
+	const auto stored = std::make_optional(TeagramIconChoice::MugSignal);
+	const auto state = TeagramIconFileStateAfterWrite(
+		Present(7), TeagramIconChoice::MugSignal);
+	const auto round = IsTeagramRoundIconActive(9, kNoIcon);
+	CHECK(!round);
+	const auto ownership = TeagramFileIconOwnership(kNoIcon, state);
+	for (const auto picked : {false, true}) {
+		CHECK_EQ(Value(TeagramIconFileActionForChoice(stored, true, true, round,
+													  ownership, picked)),
+				 Value(TeagramIconFileAction::Set));
+	}
+	CHECK(TeagramDockIconChoice(stored, round, ownership) == stored);
+}
+
+TEST_CASE(TeagramRoundIconOnTheBundleStaysUntouched) {
+	const auto round = IsTeagramRoundIconActive(9, Present(9));
+	CHECK(round);
+	for (const auto picked : {false, true}) {
+		CHECK_EQ(Value(TeagramIconFileActionForChoice(
+					 TeagramIconChoice::MugSignal, true, true, round,
+					 FileIconOwnership::Foreign, picked)),
+				 Value(TeagramIconFileAction::Skip));
+	}
+}
+
+TEST_CASE(TeagramRoundIconIsActiveOnlyWhileTheBundleMayCarryIt) {
+	CHECK(!IsTeagramRoundIconActive(9, Present(8)));
+	CHECK(IsTeagramRoundIconActive(9, kUnreadable));
+	for (const auto current : {kNoIcon, kUnreadable, Present(9)}) {
+		CHECK(!IsTeagramRoundIconActive(std::nullopt, current));
+	}
+}
+
+TEST_CASE(TeagramIconIsReadForAStoredRoundIconEvenOnAPick) {
+	const auto nothing = TeagramIconFileState();
+	const auto written = TeagramIconFileStateAfterWrite(Present(7));
+	const auto mug = std::make_optional(TeagramIconChoice::MugSignal);
+	for (const auto picked : {false, true}) {
+		CHECK(NeedsTeagramIconRead(std::nullopt, nothing, true, picked));
+	}
+	CHECK(NeedsTeagramIconRead(mug, nothing, false, false));
+	CHECK(NeedsTeagramIconRead(std::nullopt, written, false, false));
+	CHECK(!NeedsTeagramIconRead(std::nullopt, nothing, false, false));
+	CHECK(!NeedsTeagramIconRead(mug, written, false, true));
+}
+
 TEST_CASE(TeagramFileIconSkipsWhenBundleIsNotWritable) {
 	CHECK_EQ(Value(TeagramIconFileActionForChoice(
 				 TeagramIconChoice::MugSignal, false, false, false,
