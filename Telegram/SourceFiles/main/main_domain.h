@@ -140,8 +140,10 @@ private:
 	  return after ? after : before;
   }
   void keepPreferencesForLinkedServer(Fn<void(bool)> done);
-  void addKeptLinkedServer(MTP::Environment environment,
-						   PendingLinkedServer linkedServer);
+  // enroll() returns whether it created the account.
+  void enrollLinkedServer(Fn<bool(details::LinkedEnrollmentStart)> enroll);
+  [[nodiscard]] bool addKeptLinkedServer(MTP::Environment environment,
+										 PendingLinkedServer linkedServer);
   template <typename Application>
   void removePasscodeIfEmptyAfterStarting(Application &app);
   static void showPasscodeSaveFailure();
@@ -163,6 +165,8 @@ private:
   int _accountToActivate = -1;
   int _lastActiveIndex = -1;
   int _linkedEnrollmentAttempt = 0;
+  // Set while an attempt is pending: whether the marker predates it.
+  std::optional<bool> _linkedMarkerExisted;
   bool _writeAccountsScheduled = false;
   bool _writeAccountsAgain = false;
 

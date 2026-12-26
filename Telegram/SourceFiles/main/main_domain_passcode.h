@@ -79,6 +79,32 @@ inline void Domain::keepPreferencesForLinkedServer(Fn<void(bool)> done) {
 		});
 }
 
+// A marker added for an account that never got created would pass for a
+// linked one at the next launch. Attempts replace each other, so the latest
+// one takes back what any of them added, and an older marker stays.
+inline void
+Domain::enrollLinkedServer(Fn<bool(details::LinkedEnrollmentStart)> enroll) {
+	using Start = details::LinkedEnrollmentStart;
+	const auto attempt = ++_linkedEnrollmentAttempt;
+	if (!_linkedMarkerExisted) {
+		_linkedMarkerExisted = _local->hasLinkedEnrollmentMarker();
+	}
+	keepPreferencesForLinkedServer(
+		[this, attempt, enroll = std::move(enroll)](bool kept) {
+			if (attempt != _linkedEnrollmentAttempt) {
+				enroll(Start::Superseded);
+				return;
+			}
+			const auto existed = *base::take(_linkedMarkerExisted);
+			const auto added = enroll(_accounts.empty() ? Start::Superseded
+									  : kept			? Start::Ready
+														: Start::NotRecorded);
+			if (!added && !existed) {
+				_local->discardLinkedEnrollmentMarker();
+			}
+		});
+}
+
 template <typename Application>
 void Domain::removePasscodeIfEmptyAfterStarting(Application &app) {
 	// No logout happened here, so several signed-out slots, or the one that

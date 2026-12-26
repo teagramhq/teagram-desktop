@@ -967,6 +967,11 @@ struct DomainTestAccess {
 											   Fn<void(bool)> done) {
 		domain.keepPreferencesForLinkedServer(std::move(done));
 	}
+	static void
+	enrollLinkedServer(Domain &domain,
+					   Fn<bool(details::LinkedEnrollmentStart)> enroll) {
+		domain.enrollLinkedServer(std::move(enroll));
+	}
 	// Stands in for the app cleanup, which needs windows: it drops every
 	// inactive session-less account.
 	template <typename ReadPin>
@@ -1052,6 +1057,26 @@ bool KeepPreferencesForLinkedServerAndWait(Main::Domain &domain) {
 		loop.exec();
 	}
 	return kept.value_or(false);
+}
+
+// Returns how the attempt was let through. addsAccount stands in for the
+// account limit and the pin copy, which live in the app target.
+Main::details::LinkedEnrollmentStart
+EnrollLinkedServerAndWait(Main::Domain &domain, bool addsAccount) {
+	using Start = Main::details::LinkedEnrollmentStart;
+	auto started = std::optional<Start>();
+	auto loop = QEventLoop();
+	Main::DomainTestAccess::enrollLinkedServer(domain, [&](Start start) {
+		started = start;
+		loop.quit();
+		return addsAccount;
+	});
+	if (!started) {
+		QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+		loop.exec();
+	}
+	CHECK(started.has_value());
+	return started.value_or(Start::Superseded);
 }
 
 template <typename Predicate> bool ProcessEventsUntil(Predicate &&done) {
@@ -1742,6 +1767,85 @@ TEST_CASE(LinkedEnrollmentReportsAMarkerItCouldNotWrite) {
 	domain.local().startFromScratch();
 	CHECK(QDir().mkpath(u"tdata/linked_enrollment"_q));
 	CHECK(!KeepPreferencesForLinkedServerAndWait(domain));
+}
+
+TEST_CASE(LinkedEnrollmentWithoutAnAccountTakesItsMarkerBack) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	using Start = Main::details::LinkedEnrollmentStart;
+	auto domain = Main::Domain(u"enrollment-without-account"_q);
+	domain.local().startFromScratch();
+	Storage::Domain::drainLinkedEnrollmentTasksForTest();
+
+	CHECK(EnrollLinkedServerAndWait(domain, false) == Start::Ready);
+	CHECK(!domain.local().hasLinkedEnrollmentMarker());
+	Storage::Domain::drainLinkedEnrollmentTasksForTest();
+	CHECK(!domain.local().hasLinkedEnrollmentMarker());
+
+	// The next attempt may start before the disk has caught up.
+	QSemaphore release;
+	std::atomic<bool> timedOut = false;
+	auto first = std::optional<Start>();
+	Main::DomainTestAccess::enrollLinkedServer(domain, [&](Start start) {
+		first = start;
+		domain.local().setLinkedEnrollmentTaskBeforeRunForTest(
+			[&] { timedOut = !release.tryAcquire(1, 5000); });
+		return false;
+	});
+	CHECK(ProcessEventsUntil([&] { return first.has_value(); }));
+	auto second = std::optional<Start>();
+	Main::DomainTestAccess::enrollLinkedServer(domain, [&](Start start) {
+		second = start;
+		return false;
+	});
+	release.release();
+	CHECK(ProcessEventsUntil([&] { return second.has_value(); }));
+	CHECK(!timedOut);
+	Storage::Domain::drainLinkedEnrollmentTasksForTest();
+	CHECK(!domain.local().hasLinkedEnrollmentMarker());
+
+	// The marker of an account added earlier survives a later failure.
+	CHECK(EnrollLinkedServerAndWait(domain, true) == Start::Ready);
+	CHECK(EnrollLinkedServerAndWait(domain, false) == Start::Ready);
+	Storage::Domain::drainLinkedEnrollmentTasksForTest();
+	CHECK(domain.local().hasLinkedEnrollmentMarker());
+}
+
+TEST_CASE(SupersededLinkedEnrollmentLeavesTheMarkerToTheNewerOne) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	using Start = Main::details::LinkedEnrollmentStart;
+	const auto run = [](const QString &dataName, bool newerAddsAccount) {
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		Storage::Domain::drainLinkedEnrollmentTasksForTest();
+		auto older = std::optional<Start>();
+		Main::DomainTestAccess::enrollLinkedServer(domain, [&](Start start) {
+			older = start;
+			return false;
+		});
+		CHECK(EnrollLinkedServerAndWait(domain, newerAddsAccount)
+			  == Start::Ready);
+		CHECK(older == std::optional<Start>(Start::Superseded));
+		Storage::Domain::drainLinkedEnrollmentTasksForTest();
+		return domain.local().hasLinkedEnrollmentMarker();
+	};
+
+	CHECK(run(u"superseded-then-added"_q, true));
+	// The older attempt wrote the marker first, and it still goes.
+	CHECK(!run(u"superseded-then-failed"_q, false));
 }
 
 TEST_CASE(QueuedEnrollmentMarkerRemovalCannotEraseANewerMarker) {

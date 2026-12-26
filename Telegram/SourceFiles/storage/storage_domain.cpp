@@ -178,6 +178,10 @@ void Domain::clearLinkedEnrollmentMarker() {
 	queueLinkedEnrollmentMarkerRemoval(nullptr);
 }
 
+void Domain::discardLinkedEnrollmentMarker() {
+	queueLinkedEnrollmentMarkerRemoval(_pendingMarkerDiscards);
+}
+
 void Domain::queueLinkedEnrollmentMarkerRemoval(
 	std::shared_ptr<std::atomic<int>> pending) {
 	auto operation = details::BeginWriteOperation();
@@ -692,9 +696,8 @@ AccountsWriteSnapshot::writeAccountsResult(bool sync) const {
 }
 
 void Domain::startFromScratch() {
-	// The marker is read again right after this, on the UI thread, so it
-	// counts as gone while its removal is still queued.
-	queueLinkedEnrollmentMarkerRemoval(_pendingMarkerDiscards);
+	// The marker is read again right after this, on the UI thread.
+	discardLinkedEnrollmentMarker();
 	startWithSingleAccount(
 		QByteArray(),
 		std::make_unique<Main::Account>(_owner, _dataName, 0));

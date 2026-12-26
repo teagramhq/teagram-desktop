@@ -200,6 +200,8 @@ public:
 	[[nodiscard]] bool hasLinkedEnrollmentMarker() const;
 	// Queued behind earlier marker writes and ahead of later ones.
 	void clearLinkedEnrollmentMarker();
+	// The same, with the marker counting as gone before the disk catches up.
+	void discardLinkedEnrollmentMarker();
 	// Never waits for queued marker tasks.
 	void startFromScratch();
 

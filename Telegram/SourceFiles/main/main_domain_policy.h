@@ -112,6 +112,13 @@ ConfigureLinkedServerOptions(Config &config,
 	return notSetMainDcId;
 }
 
+// Whether a linked server's enrollment may still create its account.
+enum class LinkedEnrollmentStart {
+	Ready,
+	Superseded,
+	NotRecorded,
+};
+
 [[nodiscard]] constexpr bool CanAddLinkedServerAccount(std::size_t accountCount,
 													   int maximumAccounts) {
 	return (maximumAccounts > 0)

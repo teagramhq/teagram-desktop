@@ -413,28 +413,27 @@ Domain::addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId) {
 void Domain::addLinkedServerActivated(MTP::Environment environment,
 									  PendingLinkedServer linkedServer) {
 	Expects(started());
+	using Start = details::LinkedEnrollmentStart;
 	// A later confirmed link replaces one still waiting for the disk.
-	const auto attempt = ++_linkedEnrollmentAttempt;
-	keepPreferencesForLinkedServer(crl::guard(
-		this, [=, linkedServer = std::move(linkedServer)](bool kept) mutable {
-			if (attempt != _linkedEnrollmentAttempt || !started()) {
-				LOG(("Fragment Link Error: dropping linked server %1, "
-					 "superseded before its enrollment could start.")
-						.arg(linkedServer.displayHost()));
-				Ui::Toast::Show(tr::lng_teagram_link_superseded(tr::now));
-				return;
-			} else if (!kept) {
-				LOG(("Fragment Link Error: could not persist the linked-server "
-					 "enrollment marker."));
-				Ui::Toast::Show(
-					tr::lng_teagram_link_add_server_failed(tr::now));
-				return;
-			}
-			addKeptLinkedServer(environment, std::move(linkedServer));
-		}));
+	enrollLinkedServer([=, this, linkedServer = std::move(linkedServer)](
+						   Start start) mutable {
+		if (start == Start::Superseded) {
+			LOG(("Fragment Link Error: dropping linked server %1, "
+				 "superseded before its enrollment could start.")
+					.arg(linkedServer.displayHost()));
+			Ui::Toast::Show(tr::lng_teagram_link_superseded(tr::now));
+			return false;
+		} else if (start == Start::NotRecorded) {
+			LOG(("Fragment Link Error: could not persist the linked-server "
+				 "enrollment marker."));
+			Ui::Toast::Show(tr::lng_teagram_link_add_server_failed(tr::now));
+			return false;
+		}
+		return addKeptLinkedServer(environment, std::move(linkedServer));
+	});
 }
 
-void Domain::addKeptLinkedServer(MTP::Environment environment,
+bool Domain::addKeptLinkedServer(MTP::Environment environment,
 								 PendingLinkedServer linkedServer) {
 	const auto pinnedServer = pruneAndSelectLinkedServerPin(
 		linkedServer.selection(),
@@ -447,7 +446,7 @@ void Domain::addKeptLinkedServer(MTP::Environment environment,
 			 "linked server %1.")
 				.arg(linkedServer.displayHost()));
 		Ui::Toast::Show(tr::lng_accounts_limit_title(tr::now));
-		return;
+		return false;
 	}
 	auto config = std::make_unique<MTP::Config>(environment);
 	const auto mainDcId = details::ConfigureLinkedServerOptions(
@@ -456,11 +455,12 @@ void Domain::addKeptLinkedServer(MTP::Environment environment,
 		LOG(("Fragment Link Error: could not copy an existing "
 			 "linked-server pin."));
 		Ui::Toast::Show(tr::lng_teagram_link_add_server_failed(tr::now));
-		return;
+		return false;
 	}
 	const auto account = addWithConfig(std::move(config), *mainDcId);
 	account->setPendingLinkedServer(std::move(linkedServer));
 	Core::App().ensureSeparateWindowFor(account);
+	return true;
 }
 
 bool Domain::addActivated(MTP::Environment environment, bool newWindow,
