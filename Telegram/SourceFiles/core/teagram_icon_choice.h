@@ -47,17 +47,36 @@ enum class TeagramIconDigestKind : int {
 	Unreadable,
 };
 
-struct TeagramIconDigest {
-	TeagramIconDigestKind kind = TeagramIconDigestKind::Unreadable;
-	unsigned long long value = 0;
-};
+class TeagramIconDigest {
+  public:
+	constexpr TeagramIconDigest() = default;
 
-// Zero is what a failed read gives, so it is never a present digest.
-[[nodiscard]] constexpr TeagramIconDigest
-PresentTeagramIconDigest(unsigned long long value) {
-	return value ? TeagramIconDigest{TeagramIconDigestKind::Present, value}
-				 : TeagramIconDigest();
-}
+	[[nodiscard]] static constexpr TeagramIconDigest Absent() {
+		return {TeagramIconDigestKind::Absent, 0};
+	}
+	[[nodiscard]] static constexpr TeagramIconDigest Unreadable() { return {}; }
+	// Zero is what a failed read gives, so it is never a present digest.
+	[[nodiscard]] static constexpr TeagramIconDigest
+	Present(unsigned long long value) {
+		return value ? TeagramIconDigest{TeagramIconDigestKind::Present, value}
+					 : Unreadable();
+	}
+
+	[[nodiscard]] constexpr TeagramIconDigestKind kind() const { return _kind; }
+	[[nodiscard]] constexpr std::optional<unsigned long long> value() const {
+		return (_kind == TeagramIconDigestKind::Present)
+				   ? std::make_optional(_value)
+				   : std::nullopt;
+	}
+
+  private:
+	constexpr TeagramIconDigest(TeagramIconDigestKind kind,
+								unsigned long long value)
+		: _kind(kind), _value(value) {}
+
+	TeagramIconDigestKind _kind = TeagramIconDigestKind::Unreadable;
+	unsigned long long _value = 0;
+};
 
 enum class FileIconOwnership : int {
 	Teagram,
@@ -75,21 +94,28 @@ inline constexpr auto kTeagramIconFileDigestPreference
 inline constexpr auto kTeagramIconFileChoicePreference
 	= std::string_view("teagram-icon-file-choice");
 
-struct TeagramIconFileWrite {
-	std::optional<unsigned long long> digest;
-	// The choice the icon was drawn for, empty when that was not recorded.
-	std::optional<TeagramIconChoice> choice;
+enum class TeagramIconFileVerification : int {
+	NothingWritten,
+	// Written, but the digest of the icon was not read back.
+	Unverified,
+	Verified,
 };
 
 // What Teagram last wrote as the bundle's custom Finder icon.
 class TeagramIconFileState {
   public:
-	// Nothing was written.
 	constexpr TeagramIconFileState() = default;
 
-	[[nodiscard]] constexpr const std::optional<TeagramIconFileWrite> &
-	written() const {
-		return _written;
+	[[nodiscard]] constexpr TeagramIconFileVerification verification() const {
+		return _verification;
+	}
+	// Set only for a verified write.
+	[[nodiscard]] constexpr std::optional<unsigned long long> digest() const {
+		return _digest;
+	}
+	// The choice the icon was drawn for, empty when that was not recorded.
+	[[nodiscard]] constexpr std::optional<TeagramIconChoice> choice() const {
+		return _choice;
 	}
 
   private:
@@ -97,7 +123,10 @@ class TeagramIconFileState {
 	TeagramIconFileStateAfterWrite(TeagramIconDigest digest,
 								   std::optional<TeagramIconChoice> choice);
 
-	std::optional<TeagramIconFileWrite> _written;
+	TeagramIconFileVerification _verification
+		= TeagramIconFileVerification::NothingWritten;
+	std::optional<unsigned long long> _digest;
+	std::optional<TeagramIconChoice> _choice;
 };
 
 // Claimed even without a digest, so that a new pick can still replace it.
@@ -106,12 +135,11 @@ TeagramIconFileStateAfterWrite(TeagramIconDigest digest,
 							   std::optional<TeagramIconChoice> choice
 							   = std::nullopt) {
 	auto result = TeagramIconFileState();
-	result._written = TeagramIconFileWrite{
-		(digest.kind == TeagramIconDigestKind::Present)
-			? std::make_optional(digest.value)
-			: std::nullopt,
-		choice,
-	};
+	result._digest = digest.value();
+	result._verification = result._digest
+							   ? TeagramIconFileVerification::Verified
+							   : TeagramIconFileVerification::Unverified;
+	result._choice = choice;
 	return result;
 }
 
@@ -119,28 +147,28 @@ TeagramIconFileStateAfterWrite(TeagramIconDigest digest,
 [[nodiscard]] constexpr bool
 IsTeagramFileIconUpToDate(TeagramIconDigest current, TeagramIconFileState state,
 						  TeagramIconChoice choice) {
-	const auto &written = state.written();
-	return (current.kind == TeagramIconDigestKind::Present) && written
-		   && (written->digest == current.value) && (written->choice == choice);
+	return (state.verification() == TeagramIconFileVerification::Verified)
+		   && (current.value() == state.digest()) && (state.choice() == choice);
 }
 
 enum class TeagramIconBundleChange : int {
 	None,
 	Written,
 	Cleared,
+	// Nothing was written, as the icon was replaced since it was read, so it
+	// has to be read again.
+	Reread,
 };
 
 struct TeagramIconBundleUpdate {
 	TeagramIconBundleChange change = TeagramIconBundleChange::None;
 	FileIconOwnership fileIcon = FileIconOwnership::Unknown;
-	// The icon was replaced since it was read, so it has to be read again.
-	bool reread = false;
 };
 
 [[nodiscard]] constexpr FileIconOwnership
 TeagramFileIconOwnership(TeagramIconDigest current,
 						 TeagramIconFileState state) {
-	switch (current.kind) {
+	switch (current.kind()) {
 	case TeagramIconDigestKind::Absent:
 		return FileIconOwnership::Teagram;
 	case TeagramIconDigestKind::Unreadable:
@@ -148,15 +176,16 @@ TeagramFileIconOwnership(TeagramIconDigest current,
 	case TeagramIconDigestKind::Present:
 		break;
 	}
-	if (!state.written()) {
+	switch (state.verification()) {
+	case TeagramIconFileVerification::NothingWritten:
 		return FileIconOwnership::Foreign;
-	}
-	const auto &digest = state.written()->digest;
-	if (!digest) {
+	case TeagramIconFileVerification::Unverified:
 		return FileIconOwnership::Unknown;
+	case TeagramIconFileVerification::Verified:
+		break;
 	}
-	return (*digest == current.value) ? FileIconOwnership::Teagram
-									  : FileIconOwnership::Foreign;
+	return (state.digest() == current.value()) ? FileIconOwnership::Teagram
+											   : FileIconOwnership::Foreign;
 }
 
 // WHY: nobody chose an icon when the choice is empty. On its own Teagram only
@@ -214,8 +243,10 @@ TeagramIconBundleUpdateAfter(TeagramIconFileAction action,
 		case TeagramIconFileAction::Skip:
 			break;
 		}
+	} else if (outcome == TeagramIconWriteOutcome::Changed) {
+		change = TeagramIconBundleChange::Reread;
 	}
-	return {change, fileIcon, outcome == TeagramIconWriteOutcome::Changed};
+	return {change, fileIcon};
 }
 
 // Cheap enough for the main thread, unlike reading the icon.
@@ -295,10 +326,11 @@ TeagramIconFileStateWithDigest(TeagramIconFileState state,
 							   const TeagramIconFileStamp &written,
 							   const TeagramIconFileStamp &now,
 							   TeagramIconDigest digest) {
-	if (!state.written() || written != now) {
+	if (state.verification() == TeagramIconFileVerification::NothingWritten
+		|| written != now) {
 		return std::nullopt;
 	}
-	return TeagramIconFileStateAfterWrite(digest, state.written()->choice);
+	return TeagramIconFileStateAfterWrite(digest, state.choice());
 }
 
 [[nodiscard]] constexpr std::optional<TeagramIconChoice>
@@ -325,7 +357,7 @@ void UpdateTeagramDockIcon(std::optional<TeagramIconChoice> &dock,
 						   bool roundIconActive,
 						   const TeagramIconBundleUpdate &update,
 						   Reread &&reread) {
-	if (update.reread) {
+	if (update.change == TeagramIconBundleChange::Reread) {
 		dock = std::nullopt;
 		reread();
 	} else {
@@ -471,7 +503,7 @@ ReadTeagramIconFileState(Settings &settings) {
 	auto ok = false;
 	const auto digest = stored.toULongLong(&ok);
 	return TeagramIconFileStateAfterWrite(
-		PresentTeagramIconDigest(ok ? digest : 0),
+		TeagramIconDigest::Present(ok ? digest : 0),
 		chosen ? std::make_optional(static_cast<TeagramIconChoice>(choice))
 			   : std::nullopt);
 }
@@ -482,23 +514,22 @@ template <typename Settings>
 	const auto stored = settings.template readPref<QByteArray>(
 		kTeagramIconFileDigestPreference);
 	const auto state = ReadTeagramIconFileState(settings);
-	return !stored.isEmpty() && state.written() && !state.written()->digest;
+	return !stored.isEmpty()
+		   && (state.verification() == TeagramIconFileVerification::Unverified);
 }
 
 template <typename Settings>
 void WriteTeagramIconFileState(Settings &settings, TeagramIconFileState state) {
-	const auto &written = state.written();
 	// WHY: the flag of older installs would claim an icon that is gone.
-	if (!written) {
+	if (state.verification() == TeagramIconFileVerification::NothingWritten) {
 		settings.clearPref(kTeagramIconFileOwnedPreference);
 	}
 	settings.template writePref<QByteArray>(
 		kTeagramIconFileDigestPreference,
-		(written && written->digest) ? QByteArray::number(*written->digest)
-									 : QByteArray());
+		state.digest() ? QByteArray::number(*state.digest()) : QByteArray());
 	settings.template writePref<int>(
 		kTeagramIconFileChoicePreference,
-		(written && written->choice) ? static_cast<int>(*written->choice) : -1);
+		state.choice() ? static_cast<int>(*state.choice()) : -1);
 }
 
 // The digest of a new icon is read afterwards, off the main thread.
@@ -509,6 +540,7 @@ void StoreTeagramIconBundleChange(Settings &settings,
 								  ReadDigest &&readDigest) {
 	switch (change) {
 	case TeagramIconBundleChange::None:
+	case TeagramIconBundleChange::Reread:
 		return;
 	case TeagramIconBundleChange::Written:
 		WriteTeagramIconFileState(settings,

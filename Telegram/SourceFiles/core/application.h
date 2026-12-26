@@ -119,7 +119,7 @@ class Tray;
 
 enum class TeagramIconChoice : int;
 struct TeagramIconFileStamp;
-struct TeagramIconDigest;
+class TeagramIconDigest;
 enum class FileIconOwnership : int;
 
 enum class LaunchState {

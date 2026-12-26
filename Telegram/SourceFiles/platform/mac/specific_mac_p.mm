@@ -284,10 +284,10 @@ namespace {
 [[nodiscard]] Core::TeagramIconDigest BundleCustomIconDigest() {
 	NSString *icon = BundleCustomIconPath();
 	if (![[NSFileManager defaultManager] fileExistsAtPath:icon]) {
-		return {Core::TeagramIconDigestKind::Absent};
+		return Core::TeagramIconDigest::Absent();
 	}
 	const auto digest = base::Platform::CurrentCustomAppIconDigest();
-	return Core::PresentTeagramIconDigest(digest.value_or(0));
+	return Core::TeagramIconDigest::Present(digest.value_or(0));
 }
 
 } // namespace
@@ -319,17 +319,17 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	const auto writable = [[NSFileManager defaultManager]
 		isWritableFileAtPath:bundlePath];
 	const auto choice = stored.value_or(Core::kDefaultTeagramIconChoice);
+	const auto wrote = (written.verification()
+						!= Core::TeagramIconFileVerification::NothingWritten);
 	// Nothing to check without a choice or an earlier write.
-	const auto check
-		= !picked && !roundIconActive && (stored || written.written());
+	const auto check = !picked && !roundIconActive && (stored || wrote);
 	auto ownership = check ? Core::TeagramFileIconOwnership(current, written)
 						   : Core::FileIconOwnership::Teagram;
 	const auto upToDate
 		= check && stored
 		  && Core::IsTeagramFileIconUpToDate(current, written, *stored);
 	const auto action = Core::TeagramIconFileActionForChoice(
-		stored, writable, written.written().has_value(), roundIconActive,
-		ownership, picked, upToDate);
+		stored, writable, wrote, roundIconActive, ownership, picked, upToDate);
 	auto result = QString();
 	auto outcome = Core::TeagramIconWriteOutcome::NotApplied;
 	if (roundIconActive) {

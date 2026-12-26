@@ -2253,10 +2253,11 @@ void Application::updateApplicationIcon(bool iconPicked) {
 	if (IsTeagramIconFileDigestCorrupt(appSettings)) {
 		LOG(("Teagram icon file: stored digest is corrupt"));
 	}
-	const auto read = !iconPicked
-					  && !appSettings.macRoundIconDigest().has_value()
-					  && (ReadStoredTeagramIconChoice(appSettings)
-						  || ReadTeagramIconFileState(appSettings).written());
+	const auto read
+		= !iconPicked && !appSettings.macRoundIconDigest().has_value()
+		  && (ReadStoredTeagramIconChoice(appSettings)
+			  || (ReadTeagramIconFileState(appSettings).verification()
+				  != TeagramIconFileVerification::NothingWritten));
 	if (read) {
 		const auto path = Platform::ApplicationBundleIconPath();
 		auto apply = crl::guard(this, [=](TeagramIconRead read) {
@@ -2321,7 +2322,7 @@ void Application::readWrittenTeagramIconDigest() {
 		if (!state) {
 			LOG(("Teagram icon file: changed before its digest was read"));
 			return;
-		} else if (!state->written()->digest) {
+		} else if (!state->digest()) {
 			LOG(("Teagram icon file: digest read failed"));
 		}
 		WriteTeagramIconFileState(appSettings, *state);

@@ -13,7 +13,7 @@ namespace Core {
 enum class QuitReason;
 enum class TeagramIconChoice : int;
 class TeagramIconFileState;
-struct TeagramIconDigest;
+class TeagramIconDigest;
 struct TeagramIconFileStamp;
 struct TeagramIconBundleUpdate;
 } // namespace Core
