@@ -21,11 +21,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "main/main_session.h"
 #include "data/data_user.h"
 #include "core/application.h"
 #include "core/core_cloud_password.h"
+#include "mainwindow.h"
 #include "mtproto/mtproto_dc_options.h"
+#include "window/window_controller.h"
 #include "mtproto/details/mtproto_rsa_public_key.h"
 #include "mtproto/facade.h" // MTP::RequestSent
 #include "base/bytes.h"
@@ -260,26 +263,28 @@ void UsernameWidget::submit() {
 		const auto raw = existing.get();
 		if (!raw->maybeSession()) {
 			continue;
-		} else if (raw->mtp().environment() != account().mtp().environment()) {
-			continue;
-		} else if (!raw->session().user()
-			|| wire.compare(
-				raw->session().user()->username(),
-				Qt::CaseInsensitive) != 0) {
+		}
+		const auto existingUser = raw->session().user();
+		if (!existingUser) {
 			continue;
 		}
 		const auto &theirs = raw->mtp().dcOptions().customServer();
-		if (mine.empty()
-			|| theirs.empty()
-			|| mine.ip != theirs.ip
-			|| mine.port != theirs.port
-			|| !mine.key
-			|| !theirs.key
-			|| mine.key->fingerprint() != theirs.key->fingerprint()) {
+		const auto mineIdentity = MTP::CustomServerIdentity(mine);
+		const auto theirIdentity = MTP::CustomServerIdentity(theirs);
+		if (mine.empty() || theirs.empty()
+			|| !Main::details::TryReuseExistingAccount(
+				account().mtp().environment(), wire.toCaseFolded(),
+				mineIdentity, raw->mtp().environment(),
+				existingUser->username().toCaseFolded(), theirIdentity,
+				*getData(), *raw)) {
 			continue;
 		}
 		crl::on_main(raw, [=] {
 			Core::App().domain().activate(raw);
+			if (const auto window
+				= Core::App().separateWindowFor(not_null(raw))) {
+				window->widget()->openPendingLinkedFragmentLink();
+			}
 		});
 		return;
 	}

@@ -87,6 +87,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtGui/QGuiApplication>
 
+#include <functional>
+
 namespace Core {
 namespace {
 
@@ -1785,73 +1787,22 @@ bool ResolveOAuth(
 	return true;
 }
 
-} // namespace
-
-bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
-	const auto urlResult = FragmentLinkV1::DecodeUrl(url);
-	if (urlResult.status == FragmentLinkV1::UrlStatus::NotV1) {
+bool OpenFragmentLinkInController(const FragmentLinkV1::Link &link,
+								  Window::SessionController *controller,
+								  const ClickHandlerContext &click) {
+	if (!controller || link.type == FragmentLinkV1::Type::SignUpInvite) {
 		return false;
-	}
-	if (urlResult.status == FragmentLinkV1::UrlStatus::Invalid) {
-		return true;
-	}
-	const auto decoded = &urlResult.link;
-	if (!FragmentLinkV1::CanOpenOnDefaultServer(*decoded)) {
-		return true;
-	}
-	const auto click = context.value<ClickHandlerContext>();
-	auto controller = click.sessionWindow.get();
-	auto primary = Core::App().activePrimaryWindow();
-	if (!controller && primary) {
-		controller = primary->sessionController();
-	}
-	if (decoded->type == FragmentLinkV1::Type::SignUpInvite) {
-		const auto secret = QString::fromLatin1(decoded->secret.toHex());
-		const auto origin = MTP::DefaultTeagramServerDiscoveryOrigin();
-		const auto account
-			= controller ? &controller->session().account()
-						 : Core::App().domain().maybeLastOrSomeAuthedAccount();
-		if (account) {
-			if (!Core::App().domain().addActivated(account->mtp().environment(),
-												   false, secret, origin)) {
-				const auto message = tr::lng_accounts_limit_title(tr::now);
-				if (controller) {
-					controller->showToast(message);
-				} else {
-					Ui::Toast::Show(message);
-				}
-			}
-		} else if (primary) {
-			const auto &config = primary->account().mtp().config();
-			const auto pin = config.customServer();
-			if (!Main::details::CanReceiveDefaultServerSignupInvite(
-					config.hasCustomServer(), MTP::IsDefaultTeagramServer(pin),
-					config.blocked())) {
-				Ui::Toast::Show(tr::lng_server_feature_unavailable(tr::now));
-				return true;
-			}
-			if (!primary->widget()->setSignupInviteSecret(secret, origin)) {
-				primary->account().setPendingSignupInvite({
-					.secret = secret,
-					.discoveryOrigin = origin,
-				});
-			}
-		}
-		return true;
-	}
-	if (!controller) {
-		return true;
 	}
 	const auto clickFromMessageId = click.itemId;
 	const auto routed = FragmentLinkV1::RouteClick(
-		*decoded, controller->session().mtp().config().customServer(),
-		[&](FragmentLinkV1::Type dispatch, const FragmentLinkV1::Link &link) {
-			const auto messageId = MsgId(static_cast<qint64>(link.messageId));
+		link, controller->session().mtp().config().customServer(),
+		[&](FragmentLinkV1::Type dispatch, const FragmentLinkV1::Link &target) {
+			const auto messageId = MsgId(static_cast<qint64>(target.messageId));
 			switch (dispatch) {
 			case FragmentLinkV1::Type::Profile:
 			case FragmentLinkV1::Type::PublicMessage:
 				controller->showPeerByLink(Window::PeerByLinkInfo{
-					.usernameOrId = link.username,
+					.usernameOrId = target.username,
 					.messageId = (dispatch == FragmentLinkV1::Type::Profile)
 									 ? ShowAtUnreadMsgId
 									 : messageId,
@@ -1862,7 +1813,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 				break;
 			case FragmentLinkV1::Type::PrivateChannelMessage:
 				controller->showPeerByLink(Window::PeerByLinkInfo{
-					.usernameOrId = ChannelId(BareId(link.channelId)),
+					.usernameOrId = ChannelId(BareId(target.channelId)),
 					.messageId = messageId,
 					.clickFromMessageId = clickFromMessageId,
 					.clickFromBotWebviewContext = click.botWebviewContext,
@@ -1871,7 +1822,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 				break;
 			case FragmentLinkV1::Type::JoinChat:
 				Api::CheckChatInvite(controller,
-									 QString::fromLatin1(link.hash.toBase64(
+									 QString::fromLatin1(target.hash.toBase64(
 										 QByteArray::Base64UrlEncoding
 										 | QByteArray::OmitTrailingEquals)));
 				controller->window().activate();
@@ -1881,7 +1832,7 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 				Core::App().hideMediaView();
 				controller->show(Box<StickerSetBox>(
 					controller->uiShow(),
-					StickerSetIdentifier{.shortName = link.shortName},
+					StickerSetIdentifier{.shortName = target.shortName},
 					dispatch == FragmentLinkV1::Type::EmojiSet
 						? Data::StickersType::Emoji
 						: Data::StickersType::Stickers));
@@ -1895,6 +1846,238 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 		controller->showFeatureUnavailableOnServerToast();
 	}
 	return true;
+}
+
+} // namespace
+
+bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
+	const auto click = context.value<ClickHandlerContext>();
+	auto controller = click.sessionWindow.get();
+	auto primary = Core::App().activePrimaryWindow();
+	if (!controller && primary) {
+		controller = primary->sessionController();
+	}
+	const auto originatingPin
+		= controller ? controller->session().mtp().config().customServer()
+					 : MTP::CustomServer();
+	const auto environment = controller
+								 ? controller->session().mtp().environment()
+							 : primary ? primary->account().mtp().environment()
+									   : MTP::Environment::Production;
+	const auto weakController = base::make_weak(controller);
+	const auto weakPrimary = base::make_weak(primary);
+	return FragmentLinkV1::DispatchUrl(
+		url,
+		FragmentLinkV1::UrlDispatchHandlers(
+			[weakController, weakPrimary](
+				const FragmentLinkV1::Link &link,
+				FragmentLinkV1::ConfirmationPrompt prompt,
+				std::function<void()> confirmed) -> std::function<void()> {
+				const auto strongController = weakController.get();
+				const auto strongPrimary = weakPrimary.get();
+				if (!strongController && !strongPrimary) {
+					LOG(("Fragment Link Error: cannot "
+						 "show cross-server confirmation "
+						 "without an active window."));
+					Ui::Toast::Show(tr::lng_open_link_no_window(tr::now));
+					return {};
+				}
+				auto box = Ui::MakeConfirmBox({
+					.text
+					= (prompt == FragmentLinkV1::ConfirmationPrompt::SameServer)
+						  ? tr::lng_fragment_link_same_server_text(
+								tr::now, lt_server, link.host)
+					  : (prompt
+						 == FragmentLinkV1::ConfirmationPrompt::
+							 SameServerInvite)
+						  ? tr::lng_fragment_link_same_server_invite_text(
+								tr::now, lt_server, link.host)
+						  : tr::lng_fragment_link_other_server_text(
+								tr::now, lt_server, link.host),
+					.confirmed =
+						[=](Fn<void()> close) {
+							close();
+							confirmed();
+						},
+					.confirmText = tr::lng_intro_server_continue(),
+					.cancelText = tr::lng_cancel(),
+					.title
+					= (prompt
+					   == FragmentLinkV1::ConfirmationPrompt::SameServerInvite)
+						  ? tr::lng_fragment_link_same_server_invite_title(
+								tr::now, lt_server, link.host)
+					  : (prompt
+						 == FragmentLinkV1::ConfirmationPrompt::SameServer)
+						  ? tr::lng_fragment_link_same_server_title(tr::now)
+						  : tr::lng_fragment_link_other_server_title(tr::now),
+				});
+				const auto weakBox
+					= strongController ? strongController->show(std::move(box))
+									   : strongPrimary->show(std::move(box));
+				return [weakBox] {
+					if (const auto box = weakBox.get()) {
+						box->closeBox();
+					}
+				};
+			},
+			[environment, originatingPin](const FragmentLinkV1::Link &link) {
+				auto &domain = Core::App().domain();
+				if (!domain.started()) {
+					LOG(("Fragment Link Error: app domain is not started; "
+						 "can't open linked server %1.")
+							.arg(link.host));
+					Ui::Toast::Show(tr::lng_teagram_link_not_started(tr::now));
+					return;
+				}
+				const auto sameServerInvite
+					= (link.type == FragmentLinkV1::Type::SignUpInvite)
+					  && MTP::CustomServerMatchesSelection(link.host,
+														   originatingPin);
+				auto pending = Main::PendingLinkedServer::ForCrossServerLink(
+					link, sameServerInvite);
+				if (!pending) {
+					const auto selection = MTP::CheckServerSelection(link.host);
+					LOG(("Fragment Link Error: rejected linked server %1 "
+						 "with selection status %2.")
+							.arg(link.host)
+							.arg(int(selection.status)));
+					const auto message
+						= (selection.status
+						   == MTP::ServerSelectionStatus::PublicIpLiteral)
+							  ? tr::lng_intro_server_use_domain(tr::now)
+							  : tr::lng_intro_server_address_invalid(tr::now);
+					Ui::Toast::Show(message);
+					return;
+				}
+				domain.addLinkedServerActivated(environment,
+												std::move(*pending));
+			},
+			[weakController, click,
+			 environment](const FragmentLinkV1::Link &link) {
+				const auto source = weakController.get();
+				auto &domain = Core::App().domain();
+				if (!domain.started()) {
+					LOG(("Fragment Link Error: app domain is not started; "
+						 "can't open default-server link %1.")
+							.arg(link.host));
+					Ui::Toast::Show(tr::lng_teagram_link_not_started(tr::now));
+					return;
+				}
+				const auto selection = MTP::CheckServerSelection(
+					FragmentLinkV1::kDefaultServerHost);
+				if (!selection.valid()) {
+					LOG(("Fragment Link Error: default server host %1 is "
+						 "invalid (selection status %2).")
+							.arg(FragmentLinkV1::kDefaultServerHost)
+							.arg(int(selection.status)));
+					Ui::Toast::Show(
+						tr::lng_teagram_link_add_server_failed(tr::now));
+					return;
+				}
+				if (link.type == FragmentLinkV1::Type::SignUpInvite) {
+					const auto secret
+						= QString::fromLatin1(link.secret.toHex());
+					if (domain.addActivated(
+							environment, false, secret,
+							MTP::DefaultTeagramServerDiscoveryOrigin())) {
+						return;
+					}
+					auto sameServerInvite = false;
+					if (source) {
+						const auto &sourcePin = source->session()
+													.account()
+													.mtp()
+													.config()
+													.customServer();
+						sameServerInvite
+							= Main::details::SameServerDefaultInvite(
+								link.host, selection.normalizedSelection,
+								sourcePin, MTP::CustomServerMatchesSelection);
+					}
+					auto pending = Main::PendingLinkedServer::ForInviteSecret(
+						selection, secret, sameServerInvite, link.host);
+					domain.addLinkedServerActivated(environment,
+													std::move(pending));
+					return;
+				}
+				if (source) {
+					const auto &sourcePin = source->session()
+												.account()
+												.mtp()
+												.config()
+												.customServer();
+					if (MTP::IsDefaultTeagramServer(sourcePin)
+						&& OpenFragmentLinkInController(link, source, click)) {
+						return;
+					}
+				}
+				const auto &accounts = domain.accounts();
+				auto slots = std::vector<
+					Main::details::DefaultServerLinkAccountSlot>();
+				slots.reserve(accounts.size());
+				for (const auto &entry : accounts) {
+					const auto &config = entry.account->mtp().config();
+					slots.push_back({
+						.hasSession = entry.account->sessionExists(),
+						.sameEnvironment
+						= entry.account->mtp().environment() == environment,
+						.defaultServer
+						= MTP::IsDefaultTeagramServer(config.customServer()),
+						.blocked = config.blocked(),
+						.serverReenrollmentReserved
+						= entry.account->local()
+							  .serverReenrollmentSlotReserved(),
+					});
+				}
+				if (const auto selected
+					= Main::details::SelectDefaultServerLinkAccount(slots)) {
+					auto target = not_null(accounts[*selected].account.get());
+					const auto opened
+						= Main::details::OpenConfirmedFragmentLinkInWindow(
+							[&] {
+								return Core::App().ensureSeparateWindowFor(
+									target);
+							},
+							[&] {
+								target->setPendingConfirmedFragmentLink(link);
+							},
+							[](const auto &window) {
+								window->widget()
+									->openPendingLinkedFragmentLink();
+							});
+					if (!opened) {
+						LOG(("Fragment Link Error: no window is available "
+							 "to open confirmed default-server link %1.")
+								.arg(link.host));
+						Ui::Toast::Show(tr::lng_open_link_no_window(tr::now));
+					}
+					return;
+				}
+				auto pending
+					= Main::PendingLinkedServer::ForLink(selection, link);
+				domain.addLinkedServerActivated(environment,
+												std::move(pending));
+			},
+			[weakController, click](const FragmentLinkV1::Link &link) {
+				if (const auto source = weakController.get();
+					source
+					&& OpenFragmentLinkInController(link, source, click)) {
+					return;
+				}
+				LOG(("Fragment Link Error: source-account route failed "
+					 "for host %1 (type %2).")
+						.arg(link.host)
+						.arg(int(link.type)));
+				Ui::Toast::Show(tr::lng_teagram_link_route_failed(
+					tr::now, lt_server, link.host));
+			},
+			[] { Ui::Toast::Show(tr::lng_open_link_unsupported(tr::now)); }),
+		controller ? &originatingPin : nullptr);
+}
+
+bool OpenConfirmedFragmentLinkV1(const FragmentLinkV1::Link &link,
+								 Window::SessionController *controller) {
+	return OpenFragmentLinkInController(link, controller, {});
 }
 
 bool TryRouterForLocalUrl(

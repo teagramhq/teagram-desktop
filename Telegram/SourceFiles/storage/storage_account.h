@@ -10,12 +10,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/flags.h"
 #include "base/flat_set.h"
+#include "base/weak_ptr.h"
 #include "storage/cache/storage_cache_database.h"
 #include "data/stickers/data_stickers_set.h"
 #include "data/data_drafts.h"
 #include "core/file_location.h"
 #include "core/telegram_sticker_import.h"
 #include "webview/webview_common.h"
+
+#include <rpl/variable.h>
 
 #include <QtCore/QStringList>
 
@@ -70,6 +73,12 @@ enum class ServerCacheBindingStatus {
 	Mismatch,
 };
 
+// A server key the user accepted, and the server they accepted it for.
+struct AcceptedServerKey {
+	std::string destination; // As MTP::CustomServerDestination names it.
+	uint64 fingerprint = 0;	 // Zero when no key was accepted.
+};
+
 struct MessageDraft {
 	FullReplyTo reply;
 	SuggestOptions suggest;
@@ -82,22 +91,19 @@ struct MessageDraftSource {
 	Fn<MessageCursor()> cursor;
 };
 
-class Account final {
-public:
+class Account final : public base::has_weak_ptr {
+  public:
 	Account(not_null<Main::Account*> owner, const QString &dataName);
 #ifdef TDESKTOP_UNIT_TESTS
-	Account(
-		const QString &basePath,
-		MTP::AuthKeyPtr localKey,
-		std::shared_ptr<const MTP::Config> config,
-		bool hasStoredCustomServer,
-		Fn<QByteArray()> serializeMtpAuthorization = nullptr,
-		Fn<void(const QByteArray &)> restoreMtpAuthorization = nullptr,
-		Fn<bool()> writeMtpAuthorizationOverride = nullptr,
-		QString tempPath = {},
-		QString databasePath = {},
-		FileKey dataNameKey = 0,
-		bool mtpAuthorizationWriteFailed = false);
+	Account(const QString &basePath, MTP::AuthKeyPtr localKey,
+			std::shared_ptr<const MTP::Config> config,
+			bool hasStoredCustomServer,
+			Fn<QByteArray()> serializeMtpAuthorization = nullptr,
+			Fn<void(const QByteArray &)> restoreMtpAuthorization = nullptr,
+			Fn<bool()> writeMtpAuthorizationOverride = nullptr,
+			QString tempPath = {}, QString databasePath = {},
+			FileKey dataNameKey = 0, bool mtpAuthorizationWriteFailed = false,
+			Main::Account *owner = nullptr);
 #endif
 	~Account();
 
@@ -166,22 +172,88 @@ public:
 	// A durable marker is written before destructive re-enrollment. The
 	// cleanup remains pending until every server-scoped store has been
 	// removed and an empty account can be written back.
-	bool writeServerReenrollmentTombstone();
+	// An accepted key is stored before the marker and outlives the cleanup,
+	// until it is pinned. Each server's is kept separately.
+	bool writeServerReenrollmentTombstone(const AcceptedServerKey &accepted
+										  = {});
+	void writeServerReenrollmentTombstoneAsync(AcceptedServerKey accepted,
+											   Fn<void(bool)> done);
+	// Zero when no key was accepted for this server, nullopt when the record
+	// is unreadable. done() runs on the main thread.
+	void acceptedServerFingerprintAsync(const std::string &destination,
+										Fn<void(std::optional<uint64>)> done);
+	// Removes this server's key only while it is still |recorded|, so a later
+	// acceptance stays. Keeps a key accepted for another server.
+	void clearAcceptedServerFingerprintAsync(const std::string &destination,
+											 uint64 recorded,
+											 Fn<void(bool)> done);
+	bool clearAcceptedServerFingerprint();
+	// For a new local key: drops the accepted keys and the wipe marker written
+	// under an earlier one, which it cannot read.
+	void clearServerRecordsOfEarlierKey();
+	// For a new account: drops the records left under the same data name.
+	// Never waits for the disk; later record tasks run after it.
+	void discardStaleServerRecords();
+	// True from discardStaleServerRecords() until the wipe marker is gone.
+	[[nodiscard]] bool staleServerRecordsPending() const {
+		return _staleServerRecordsPending.current();
+	}
+	[[nodiscard]] rpl::producer<bool> staleServerRecordsPendingValue() const {
+		return _staleServerRecordsPending.value();
+	}
+	// True from the accepted wipe until that key is pinned. Never reads disk.
+	[[nodiscard]] bool hasAcceptedServerKey() const {
+		return _hasAcceptedServerKey;
+	}
+	// True once discardStaleServerRecords() could not remove a wipe marker,
+	// so this slot stays blocked.
+	[[nodiscard]] rpl::producer<bool> staleServerMarkerStuckValue() const {
+		return _staleServerMarkerStuck.value();
+	}
+	void reserveServerReenrollmentSlot();
+	void releaseServerReenrollmentSlot();
 	bool completeServerReenrollment();
+	void completeServerReenrollmentAsync(Fn<void(bool)> done);
+	[[nodiscard]] bool readServerReenrollmentPending();
+	void setServerReenrollmentPendingCache(bool pending);
 	[[nodiscard]] bool serverReenrollmentPending() const;
+	[[nodiscard]] bool serverReenrollmentSlotReserved() const {
+		return _serverReenrollmentWritePending || _serverReenrollmentPending
+			   || _serverReenrollmentCleanupInProgress;
+	}
+	[[nodiscard]] bool serverReenrollmentCleanupInProgress() const {
+		return _serverReenrollmentCleanupInProgress;
+	}
 #ifdef TDESKTOP_UNIT_TESTS
+	void setLocalKeyForTest(MTP::AuthKeyPtr localKey);
 	void readMtpDataForTest();
 	void readMtpAuthorizationFailureMarkerForTest();
+	void setServerReenrollmentTombstoneWriteRunnerForTest(
+		Fn<void(Fn<void()>)> runner);
+	void setServerReenrollmentCleanupRunnerForTest(Fn<void(Fn<void()>)> runner);
+	void setAcceptedServerKeyRunnerForTest(Fn<void(Fn<void()>)> runner);
 	[[nodiscard]] std::unique_ptr<MTP::Config> startServerReenrollmentForTest(
 		MTP::AuthKeyPtr localKey);
 	[[nodiscard]] bool completeServerForgetForTest(
 		MTP::AuthKeyPtr localKey);
+	[[nodiscard]] bool completeServerReenrollmentFilesForTest(
+		Fn<bool()> failBeforeTombstoneRemoval);
 	void setServerReenrollmentInterruptionForTest(int point);
 	void setServerForgetInterruptionForTest(int point);
 #endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	void failServerReenrollmentTombstoneWriteForTest();
+#endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
+	[[nodiscard]] bool
+	serverReenrollmentTombstoneExistsForRegressionTest() const;
 	[[nodiscard]] QStringList serverCacheBindingFilesForRegressionTest() const;
+	void setServerReenrollmentCleanupHooksForRegressionTest(Fn<void()> before,
+															Fn<void()> after);
+#endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	void failServerReenrollmentCleanupForRegressionTest();
 #endif
 
 	void registerDraftSource(
@@ -365,11 +437,14 @@ private:
 	[[nodiscard]] std::unique_ptr<MTP::Config> startServerReenrollment();
 	[[nodiscard]] bool completeServerForget();
 	[[nodiscard]] std::optional<ServerCacheBinding> readServerCacheBinding() const;
+	void clearServerReenrollmentMemoryState();
 	bool clearMtpAuthorizationFailureMarker();
 	// Read the persisted pin marker before readMtpConfig(), so that a
 	// corrupted or truncated config blob on a pinned account still
 	// fails closed.
 	void readStoredCustomServerPin();
+	void readHasAcceptedServerKey();
+	void runAcceptedServerKeyTask(Fn<void()> task);
 	std::unique_ptr<Main::SessionSettings> applyReadContext(
 		details::ReadSettingsContext &&context);
 
@@ -433,6 +508,13 @@ private:
 	bool _customServerPinUnknown = false;
 	bool _mtpAuthorizationWriteFailed = false;
 	bool _serverForgetBlocked = false;
+	bool _serverReenrollmentPending = false;
+	bool _hasAcceptedServerKey = false;
+	rpl::variable<bool> _staleServerRecordsPending = false;
+	rpl::variable<bool> _staleServerMarkerStuck = false;
+	uint32 _acceptedServerKeyWrites = 0;
+	bool _serverReenrollmentWritePending = false;
+	bool _serverReenrollmentCleanupInProgress = false;
 
 	base::flat_map<PeerId, FileKey> _draftsMap;
 	base::flat_map<PeerId, FileKey> _draftCursorsMap;
@@ -454,8 +536,21 @@ private:
 	Fn<void(const QByteArray &)> _restoreMtpAuthorization;
 #ifdef TDESKTOP_UNIT_TESTS
 	Fn<bool()> _writeMtpAuthorizationOverride;
+	Fn<void(Fn<void()>)> _serverReenrollmentTombstoneWriteRunnerForTest;
+	Fn<void(Fn<void()>)> _serverReenrollmentCleanupRunnerForTest;
+	Fn<void(Fn<void()>)> _acceptedServerKeyRunnerForTest;
 	int _serverReenrollmentInterruptionForTest = 0;
 	int _serverForgetInterruptionForTest = 0;
+#endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	bool _failServerReenrollmentTombstoneWriteForTest = false;
+#endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	bool _failServerReenrollmentCleanupForRegressionTest = false;
+#endif
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Fn<void()> _serverReenrollmentCleanupBeforeForRegressionTest;
+	Fn<void()> _serverReenrollmentCleanupAfterForRegressionTest;
 #endif
 	Fn<QByteArray()> _serializeSelf;
 	Fn<void()> _queueMapWrite;
@@ -519,7 +614,6 @@ private:
 	bool _locationsChanged = false;
 
 	QImage _roundPlaceholder;
-
 };
 
 [[nodiscard]] Webview::StorageId TonSiteStorageId();

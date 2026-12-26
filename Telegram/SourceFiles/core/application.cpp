@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/application.h"
 #include "core/mac_protected_path_runtime.h"
+#include "core/start_url_queue.h"
 
 #include "data/data_abstract_structure.h"
 #include "data/data_channel.h"
@@ -69,6 +70,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/crash_reports.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "main/main_session.h"
 #include "media/view/media_view_overlay_widget.h"
 #include "media/view/media_view_open_common.h"
@@ -988,7 +990,7 @@ bool Application::eventFilter(QObject *object, QEvent *e) {
 					"application.file-open")) {
 				return true;
 			}
-			if (_urlsToOpen.isEmpty()) {
+			if (Core::EnqueueFileOpenUrl(_urlsToOpen, url)) {
 				InvokeQueued(this, [=] {
 					const auto activateRequired = ranges::any_of(
 						ranges::views::all(
@@ -1004,7 +1006,6 @@ bool Application::eventFilter(QObject *object, QEvent *e) {
 					}
 				});
 			}
-			_urlsToOpen << url.toString(QUrl::FullyEncoded).mid(0, 8192);
 		}
 	} break;
 
@@ -1425,36 +1426,33 @@ bool Application::canApplyLangPackWithoutRestart() const {
 }
 
 void Application::checkStartUrls() {
-	if (_setupEmailLock.current()) {
-		return;
-	}
-	if (!Core::App().passcodeLocked()) {
-		cRefStartUrls()
-			= ranges::views::all(cRefStartUrls())
-			  | ranges::views::filter([&](const QUrl &url) {
-					if (url.scheme() == u"file"_q && !url.isLocalFile()
-						&& MacProtectedPath::IsActive()) {
-						return false;
-					}
-					if (url.isLocalFile()
-						&& !MacProtectedPath::CheckExternalPath(
-							MacProtectedPath::Operation::Open,
-							url.toLocalFile(), "application.start-url")) {
-						return false;
-					}
-					if (url.scheme() == u"tonsite"_q) {
-						iv().showTonSite(url.toString(), {});
-						return false;
-					} else if (_lastActivePrimaryWindow) {
-						const auto local = TryConvertUrlToLocal(url.toString());
-						return !openLocalUrl(local, {});
-					}
-					return true;
-				})
-			  | ranges::to<QList<QUrl>>;
-	}
-	if (!cRefStartUrls().isEmpty()
-		&& _lastActivePrimaryWindow
+	const auto locked = _setupEmailLock.current() || passcodeLocked();
+	Core::ProcessStartUrlBatch(cRefStartUrls(), locked, [&](const QUrl &url) {
+		if (url.scheme() == u"file"_q && !url.isLocalFile()
+			&& MacProtectedPath::IsActive()) {
+			return false;
+		}
+		if (url.isLocalFile()
+			&& !MacProtectedPath::CheckExternalPath(
+				MacProtectedPath::Operation::Open, url.toLocalFile(),
+				"application.start-url")) {
+			return false;
+		}
+		if (url.scheme() == u"tonsite"_q) {
+			iv().showTonSite(url.toString(), {});
+			return false;
+		} else if (_lastActivePrimaryWindow) {
+			const auto full = url.toString();
+			if (TryOpenFragmentLinkV1(full, {})) {
+				return false;
+			}
+			const auto local = TryConvertUrlToLocal(full);
+			return !openLocalUrl(local, {});
+		}
+		return true;
+	});
+	if (!locked && !cRefStartUrls().isEmpty() && _lastActivePrimaryWindow
+		&& _lastActivePrimaryWindow->sessionController()
 		&& !_lastActivePrimaryWindow->locked()) {
 		auto interprets = QStringList();
 		auto paths = QStringList();
@@ -1585,9 +1583,9 @@ void Application::maybeLockByPasscode() {
 
 void Application::unlockPasscode() {
 	clearPasscodeLock();
-	enumerateWindows([&](not_null<Window::Controller*> w) {
-		w->clearPasscodeLock();
-	});
+	UnlockWindowsAndCheckStartUrls(
+		[&](auto unlock) { enumerateWindows(unlock); },
+		[&] { checkStartUrls(); });
 }
 
 void Application::clearPasscodeLock() {
@@ -1841,18 +1839,18 @@ Window::Controller *Application::activeWindow() const {
 }
 
 bool Application::closeNonLastAsync(not_null<Window::Controller*> window) {
-	const auto hasOther = [&] {
-		for (const auto &[id, controller] : _windows) {
-			if (id.primary()
-				&& !_closingAsyncWindows.contains(controller.get())
-				&& controller.get() != window
-				&& controller->maybeSession()) {
-				return true;
-			}
+	auto others = std::vector<Main::details::OtherWindowState>();
+	for (const auto &[id, controller] : _windows) {
+		if (controller.get() != window) {
+			others.push_back({
+				.primary = id.primary(),
+				.closing = _closingAsyncWindows.contains(controller.get()),
+				.hasSession = (controller->maybeSession() != nullptr),
+			});
 		}
-		return false;
-	}();
-	if (!hasOther) {
+	}
+	if (!Main::details::OtherWindowKeepsAppRunning(
+			others, domain().accountsAuthedCount())) {
 		return false;
 	}
 	_closingAsyncWindows.emplace(window);

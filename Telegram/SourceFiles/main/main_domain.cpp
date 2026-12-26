@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "main/main_domain.h"
+#include "main/main_domain_passcode.h"
 #include "main/main_domain_policy.h"
 
 #include "core/application.h"
@@ -13,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/shortcuts.h"
 #include "core/crash_reports.h"
 #include "main/main_account.h"
+#include "main/main_domain_accounts_write.h"
 #include "main/main_session.h"
 #include "data/data_session.h"
 #include "data/data_changes.h"
@@ -21,11 +23,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_dc_options.h"
 #include "storage/storage_domain.h"
 #include "storage/storage_account.h"
-#include "storage/localstorage.h"
 #include "export/export_settings.h"
 #include "window/notifications_manager.h"
 #include "window/window_controller.h"
 #include "data/data_peer_values.h" // Data::AmPremiumValue.
+#include "lang/lang_keys.h"
+#include "ui/toast/toast.h"
 
 namespace Main {
 
@@ -70,6 +73,9 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 	const auto result = _local->start(passcode);
 	if (result == Storage::StartResult::Success) {
 		activateAfterStarting();
+		if (_local->consumeAccountsSaveFailureMarker()) {
+			Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
+		}
 		crl::on_main(&Core::App(), [=] { suggestExportIfNeeded(); });
 	} else {
 		Assert(!started());
@@ -78,6 +84,38 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 }
 
 void Domain::finish() {
+	if (started()) {
+		_local->finishPasscodeRemoval();
+	}
+	if (started() && (_writeAccountsScheduled || _writeAccountsAgain)) {
+		const auto flushed
+			= Main::details::FlushPendingAccountsWriteBeforeFinish(
+				true, *_local,
+				[&](int attempt) {
+					LOG(("App Error: could not write accounts list before "
+						 "shutdown "
+						 "(attempt %1).")
+							.arg(attempt));
+				},
+				[&] {
+					LOG(("App Error: could not persist accounts save failure "
+						 "marker."));
+				});
+		if (!flushed) {
+			auto indexes = QString();
+			for (const auto &entry : _accounts) {
+				if (!indexes.isEmpty()) {
+					indexes += u", "_q;
+				}
+				indexes += QString::number(entry.index);
+			}
+			LOG(("App Error: could not flush accounts list before "
+				 "shutdown; account indexes in the failed snapshot: %1.")
+					.arg(indexes));
+		}
+	}
+	_writeAccountsScheduled = false;
+	_writeAccountsAgain = false;
 	_accountToActivate = -1;
 	_active.reset(nullptr);
 	base::take(_accounts);
@@ -108,7 +146,17 @@ void Domain::accountAddedInStorage(AccountWithIndex accountWithIndex) {
 }
 
 void Domain::activateFromStorage(int index) {
-	_accountToActivate = index;
+	auto slots = std::vector<details::AccountActivationSlot>();
+	slots.reserve(_accounts.size());
+	for (const auto &[accountIndex, account] : _accounts) {
+		slots.push_back({
+			.index = accountIndex,
+			.serverReenrollmentReserved
+			= account->local().serverReenrollmentSlotReserved(),
+		});
+	}
+	_accountToActivate
+		= details::SelectAccountForActivation(index, slots).value_or(index);
 }
 
 int Domain::activeForStorage() const {
@@ -116,6 +164,7 @@ int Domain::activeForStorage() const {
 }
 
 void Domain::resetWithForgottenPasscode() {
+	++_linkedEnrollmentAttempt;
 	if (_accounts.empty()) {
 		_local->startFromScratch();
 		activateAfterStarting();
@@ -129,16 +178,27 @@ void Domain::resetWithForgottenPasscode() {
 void Domain::activateAfterStarting() {
 	Expects(started());
 
+	// Keep one account active only so startup can construct its intro
+	// window when every slot is reserved. A pending cleanup account stays
+	// network-paused, and the saved-server and selection guards reject
+	// resume and commit.
 	auto toActivate = _accounts.front().account.get();
+	auto safeToActivate = (Account *)nullptr;
 	for (const auto &[index, account] : _accounts) {
-		if (index == _accountToActivate) {
-			toActivate = account.get();
+		if (details::CanActivateAccount(
+				account->local().serverReenrollmentSlotReserved())) {
+			if (!safeToActivate || index == _accountToActivate) {
+				safeToActivate = account.get();
+			}
 		}
 		watchSession(account.get());
 	}
+	if (safeToActivate) {
+		toActivate = safeToActivate;
+	}
 
 	activate(toActivate);
-	removePasscodeIfEmpty();
+	removePasscodeIfEmptyAfterStarting(Core::App());
 }
 
 const std::vector<Domain::AccountWithIndex> &Domain::accounts() const {
@@ -146,12 +206,31 @@ const std::vector<Domain::AccountWithIndex> &Domain::accounts() const {
 }
 
 std::vector<not_null<Account*>> Domain::orderedAccounts() const {
-	const auto order = Core::App().settings().accountsOrder();
+	auto order = Core::App().settings().accountsOrder();
 	auto accounts = ranges::views::all(
 		_accounts
 	) | ranges::views::transform([](const Domain::AccountWithIndex &a) {
 		return not_null{ a.account.get() };
 	}) | ranges::to_vector;
+	auto sessions = std::vector<Main::details::LegacyAccountOrderId<uint64>>();
+	for (const auto &account : accounts) {
+		if (!account->sessionExists()) {
+			continue;
+		}
+		const auto &session = account->session();
+		sessions.push_back({
+			.legacyId = Main::details::LegacySessionUniqueIdForOrder(
+				session.userId().bare, session.isTestMode()),
+			.currentId = session.uniqueId(),
+		});
+	}
+	const auto migratedOrder
+		= Main::details::MigrateLegacyAccountsOrder(order, sessions);
+	if (migratedOrder != order) {
+		order = migratedOrder;
+		Core::App().settings().setAccountsOrder(order);
+		Core::App().saveSettingsDelayed();
+	}
 	ranges::stable_sort(accounts, [&](
 			not_null<Account*> a,
 			not_null<Account*> b) {
@@ -303,6 +382,11 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 			? cloneConfig(Core::App().fallbackProductionConfig())
 			: std::make_unique<MTP::Config>(environment);
 	}();
+	return addWithConfig(std::move(config), mainDcId);
+}
+
+not_null<Main::Account *>
+Domain::addWithConfig(std::unique_ptr<MTP::Config> config, int mainDcId) {
 	auto index = 0;
 	while (ranges::contains(_accounts, index, &AccountWithIndex::index)) {
 		++index;
@@ -326,9 +410,72 @@ not_null<Main::Account*> Domain::add(MTP::Environment environment) {
 	return account;
 }
 
+void Domain::addLinkedServerActivated(MTP::Environment environment,
+									  PendingLinkedServer linkedServer) {
+	Expects(started());
+	using Start = details::LinkedEnrollmentStart;
+	// A later confirmed link replaces one still waiting for the disk.
+	enrollLinkedServer([=, this, linkedServer = std::move(linkedServer)](
+						   Start start) mutable {
+		if (start == Start::Superseded) {
+			LOG(("Fragment Link Error: dropping linked server %1, "
+				 "superseded before its enrollment could start.")
+					.arg(linkedServer.displayHost()));
+			Ui::Toast::Show(tr::lng_teagram_link_superseded(tr::now));
+			return false;
+		} else if (start == Start::NotRecorded) {
+			LOG(("Fragment Link Error: could not persist the linked-server "
+				 "enrollment marker."));
+			Ui::Toast::Show(tr::lng_teagram_link_add_server_failed(tr::now));
+			return false;
+		}
+		return addKeptLinkedServer(environment, std::move(linkedServer));
+	});
+}
+
+bool Domain::addKeptLinkedServer(MTP::Environment environment,
+								 PendingLinkedServer linkedServer) {
+	const auto pinnedServer = pruneAndSelectLinkedServerPin(
+		linkedServer.selection(),
+		[](not_null<Account *> account) {
+			return account->mtp().config().customServer();
+		},
+		[&] { removeRedundantAccounts(); });
+	if (!details::CanAddLinkedServerAccount(accounts().size(), maxAccounts())) {
+		LOG(("Fragment Link Error: account limit reached while adding "
+			 "linked server %1.")
+				.arg(linkedServer.displayHost()));
+		Ui::Toast::Show(tr::lng_accounts_limit_title(tr::now));
+		return false;
+	}
+	auto config = std::make_unique<MTP::Config>(environment);
+	const auto mainDcId = details::ConfigureLinkedServerOptions(
+		*config, pinnedServer, MTP::Instance::Fields::kNotSetMainDc);
+	if (!mainDcId) {
+		LOG(("Fragment Link Error: could not copy an existing "
+			 "linked-server pin."));
+		Ui::Toast::Show(tr::lng_teagram_link_add_server_failed(tr::now));
+		return false;
+	}
+	const auto account = addWithConfig(std::move(config), *mainDcId);
+	account->setPendingLinkedServer(std::move(linkedServer));
+	Core::App().ensureSeparateWindowFor(account);
+	return true;
+}
+
 bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 						  QString signupInviteSecret,
 						  QString signupInviteOrigin) {
+	const auto windowFor = [&](not_null<Main::Account *> account) {
+		return details::SelectSignupInviteWindow(
+			Core::App().separateWindowFor(account),
+			account.get() == _active.current(), [&] {
+				const auto primary = Core::App().activePrimaryWindow();
+				return primary && &primary->account() == account.get()
+						   ? primary
+						   : nullptr;
+			});
+	};
 	const auto added = [&](not_null<Main::Account *> account) {
 		const auto queueSignupInvite = [&] {
 			account->setPendingSignupInvite({
@@ -336,13 +483,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 				.discoveryOrigin = signupInviteOrigin,
 			});
 		};
-		Window::Controller *window = nullptr;
-		if (!newWindow) {
-			window = details::SelectSignupInviteWindow(
-				Core::App().separateWindowFor(account),
-				account.get() == _active.current(),
-				[] { return Core::App().activePrimaryWindow(); });
-		}
+		const auto window = newWindow ? nullptr : windowFor(account);
 		if (!signupInviteSecret.isEmpty()) {
 			const auto hasOpenIntro = window && window->widget()->hasIntro();
 			details::DeliverSignupInviteToIntro(
@@ -362,18 +503,23 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			activate(account);
 		}
 	};
-	if (accounts().size() < maxAccounts()) {
-		added(add(environment));
-		return true;
-	} else if (signupInviteSecret.isEmpty()) {
+	if (signupInviteSecret.isEmpty()) {
+		if (accounts().size() < maxAccounts()) {
+			added(add(environment));
+			return true;
+		}
 		for (auto &[index, account] : accounts()) {
-			if (!account->sessionExists()
-				&& account->mtp().environment() == environment) {
+			if (details::CanReuseSessionlessAccount(
+					account->sessionExists(),
+					account->mtp().environment() == environment,
+					account->local().serverReenrollmentSlotReserved(),
+					account->hasPendingLinkedServer())) {
 				added(account.get());
 				return true;
 			}
 		}
 	} else {
+		// If no intro matches, the link handler creates a pinned account.
 		const auto &list = accounts();
 		auto slots = std::vector<details::SignupInviteSlot>();
 		slots.reserve(list.size());
@@ -381,11 +527,19 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			const auto account = item.account.get();
 			const auto &config = account->mtp().config();
 			const auto pin = config.customServer();
+			const auto hasSession = account->sessionExists();
+			const auto sameEnvironment
+				= account->mtp().environment() == environment;
+			const auto window = windowFor(account);
 			slots.push_back({
-				.hasSession = account->sessionExists(),
-				.sameEnvironment = account->mtp().environment() == environment,
+				.hasSession = hasSession,
+				.sameEnvironment = sameEnvironment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
-				.blocked = config.blocked(),
+				.blocked = details::SignupInviteSlotBlocked(
+					config.blocked(), account->hasPendingLinkedServer(),
+					hasSession, sameEnvironment,
+					account->local().serverReenrollmentSlotReserved()),
+				.hasOpenIntro = window && window->widget()->hasIntro(),
 			});
 		}
 		if (const auto selected = details::SelectSignupInviteSlot(slots)) {
@@ -397,21 +551,23 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 }
 
 void Domain::watchSession(not_null<Account*> account) {
-	account->sessionValue(
-	) | rpl::filter([=](Session *session) {
-		return session != nullptr;
-	}) | rpl::on_next([=](Session *session) {
-		session->data().unreadBadgeChanges(
-		) | rpl::on_next([=] {
-			scheduleUpdateUnreadBadge();
-		}, session->lifetime());
+	account->sessionValue()
+		| rpl::filter([=](Session *session) { return session != nullptr; })
+		| rpl::on_next(
+			[=](Session *session) {
+				// From here on a logout resets preferences as usual.
+				_local->clearLinkedEnrollmentMarker();
+				scheduleWriteAccounts();
 
-		Data::AmPremiumValue(
-			session
-		) | rpl::on_next([=] {
-			_lastMaxAccounts = maxAccounts();
-		}, session->lifetime());
-	}, account->lifetime());
+				session->data().unreadBadgeChanges()
+					| rpl::on_next([=] { scheduleUpdateUnreadBadge(); },
+								   session->lifetime());
+
+				Data::AmPremiumValue(session)
+					| rpl::on_next([=] { _lastMaxAccounts = maxAccounts(); },
+								   session->lifetime());
+			},
+			account->lifetime());
 
 	account->sessionChanges()
 		| rpl::on_next(
@@ -424,7 +580,7 @@ void Domain::watchSession(not_null<Account*> account) {
 				closeAccountWindows(account);
 				if (!Core::Quitting()) {
 					crl::on_main(&Core::App(),
-								 [=] { removeRedundantAccounts(); });
+								 [=] { removeRedundantAccountsAfterLogout(); });
 				}
 			},
 			account->lifetime());
@@ -441,8 +597,11 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 			if (that) {
 				that->close();
 			}
-		} else if (!another
-			|| (other->sessionExists() && !another->sessionExists())) {
+		} else if (details::CanActivateAccount(
+					   other->local().serverReenrollmentSlotReserved())
+				   && (!another
+					   || (other->sessionExists()
+						   && !another->sessionExists()))) {
 			another = other;
 		}
 	}
@@ -451,26 +610,37 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 	}
 }
 
-bool Domain::removePasscodeIfEmpty() {
-	if (_accounts.size() != 1 || _active.current()->sessionExists()) {
-		return false;
-	}
-	Local::reset();
-
-	// We completely logged out, remove the passcode if it was there.
-	if (Core::App().passcodeLocked()) {
-		Core::App().unlockPasscode();
-	}
-	if (!_local->hasLocalPasscode()) {
-		return false;
-	}
-	_local->setPasscode(QByteArray());
-	Core::App().settings().setSystemUnlockEnabled(false);
-	Core::App().saveSettingsDelayed();
-	return true;
+void Domain::showPasscodeSaveFailure() {
+	Ui::Toast::Show(tr::lng_passcode_save_failed(tr::now));
 }
 
 void Domain::removeRedundantAccounts() {
+	removeRedundantAccounts([&](details::AccountCleanupReason reason) {
+		cleanupRedundantAccounts(
+			reason,
+			[](not_null<Account *> account) {
+				return Core::App().separateWindowFor(account) != nullptr;
+			},
+			[this] { return removePasscodeIfEmpty(Core::App()); });
+	});
+}
+
+void Domain::removeRedundantAccountsAfterLogout() {
+	removeRedundantAccountsAfterLogout(
+		[&](details::AccountCleanupReason reason) {
+			cleanupRedundantAccounts(
+				reason,
+				[](not_null<Account *> account) {
+					return Core::App().separateWindowFor(account) != nullptr;
+				},
+				[this] { return removePasscodeIfEmpty(Core::App()); });
+		});
+}
+
+void Domain::cleanupRedundantAccounts(
+	details::AccountCleanupReason reason,
+	const AccountWindowCheck &hasSeparateWindow,
+	const PasscodeCleanup &removePasscodeIfEmpty) {
 	Expects(started());
 
 	for (const auto &one : _accounts) {
@@ -480,28 +650,44 @@ void Domain::removeRedundantAccounts() {
 			// destroySession(). Erasing it now would free the object
 			// under its own stack frame. Retry after unwinding.
 			crl::on_main(&Core::App(), [=] {
-				removeRedundantAccounts();
+				if (reason == details::AccountCleanupReason::LastLogout) {
+					removeRedundantAccountsAfterLogout();
+				} else {
+					removeRedundantAccounts();
+				}
 			});
 			return;
 		}
 	}
 
-	const auto was = _accounts.size();
-	for (auto i = _accounts.begin(); i != _accounts.end();) {
-		// The active account may not have a window during startup or a
-		// headless regression, but dropping it invalidates _active.
-		if (i->account.get() == _active.current()
-			|| Core::App().separateWindowFor(not_null(i->account.get()))
-			|| i->account->sessionExists()) {
-			++i;
-			continue;
+	auto removed = false;
+	auto passcodeWrite = false;
+	details::RunAccountCleanup(
+		reason,
+		[&] {
+			const auto was = _accounts.size();
+			for (auto i = _accounts.begin(); i != _accounts.end();) {
+				// The active account may not have a window during startup or a
+				// headless regression, but dropping it invalidates _active.
+				if (!details::CanRemoveRedundantAccount(
+						i->account.get() == _active.current(),
+						hasSeparateWindow(not_null(i->account.get())),
+						i->account->sessionExists(),
+						i->account->local().serverReenrollmentSlotReserved(),
+						i->account->local().hasAcceptedServerKey())) {
+					++i;
+					continue;
+				}
+				checkForLastProductionConfig(i->account.get());
+				i = _accounts.erase(i);
+			}
+			removed = (_accounts.size() != was);
+		},
+		[&] { passcodeWrite = removePasscodeIfEmpty(); });
+	if (removed) {
+		if (!passcodeWrite) {
+			scheduleWriteAccounts();
 		}
-		checkForLastProductionConfig(i->account.get());
-		i = _accounts.erase(i);
-	}
-
-	if (!removePasscodeIfEmpty() && _accounts.size() != was) {
-		scheduleWriteAccounts();
 		_accountsChanges.fire({});
 	}
 }
@@ -574,14 +760,11 @@ void Domain::activate(not_null<Main::Account*> account) {
 }
 
 void Domain::scheduleWriteAccounts() {
-	if (_writeAccountsScheduled) {
-		return;
-	}
-	_writeAccountsScheduled = true;
-	crl::on_main(&Core::App(), [=] {
-		_writeAccountsScheduled = false;
-		_local->writeAccounts();
-	});
+	scheduleWriteAccountsOn([](auto task) { crl::async(std::move(task)); });
+}
+
+void Domain::showAccountsSaveFailure() {
+	Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
 }
 
 int Domain::maxAccounts() const {

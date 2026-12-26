@@ -18,6 +18,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "base/random.h"
 #include "core/application.h"
+#include "boxes/abstract_box.h"
+#include "ui/boxes/confirm_box.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
@@ -72,6 +74,26 @@ void ConfigureAddressField(not_null<Ui::InputField*> field) {
 	return formattedHost + u":"_q + QString::number(server.port);
 }
 
+rpl::producer<QString> LinkedServerTitle(const Data &data) {
+	Expects(data.linkedServer().has_value());
+	const auto &linked = *data.linkedServer();
+	return linked.sameServerInvite()
+			   ? tr::lng_intro_server_same_server_invite_title(
+					 lt_server, rpl::single(linked.displayHost()))
+			   : tr::lng_intro_server_linked_title(
+					 lt_server, rpl::single(linked.displayHost()));
+}
+
+rpl::producer<QString> LinkedServerDescription(const Data &data) {
+	Expects(data.linkedServer().has_value());
+	const auto &linked = *data.linkedServer();
+	return linked.sameServerInvite()
+			   ? tr::lng_intro_server_same_server_invite_desc(
+					 lt_server, rpl::single(linked.displayHost()))
+			   : tr::lng_intro_server_linked_desc(
+					 lt_server, rpl::single(linked.displayHost()));
+}
+
 [[nodiscard]] bool DiscoveryHeadersWithinBound(
 		QNetworkReply *reply) {
 	auto size = 0;
@@ -100,12 +122,13 @@ ServerWidget::ServerWidget(
 		discoveryTimeout();
 	});
 
-	setTitleText(_readOnly
-		? tr::lng_intro_server_saved_title()
-		: tr::lng_intro_server_title());
-	setDescriptionText(_readOnly
-		? tr::lng_intro_server_saved_desc()
-		: tr::lng_intro_server_desc());
+	const auto linkedServer = getData()->hasLinkedServer();
+	setTitleText(linkedServer ? LinkedServerTitle(*getData())
+				 : _readOnly  ? tr::lng_intro_server_saved_title()
+							  : tr::lng_intro_server_title());
+	setDescriptionText(linkedServer ? LinkedServerDescription(*getData())
+					   : _readOnly	? tr::lng_intro_server_saved_desc()
+									: tr::lng_intro_server_desc());
 
 	_content = _scroll->setOwnedWidget(
 		object_ptr<Ui::VerticalLayout>(_scroll));
@@ -129,21 +152,39 @@ ServerWidget::ServerWidget(
 		}
 	}, lifetime());
 	layoutContent();
+
+	holdContinueForServerCleanup();
+	account->local().staleServerMarkerStuckValue()
+		| rpl::filter([](bool stuck) { return stuck; })
+		| rpl::on_next([=] { showStaleMarkerFailure(); }, lifetime());
 }
+
+bool ServerWidget::hasBack() const { return !getData()->hasLinkedServer(); }
 
 bool ServerWidget::readOnly() const {
 	return ServerStepIsReadOnly(serverStepState());
 }
 
-ServerStepState ServerWidget::serverStepState() const {
+ServerStepMode ServerWidget::serverStepState() const {
 	const auto &options = account().mtp().dcOptions();
-	auto result = ServerStepState();
-	result.blocked = options.blocked();
-	result.hasSession = account().sessionExists();
-	result.hasCustomServer = options.hasCustomServer();
-	result.browserOnlyServerRefused
-		= account().mtp().hasBrowserOnlyServerRefusal();
-	return result;
+	if (options.blocked()) {
+		return ServerStepMode::Blocked;
+	}
+	if (account().local().serverReenrollmentPending()
+		|| account().local().serverReenrollmentCleanupInProgress()) {
+		return ServerStepMode::ReenrollmentPending;
+	}
+	const auto hasCustomServer = options.hasCustomServer();
+	if (account().sessionExists()) {
+		return hasCustomServer ? ServerStepMode::AuthorizedCustomServer
+							   : ServerStepMode::AuthorizedSession;
+	}
+	if (account().mtp().hasBrowserOnlyServerRefusal()) {
+		return hasCustomServer ? ServerStepMode::BrowserOnlyRefusedCustomServer
+							   : ServerStepMode::BrowserOnlyRefused;
+	}
+	return hasCustomServer ? ServerStepMode::SavedCustomServer
+						   : ServerStepMode::Selection;
 }
 
 void ServerWidget::refreshMode() {
@@ -156,7 +197,7 @@ void ServerWidget::refreshMode() {
 			switchToSelection();
 		}
 	}
-	if (!_readOnly && !state.hasSession && state.browserOnlyServerRefused) {
+	if (!_readOnly && ServerStepWasBrowserOnlyRefused(state)) {
 		account().mtp().stopForServerEnrollment();
 	}
 }
@@ -230,11 +271,26 @@ void ServerWidget::setupSelection() {
 		_address->setText(selection);
 		_suppressChanges = false;
 	}
+	if (getData()->hasLinkedServer()) {
+		_address->rawTextEdit()->setReadOnly(true);
+		_address->setAccessibleDescription(
+			getData()->linkedServer()->sameServerInvite()
+				? tr::lng_intro_server_same_server_invite_desc(
+					  tr::now, lt_server,
+					  getData()->linkedServer()->displayHost())
+				: tr::lng_intro_server_linked_desc(
+					  tr::now, lt_server,
+					  getData()->linkedServer()->displayHost()));
+	}
 }
 
 void ServerWidget::setupBound() {
 	const auto blocked = account().mtp().dcOptions().blocked();
 	const auto authorized = account().sessionExists();
+	const auto reenrollmentPending
+		= account().local().serverReenrollmentPending()
+		  || account().local().serverReenrollmentCleanupInProgress();
+	const auto linkedServer = getData()->hasLinkedServer();
 	const auto custom = account().mtp().dcOptions().customServer();
 	const auto endpoint = custom.serverSelection.empty()
 		? (custom.empty() ? QString() : CustomServerEndpoint(custom))
@@ -307,21 +363,29 @@ void ServerWidget::setupBound() {
 		_savedContinue->hide();
 	} else if (authorized) {
 		_savedContinue->hide();
+	} else if (reenrollmentPending) {
+		_savedContinue->setDisabled(true);
 	}
-	if (!endpoint.isEmpty()) {
+	if (linkedServer) {
+		_addAccount->hide();
+	}
+	if (!endpoint.isEmpty() && !linkedServer) {
 		QWidget::setTabOrder(_savedAddress, (!blocked && !authorized)
 			? static_cast<QWidget*>(_savedContinue)
 			: static_cast<QWidget*>(_addAccount));
 	}
-	if (!blocked && !authorized) {
+	if (!blocked && !authorized && !linkedServer) {
 		QWidget::setTabOrder(_savedContinue, _addAccount);
 	}
 }
 
 void ServerWidget::switchToBound() {
 	_readOnly = true;
-	setTitleText(tr::lng_intro_server_saved_title());
-	setDescriptionText(tr::lng_intro_server_saved_desc());
+	const auto linkedServer = getData()->hasLinkedServer();
+	setTitleText(linkedServer ? LinkedServerTitle(*getData())
+							  : tr::lng_intro_server_saved_title());
+	setDescriptionText(linkedServer ? LinkedServerDescription(*getData())
+									: tr::lng_intro_server_saved_desc());
 	_addressLabel->hide();
 	_address->hide();
 	_status->hide();
@@ -329,7 +393,11 @@ void ServerWidget::switchToBound() {
 	_savedAddressLabel->show();
 	_savedAddress->show();
 	_savedContinue->show();
-	_addAccount->show();
+	if (linkedServer) {
+		_addAccount->hide();
+	} else {
+		_addAccount->show();
+	}
 	const auto custom = account().mtp().dcOptions().customServer();
 	_savedAddress->setText(custom.serverSelection.empty()
 		? CustomServerEndpoint(custom)
@@ -339,17 +407,23 @@ void ServerWidget::switchToBound() {
 			tr::lng_intro_server_saved_settings_unreadable(tr::now));
 		_savedStatus->show();
 		_savedContinue->setDisabled(true);
+	} else if (account().local().serverReenrollmentPending()
+			   || account().local().serverReenrollmentCleanupInProgress()) {
+		_savedContinue->setDisabled(true);
 	}
 	layoutContent();
 }
 
 void ServerWidget::switchToSelection() {
 	_readOnly = false;
-	setTitleText(tr::lng_intro_server_title());
-	setDescriptionText(tr::lng_intro_server_desc());
+	const auto linkedServer = getData()->hasLinkedServer();
+	setTitleText(linkedServer ? LinkedServerTitle(*getData())
+							  : tr::lng_intro_server_title());
+	setDescriptionText(linkedServer ? LinkedServerDescription(*getData())
+									: tr::lng_intro_server_desc());
 	_addressLabel->show();
 	_address->show();
-	_address->rawTextEdit()->setReadOnly(false);
+	_address->rawTextEdit()->setReadOnly(linkedServer);
 	_address->hideError();
 	_address->setAccessibleDescription(
 		tr::lng_intro_server_address_ph(tr::now));
@@ -363,6 +437,39 @@ void ServerWidget::switchToSelection() {
 	_savedContinue->hide();
 	_addAccount->hide();
 	clearStatus();
+	layoutContent();
+}
+
+void ServerWidget::holdContinueForServerCleanup() {
+	if (!account().local().staleServerRecordsPending()) {
+		return;
+	}
+	_continue->setDisabled(true);
+	_savedContinue->setDisabled(true);
+	account().local().staleServerRecordsPendingValue()
+		| rpl::filter([](bool pending) { return !pending; }) | rpl::take(1)
+		| rpl::on_next(
+			[=] {
+				_continue->setDisabled(false);
+				_savedContinue->setDisabled(
+					!CanResumeSavedServer(serverStepState()));
+			},
+			lifetime());
+}
+
+// The linked intro has no way back, so it has to say how to recover.
+void ServerWidget::showStaleMarkerFailure() {
+	cancelDiscovery();
+	refreshMode();
+	if (account().mtp().dcOptions().customServer().empty()) {
+		_savedAddressLabel->hide();
+		_savedAddress->hide();
+	}
+	const auto text = tr::lng_intro_server_stale_marker(tr::now);
+	_savedStatus->setText(text);
+	_savedStatus->show();
+	setAccessibleDescription(text);
+	announceStatus();
 	layoutContent();
 }
 
@@ -400,11 +507,17 @@ void ServerWidget::submit() {
 		submitSelection();
 		return;
 	}
-	const auto blocked = account().mtp().dcOptions().blocked();
-	const auto hasSession = account().sessionExists();
-	const auto refused = account().mtp().hasBrowserOnlyServerRefusal();
+	const auto state = serverStepState();
 	const auto show = [=] { showError(tr::lng_intro_server_browser_only()); };
 	const auto next = [=] {
+		const auto current = serverStepState();
+		if (!CanResumeSavedServer(current)) {
+			LOG(("Intro Error: cannot resume saved server after server step "
+				 "changed from mode %1 to %2.")
+					.arg(int(state))
+					.arg(int(current)));
+			return;
+		}
 		// A freshly restarted account is intentionally paused until its
 		// stored binding is selected again. The binding was durably
 		// committed before this point, so resuming cannot send an unbound
@@ -414,7 +527,8 @@ void ServerWidget::submit() {
 			= CustomServerEndpoint(account().mtp().dcOptions().customServer());
 		goNext<UsernameWidget>();
 	};
-	SubmitSavedServer(blocked, hasSession, refused, show, next);
+	SubmitAfterServerCleanup(account().local(),
+							 [&] { SubmitSavedServer(state, show, next); });
 }
 
 void ServerWidget::cancelled() {
@@ -471,9 +585,10 @@ QWidget *ServerWidget::firstTabWidget() const {
 }
 
 QWidget *ServerWidget::lastTabWidget() const {
-	return _readOnly
-		? static_cast<QWidget*>(_addAccount)
-		: static_cast<QWidget*>(_continue);
+	return _readOnly ? (getData()->hasLinkedServer()
+							? static_cast<QWidget *>(_savedContinue)
+							: static_cast<QWidget *>(_addAccount))
+					 : static_cast<QWidget *>(_continue);
 }
 
 QWidget *ServerWidget::nextButtonFocusWidget() const {
@@ -492,7 +607,8 @@ rpl::producer<QString> ServerWidget::nextButtonText() const {
 }
 
 void ServerWidget::selectionChanged() {
-	if (_suppressChanges || !_address || _connecting) {
+	if (_suppressChanges || !_address || _connecting
+		|| getData()->hasLinkedServer()) {
 		return;
 	}
 	getData()->serverSelection = _address->getLastText();
@@ -528,58 +644,71 @@ QString ServerWidget::selectionError(MTP::ServerSelectionStatus status) const {
 }
 
 void ServerWidget::submitSelection() {
+	if (account().local().staleServerRecordsPending()) {
+		return;
+	}
+	if (serverStepState() == ServerStepMode::ReenrollmentPending) {
+		refreshMode();
+		return;
+	}
 	if (_readOnly || _connecting || !_address) {
 		return;
 	}
+	const auto selection = getData()->linkedServer()
+							   ? getData()->linkedServer()->selection()
+							   : _address->getLastText();
 	if (!SubmitServerSelection(
-		_address->getLastText(),
-		[=](MTP::ServerSelectionStatus status) {
-			_address->showError();
-			showStatus(selectionError(status), true);
-			_address->setFocusFast();
-		},
-		[=](const MTP::ServerSelectionCheck &checked) {
-			auto acquisition = _localDiscovery->acquireAttempt();
-			if (!acquisition.token) {
-				const auto error = tr::lng_intro_server_connect_failed(tr::now);
+			selection,
+			[=](MTP::ServerSelectionStatus status) {
 				_address->showError();
-				_address->rawTextEdit()->setReadOnly(
-					!acquisition.fieldEditable);
-				_continue->setDisabled(!acquisition.retryable);
-				if (acquisition.retryable) {
-					_continue->setText(tr::lng_intro_server_try_again());
-				}
-				_address->setAccessibleDescription(error);
-				showStatus(error, true);
+				showStatus(selectionError(status), true);
 				_address->setFocusFast();
-				_scroll->scrollToWidget(_continue);
-				return;
-			}
-			_selection = checked;
-			getData()->serverSelection = _selection.normalizedSelection;
-			_discoveryAttempt = std::move(acquisition.token);
-			_connecting = true;
-			++_attempt;
-			_address->rawTextEdit()->setReadOnly(true);
-			_continue->setDisabled(true);
-			_continue->setText(tr::lng_intro_server_connecting());
-			_address->setAccessibleDescription(
-				tr::lng_intro_server_connecting(tr::now));
-			showStatus(tr::lng_intro_server_connecting(tr::now), false);
-			_deadline->start(kDiscoveryTimeout);
-			const auto started = _discoveryFlow.start(
-				_selection,
-				{
-					.publicHttps = [=] { beginPublicDiscovery(); },
-					.localDirect = [=] { beginLocalDiscovery(); },
-					.failed = [=](bool connectionFailure) {
-						resetAfterDiscoveryFailure(connectionFailure);
-					},
-				});
-			if (!started) {
-				return;
-			}
-		})) {
+			},
+			[=](const MTP::ServerSelectionCheck &checked) {
+				auto acquisition = _localDiscovery->acquireAttempt();
+				if (!acquisition.token) {
+					const auto error
+						= tr::lng_intro_server_connect_failed(tr::now);
+					_address->showError();
+					_address->rawTextEdit()->setReadOnly(
+						getData()->hasLinkedServer()
+						|| !acquisition.fieldEditable);
+					_continue->setDisabled(!acquisition.retryable);
+					if (acquisition.retryable) {
+						_continue->setText(tr::lng_intro_server_try_again());
+					}
+					_address->setAccessibleDescription(error);
+					showStatus(error, true);
+					_address->setFocusFast();
+					_scroll->scrollToWidget(_continue);
+					return;
+				}
+				_selection = checked;
+				getData()->serverSelection = _selection.normalizedSelection;
+				_discoveryAttempt = std::move(acquisition.token);
+				_connecting = true;
+				++_attempt;
+				_address->rawTextEdit()->setReadOnly(true);
+				_continue->setDisabled(true);
+				_continue->setText(tr::lng_intro_server_connecting());
+				_address->setAccessibleDescription(
+					tr::lng_intro_server_connecting(tr::now));
+				showStatus(tr::lng_intro_server_connecting(tr::now), false);
+				_deadline->start(kDiscoveryTimeout);
+				const auto started = _discoveryFlow.start(
+					_selection,
+					{
+						.publicHttps = [=] { beginPublicDiscovery(); },
+						.localDirect = [=] { beginLocalDiscovery(); },
+						.failed =
+							[=](bool connectionFailure) {
+								resetAfterDiscoveryFailure(connectionFailure);
+							},
+					});
+				if (!started) {
+					return;
+				}
+			})) {
 		return;
 	}
 }
@@ -972,7 +1101,8 @@ void ServerWidget::resetAfterDiscoveryFailure(
 		reply->abort();
 		reply->deleteLater();
 	}
-	_address->rawTextEdit()->setReadOnly(!presentation.selectionEditable);
+	_address->rawTextEdit()->setReadOnly(getData()->hasLinkedServer()
+										 || !presentation.selectionEditable);
 	_continue->setDisabled(!presentation.continueEnabled);
 	_continue->setText(tr::lng_intro_server_try_again());
 	_address->setAccessibleDescription(presentation.message);
@@ -985,6 +1115,8 @@ void ServerWidget::cancelDiscovery() {
 	if (!_discoveryFlow.active()) {
 		return;
 	}
+	const auto fingerprintBox = _fingerprintBox.get();
+	_fingerprintBox = nullptr;
 	_discoveryFlow.cancel();
 	_connecting = false;
 	_localDiscovery->cancel();
@@ -1002,7 +1134,10 @@ void ServerWidget::cancelDiscovery() {
 		reply->abort();
 		reply->deleteLater();
 	}
-	_address->rawTextEdit()->setReadOnly(false);
+	if (fingerprintBox) {
+		fingerprintBox->closeBox();
+	}
+	_address->rawTextEdit()->setReadOnly(getData()->hasLinkedServer());
 	_continue->setDisabled(false);
 	_continue->setText(tr::lng_intro_server_continue());
 	_address->hideError();
@@ -1033,41 +1168,128 @@ void ServerWidget::announceStatus() {
 }
 
 void ServerWidget::commitBinding(
-		const MTP::ServerDiscoveryResult &result) {
-	const auto server = MTP::BuildCustomServerFromDiscovery(
-		_selection,
-		result);
+	const MTP::ServerDiscoveryResult &result,
+	std::shared_ptr<const MTP::details::RSAPublicKey> confirmedKey) {
+	const auto server = MTP::BuildCustomServerFromDiscovery(_selection, result);
 	if (!server) {
 		LOG(("Server discovery result could not be bound to a server."));
 		discoveryFailed(false);
 		return;
 	}
 	_deadline->stop();
+	const auto weak = base::make_weak(this);
+	const auto attempt = _attempt;
+	LookupAcceptedServerKey(
+		account().local(), MTP::CustomServerDestination(*server),
+		[=] {
+			return weak
+				   && details::CanConfirmServerFingerprint(
+					   weak->_connecting, weak->_attempt, attempt);
+		},
+		[=, server = *server](std::optional<uint64> reaccepted) {
+			weak->finishBinding(result, server, confirmedKey.get(), reaccepted);
+		});
+}
+
+void ServerWidget::finishBinding(const MTP::ServerDiscoveryResult &result,
+								 const MTP::CustomServer &server,
+								 const MTP::details::RSAPublicKey *confirmedKey,
+								 std::optional<uint64> reaccepted) {
 	const auto state = serverStepState();
 	if (!CanCommitServerSelection(state)) {
-		// A concurrent authorization or binding won the race. The existing
-		// account remains immutable and this candidate is discarded.
+		// Another flow may have bound this account while discovery ran.
+		LOG(("Intro Error: concurrent account binding or state change "
+			 "prevented discovery commit (server step mode %1).")
+				.arg(int(state)));
 		discoveryFailed(false);
 		return;
 	}
-	auto previousMainDcId = server->dcId;
-	if (state.browserOnlyServerRefused) {
-		previousMainDcId = account().mtp().mainDcId();
+	const auto held = account().mtp().dcOptions().customServer();
+	const auto [accepted, check] = details::CheckSelectedServerKey(
+		confirmedKey, held, server, reaccepted);
+	if (check == details::ServerKeyCheck::InvalidPresented
+		|| check == details::ServerKeyCheck::InvalidPinned) {
+		const auto invalidPinned
+			= (check == details::ServerKeyCheck::InvalidPinned);
+		const auto acceptedFingerprint
+			= accepted && accepted->valid()
+				  ? QString::number(qint64(accepted->fingerprint()))
+				  : u"unavailable"_q;
+		const auto presentedFingerprint
+			= server.key && server.key->valid()
+				  ? QString::number(qint64(server.key->fingerprint()))
+				  : u"unavailable"_q;
+		LOG(("Intro Error: server key check refused enrollment (%1; accepted "
+			 "fingerprint %2, presented fingerprint %3).")
+				.arg(invalidPinned ? u"invalid stored pin"_q
+								   : u"invalid presented key"_q)
+				.arg(acceptedFingerprint)
+				.arg(presentedFingerprint));
+		_discoveryFlow.cancel();
+		resetAfterDiscoveryFailure({
+			.message = invalidPinned
+						   ? tr::lng_intro_server_key_pin_invalid(tr::now)
+						   : tr::lng_intro_server_key_missing(tr::now),
+			.selectionEditable = true,
+			.continueEnabled = true,
+		});
+		return;
 	}
+	if (details::ServerKeyConfirmationRequired(check)) {
+		const auto weak = base::make_weak(this);
+		const auto attempt = _attempt;
+		const auto host = getData()->linkedServer()
+							  ? getData()->linkedServer()->displayHost()
+							  : getData()->serverSelection;
+		const auto text = tr::lng_intro_server_identity_changed_accept_now(
+			tr::now, lt_server, host, lt_pinned_fingerprint,
+			QString::number(qint64(accepted ? accepted->fingerprint()
+											: reaccepted.value_or(0))),
+			lt_presented_fingerprint,
+			QString::number(qint64(server.key->fingerprint())));
+		_fingerprintBox = getData()->controller->show(Ui::MakeConfirmBox({
+			.text = text,
+			.confirmed =
+				[weak, attempt, confirmed = server.key,
+				 result](Fn<void()> &&close) {
+					if (weak
+						&& details::CanConfirmServerFingerprint(
+							weak->_connecting, weak->_attempt, attempt)) {
+						weak->_fingerprintBox = nullptr;
+						weak->commitBinding(result, confirmed);
+					}
+					close();
+				},
+			.cancelled =
+				[weak, attempt](Fn<void()> &&close) {
+					close();
+					if (weak
+						&& details::CanConfirmServerFingerprint(
+							weak->_connecting, weak->_attempt, attempt)) {
+						weak->_fingerprintBox = nullptr;
+						weak->cancelDiscovery();
+					}
+				},
+			.confirmText = tr::lng_intro_server_identity_accept_new_key_now(),
+		}));
+		return;
+	}
+	const auto previousMainDcId = account().mtp().mainDcId();
 	const auto previousOptions = account().mtp().dcOptions().serialize();
 	const auto previousWasBlocked = account().mtp().dcOptions().blocked();
 	const auto previousWasUnenrolled = account().mtp().dcOptions().unenrolled();
 	if (!MTP::CommitServerEnrollment(
 			[&] {
-				if (!account().mtp().dcOptions().setCustomServer(*server)) {
+				if (!account().mtp().dcOptions().setCustomServer(server)) {
 					return false;
 				}
 				MTP::ReinitializeMainDcAfterServerReplacement(
 					{
 						.browserOnlyServerRefused
-						= state.browserOnlyServerRefused,
+						= details::ServerStepWasBrowserOnlyRefused(state),
+						.hasAuthenticatedSession = account().sessionExists(),
 						.currentMainDcId = previousMainDcId,
-						.replacementDcId = server->dcId,
+						.replacementDcId = server.dcId,
 					},
 					[&](MTP::DcId dcId) { account().mtp().setMainDcId(dcId); });
 				return true;
@@ -1086,7 +1308,7 @@ void ServerWidget::commitBinding(
 							   previousOptions)) {
 					account().mtp().dcOptions().constructBlocked();
 				}
-				if (state.browserOnlyServerRefused) {
+				if (account().mtp().mainDcId() != previousMainDcId) {
 					account().mtp().setMainDcId(previousMainDcId);
 				}
 			})) {
@@ -1100,7 +1322,7 @@ void ServerWidget::commitBinding(
 		_address->show();
 		_status->show();
 		_continue->show();
-		_address->rawTextEdit()->setReadOnly(false);
+		_address->rawTextEdit()->setReadOnly(getData()->hasLinkedServer());
 		_continue->setDisabled(false);
 		_continue->setText(tr::lng_intro_server_try_again());
 		showStatus(tr::lng_intro_server_save_failed(tr::now), true);
@@ -1115,6 +1337,17 @@ void ServerWidget::commitBinding(
 	_discoveryFlow.finish();
 	_connecting = false;
 	getData()->serverEndpoint = result.endpoint;
+	// Nothing to remove when no key was recorded for this server.
+	if (reaccepted != std::optional<uint64>(0)) {
+		account().local().clearAcceptedServerFingerprintAsync(
+			MTP::CustomServerDestination(server), reaccepted.value_or(0),
+			[](bool removed) {
+				if (!removed) {
+					LOG(("Intro Error: could not remove the accepted server "
+						 "key record."));
+				}
+			});
+	}
 	switchToBound();
 	goNext<UsernameWidget>();
 }

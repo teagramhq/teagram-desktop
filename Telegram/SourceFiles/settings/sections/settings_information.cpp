@@ -55,8 +55,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_session.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "main/session_feature_support.h"
 #include "mtproto/mtproto_dc_options.h"
+#include "storage/storage_account.h"
 #include "window/window_session_controller.h"
 #include "window/window_controller.h"
 #include "window/window_peer_menu.h"
@@ -1101,14 +1103,16 @@ not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupAdd() {
 		auto found = false;
 		for (const auto &[index, account] : domain.accounts()) {
 			const auto raw = account.get();
-			if (!raw->sessionExists()
-				&& raw->mtp().environment() == environment) {
+			if (Main::details::CanReuseSessionlessAccount(
+					raw->sessionExists(),
+					raw->mtp().environment() == environment,
+					raw->local().serverReenrollmentSlotReserved(),
+					raw->hasPendingLinkedServer())) {
 				found = true;
 			}
 		}
 		if (!found && domain.accounts().size() >= domain.maxAccounts()) {
-			_controller->show(
-				Box(AccountsLimitBox, &_controller->session()));
+			_controller->show(Box(AccountsLimitBox, &_controller->session()));
 		} else if (newWindow) {
 			domain.addActivated(environment, true);
 		} else {

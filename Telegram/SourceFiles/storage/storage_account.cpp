@@ -413,6 +413,7 @@ Account::Account(not_null<Main::Account*> owner, const QString &dataName)
 , _writePrefsTimer([=] { writePrefs(); })
 , _writeLocationsTimer([=] { writeLocations(); })
 , _writeSearchSuggestionsTimer([=] { writeSearchSuggestions(); }) {
+	readHasAcceptedServerKey();
 }
 
 QString Account::tempDirectory() const {
@@ -438,6 +439,7 @@ std::unique_ptr<MTP::Config> Account::start(MTP::AuthKeyPtr localKey) {
 	Expects(localKey != nullptr);
 
 	_localKey = std::move(localKey);
+	readHasAcceptedServerKey();
 	if (serverReenrollmentPending()) {
 		return startServerReenrollment();
 	}
@@ -471,6 +473,7 @@ void Account::startAdded(MTP::AuthKeyPtr localKey) {
 
 	_localKey = std::move(localKey);
 	clearLegacyFiles();
+	discardStaleServerRecords();
 }
 
 void Account::clearLegacyFiles() {

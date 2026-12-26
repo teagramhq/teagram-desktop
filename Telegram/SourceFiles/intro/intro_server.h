@@ -7,13 +7,21 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "intro/intro_step.h"
+#include "base/weak_ptr.h"
 #include "intro/intro_server_discovery.h"
+#include "intro/intro_step.h"
+#include "mtproto/details/mtproto_rsa_public_key.h"
+#include "mtproto/mtproto_dc_options.h"
 #include "mtproto/mtproto_server_discovery.h"
 
 #include <QtCore/QByteArray>
 #include <QtCore/QList>
 #include <QtCore/QString>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
 
 class QNetworkAccessManager;
 class QNetworkReply;
@@ -27,6 +35,7 @@ class LinkButton;
 class RoundButton;
 class ScrollArea;
 class VerticalLayout;
+class GenericBox;
 } // namespace Ui
 
 namespace Intro {
@@ -34,37 +43,149 @@ namespace details {
 
 class ServerWidgetDiscovery;
 
-inline void SubmitSavedServer(bool blocked, bool hasSession,
-							  bool browserOnlyServerRefused,
+enum class ServerStepMode {
+	Selection,
+	SavedCustomServer,
+	BrowserOnlyRefused,
+	BrowserOnlyRefusedCustomServer,
+	AuthorizedSession,
+	AuthorizedCustomServer,
+	Blocked,
+	ReenrollmentPending,
+};
+
+[[nodiscard]] inline bool ServerStepLocked(ServerStepMode mode) {
+	return (mode == ServerStepMode::Blocked)
+		   || (mode == ServerStepMode::AuthorizedSession)
+		   || (mode == ServerStepMode::AuthorizedCustomServer)
+		   || (mode == ServerStepMode::ReenrollmentPending);
+}
+
+[[nodiscard]] inline bool ServerStepWasBrowserOnlyRefused(ServerStepMode mode) {
+	return (mode == ServerStepMode::BrowserOnlyRefused)
+		   || (mode == ServerStepMode::BrowserOnlyRefusedCustomServer);
+}
+
+[[nodiscard]] inline bool CanResumeSavedServer(ServerStepMode mode) {
+	return !ServerStepLocked(mode) && !ServerStepWasBrowserOnlyRefused(mode);
+}
+
+inline void SubmitSavedServer(ServerStepMode mode,
 							  Fn<void()> showBrowserOnlyError,
 							  Fn<void()> continueToUsername) {
-	if (blocked || hasSession) {
+	if (ServerStepLocked(mode)) {
 		return;
 	}
-	if (browserOnlyServerRefused) {
+	if (ServerStepWasBrowserOnlyRefused(mode)) {
 		showBrowserOnlyError();
 		return;
 	}
 	continueToUsername();
 }
 
-struct ServerStepState {
-	bool blocked = false;
-	bool hasSession = false;
-	bool hasCustomServer = false;
-	bool browserOnlyServerRefused = false;
+// A wipe marker left under a new account's data name blocks its session at
+// restart, so nothing may resume the account until the marker is gone.
+template <typename Store, typename Submit>
+void SubmitAfterServerCleanup(const Store &store, Submit &&submit) {
+	if (!store.staleServerRecordsPending()) {
+		std::forward<Submit>(submit)();
+	}
+}
+
+template <typename Show, typename Restart>
+void ShowServerReenrollmentFailure(Show &&show, Restart &&restart) {
+	std::forward<Show>(show)(
+		[restart = std::forward<Restart>(restart)]() mutable { restart(); });
+}
+
+[[nodiscard]] inline bool ServerStepIsReadOnly(ServerStepMode mode) {
+	return (mode == ServerStepMode::Blocked)
+		   || (mode == ServerStepMode::ReenrollmentPending)
+		   || (mode == ServerStepMode::AuthorizedCustomServer)
+		   || (mode == ServerStepMode::SavedCustomServer);
+}
+
+[[nodiscard]] inline bool CanCommitServerSelection(ServerStepMode mode) {
+	return !ServerStepLocked(mode)
+		   && ((mode == ServerStepMode::Selection)
+			   || ServerStepWasBrowserOnlyRefused(mode));
+}
+
+enum class ServerKeyCheck {
+	Enroll,
+	Match,
+	Confirm,
+	InvalidPresented,
+	InvalidPinned,
 };
 
-[[nodiscard]] inline bool ServerStepIsReadOnly(const ServerStepState &state) {
-	return state.blocked
-		   || (state.hasCustomServer
-			   && (state.hasSession || !state.browserOnlyServerRefused));
+[[nodiscard]] inline bool ServerKeyConfirmationRequired(ServerKeyCheck check) {
+	return check == ServerKeyCheck::Confirm;
 }
 
 [[nodiscard]] inline bool
-CanCommitServerSelection(const ServerStepState &state) {
-	return !state.blocked && !state.hasSession
-		   && (!state.hasCustomServer || state.browserOnlyServerRefused);
+CanConfirmServerFingerprint(bool active, uint64 currentAttempt,
+							uint64 confirmationAttempt) {
+	return active && (currentAttempt == confirmationAttempt);
+}
+
+[[nodiscard]] inline ServerKeyCheck
+CheckServerKey(const MTP::details::RSAPublicKey *accepted,
+			   const MTP::details::RSAPublicKey *presented,
+			   uint64 acceptedFingerprint = 0) {
+	if (accepted && !accepted->valid()) {
+		return ServerKeyCheck::InvalidPinned;
+	} else if (!presented || !presented->valid()) {
+		return ServerKeyCheck::InvalidPresented;
+	} else if (!accepted) {
+		return (acceptedFingerprint
+				&& acceptedFingerprint != presented->fingerprint())
+				   ? ServerKeyCheck::Confirm
+				   : ServerKeyCheck::Enroll;
+	}
+	return (accepted->getN() == presented->getN()
+			&& accepted->getE() == presented->getE())
+			   ? ServerKeyCheck::Match
+			   : ServerKeyCheck::Confirm;
+}
+
+// The record is read off the GUI thread, so the attempt that asked for it may
+// be gone by the time it arrives.
+template <typename Store, typename IsCurrent, typename Continue>
+void LookupAcceptedServerKey(Store &store, const std::string &destination,
+							 IsCurrent isCurrent, Continue next) {
+	store.acceptedServerFingerprintAsync(
+		destination, [isCurrent = std::move(isCurrent), next = std::move(next)](
+						 std::optional<uint64> recorded) mutable {
+			if (isCurrent()) {
+				next(recorded);
+			}
+		});
+}
+
+struct SelectedServerKeyCheck {
+	const MTP::details::RSAPublicKey *accepted = nullptr;
+	ServerKeyCheck check = ServerKeyCheck::Enroll;
+};
+
+// A key the slot holds counts only for its own host and port. |recorded| is
+// the key accepted for the selected server: zero for none, nullopt when it
+// cannot be read, which must not turn into a first use.
+[[nodiscard]] inline SelectedServerKeyCheck CheckSelectedServerKey(
+	const MTP::details::RSAPublicKey *confirmed, const MTP::CustomServer &held,
+	const MTP::CustomServer &selected, std::optional<uint64> recorded) {
+	const auto own = MTP::CustomServerDestination(held)
+					 == MTP::CustomServerDestination(selected);
+	const auto accepted = confirmed ? confirmed
+						  : own		? held.key.get()
+									: nullptr;
+	return {
+		.accepted = accepted,
+		.check = (!accepted && !recorded)
+					 ? ServerKeyCheck::InvalidPinned
+					 : CheckServerKey(accepted, selected.key.get(),
+									  recorded.value_or(0)),
+	};
 }
 
 class ServerWidget final : public Step {
@@ -74,9 +195,7 @@ public:
 		not_null<Main::Account*> account,
 		not_null<Data*> data);
 
-	bool hasBack() const override {
-		return true;
-	}
+	[[nodiscard]] bool hasBack() const override;
 
 	[[nodiscard]] int nextButtonTop() const override;
 
@@ -96,11 +215,13 @@ protected:
 private:
 	void layoutContent();
 	void refreshMode();
-	[[nodiscard]] ServerStepState serverStepState() const;
+	[[nodiscard]] ServerStepMode serverStepState() const;
 	void setupSelection();
 	void setupBound();
 	void switchToBound();
 	void switchToSelection();
+	void holdContinueForServerCleanup();
+	void showStaleMarkerFailure();
 	void selectionChanged();
 	void submitSelection();
 	void beginPublicDiscovery();
@@ -123,9 +244,16 @@ private:
 	void showStatus(const QString &text, bool error);
 	void clearStatus();
 	void announceStatus();
-	void commitBinding(const MTP::ServerDiscoveryResult &result);
-	[[nodiscard]] QString selectionError(
-		MTP::ServerSelectionStatus status) const;
+	void
+	commitBinding(const MTP::ServerDiscoveryResult &result,
+				  std::shared_ptr<const MTP::details::RSAPublicKey> confirmedKey
+				  = nullptr);
+	void finishBinding(const MTP::ServerDiscoveryResult &result,
+					   const MTP::CustomServer &server,
+					   const MTP::details::RSAPublicKey *confirmedKey,
+					   std::optional<uint64> reaccepted);
+	[[nodiscard]] QString
+	selectionError(MTP::ServerSelectionStatus status) const;
 	[[nodiscard]] bool readOnly() const;
 
 	object_ptr<Ui::ScrollArea> _scroll;
@@ -149,6 +277,7 @@ private:
 	QTimer *_deadline = nullptr;
 	QByteArray _localNonce;
 	std::optional<MTP::ServerDiscoveryAttempt> _discoveryAttempt;
+	base::weak_qptr<Ui::GenericBox> _fingerprintBox;
 
 	MTP::ServerSelectionCheck _selection;
 	bool _readOnly = false;

@@ -1654,7 +1654,8 @@ void Sandbox::socketConnected() {
 		commands += u"CMD:show;"_q;
 	}
 
-	DEBUG_LOG(("Sandbox Info: writing commands %1").arg(commands));
+	DEBUG_LOG(("Sandbox Info: writing commands %1")
+				  .arg(Logs::RedactLaunchFragments(commands)));
 	_localSocket.write(commands.toLatin1());
 }
 

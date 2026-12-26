@@ -57,12 +57,14 @@ TEST_CASE(SavedWindowTitlesAreRewrittenWhenLocalPasscodeIsEnabled) {
 		lifetime);
 	CHECK_EQ(rewrites, 0);
 
-	domain.local().setPasscode("passcode");
+	CHECK(domain.local().setPasscode("passcode")
+		  == Storage::PasscodeChangeResult::Saved);
 
 	CHECK_EQ(rewrites, 1);
 	CHECK(saved.front().title.isEmpty());
 
-	domain.local().setPasscode(QByteArray());
+	CHECK(domain.local().setPasscode(QByteArray())
+		  == Storage::PasscodeChangeResult::Saved);
 
 	CHECK_EQ(rewrites, 1);
 }
@@ -80,7 +82,8 @@ TEST_CASE(StoredSavedWindowTitlesAreRewrittenOnPasscodeLockedLaunch) {
 		auto domain = Main::Domain(u"saved_windows"_q);
 		CHECK(domain.local().start(QByteArray())
 			  == Storage::StartResult::Success);
-		domain.local().setPasscode("passcode");
+		CHECK(domain.local().setPasscode("passcode")
+			  == Storage::PasscodeChangeResult::Saved);
 		// The key file is written on a background thread.
 		Storage::details::Sync();
 	}

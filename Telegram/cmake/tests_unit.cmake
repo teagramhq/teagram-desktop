@@ -141,6 +141,7 @@ PRIVATE
     storage/storage_account_persistence.cpp
     storage/storage_server_forget_startup.cpp
     storage/storage_domain.cpp
+    tests/unit/main_domain_schedule_write_accounts_stub.cpp
     tests/unit/crl_on_main_update_requests_stub.cpp
     tests/unit/api_compose_with_ai_tests.cpp
     tests/unit/bio_save_failure_tests.cpp
@@ -166,6 +167,7 @@ PRIVATE
     tests/unit/intro_username_validation_tests.cpp
     tests/unit/local_url_conversion_tests.cpp
     tests/unit/main_domain_policy_tests.cpp
+    tests/unit/storage_startup_selector_tests.cpp
     tests/unit/fragment_link_v1_tests.cpp
     tests/unit/media_clip_check_streaming_tests.cpp
     tests/unit/sticker_import_tests.cpp
@@ -190,6 +192,7 @@ PRIVATE
     tests/unit/single_instance_takeover_tests.cpp
     tests/unit/settings_active_sessions_tests.cpp
     tests/unit/settings_invite_state_tests.cpp
+    tests/unit/settings_local_passcode_leave_tests.cpp
     tests/unit/settings_privacy_policy_tests.cpp
     tests/unit/storage_domain_restart_support.cpp
     tests/unit/teagram_icon_render_tests.cpp

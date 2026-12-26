@@ -14,16 +14,19 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/const_string.h"
 #include "main/main_account.h"
 #include "mtproto/mtproto_config.h"
-#include "core/mac_protected_path_runtime.h"
+#include "core/mac_protected_path_access.h"
 #include "storage/details/storage_file_utilities.h"
 #include "storage/details/storage_settings_scheme.h"
 #include "storage/serialize_common.h"
 #include "storage/serialize_peer.h"
 #include "settings.h"
 
+#include <crl/crl_queue.h>
+
 #include <QtCore/QDir>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
+#include <QtCore/QMutex>
 
 namespace Storage {
 namespace {
@@ -34,7 +37,7 @@ using Core::MacProtectedPath::Operation;
 [[nodiscard]] bool CheckPersistencePath(Operation operation,
 										const QString &path,
 										const char *callsite) {
-	return Core::MacProtectedPath::CheckPath(operation, path, callsite);
+	return Core::MacProtectedPath::CheckPathForUse(operation, path, callsite);
 }
 
 constexpr auto kDelayedWriteTimeout = crl::time(1000);
@@ -84,6 +87,7 @@ const auto kServerCacheBindingFile = u"server_cache_binding"_q;
 const auto kServerReenrollmentTombstonePrefix
 	= u"server_reenrollment_"_q;
 const auto kServerForgetTombstonePrefix = u"server_forget_"_q;
+const auto kAcceptedServerKeyPrefix = u"server_accepted_key_"_q;
 
 [[nodiscard]] QString BaseGlobalPath() {
 #ifdef TDESKTOP_UNIT_TESTS
@@ -95,6 +99,28 @@ const auto kServerForgetTombstonePrefix = u"server_forget_"_q;
 
 [[nodiscard]] QString ServerReenrollmentTombstoneName(FileKey dataNameKey) {
 	return kServerReenrollmentTombstonePrefix + ToFilePart(dataNameKey);
+}
+
+[[nodiscard]] QString AcceptedServerKeyName(FileKey dataNameKey) {
+	return kAcceptedServerKeyPrefix + ToFilePart(dataNameKey);
+}
+
+// A path that cannot be checked or looked up counts as existing.
+[[nodiscard]] bool FileVariantsExist(const QString &base) {
+	for (const auto suffix : {'s', '0', '1'}) {
+		const auto path = base + suffix;
+		if (!CheckPersistencePath(Operation::Stat, path, Q_FUNC_INFO)
+			|| !details::ConfirmedAbsent(path)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+[[nodiscard]] bool ServerReenrollmentMarkerExists(FileKey dataNameKey,
+												  const QString &globalPath) {
+	return FileVariantsExist(globalPath
+							 + ServerReenrollmentTombstoneName(dataNameKey));
 }
 
 [[nodiscard]] QString ServerForgetTombstoneName(FileKey dataNameKey) {
@@ -110,7 +136,7 @@ const auto kServerForgetTombstonePrefix = u"server_forget_"_q;
 		const auto path = base + suffix;
 		if (!CheckPersistencePath(Operation::Stat, path, Q_FUNC_INFO)) {
 			result = false;
-		} else if (QFileInfo::exists(path)
+		} else if (!details::ConfirmedAbsent(path)
 				   && (!CheckPersistencePath(Operation::Unlink, path,
 											 Q_FUNC_INFO)
 					   || !QFile::remove(path))) {
@@ -229,46 +255,120 @@ ReadServerForgetTombstone(
 	};
 }
 
+[[nodiscard]] bool CompleteServerReenrollmentFiles(
+	FileKey dataNameKey, const QString &globalPath, const QString &basePath,
+	const QString &databasePath, const QString &tempPath,
+	const MTP::AuthKeyPtr &localKey,
+	const std::pair<QString, QString> &webviewPaths,
+	const Fn<void()> &beforeFinalSync,
+	const Fn<bool()> &failBeforeTombstoneRemoval = {}) {
+	const auto &[webviewBots, webviewOther] = webviewPaths;
+	const auto logFailure = [](const QString &step, const QString &path) {
+		LOG(("Storage Error: server re-enrollment cleanup failed during %1 at "
+			 "'%2'.")
+				.arg(step, path));
+	};
+	if (!IsKnownWebviewPath(webviewBots, databasePath, globalPath)) {
+		logFailure(u"webview bot path validation"_q, webviewBots);
+		return false;
+	}
+	if (!IsKnownWebviewPath(webviewOther, databasePath, globalPath)) {
+		logFailure(u"webview storage path validation"_q, webviewOther);
+		return false;
+	}
+	details::Sync();
+	const auto removePath = [&](const QString &step, const QString &path) {
+		if (RemovePath(path)) {
+			return true;
+		}
+		logFailure(step, path);
+		return false;
+	};
+	if (!removePath(u"account directory removal"_q, basePath)
+		|| !removePath(u"database directory removal"_q, databasePath)
+		|| !removePath(u"temporary directory removal"_q, tempPath)
+		|| !removePath(u"webview bot storage removal"_q, webviewBots)
+		|| !removePath(u"webview storage removal"_q, webviewOther)) {
+		return false;
+	}
+	if (!RemoveFileVariants(globalPath, ToFilePart(dataNameKey))) {
+		logFailure(u"authorization file removal"_q,
+				   globalPath + ToFilePart(dataNameKey));
+		return false;
+	}
+	if (!CheckPersistencePath(Operation::Mkdir, basePath, Q_FUNC_INFO)
+		|| !QDir().mkpath(basePath)) {
+		logFailure(u"account directory creation"_q, basePath);
+		return false;
+	}
+	FileWriteDescriptor map(u"map"_q, basePath, true);
+	map.writeData(QByteArray());
+	map.writeData(QByteArray());
+	EncryptedDescriptor mapData(0);
+	map.writeEncrypted(mapData, localKey);
+	if (!map.finish()) {
+		logFailure(u"empty map write"_q, basePath + u"map"_q);
+		return false;
+	}
+	if (!WriteMtpAuthorizationData(dataNameKey, globalPath, localKey,
+								   QByteArray(), true)) {
+		logFailure(u"empty authorization write"_q,
+				   globalPath + ToFilePart(dataNameKey));
+		return false;
+	}
+	details::Sync();
+	if (failBeforeTombstoneRemoval && failBeforeTombstoneRemoval()) {
+		logFailure(u"injected failure before tombstone removal"_q,
+				   globalPath + ServerReenrollmentTombstoneName(dataNameKey));
+		return false;
+	}
+	if (!RemoveFileVariants(globalPath,
+							ServerReenrollmentTombstoneName(dataNameKey))) {
+		logFailure(u"tombstone removal"_q,
+				   globalPath + ServerReenrollmentTombstoneName(dataNameKey));
+		return false;
+	}
+	if (beforeFinalSync) {
+		beforeFinalSync();
+	}
+	details::Sync();
+	return true;
+}
+
 } // namespace
 
 #ifdef TDESKTOP_UNIT_TESTS
 
-Account::Account(
-		const QString &basePath,
-		MTP::AuthKeyPtr localKey,
-		std::shared_ptr<const MTP::Config> config,
-		bool hasStoredCustomServer,
-		Fn<QByteArray()> serializeMtpAuthorization,
-		Fn<void(const QByteArray &)> restoreMtpAuthorization,
-		Fn<bool()> writeMtpAuthorizationOverride,
-		QString tempPath,
-		QString databasePath,
-		FileKey dataNameKey,
-		bool mtpAuthorizationWriteFailed)
-: _owner(nullptr)
-, _dataNameKey(dataNameKey)
-, _basePath(basePath.endsWith(QDir::separator())
-	? basePath
-	: basePath + QDir::separator())
-, _tempPath(tempPath.isEmpty()
-	? _basePath + u"temp/"_q
-	: std::move(tempPath))
-, _databasePath(databasePath.isEmpty()
-	? _basePath + u"database/"_q
-	: std::move(databasePath))
-, _localKey(std::move(localKey))
-, _hasStoredCustomServer(hasStoredCustomServer)
-, _mtpAuthorizationWriteFailed(mtpAuthorizationWriteFailed)
-, _mtpConfig([config = std::move(config)]() -> const MTP::Config & {
-	return *config;
-})
-, _serializeMtpAuthorization(std::move(serializeMtpAuthorization))
-, _restoreMtpAuthorization(std::move(restoreMtpAuthorization))
-, _writeMtpAuthorizationOverride(std::move(writeMtpAuthorizationOverride))
-, _serializeSelf(nullptr)
-, _queueMapWrite(nullptr)
-, _writeMapTimer([this] { writeMap(); })
-, _writePrefsTimer([this] { writePrefs(); }) {
+Account::Account(const QString &basePath, MTP::AuthKeyPtr localKey,
+				 std::shared_ptr<const MTP::Config> config,
+				 bool hasStoredCustomServer,
+				 Fn<QByteArray()> serializeMtpAuthorization,
+				 Fn<void(const QByteArray &)> restoreMtpAuthorization,
+				 Fn<bool()> writeMtpAuthorizationOverride, QString tempPath,
+				 QString databasePath, FileKey dataNameKey,
+				 bool mtpAuthorizationWriteFailed, Main::Account *owner)
+	: _owner(owner), _dataNameKey(dataNameKey),
+	  _basePath(basePath.endsWith(QDir::separator())
+					? basePath
+					: basePath + QDir::separator()),
+	  _tempPath(tempPath.isEmpty() ? _basePath + u"temp/"_q
+								   : std::move(tempPath)),
+	  _databasePath(databasePath.isEmpty() ? _basePath + u"database/"_q
+										   : std::move(databasePath)),
+	  _localKey(std::move(localKey)),
+	  _hasStoredCustomServer(hasStoredCustomServer),
+	  _mtpAuthorizationWriteFailed(mtpAuthorizationWriteFailed),
+	  _mtpConfig([config = std::move(config)]() -> const MTP::Config & {
+		  return *config;
+	  }),
+	  _serializeMtpAuthorization(std::move(serializeMtpAuthorization)),
+	  _restoreMtpAuthorization(std::move(restoreMtpAuthorization)),
+	  _writeMtpAuthorizationOverride(std::move(writeMtpAuthorizationOverride)),
+	  _serializeSelf(nullptr), _queueMapWrite(nullptr),
+	  _writeMapTimer([this] { writeMap(); }),
+	  _writePrefsTimer([this] { writePrefs(); }) {
+	static_cast<void>(readServerReenrollmentPending());
+	readHasAcceptedServerKey();
 }
 
 #endif // TDESKTOP_UNIT_TESTS
@@ -359,22 +459,57 @@ bool Account::writeMtpData(bool sync) {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 bool Account::mtpAuthorizationDataExistsForRegressionTest() const {
 	const auto base = BaseGlobalPath() + ToFilePart(_dataNameKey);
-	return QFileInfo::exists(base + 's')
-		|| QFileInfo::exists(base + '0')
-		|| QFileInfo::exists(base + '1');
+	return QFileInfo::exists(base + 's') || QFileInfo::exists(base + '0')
+		   || QFileInfo::exists(base + '1');
+}
+
+bool Account::serverReenrollmentTombstoneExistsForRegressionTest() const {
+	const auto base
+		= BaseGlobalPath() + ServerReenrollmentTombstoneName(_dataNameKey);
+	return QFileInfo::exists(base + 's') || QFileInfo::exists(base + '0')
+		   || QFileInfo::exists(base + '1');
 }
 
 QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 	const auto base = _basePath + kServerCacheBindingFile;
 	return {base + 's', base + '0', base + '1'};
 }
+
+void Account::setServerReenrollmentCleanupHooksForRegressionTest(
+	Fn<void()> before, Fn<void()> after) {
+	_serverReenrollmentCleanupBeforeForRegressionTest = std::move(before);
+	_serverReenrollmentCleanupAfterForRegressionTest = std::move(after);
+}
+#endif
+
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void Account::failServerReenrollmentCleanupForRegressionTest() {
+	_failServerReenrollmentCleanupForRegressionTest = true;
+}
+#endif
+
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void Account::failServerReenrollmentTombstoneWriteForTest() {
+	_failServerReenrollmentTombstoneWriteForTest = true;
+}
+#endif
+
+#ifdef TDESKTOP_UNIT_TESTS
+void Account::setAcceptedServerKeyRunnerForTest(Fn<void(Fn<void()>)> runner) {
+	_acceptedServerKeyRunnerForTest = std::move(runner);
+}
+
+void Account::setServerReenrollmentTombstoneWriteRunnerForTest(
+	Fn<void(Fn<void()>)> runner) {
+	_serverReenrollmentTombstoneWriteRunnerForTest = std::move(runner);
+}
 #endif
 
 std::optional<ServerCacheBinding> Account::readServerCacheBinding() const {
 	const auto base = _basePath + kServerCacheBindingFile;
 	const auto exists = QFileInfo::exists(base + 's')
-		|| QFileInfo::exists(base + '0')
-		|| QFileInfo::exists(base + '1');
+						|| QFileInfo::exists(base + '0')
+						|| QFileInfo::exists(base + '1');
 	if (!exists) {
 		return std::nullopt;
 	}
@@ -560,53 +695,464 @@ bool Account::completeServerForget() {
 	return true;
 }
 
-bool Account::writeServerReenrollmentTombstone() {
-	Expects(_localKey != nullptr);
+namespace {
 
-	const auto webviewBots = (!_webviewStorageIdBots.token.isEmpty())
-		? (_webviewStorageIdBots.path.isEmpty()
-			? ((_webviewStorageIdBots.token == Webview::LegacyStorageIdToken())
-				? BaseGlobalPath() + u"webview"_q
-				: _databasePath + u"wvbots"_q)
-			: _webviewStorageIdBots.path)
-		: QString();
-	const auto webviewOther = (!_webviewStorageIdOther.token.isEmpty())
-		? (_webviewStorageIdOther.path.isEmpty()
-			? _databasePath + u"wvother"_q
-			: _webviewStorageIdOther.path)
-		: QString();
-	if (!IsKnownWebviewPath(webviewBots, _databasePath, BaseGlobalPath())
-		|| !IsKnownWebviewPath(
-			webviewOther,
-			_databasePath,
-			BaseGlobalPath())) {
-		return false;
+// Accepted fingerprints by destination: empty when nothing is stored, nullopt
+// when the record is unreadable.
+using AcceptedServerKeys = base::flat_map<std::string, uint64>;
+
+// The record is read and rewritten from worker threads too.
+QMutex AcceptedServerKeysMutex;
+
+// Record tasks run one at a time in the order they were asked for, so a removal
+// never erases a key accepted after it, and no lookup overtakes it.
+[[nodiscard]] crl::queue &AcceptedServerKeysQueue() {
+	// Never destroyed: a task may still be queued while statics are.
+	static const auto result = new crl::queue();
+	return *result;
+}
+
+[[nodiscard]] std::optional<AcceptedServerKeys>
+ReadAcceptedServerKeys(FileKey dataNameKey, const QString &globalPath,
+					   const MTP::AuthKeyPtr &localKey) {
+	const auto name = AcceptedServerKeyName(dataNameKey);
+	if (!FileVariantsExist(globalPath + name)) {
+		return AcceptedServerKeys();
 	}
+	FileReadDescriptor record;
+	if (!ReadEncryptedFile(record, name, globalPath, localKey)) {
+		return std::nullopt;
+	}
+	quint32 version = 0;
+	quint32 count = 0;
+	record.stream >> version >> count;
+	if (!CheckStreamStatus(record.stream) || version != 1 || !count) {
+		return std::nullopt;
+	}
+	auto result = AcceptedServerKeys();
+	for (auto i = quint32(); i != count; ++i) {
+		quint64 fingerprint = 0;
+		auto destination = QByteArray();
+		record.stream >> fingerprint >> destination;
+		if (!CheckStreamStatus(record.stream) || !fingerprint
+			|| destination.isEmpty()) {
+			return std::nullopt;
+		}
+		result.emplace(destination.toStdString(), uint64(fingerprint));
+	}
+	return result;
+}
 
-	EncryptedDescriptor marker(
-		sizeof(quint32)
-		+ Serialize::stringSize(webviewBots)
-		+ Serialize::stringSize(webviewOther));
-	marker.stream << quint32(2) << webviewBots << webviewOther;
-	FileWriteDescriptor file(
-		ServerReenrollmentTombstoneName(_dataNameKey),
-		BaseGlobalPath(),
-		true);
-	file.writeEncrypted(marker, _localKey);
+bool WriteAcceptedServerKeys(FileKey dataNameKey, const QString &globalPath,
+							 const MTP::AuthKeyPtr &localKey,
+							 const AcceptedServerKeys &keys) {
+	using namespace details;
+	auto size = uint32(2 * sizeof(quint32));
+	for (const auto &[destination, fingerprint] : keys) {
+		size += sizeof(quint64)
+				+ Serialize::bytearraySize(
+					QByteArray::fromStdString(destination));
+	}
+	EncryptedDescriptor record(size);
+	record.stream << quint32(1) << quint32(keys.size());
+	for (const auto &[destination, fingerprint] : keys) {
+		record.stream << quint64(fingerprint)
+					  << QByteArray::fromStdString(destination);
+	}
+	FileWriteDescriptor file(AcceptedServerKeyName(dataNameKey), globalPath,
+							 true);
+	file.writeEncrypted(record, localKey);
 	return file.finish();
 }
 
-bool Account::serverReenrollmentPending() const {
-	const auto name = ServerReenrollmentTombstoneName(_dataNameKey);
-	const auto base = BaseGlobalPath() + name;
-	for (const auto suffix : {'s', '0', '1'}) {
-		const auto path = base + suffix;
-		if (!CheckPersistencePath(Operation::Stat, path, Q_FUNC_INFO)
-			|| QFileInfo::exists(path)) {
-			return true;
-		}
+// Keys accepted for other servers stay, so an unreadable record is not
+// written over.
+bool AddAcceptedServerKey(FileKey dataNameKey, const QString &globalPath,
+						  const MTP::AuthKeyPtr &localKey,
+						  const AcceptedServerKey &accepted) {
+	QMutexLocker lock(&AcceptedServerKeysMutex);
+	auto keys = ReadAcceptedServerKeys(dataNameKey, globalPath, localKey);
+	if (!keys) {
+		return false;
 	}
-	return false;
+	(*keys)[accepted.destination] = accepted.fingerprint;
+	return WriteAcceptedServerKeys(dataNameKey, globalPath, localKey, *keys);
+}
+
+[[nodiscard]] bool RemoveAcceptedServerKey(FileKey dataNameKey,
+										   const QString &globalPath,
+										   const MTP::AuthKeyPtr &localKey,
+										   const std::string &destination,
+										   uint64 recorded) {
+	QMutexLocker lock(&AcceptedServerKeysMutex);
+	auto keys = ReadAcceptedServerKeys(dataNameKey, globalPath, localKey);
+	if (!keys) {
+		// It may hold keys for this server or any other: keep it.
+		return false;
+	}
+	const auto i = keys->find(destination);
+	if (i == keys->end() || i->second != recorded) {
+		return true;
+	}
+	keys->erase(i);
+	return keys->empty() ? RemoveFileVariants(
+							   globalPath, AcceptedServerKeyName(dataNameKey))
+						 : WriteAcceptedServerKeys(dataNameKey, globalPath,
+												   localKey, *keys);
+}
+
+bool WriteServerReenrollmentTombstone(
+	FileKey dataNameKey, const QString &globalPath, const QString &databasePath,
+	const QString &webviewBots, const QString &webviewOther,
+	const MTP::AuthKeyPtr &localKey, const AcceptedServerKey &accepted,
+	bool failWriteForTest) {
+	using namespace details;
+	if (!IsKnownWebviewPath(webviewBots, databasePath, globalPath)
+		|| !IsKnownWebviewPath(webviewOther, databasePath, globalPath)) {
+		return false;
+	}
+	if (accepted.fingerprint
+		&& !AddAcceptedServerKey(dataNameKey, globalPath, localKey, accepted)) {
+		return false;
+	}
+	EncryptedDescriptor marker(sizeof(quint32)
+							   + Serialize::stringSize(webviewBots)
+							   + Serialize::stringSize(webviewOther));
+	marker.stream << quint32(2) << webviewBots << webviewOther;
+	FileWriteDescriptor file(ServerReenrollmentTombstoneName(dataNameKey),
+							 globalPath, true);
+	file.writeEncrypted(marker, localKey);
+	auto written = file.finish();
+	return written && !failWriteForTest;
+}
+
+[[nodiscard]] QString WebviewBotsPath(const QString &databasePath,
+									  const Webview::StorageId &storageId) {
+	if (storageId.token.isEmpty()) {
+		return QString();
+	} else if (!storageId.path.isEmpty()) {
+		return storageId.path;
+	} else if (storageId.token == Webview::LegacyStorageIdToken()) {
+		return BaseGlobalPath() + u"webview"_q;
+	}
+	return databasePath + u"wvbots"_q;
+}
+
+[[nodiscard]] QString WebviewOtherPath(const QString &databasePath,
+									   const Webview::StorageId &storageId) {
+	if (storageId.token.isEmpty()) {
+		return QString();
+	}
+	return storageId.path.isEmpty() ? databasePath + u"wvother"_q
+									: storageId.path;
+}
+
+} // namespace
+
+bool Account::writeServerReenrollmentTombstone(
+	const AcceptedServerKey &accepted) {
+	Expects(_localKey != nullptr);
+	const auto globalPath = BaseGlobalPath();
+	const auto webviewBots
+		= WebviewBotsPath(_databasePath, _webviewStorageIdBots);
+	const auto webviewOther
+		= WebviewOtherPath(_databasePath, _webviewStorageIdOther);
+	auto failWrite = false;
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	failWrite
+		= std::exchange(_failServerReenrollmentTombstoneWriteForTest, false);
+#endif
+	const auto written = WriteServerReenrollmentTombstone(
+		_dataNameKey, globalPath, _databasePath, webviewBots, webviewOther,
+		_localKey, accepted, failWrite);
+	if (accepted.fingerprint) {
+		++_acceptedServerKeyWrites;
+		readHasAcceptedServerKey();
+	}
+	if (written) {
+		setServerReenrollmentPendingCache(true);
+	} else {
+		static_cast<void>(readServerReenrollmentPending());
+	}
+	_serverReenrollmentWritePending = false;
+	return written;
+}
+
+void Account::reserveServerReenrollmentSlot() {
+	_serverReenrollmentWritePending = true;
+}
+
+void Account::releaseServerReenrollmentSlot() {
+	_serverReenrollmentWritePending = false;
+}
+
+void Account::readHasAcceptedServerKey() {
+	// Without a local key the slot is still being built: a restored one is
+	// probed by start(), and a new one has accepted nothing.
+	if (!_localKey) {
+		return;
+	}
+	_hasAcceptedServerKey = FileVariantsExist(
+		BaseGlobalPath() + AcceptedServerKeyName(_dataNameKey));
+}
+
+void Account::runAcceptedServerKeyTask(Fn<void()> task) {
+#ifdef TDESKTOP_UNIT_TESTS
+	if (const auto runner = base::take(_acceptedServerKeyRunnerForTest)) {
+		runner(std::move(task));
+		return;
+	}
+#endif
+	AcceptedServerKeysQueue().async(std::move(task));
+}
+
+void Account::discardStaleServerRecords() {
+	// Nothing was accepted for this account yet. A UI thread caller must not
+	// wait here: another account may hold the record lock through a slow write.
+	_hasAcceptedServerKey = false;
+	_staleServerRecordsPending = true;
+	const auto operation = details::BeginWriteOperation();
+	if (!operation) {
+		LOG(("Storage Error: shutting down, stale server records stay."));
+		return;
+	}
+	runAcceptedServerKeyTask([weak = base::make_weak(this),
+							  dataNameKey = _dataNameKey,
+							  globalPath = BaseGlobalPath(), operation] {
+		auto keyRemoved = false;
+		{
+			QMutexLocker lock(&AcceptedServerKeysMutex);
+			keyRemoved = RemoveFileVariants(globalPath,
+											AcceptedServerKeyName(dataNameKey));
+		}
+		const auto markerRemoved = RemoveFileVariants(
+			globalPath, ServerReenrollmentTombstoneName(dataNameKey));
+		if (!keyRemoved || !markerRemoved) {
+			LOG(("Storage Error: could not remove stale server records."));
+		}
+		crl::on_main(weak, [weak, keyRemoved, markerRemoved] {
+			if (!keyRemoved) {
+				weak->_hasAcceptedServerKey = true;
+			}
+			if (!markerRemoved) {
+				weak->setServerReenrollmentPendingCache(true);
+				weak->_staleServerMarkerStuck = true;
+			} else {
+				weak->_staleServerRecordsPending = false;
+			}
+		});
+	});
+}
+
+void Account::acceptedServerFingerprintAsync(
+	const std::string &destination, Fn<void(std::optional<uint64>)> done) {
+	Expects(_localKey != nullptr);
+	runAcceptedServerKeyTask(
+		[weak = base::make_weak(this), dataNameKey = _dataNameKey,
+		 globalPath = BaseGlobalPath(), localKey = _localKey, destination,
+		 done = std::move(done)]() mutable {
+			auto result = std::optional<uint64>();
+			{
+				QMutexLocker lock(&AcceptedServerKeysMutex);
+				const auto keys
+					= ReadAcceptedServerKeys(dataNameKey, globalPath, localKey);
+				if (keys) {
+					const auto i = keys->find(destination);
+					result = (i != keys->end()) ? i->second : uint64(0);
+				}
+			}
+			crl::on_main(weak, [result, done = std::move(done)]() mutable {
+				done(result);
+			});
+		});
+}
+
+void Account::clearAcceptedServerFingerprintAsync(
+	const std::string &destination, uint64 recorded, Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	const auto operation = details::BeginWriteOperation();
+	if (!operation) {
+		done(false);
+		return;
+	}
+	runAcceptedServerKeyTask(
+		[weak = base::make_weak(this), dataNameKey = _dataNameKey,
+		 globalPath = BaseGlobalPath(), localKey = _localKey, destination,
+		 recorded, operation, writes = _acceptedServerKeyWrites,
+		 done = std::move(done)]() mutable {
+			const auto removed = RemoveAcceptedServerKey(
+				dataNameKey, globalPath, localKey, destination, recorded);
+			const auto remains = FileVariantsExist(
+				globalPath + AcceptedServerKeyName(dataNameKey));
+			crl::on_main(weak, [weak, removed, remains, writes,
+								done = std::move(done)]() mutable {
+				// |remains| is stale once a later acceptance is stored, and
+				// one being written now sets the flag itself.
+				if (remains
+					|| (writes == weak->_acceptedServerKeyWrites
+						&& !weak->_serverReenrollmentWritePending)) {
+					weak->_hasAcceptedServerKey = remains;
+				}
+				done(removed);
+			});
+		});
+}
+
+bool Account::clearAcceptedServerFingerprint() {
+	QMutexLocker lock(&AcceptedServerKeysMutex);
+	const auto removed = RemoveFileVariants(
+		BaseGlobalPath(), AcceptedServerKeyName(_dataNameKey));
+	_hasAcceptedServerKey = !removed;
+	return removed;
+}
+
+void Account::clearServerRecordsOfEarlierKey() {
+	static_cast<void>(clearAcceptedServerFingerprint());
+	if (!RemoveFileVariants(BaseGlobalPath(),
+							ServerReenrollmentTombstoneName(_dataNameKey))) {
+		LOG(("Storage Error: could not remove a stale server re-enrollment "
+			 "marker."));
+		// Block the slot now, before anyone can sign in to it.
+		setServerReenrollmentPendingCache(true);
+	}
+}
+
+void Account::writeServerReenrollmentTombstoneAsync(AcceptedServerKey accepted,
+													Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(_owner != nullptr);
+	_serverReenrollmentWritePending = true;
+	const auto dataNameKey = _dataNameKey;
+	const auto globalPath = BaseGlobalPath();
+	const auto databasePath = _databasePath;
+	const auto webviewBots
+		= WebviewBotsPath(_databasePath, _webviewStorageIdBots);
+	const auto webviewOther
+		= WebviewOtherPath(_databasePath, _webviewStorageIdOther);
+	const auto localKey = _localKey;
+	auto failWrite = false;
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	failWrite
+		= std::exchange(_failServerReenrollmentTombstoneWriteForTest, false);
+#endif
+	const auto operation = details::BeginWriteOperation();
+	if (!operation) {
+		_serverReenrollmentWritePending = false;
+		if (done) {
+			done(false);
+		}
+		return;
+	}
+	const auto weak = base::make_weak(this);
+	auto task
+		= [weak, dataNameKey, globalPath, databasePath, webviewBots,
+		   webviewOther, localKey, accepted, failWrite,
+		   operation = std::move(operation), done = std::move(done)]() mutable {
+			  const auto written = WriteServerReenrollmentTombstone(
+				  dataNameKey, globalPath, databasePath, webviewBots,
+				  webviewOther, localKey, accepted, failWrite);
+			  const auto stored
+				  = accepted.fingerprint
+					&& FileVariantsExist(globalPath
+										 + AcceptedServerKeyName(dataNameKey));
+			  const auto pending
+				  = written
+					|| ServerReenrollmentMarkerExists(dataNameKey, globalPath);
+			  crl::on_main(weak, [weak, written, pending, stored,
+								  done = std::move(done)]() mutable {
+				  if (stored) {
+					  ++weak->_acceptedServerKeyWrites;
+					  weak->_hasAcceptedServerKey = true;
+				  }
+				  weak->setServerReenrollmentPendingCache(pending);
+				  weak->_serverReenrollmentWritePending = false;
+				  if (done) {
+					  done(written);
+				  }
+			  });
+		  };
+#ifdef TDESKTOP_UNIT_TESTS
+	if (const auto runner
+		= base::take(_serverReenrollmentTombstoneWriteRunnerForTest)) {
+		runner(std::move(task));
+		return;
+	}
+#endif
+	AcceptedServerKeysQueue().async(std::move(task));
+}
+
+bool Account::readServerReenrollmentPending() {
+	const auto pending
+		= ServerReenrollmentMarkerExists(_dataNameKey, BaseGlobalPath());
+	setServerReenrollmentPendingCache(pending);
+	return pending;
+}
+
+void Account::setServerReenrollmentPendingCache(bool pending) {
+	_serverReenrollmentPending = pending;
+}
+
+bool Account::serverReenrollmentPending() const {
+	return _serverReenrollmentPending;
+}
+
+void Account::clearServerReenrollmentMemoryState() {
+	_draftsMap.clear();
+	_draftCursorsMap.clear();
+	_draftsNotReadMap.clear();
+	_botStoragesMap.clear();
+	_botStoragesNotReadMap.clear();
+	_fileLocations.clear();
+	_fileLocationPairs.clear();
+	_fileLocationAliases.clear();
+	_downloadsSerialized.clear();
+	_downloadsSerialize = nullptr;
+	_trustedPeers.clear();
+	_trustedPayPerMessage.clear();
+	_trustedPeersRead = false;
+	_readingUserSettings = false;
+	_recentHashtagsAndBotsWereRead = false;
+	_searchSuggestionsRead = false;
+	_inlineBotsDownloadsRead = false;
+	_mediaLastPlaybackPositionsRead = false;
+	_mediaLastPlaybackPosition.clear();
+	_roundPlaceholder = QImage();
+	_webviewStorageIdBots = {};
+	_webviewStorageIdOther = {};
+	_prefs.clear();
+	_prefsKey = 0;
+	_locationsKey = 0;
+	_trustedPeersKey = 0;
+	_installedStickersKey = 0;
+	_featuredStickersKey = 0;
+	_recentStickersKey = 0;
+	_favedStickersKey = 0;
+	_archivedStickersKey = 0;
+	_archivedMasksKey = 0;
+	_savedGifsKey = 0;
+	_recentStickersKeyOld = 0;
+	_legacyBackgroundKeyDay = 0;
+	_legacyBackgroundKeyNight = 0;
+	_settingsKey = 0;
+	_recentHashtagsAndBotsKey = 0;
+	_exportSettingsKey = 0;
+	_installedMasksKey = 0;
+	_recentMasksKey = 0;
+	_installedCustomEmojiKey = 0;
+	_featuredCustomEmojiKey = 0;
+	_archivedCustomEmojiKey = 0;
+	_searchSuggestionsKey = 0;
+	_roundPlaceholderKey = 0;
+	_inlineBotsDownloadsKey = 0;
+	_mediaLastPlaybackPositionsKey = 0;
+	_oldMapVersion = 0;
+	_prefsReadFailed = false;
+	_hasStoredCustomServer = false;
+	_customServerPinUnknown = false;
+	_mtpAuthorizationWriteFailed = false;
+	_mapChanged = true;
+	_prefsChanged = false;
+	_locationsChanged = false;
 }
 
 std::unique_ptr<MTP::Config> Account::startServerReenrollment() {
@@ -692,62 +1238,7 @@ bool Account::completeServerReenrollment() {
 		return false;
 	}
 
-	_draftsMap.clear();
-	_draftCursorsMap.clear();
-	_draftsNotReadMap.clear();
-	_botStoragesMap.clear();
-	_botStoragesNotReadMap.clear();
-	_fileLocations.clear();
-	_fileLocationPairs.clear();
-	_fileLocationAliases.clear();
-	_downloadsSerialized.clear();
-	_downloadsSerialize = nullptr;
-	_trustedPeers.clear();
-	_trustedPayPerMessage.clear();
-	_trustedPeersRead = false;
-	_readingUserSettings = false;
-	_recentHashtagsAndBotsWereRead = false;
-	_searchSuggestionsRead = false;
-	_inlineBotsDownloadsRead = false;
-	_mediaLastPlaybackPositionsRead = false;
-	_mediaLastPlaybackPosition.clear();
-	_roundPlaceholder = QImage();
-	_webviewStorageIdBots = {};
-	_webviewStorageIdOther = {};
-	_prefs.clear();
-	_prefsKey = 0;
-	_locationsKey = 0;
-	_trustedPeersKey = 0;
-	_installedStickersKey = 0;
-	_featuredStickersKey = 0;
-	_recentStickersKey = 0;
-	_favedStickersKey = 0;
-	_archivedStickersKey = 0;
-	_archivedMasksKey = 0;
-	_savedGifsKey = 0;
-	_recentStickersKeyOld = 0;
-	_legacyBackgroundKeyDay = 0;
-	_legacyBackgroundKeyNight = 0;
-	_settingsKey = 0;
-	_recentHashtagsAndBotsKey = 0;
-	_exportSettingsKey = 0;
-	_installedMasksKey = 0;
-	_recentMasksKey = 0;
-	_installedCustomEmojiKey = 0;
-	_featuredCustomEmojiKey = 0;
-	_archivedCustomEmojiKey = 0;
-	_searchSuggestionsKey = 0;
-	_roundPlaceholderKey = 0;
-	_inlineBotsDownloadsKey = 0;
-	_mediaLastPlaybackPositionsKey = 0;
-	_oldMapVersion = 0;
-	_prefsReadFailed = false;
-	_hasStoredCustomServer = false;
-	_customServerPinUnknown = false;
-	_mtpAuthorizationWriteFailed = false;
-	_mapChanged = true;
-	_prefsChanged = false;
-	_locationsChanged = false;
+	clearServerReenrollmentMemoryState();
 
 	// Startup normally reaches this method before a map has populated the
 	// self callback. Clear it for the same-account test path as well, so a
@@ -771,10 +1262,130 @@ bool Account::completeServerReenrollment() {
 		return false;
 	}
 	details::Sync();
+	setServerReenrollmentPendingCache(false);
 	return true;
 }
 
+void Account::completeServerReenrollmentAsync(Fn<void(bool)> done) {
+	Expects(_localKey != nullptr);
+	Expects(_owner != nullptr);
+	if (!serverReenrollmentPending()) {
+		if (done) {
+			done(true);
+		}
+		return;
+	}
+	_writeMapTimer.cancel();
+	_writePrefsTimer.cancel();
+	_writeLocationsTimer.cancel();
+	_writeSearchSuggestionsTimer.cancel();
+	_mapChanged = false;
+	_prefsChanged = false;
+	_locationsChanged = false;
+	const auto fail = [&](const QString &step, const QString &path) {
+		LOG(("Storage Error: server re-enrollment cleanup failed during %1 at "
+			 "'%2'.")
+				.arg(step, path));
+		if (done) {
+			done(false);
+		}
+	};
+	const auto writeOperation = details::BeginWriteOperation();
+	if (!writeOperation) {
+		fail(u"write lease acquisition"_q, _basePath);
+		return;
+	}
+	_serverReenrollmentCleanupInProgress = true;
+
+	const auto weak = base::make_weak(this);
+	const auto dataNameKey = _dataNameKey;
+	const auto globalPath = BaseGlobalPath();
+	const auto basePath = _basePath;
+	const auto databasePath = _databasePath;
+	const auto tempPath = _tempPath;
+	const auto localKey = _localKey;
+	auto beforeFinalSync = Fn<void()>();
+	auto afterWorker = Fn<void()>();
+	auto failCleanup = false;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	beforeFinalSync
+		= base::take(_serverReenrollmentCleanupBeforeForRegressionTest);
+	afterWorker = base::take(_serverReenrollmentCleanupAfterForRegressionTest);
+#endif
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	failCleanup = _failServerReenrollmentCleanupForRegressionTest;
+	_failServerReenrollmentCleanupForRegressionTest = false;
+#endif
+	auto task = [weak, dataNameKey, globalPath, basePath, databasePath,
+				 tempPath, localKey, failCleanup,
+				 writeOperation = std::move(writeOperation),
+				 beforeFinalSync = std::move(beforeFinalSync),
+				 afterWorker = std::move(afterWorker),
+				 done = std::move(done)]() mutable {
+		Expects(writeOperation != nullptr);
+		const auto logFailure = [](const QString &step, const QString &path) {
+			LOG(("Storage Error: server re-enrollment cleanup failed during %1 "
+				 "at "
+				 "'%2'.")
+					.arg(step, path));
+		};
+		const auto tombstone = ReadServerReenrollmentTombstone(
+			dataNameKey, globalPath, localKey);
+		auto completed = false;
+		if (!tombstone) {
+			logFailure(u"tombstone read"_q,
+					   globalPath
+						   + ServerReenrollmentTombstoneName(dataNameKey));
+		} else if (!IsKnownWebviewPath(tombstone->first, databasePath,
+									   globalPath)) {
+			logFailure(u"webview bot path validation"_q, tombstone->first);
+		} else if (!IsKnownWebviewPath(tombstone->second, databasePath,
+									   globalPath)) {
+			logFailure(u"webview storage path validation"_q, tombstone->second);
+		} else {
+			completed = !failCleanup
+						&& CompleteServerReenrollmentFiles(
+							dataNameKey, globalPath, basePath, databasePath,
+							tempPath, localKey, *tombstone, beforeFinalSync);
+		}
+		if (afterWorker) {
+			afterWorker();
+		}
+		crl::on_main(weak, [weak, completed, done = std::move(done)]() mutable {
+			weak->_serverReenrollmentCleanupInProgress = false;
+			if (completed) {
+				weak->setServerReenrollmentPendingCache(false);
+				weak->clearServerReenrollmentMemoryState();
+				weak->_mapChanged = false;
+			}
+			if (done) {
+				done(completed);
+			}
+		});
+	};
 #ifdef TDESKTOP_UNIT_TESTS
+	if (const auto runner
+		= base::take(_serverReenrollmentCleanupRunnerForTest)) {
+		runner(std::move(task));
+		return;
+	}
+#endif
+	crl::async(std::move(task));
+}
+
+#ifdef TDESKTOP_UNIT_TESTS
+
+void Account::setLocalKeyForTest(MTP::AuthKeyPtr localKey) {
+	Expects(localKey != nullptr);
+	_localKey = std::move(localKey);
+	// As in start(), the accepted key record is read once the key is here.
+	readHasAcceptedServerKey();
+}
+
+void Account::setServerReenrollmentCleanupRunnerForTest(
+	Fn<void(Fn<void()>)> runner) {
+	_serverReenrollmentCleanupRunnerForTest = std::move(runner);
+}
 
 std::unique_ptr<MTP::Config> Account::startServerReenrollmentForTest(
 		MTP::AuthKeyPtr localKey) {
@@ -789,6 +1400,19 @@ bool Account::completeServerForgetForTest(MTP::AuthKeyPtr localKey) {
 		return false;
 	}
 	return true;
+}
+
+bool Account::completeServerReenrollmentFilesForTest(
+	Fn<bool()> failBeforeTombstoneRemoval) {
+	Expects(_localKey != nullptr);
+	const auto tombstone = ReadServerReenrollmentTombstone(
+		_dataNameKey, BaseGlobalPath(), _localKey);
+	if (!tombstone) {
+		return false;
+	}
+	return CompleteServerReenrollmentFiles(
+		_dataNameKey, BaseGlobalPath(), _basePath, _databasePath, _tempPath,
+		_localKey, *tombstone, {}, failBeforeTombstoneRemoval);
 }
 
 void Account::setServerReenrollmentInterruptionForTest(int point) {

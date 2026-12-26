@@ -499,7 +499,7 @@ void ServerEndpointRefreshTransaction::reset() { _state.reset(); }
 void ReinitializeMainDcAfterServerReplacement(
 	const ServerReplacementState &state,
 	const std::function<void(DcId)> &reinitializeMainDc) {
-	if (state.browserOnlyServerRefused
+	if ((state.browserOnlyServerRefused || !state.hasAuthenticatedSession)
 		&& state.currentMainDcId != state.replacementDcId) {
 		reinitializeMainDc(state.replacementDcId);
 	}

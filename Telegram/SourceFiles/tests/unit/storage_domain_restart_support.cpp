@@ -16,6 +16,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDir>
 #include <QtCore/QTimer>
 
+namespace Local {
+
+namespace {
+
+auto resetCallCount = 0;
+
+} // namespace
+
+void reset() { ++resetCallCount; }
+
+int resetCallCountForTest() { return resetCallCount; }
+
+void clearResetCallCountForTest() { resetCallCount = 0; }
+
+} // namespace Local
+
 namespace MTP {
 
 Instance::Fields::Fields() = default;
@@ -27,6 +43,8 @@ Instance::Fields::~Fields() = default;
 
 namespace Main {
 namespace {
+
+auto signedOutSlot = std::optional<int>();
 
 [[nodiscard]] QString SlotDataName(const QString &dataName, int index) {
 	auto result = dataName;
@@ -66,21 +84,16 @@ QString Account::storageDatabasePathForTest(
 		+ '/';
 }
 
-Account::Account(not_null<Domain*> domain, const QString &dataName, int index)
-: _domain(domain)
-, _local(std::make_unique<Storage::Account>(
-	storageBasePathForTest(dataName, index),
-	MTP::AuthKeyPtr(),
-	std::make_shared<MTP::Config>(MTP::Environment::Production),
-	false,
-	[] { return QByteArray(); },
-	nullptr,
-	nullptr,
-	storageTempPathForTest(dataName, index),
-	storageDatabasePathForTest(dataName, index),
-	Storage::FileKey(index + 1)))
-, _testIndex(index) {
-}
+Account::Account(not_null<Domain *> domain, const QString &dataName, int index)
+	: _domain(domain),
+	  _local(std::make_unique<Storage::Account>(
+		  storageBasePathForTest(dataName, index), MTP::AuthKeyPtr(),
+		  std::make_shared<MTP::Config>(MTP::Environment::Production), false,
+		  [] { return QByteArray(); }, nullptr, nullptr,
+		  storageTempPathForTest(dataName, index),
+		  storageDatabasePathForTest(dataName, index),
+		  Storage::FileKey(index + 1), false, this)),
+	  _testIndex(index) {}
 
 Account::~Account() {
 	_mtp.release();
@@ -88,6 +101,10 @@ Account::~Account() {
 	_appConfig.release();
 	_session.release();
 	_storedSessionSettings.release();
+}
+
+bool Account::sessionExists() const {
+	return _sessionValue.current() != nullptr;
 }
 
 Storage::Domain &Account::domainLocal() const {
@@ -100,6 +117,8 @@ Storage::StartResult Account::legacyStart(const QByteArray &) {
 
 std::unique_ptr<MTP::Config> Account::prepareToStart(
 		std::shared_ptr<MTP::AuthKey> localKey) {
+	// Storage::Account::start() takes the key before anything else.
+	_local->setLocalKeyForTest(localKey);
 	if (_local->serverReenrollmentPending()) {
 		return _local->startServerReenrollmentForTest(std::move(localKey));
 	}
@@ -115,7 +134,11 @@ void Account::start(std::unique_ptr<MTP::Config> config) {
 }
 
 uint64 Account::willHaveSessionUniqueId(MTP::Config *) const {
-	return (_testIndex == 0) ? uint64(42) : uint64(0);
+	return (signedOutSlot == _testIndex) ? 0 : uint64(42 + _testIndex);
+}
+
+void Account::setSignedOutSlotForTest(std::optional<int> index) {
+	signedOutSlot = index;
 }
 
 bool Account::startedUnenrolledForTest() const {
@@ -128,6 +151,10 @@ Domain::Domain(const QString &dataName)
 }
 
 Domain::~Domain() = default;
+
+void Domain::showPasscodeSaveFailure() {}
+
+void Domain::showAccountsSaveFailure() {}
 
 const std::vector<Domain::AccountWithIndex> &Domain::accounts() const {
 	return _accounts;

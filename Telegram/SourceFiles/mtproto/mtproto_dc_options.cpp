@@ -17,10 +17,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QUrl>
 #include <QtNetwork/QHostAddress>
 
+#include <map>
+#include <mutex>
+#include <set>
+
 namespace MTP {
 namespace {
 
-constexpr auto kVersion = 9;
+constexpr auto kVersion = 10;
 
 using namespace details;
 
@@ -259,20 +263,127 @@ bool IsDefaultTeagramServerForOrigin(const QString &expectedOrigin,
 		= CheckServerSelection(QString::fromStdString(server.serverSelection));
 	const auto pinnedOrigin = QString::fromStdString(server.discoveryOrigin);
 	return expected.valid() && selection.valid()
+		   && selection.host == expected.host
+		   && selection.operationalPort == expected.operationalPort
 		   && server.discoveryPolicy == ServerDiscoveryPolicy::PublicHttps
 		   && selection.policy == server.discoveryPolicy
-		   && selection.normalizedSelection == expected.normalizedSelection
 		   && IsPublicDiscoveryOrigin(expected, expectedOrigin)
 		   && IsPublicDiscoveryOrigin(selection, pinnedOrigin)
 		   && SamePublicDiscoveryOrigin(expectedOrigin, pinnedOrigin);
 }
 
+namespace {
+
+[[nodiscard]] ServerSelectionCheck
+CheckStoredSelection(const CustomServer &server) {
+	auto storedSelection = server.serverSelection.empty()
+							   ? QString::fromStdString(server.hostname.empty()
+															? server.ip
+															: server.hostname)
+							   : QString::fromStdString(server.serverSelection);
+	if (server.serverSelection.empty()) {
+		if (server.hostname.empty() && server.ipv6) {
+			storedSelection = u"["_q + storedSelection + u"]"_q;
+		}
+		storedSelection += u":"_q + QString::number(server.port);
+	}
+	return CheckServerSelection(storedSelection);
+}
+
+} // namespace
+
+bool CustomServerMatchesSelection(const QString &selection,
+								  const CustomServer &server) {
+	if (!server.key || !server.key->valid()) {
+		return false;
+	}
+	const auto requested = CheckServerSelection(selection);
+	const auto stored = CheckStoredSelection(server);
+	return requested.valid() && stored.valid() && requested.host == stored.host
+		   && requested.operationalPort == stored.operationalPort;
+}
+
+namespace {
+
+[[nodiscard]] std::string
+NormalizedSelectionEndpoint(const CustomServer &server) {
+	if (server.serverSelection.empty()) {
+		return std::string();
+	}
+	const auto checked
+		= CheckServerSelection(QString::fromStdString(server.serverSelection));
+	if (!checked.valid()) {
+		return server.serverSelection;
+	}
+	return checked.host.toStdString() + '|'
+		   + std::to_string(checked.operationalPort);
+}
+
+} // namespace
+
 bool SameCustomServerEndpoint(const CustomServer &left,
 							  const CustomServer &right) {
 	return left.hostname == right.hostname && left.ip == right.ip
 		   && left.port == right.port && left.ipv6 == right.ipv6
+		   && NormalizedSelectionEndpoint(left)
+				  == NormalizedSelectionEndpoint(right)
 		   && left.webSocketEndpoint == right.webSocketEndpoint
 		   && left.webSocketOnly == right.webSocketOnly;
+}
+
+std::string CustomServerIdentity(const CustomServer &server) {
+	if (server.empty() || !server.key || !server.key->valid()) {
+		return std::string();
+	}
+	auto name = server.hostname.empty() ? server.ip : server.hostname;
+	auto port = server.port;
+	const auto checked
+		= CheckServerSelection(QString::fromStdString(server.serverSelection));
+	if (checked.valid()) {
+		name = checked.host.toStdString();
+		port = checked.operationalPort;
+	}
+	return name + '|' + std::to_string(port) + '|'
+		   + std::to_string(server.key->fingerprint());
+}
+
+std::string CustomServerDestination(const CustomServer &server) {
+	const auto stored = CheckStoredSelection(server);
+	if (stored.valid()) {
+		return stored.host.toStdString() + '|'
+			   + std::to_string(stored.operationalPort);
+	}
+	const auto &name = server.hostname.empty() ? server.ip : server.hostname;
+	return name + '|' + std::to_string(server.port);
+}
+
+uint64 CustomServerSessionTag(const CustomServer &server) {
+	if (server.empty() || !server.key || !server.key->valid()) {
+		return 0;
+	}
+	static std::mutex SessionTagMutex;
+	static std::map<std::string, uint64> SessionTagSlots;
+	static std::set<uint64> SessionTagUsedSlots;
+
+	const auto identity = CustomServerIdentity(server);
+	const auto lock = std::lock_guard(SessionTagMutex);
+	const auto found = SessionTagSlots.find(identity);
+	if (found != end(SessionTagSlots)) {
+		return found->second << kSessionUniqueIdServerShift;
+	}
+	auto hash = uint64(14695981039346656037ULL);
+	for (const auto ch : identity) {
+		hash = (hash ^ uint8(ch)) * 1099511628211ULL;
+	}
+	constexpr auto kSlotCount = kSessionUniqueIdServerSlots;
+	Expects(SessionTagUsedSlots.size() < kSlotCount);
+	auto slot = hash % kSlotCount + 1;
+	while (SessionTagUsedSlots.contains(slot)) {
+		slot = slot % kSlotCount + 1;
+	}
+	SessionTagUsedSlots.insert(slot);
+	SessionTagSlots.emplace(identity, slot);
+	return slot << kSessionUniqueIdServerShift;
 }
 
 // Whether two pins name the same server: the same endpoint identity and
@@ -584,6 +695,7 @@ DcOptions::DcOptions(const DcOptions &other)
 	_cdnPublicKeys = other._cdnPublicKeys;
 	_customServer = other._customServer;
 	_authorizedDcIds = other._authorizedDcIds;
+	_inheritedPinTrust = other._inheritedPinTrust;
 	_immutable = other._immutable;
 	_blocked = other._blocked;
 	_unenrolled = other._unenrolled;
@@ -944,6 +1056,7 @@ QByteArray DcOptions::serialize() const {
 	// Pinned custom server. Literal endpoint identity (dcId, ip, port)
 	// and the key bytes are persisted here; v7 adds the hostname, v8 adds the
 	// optional WebSocket endpoint, and v9 adds its transport mode.
+	// v10 adds the inherited pin trust trailer.
 	// The fingerprint is recomputed on load.
 	// Without dcId the CDN-shadowing control cannot match and the pin is
 	// silently ineffective.
@@ -990,6 +1103,7 @@ QByteArray DcOptions::serialize() const {
 	size += sizeof(qint32) + customHostname.size();
 	size += sizeof(qint32) + customWebSocketEndpoint.size();
 	size += sizeof(qint32);
+	size += sizeof(qint32); // inherited pin trust
 
 	auto result = QByteArray();
 	result.reserve(size);
@@ -1061,6 +1175,7 @@ QByteArray DcOptions::serialize() const {
 		stream.writeRawData(customWebSocketEndpoint.data(),
 							customWebSocketEndpoint.size());
 		stream << qint32(customWebSocketOnly ? 1 : 0);
+		stream << qint32(_inheritedPinTrust ? 1 : 0);
 	}
 	return result;
 }
@@ -1095,7 +1210,7 @@ bool DcOptions::constructFromSerialized(const QByteArray &serialized) {
 	_publicKeys.clear();
 	_cdnPublicKeys.clear();
 	readBuiltInPublicKeys();
-	_customServer = CustomServer();
+	clearCustomServerUnlocked();
 	_authorizedDcIds.clear();
 	_unenrolled = false;
 	for (auto i = 0; i != count; ++i) {
@@ -1309,7 +1424,7 @@ bool DcOptions::constructFromSerialized(const QByteArray &serialized) {
 			_data.clear();
 			_publicKeys.clear();
 			_cdnPublicKeys.clear();
-			_customServer = CustomServer();
+			clearCustomServerUnlocked();
 			_unenrolled = true;
 		}
 	}
@@ -1380,6 +1495,23 @@ bool DcOptions::constructFromSerialized(const QByteArray &serialized) {
 			return false;
 		}
 		_customServer.webSocketOnly = (webSocketOnly != 0);
+	}
+	if (version > 9) {
+		qint32 inheritedPinTrust = 0;
+		if (stream.atEnd()) {
+			LOG(("MTP Error: Missing inherited pin trust in "
+				 "DcOptions::constructFromSerialized()"));
+			return false;
+		}
+		stream >> inheritedPinTrust;
+		if (inheritedPinTrust < 0 || inheritedPinTrust > 1
+			|| stream.status() != QDataStream::Ok
+			|| (!_customServer.key && inheritedPinTrust)) {
+			LOG(("MTP Error: Bad inherited pin trust in "
+				 "DcOptions::constructFromSerialized()"));
+			return false;
+		}
+		_inheritedPinTrust = (inheritedPinTrust != 0);
 	}
 	if (_customServer.key) {
 		if (const auto problem = CustomServerProblem(
@@ -1469,6 +1601,11 @@ void DcOptions::setCDNConfig(const MTPDcdnConfig &config) {
 	_cdnConfigChanged.fire({});
 }
 
+void DcOptions::clearCustomServerUnlocked() {
+	_customServer = CustomServer();
+	_inheritedPinTrust = false;
+}
+
 void DcOptions::applyCustomServerUnlocked(
 		const CustomServer &server,
 		bool allowRestoredPreviouslyAllowedLiteral) {
@@ -1509,9 +1646,20 @@ void DcOptions::applyCustomServerUnlocked(
 
 bool DcOptions::setCustomServer(
 		const CustomServer &server) {
-	if (const auto problem = CustomServerProblem(server)) {
-		LOG(("MTP Error: setCustomServer called with %1."
-			).arg(QString::fromUtf8(problem)));
+	return setCustomServer(server, CustomServerAdoption::Normal);
+}
+
+bool DcOptions::setCustomServerFromExistingAccount(const CustomServer &server) {
+	return setCustomServer(server, CustomServerAdoption::FromExistingAccount);
+}
+
+bool DcOptions::setCustomServer(const CustomServer &server,
+								CustomServerAdoption adoption) {
+	const auto inheritsExistingPin
+		= adoption == CustomServerAdoption::FromExistingAccount;
+	if (const auto problem = CustomServerProblem(server, inheritsExistingPin)) {
+		LOG(("MTP Error: setCustomServer called with %1.")
+				.arg(QString::fromUtf8(problem)));
 		return false;
 	}
 	if (_immutable) {
@@ -1526,6 +1674,17 @@ bool DcOptions::setCustomServer(
 		// callers each observe an unpinned account and both proceed,
 		// the later write replacing the first pin.
 		WriteLocker lock(this);
+		if (inheritsExistingPin
+			&& (_blocked || !_unenrolled || hasCustomServerUnlocked()
+				|| !_authorizedDcIds.empty())) {
+			LOG(("MTP Error: refusing to inherit a server pin (blocked=%1, "
+				 "unenrolled=%2, pinned=%3, authorized=%4).")
+					.arg(int(_blocked))
+					.arg(int(_unenrolled))
+					.arg(int(hasCustomServerUnlocked()))
+					.arg(int(!_authorizedDcIds.empty())));
+			return false;
+		}
 		if (hasCustomServerUnlocked()
 			&& isAuthorizedUnlocked(_customServer.dcId)
 			&& !SameCustomServerPin(_customServer, server)) {
@@ -1551,7 +1710,13 @@ bool DcOptions::setCustomServer(
 				).arg(server.port));
 			return false;
 		}
-		applyCustomServerUnlocked(server);
+		// The same host under the same key is still the copied pin, so a
+		// matching commit keeps the identity-change prompt available.
+		const auto keepsInheritedPin = _inheritedPinTrust
+									   && (CustomServerIdentity(_customServer)
+										   == CustomServerIdentity(server));
+		applyCustomServerUnlocked(server, inheritsExistingPin);
+		_inheritedPinTrust = inheritsExistingPin || keepsInheritedPin;
 	}
 	// Main::Account::startMtp() writes the config to tdata on this, and
 	// that write is what puts the pinned key in the serialized blob.
@@ -1635,6 +1800,11 @@ bool DcOptions::isCustomServerPinned(DcId dcId) const {
 	return isCustomServerPinnedUnlocked(dcId);
 }
 
+bool DcOptions::hasInheritedPinTrust() const {
+	ReadLocker lock(this);
+	return _inheritedPinTrust;
+}
+
 void DcOptions::constructBlocked() {
 	WriteLocker lock(this);
 	_blocked = true;
@@ -1642,7 +1812,7 @@ void DcOptions::constructBlocked() {
 	_data.clear();
 	_publicKeys.clear();
 	_cdnPublicKeys.clear();
-	_customServer = CustomServer();
+	clearCustomServerUnlocked();
 }
 
 bool DcOptions::blocked() const {
@@ -1657,7 +1827,7 @@ void DcOptions::constructUnenrolled() {
 	_data.clear();
 	_publicKeys.clear();
 	_cdnPublicKeys.clear();
-	_customServer = CustomServer();
+	clearCustomServerUnlocked();
 	_authorizedDcIds.clear();
 }
 

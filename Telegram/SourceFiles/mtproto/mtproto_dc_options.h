@@ -51,6 +51,8 @@ struct CustomServer {
 [[nodiscard]] bool
 IsDefaultTeagramServerForOrigin(const QString &expectedOrigin,
 								const CustomServer &server);
+[[nodiscard]] bool CustomServerMatchesSelection(const QString &selection,
+												const CustomServer &server);
 
 enum class CustomServerEndpointRefreshIdentityFailure {
 	None,
@@ -100,6 +102,25 @@ BuildCustomServerFromDiscovery(const ServerSelectionCheck &selection,
 	const CustomServer &right);
 [[nodiscard]] bool SameCustomServerEndpoint(const CustomServer &left,
 											const CustomServer &right);
+[[nodiscard]] std::string CustomServerIdentity(const CustomServer &server);
+// The normalized host and port the user reaches this server by, whatever key
+// it presents.
+[[nodiscard]] std::string CustomServerDestination(const CustomServer &server);
+// Session unique ids are bare user ids with the server slot and test flag
+// ORed in: bits 0-47 hold the user (PeerId's bare mask), bits 48-62 hold the
+// CustomServerSessionTag slot, bit 63 marks the test DC. The user id comes
+// from the server, so it is cut to its field: no server can name an id that
+// composes to another server's session.
+inline constexpr auto kSessionUniqueIdServerShift = uint64(48);
+inline constexpr auto kSessionUniqueIdServerSlots = uint64(0x7FFF);
+inline constexpr auto kSessionUniqueIdTestModeBit = uint64(1) << 63;
+[[nodiscard]] uint64 CustomServerSessionTag(const CustomServer &server);
+[[nodiscard]] inline uint64
+ComposeSessionUniqueId(uint64 userBare, uint64 serverTag, bool testMode) {
+	const auto userMask = (uint64(1) << kSessionUniqueIdServerShift) - 1;
+	return (userBare & userMask) | serverTag
+		   | (testMode ? kSessionUniqueIdTestModeBit : uint64(0));
+}
 
 enum class DcType {
 	Regular,
@@ -218,6 +239,13 @@ public:
 	// same address. Re-applying the identical pin succeeds in both
 	// states, so startup and config rewrites go through.
 	[[nodiscard]] bool setCustomServer(const CustomServer &server);
+	// Copy a saved pin matching an explicitly confirmed linked server into a
+	// fresh account. This accepts restored metadata only while the destination
+	// is unenrolled and has no authorization, and records inherited pin trust
+	// without copying auth keys or session authorization.
+	[[nodiscard]] bool
+	setCustomServerFromExistingAccount(const CustomServer &server);
+	[[nodiscard]] bool hasInheritedPinTrust() const;
 	[[nodiscard]] bool
 	refreshCustomServerEndpoint(const CustomServer &original,
 								const CustomServer &candidate);
@@ -254,6 +282,13 @@ private:
 	void applyCustomServerUnlocked(
 		const CustomServer &server,
 		bool allowRestoredPreviouslyAllowedLiteral = false);
+	enum class CustomServerAdoption {
+		Normal,
+		FromExistingAccount,
+	};
+	[[nodiscard]] bool setCustomServer(const CustomServer &server,
+									   CustomServerAdoption adoption);
+	void clearCustomServerUnlocked();
 	[[nodiscard]] bool hasCustomServerUnlocked() const;
 	[[nodiscard]] bool isAuthorizedUnlocked(DcId dcId) const;
 	[[nodiscard]] bool isCustomServerPinnedUnlocked(DcId dcId) const;
@@ -303,6 +338,7 @@ private:
 		base::flat_map<uint64, details::RSAPublicKey>> _cdnPublicKeys;
 	CustomServer _customServer;
 	base::flat_set<DcId> _authorizedDcIds;
+	bool _inheritedPinTrust = false;
 	mutable QReadWriteLock _useThroughLockers;
 
 	rpl::event_stream<DcId> _changed;
