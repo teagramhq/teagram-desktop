@@ -2,64 +2,100 @@
 set -euo pipefail
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-resources_dir="${repo_root}/Telegram/Resources"
+telegram_dir="${repo_root}/Telegram"
 
-# SHA-256 of the upstream Telegram Desktop paper-plane artwork each of these
-# files carried before it was replaced with the Teagram mug.
-upstream_hashes=(
-  "art/logo_256.png 3fb1400c7dc9bbc3b5cb3ffedcbf4a9b09c53e28b57a7ff33a8a6b9048864090"
-  "art/logo_256_no_margin.png 44af9a76a532559ef8cb450b48096713be819103ab79a19d7e4abb9b32ff4cb7"
-  "art/icon16.png ea1f36152b143cc2664daef5026656d55be2230ed42d43628e17ef7d2fff718c"
-  "art/icon16@2x.png beecd061f6df3a63a8165bcac0b4acc322f5d096f1439c06e812225cfa3e23ae"
-  "art/icon32.png 9e4180c78c895783b4559c5e1a7868a2c9aa30a29969fe5dbe9a4ce4cf5cde6c"
-  "art/icon32@2x.png a67e2b8375e8ef28655f8772a85013ce637124971c0307d9d04497233cac400a"
-  "art/icon48.png 041b78681a35f07c3c929662fc66b6592c88588dc7297a5394ef7f923f2118e2"
-  "art/icon48@2x.png 2f7c026037ddfe12ecd3567f296aa6cbfb98a3c7f278798a9eca5f434f2893f7"
-  "art/icon64.png 554dff9f55697d4e8ec69e9aa53678aa5dae3e91aa13adc3b115526d8d51dfc9"
-  "art/icon64@2x.png 3072dec3872444fc3c1b8d7900205d3867e2fa312bb7084ac4f820a1ca518b78"
-  "art/icon128.png 731431e47a5bc91c697d25c3a54fe7ba004752f5b66e0f282c47588ff7a314e6"
-  "art/icon128@2x.png a6e26ac151cea4bf7642ce5ffcfed1dfec938a0c2db2ce26626adb4b14880b9c"
-  "art/icon256.png 3fb1400c7dc9bbc3b5cb3ffedcbf4a9b09c53e28b57a7ff33a8a6b9048864090"
-  "art/icon256@2x.png c395c36446e752513c3bba8a31da3a0bfd130440be2b71e6c3fa5ea05ffbd7ce"
-  "art/icon512.png e297771c75bd2f81d637a3234f83568be62092f67d16946be23895fa92fa7119"
-  "art/icon512@2x.png 286fbd6f210511daf5e7d26b62784d5d6abe575d72863b45c409f4e57b93db5d"
-  "art/icon_green.png 056a4868177971c9ba1fc94c94c4ac44177f5740b9f578659fd86311530d7ae4"
-  "art/iconbig_green.png b0ad1899c9186c5afc4a4a20cf6edb7406d2f2381feca7b9f6c02512842d05dd"
-  "art/icon256.ico 6d27da5cf7669e32dc2cf09e331befe8e39045f75f95e0cbfe02c16e675d81bb"
-  "icons/mac_tray_icon.png fdd45401382301b3495398a7e40919e5717c2b7239240a843d01ef15ebc54a1c"
-  "icons/mac_tray_icon@2x.png ccadde7f1b72e1aec15dc1054be5f36191357df847f883bc0f7d54b439f3b369"
-  "icons/mac_tray_icon@3x.png 334731eed269374c2c3cb5836aa70a932fbf2697715bd2574ba4b2c5b4291eb5"
-  "icons/tray_monochrome.svg a93380f2c7e6aae4d5fde8940020bd966e97ad8c4880f45c016edfef3f5193e1"
-  "icons/tray_monochrome_attention.svg 2b67ee19839dbbb9f57f2d7433fd6dc1059634d6d081c5e4c422c14f53fcfcc7"
-  "icons/tray_monochrome_mute.svg efa1439bd60b58db7b755f5d21be854ea686a0e1e2f1aa6e43bf35c083ee72fc"
-  "icons/plane_white.svg 03c4d53763861ff93e08314a3f5bf710059cb89aadfffc44c6be24dba29e57cb"
-  "icons/intro_qr_plane.png 7a3f2aadcb125f33757729cf707afc987a4ca1b8f288b2b49dec86a34402238d"
-  "icons/intro_qr_plane@2x.png 482b4caa7daa25fa31bd3dd56b853df4506e4cfd241cb24a518344c7a5474ab5"
-  "icons/intro_qr_plane@3x.png 1f4a91ceda3f74a9b544c810c54383c7d2ee7fc6056b04f19a71e5f24c21b267"
-  "icons/intro_plane_inner.png 4a7592dd9a7436cc0f5cb9f1f5676e69d3d1f97831f521204ba2f1675b7c33ea"
-  "icons/intro_plane_inner@2x.png 25b9ad6b0176fbb787aa63947229e4d7bfb2b3de54be402cc50936a8a953da3f"
-  "icons/intro_plane_inner@3x.png 6b4af679260bdf4585b825342f7cbc62ea61794c21ee5caa3b55cf59283ba5e4"
-  "icons/intro_plane_top.png b2debf476ba94567633411b3786c30e3e4a2ea234f913756bd2ea04537fe2ab7"
-  "icons/intro_plane_top@2x.png ffe198e9f246c686782e4edfa242c0c7522f6b451ccddd76752bd3f5bce4e4f3"
-  "icons/intro_plane_top@3x.png a51803e3a345802577e0ad9e1d50560abfe347fcadc798415c109298151d2285"
-  "icons/intro_plane_trace.png e27a03292893b813ba89175f4667020280dc9bf980007a8a3216b071b23318f3"
-  "icons/intro_plane_trace@2x.png bfd4f363c9142f91b9bcc2186420a5d539581ab8557c88dc6adca4b52da9c15c"
-  "icons/intro_plane_trace@3x.png dcb075d5ac7a8b84113307cca7351b3aa21f517ea32b70db67dea73ee3bcdfb8"
+# SHA-256 of each Teagram brand file. A mismatch means the file is Telegram's
+# original again, a default place carries another mark, or the art was changed
+# without updating this list. The one-colour files are the design's, byte for
+# byte; the only mug listed is the one the icon picker offers as Mug Signal.
+brand_hashes=(
+  "Resources/art/logo_256.png 74b0b04c02fe52cd59bdfda9f89992a605a56c3ba3e5db83e011156c937fc3d4"
+  "Resources/art/logo_256_no_margin.png 9e943257c7e931782ca742e6a4a4e3fbb5ebf946bfa145f6450e7f727486fb4e"
+  "Resources/art/icon16.png 173a125fa23752e161b272db0b30e1fa838280e84d16b4c873dc6011364d45ac"
+  "Resources/art/icon16@2x.png 5f5a5c43b6de696358409423991c6fc840a0fb7883de537bf416a75186227ad1"
+  "Resources/art/icon32.png e28a8172b2994ce6a10e6fa996ff7517742e887bf289243e5de2f4c46779f003"
+  "Resources/art/icon32@2x.png 4c7cce34f43706e619e7e28830057eb0b74961f2be6b84f9740f3e11b03d4176"
+  "Resources/art/icon48.png 333f35b2df9d8ad8ad5d89ef953820b0d190d1f7e145447df132a5e9e21bf9e5"
+  "Resources/art/icon48@2x.png f080a20ea0ae354e2faae18fdf415879724d95d17dac135dcde14e6565a0438c"
+  "Resources/art/icon64.png dbc30051f509d5afa1b4d4ed6b5ace2eacae86de5ea850cd848b37185dd784c5"
+  "Resources/art/icon64@2x.png 5d2702434680fede011d5c4b27fc0e6cf864c95ef647f1237d6cd153ba3bf6dc"
+  "Resources/art/icon128.png 488701f5410639b3321a5d5b528db5fe1278f76819ca441f2474486cfc2c6d65"
+  "Resources/art/icon128@2x.png b2f4a48f895c65761805d855f7da3e59d638c63bd7f3d0d7b32f6c3d5e4e32da"
+  "Resources/art/icon256.png 74b0b04c02fe52cd59bdfda9f89992a605a56c3ba3e5db83e011156c937fc3d4"
+  "Resources/art/icon256@2x.png 8c12f5d772eb59f6f796a92c2ec6f116f2761f529c7074fc6c01eecbd7996abb"
+  "Resources/art/icon512.png 668ba90e9cc1eb4661b682c916ea920962ff8503c3c5b6d700fc0ab0a3de1026"
+  "Resources/art/icon512@2x.png 46f2956873301be469de79c29d682c64baa70c5e13e68bf2e47067bb7f646c43"
+  "Resources/art/icon_green.png f8774a9beef87871e0c9fc4e75bb70188ecc8f3242816cbaded58d882a75280e"
+  "Resources/art/iconbig_green.png 9e943257c7e931782ca742e6a4a4e3fbb5ebf946bfa145f6450e7f727486fb4e"
+  "Resources/art/icon256.ico b32945789feae8dc10a402b3bf5ca9b4f5ecb08c952863d716eb84a3ebe1a443"
+  "Resources/art/icon_round512@2x.png e261b9641afb73f49fc2b2b0672f553562722acde93ccef1fde2b747e0c80b72"
+  "Resources/art/teagram-icon.svg 80067d7f6ce4d3d08f4859dda98a97c1fdaddb045c375ba37fca5b411630d729"
+  "Resources/art/teagram-icon-16.png 0b481c8e0c78fd5e0bfac7fb54a8a9a1772c3c9dfeac1e09f3677fb57f5b18aa"
+  "Resources/art/teagram-icon-32.png d06527fdc0b1fbcc68b69416057d47d4b802b585b2d9deb8203f9e6454828c60"
+  "Resources/art/teagram-icon-64.png 2acbbe8b5d846b58b11c13644aab633cd8389e5b792d1f726d28bd5f456e6e54"
+  "Resources/art/teagram-icon-128.png ebd24e4ec2addd5677a1d66443ba905cfd40e04160d2b0665f45b497076d9522"
+  "Resources/art/teagram-icon-256.png 8d3b40730fa2dae63ae2f16ea0e1f05b45650cb24094fc6bcded61f0ea9466e8"
+  "Resources/art/teagram-icon-512.png 150a1332053249bb1418a3d8e51c74bf7eb8ba9656429da199771337ed1c86d5"
+  "Resources/art/teagram-icon-1024.png e261b9641afb73f49fc2b2b0672f553562722acde93ccef1fde2b747e0c80b72"
+  "Telegram/Images.xcassets/Icon.iconset/icon_128x128.png ebd24e4ec2addd5677a1d66443ba905cfd40e04160d2b0665f45b497076d9522"
+  "Telegram/Images.xcassets/Icon.iconset/icon_128x128@2x.png 8d3b40730fa2dae63ae2f16ea0e1f05b45650cb24094fc6bcded61f0ea9466e8"
+  "Telegram/Images.xcassets/Icon.iconset/icon_16x16.png 0b481c8e0c78fd5e0bfac7fb54a8a9a1772c3c9dfeac1e09f3677fb57f5b18aa"
+  "Telegram/Images.xcassets/Icon.iconset/icon_16x16@2x.png d06527fdc0b1fbcc68b69416057d47d4b802b585b2d9deb8203f9e6454828c60"
+  "Telegram/Images.xcassets/Icon.iconset/icon_256x256.png 8d3b40730fa2dae63ae2f16ea0e1f05b45650cb24094fc6bcded61f0ea9466e8"
+  "Telegram/Images.xcassets/Icon.iconset/icon_256x256@2x.png 150a1332053249bb1418a3d8e51c74bf7eb8ba9656429da199771337ed1c86d5"
+  "Telegram/Images.xcassets/Icon.iconset/icon_32x32.png d06527fdc0b1fbcc68b69416057d47d4b802b585b2d9deb8203f9e6454828c60"
+  "Telegram/Images.xcassets/Icon.iconset/icon_32x32@2x.png 2acbbe8b5d846b58b11c13644aab633cd8389e5b792d1f726d28bd5f456e6e54"
+  "Telegram/Images.xcassets/Icon.iconset/icon_512x512.png 150a1332053249bb1418a3d8e51c74bf7eb8ba9656429da199771337ed1c86d5"
+  "Telegram/Images.xcassets/Icon.iconset/icon_512x512@2x.png e261b9641afb73f49fc2b2b0672f553562722acde93ccef1fde2b747e0c80b72"
+  "Telegram/Images.xcassets/Icon.appiconset/icon128.png ebd24e4ec2addd5677a1d66443ba905cfd40e04160d2b0665f45b497076d9522"
+  "Telegram/Images.xcassets/Icon.appiconset/icon128@2x.png 8d3b40730fa2dae63ae2f16ea0e1f05b45650cb24094fc6bcded61f0ea9466e8"
+  "Telegram/Images.xcassets/Icon.appiconset/icon16.png 0b481c8e0c78fd5e0bfac7fb54a8a9a1772c3c9dfeac1e09f3677fb57f5b18aa"
+  "Telegram/Images.xcassets/Icon.appiconset/icon16@2x.png d06527fdc0b1fbcc68b69416057d47d4b802b585b2d9deb8203f9e6454828c60"
+  "Telegram/Images.xcassets/Icon.appiconset/icon256.png 8d3b40730fa2dae63ae2f16ea0e1f05b45650cb24094fc6bcded61f0ea9466e8"
+  "Telegram/Images.xcassets/Icon.appiconset/icon256@2x.png 150a1332053249bb1418a3d8e51c74bf7eb8ba9656429da199771337ed1c86d5"
+  "Telegram/Images.xcassets/Icon.appiconset/icon32.png d06527fdc0b1fbcc68b69416057d47d4b802b585b2d9deb8203f9e6454828c60"
+  "Telegram/Images.xcassets/Icon.appiconset/icon32@2x.png 2acbbe8b5d846b58b11c13644aab633cd8389e5b792d1f726d28bd5f456e6e54"
+  "Telegram/Images.xcassets/Icon.appiconset/icon512.png 150a1332053249bb1418a3d8e51c74bf7eb8ba9656429da199771337ed1c86d5"
+  "Telegram/Images.xcassets/Icon.appiconset/icon512@2x.png e261b9641afb73f49fc2b2b0672f553562722acde93ccef1fde2b747e0c80b72"
+  "Resources/art/teagram-app-icon-mug-signal.svg b42c446dd88091710621bb936e2b31ea44b2cea2344b47df0ac37a4855acb16e"
+  "Resources/icons/mac_tray_icon.png 518b58b3f21cf5dddf6ddb0fe6280b966526f7256b8cc72b749fb00eae03b12a"
+  "Resources/icons/mac_tray_icon@2x.png 11041e55b1ff7b455d1e874ea5f46a14a33ea429d7060e7bf414db0ea125c952"
+  "Resources/icons/mac_tray_icon@3x.png 3c0c2d621b06951f426d1fb277e5486b1e4900925d96a04b444c0dea9b962f8f"
+  "Resources/icons/tray_monochrome.svg 7227efae37836bf0ec8b64269bc01c479d17d98bf8ae7015eda3c3489a7ed815"
+  "Resources/icons/tray_monochrome_attention.svg 9a3204beb6702c5086adb3b6eaca5f70272b418c668e2f38ff789968c9038f40"
+  "Resources/icons/tray_monochrome_mute.svg d689e4d1c00b40f530da014a5643cadf6103b3bf84645cc8f06b7301b6b7bc6f"
+  "Resources/icons/plane_white.svg e3fd0604812a21d70aac83beb18edcf25c6db5ea55a17b2b8ed7b6a69edde693"
+  "Resources/icons/intro_qr_plane.png 36c59cd4392bb07752374095442bdfe6c2003efe8e7be57b55ae498c3bbe5dbf"
+  "Resources/icons/intro_qr_plane@2x.png 8c7d69ba50d0764e2e6ba1f467250cb22e7f82104ca5a7e14b8a3d272157c9d4"
+  "Resources/icons/intro_qr_plane@3x.png 14628f8871192c4644b6461f4cc583ff2733a0ff2065254ef34ece0873b139f9"
+  "Resources/icons/intro_plane_top.png 7fe9cdd79c7eca6f7237f03f4d75710da505006be00071cfad0611ff374a0822"
+  "Resources/icons/intro_plane_top@2x.png daaf2eb55c70cea4bca67bd43e301b285a7e0eeb5bc229581b465b36ed1cb85a"
+  "Resources/icons/intro_plane_top@3x.png 5ff55e612b0c866f7ea51f8cf19535b20f95725ac22018ed89d62ca2de0c14fb"
 )
 
 failed=0
-for entry in "${upstream_hashes[@]}"; do
-  name="${entry%% *}"
-  upstream="${entry##* }"
-  path="${resources_dir}/${name}"
+for entry in "${brand_hashes[@]}"; do
+  name="${entry% *}"
+  expected="${entry##* }"
+  path="${telegram_dir}/${name}"
   if [[ ! -f "${path}" ]]; then
-    printf 'Missing brand art: Telegram/Resources/%s\n' "${name}" >&2
+    printf 'Missing brand art: Telegram/%s\n' "${name}" >&2
     failed=1
     continue
   fi
   actual="$(sha256sum "${path}" | cut -d ' ' -f 1)"
-  if [[ "${actual}" == "${upstream}" ]]; then
-    printf 'Telegram/Resources/%s is the upstream Telegram logo again.\n' "${name}" >&2
+  if [[ "${actual}" != "${expected}" ]]; then
+    printf 'Telegram/%s is not the Teagram brand art.\n' "${name}" >&2
+    failed=1
+  fi
+done
+
+# The intro cover is one layer; the paper plane's other layers stay removed.
+intro_style="${telegram_dir}/SourceFiles/intro/intro.style"
+for layer in intro_plane_inner intro_plane_outer intro_plane_trace; do
+  if compgen -G "${telegram_dir}/Resources/icons/${layer}*" >/dev/null \
+    || grep -q "\"${layer}\"" "${intro_style}"; then
+    printf 'Removed intro layer is back: %s\n' "${layer}" >&2
     failed=1
   fi
 done

@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Core {
 enum class QuitReason;
 enum class TeagramIconChoice : int;
+struct TeagramIconFileState;
 } // namespace Core
 
 namespace Data {
@@ -55,10 +56,14 @@ enum class SystemSettingsType {
 void SetApplicationIcon(const QIcon &icon);
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 [[nodiscard]] bool SetApplicationIcon(const QImage &image);
-[[nodiscard]] std::optional<bool> UpdateApplicationBundleIcon(
-	Core::TeagramIconChoice choice,
-	bool fileIconOwned,
-	bool roundIconActive);
+// True when the bundle carries a custom icon that Teagram did not write.
+[[nodiscard]] bool
+HasForeignApplicationBundleIcon(Core::TeagramIconFileState written);
+// Returns what was written to the bundle, empty when nothing changed.
+[[nodiscard]] std::optional<Core::TeagramIconFileState>
+UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
+							Core::TeagramIconFileState written,
+							bool roundIconActive);
 #endif
 [[nodiscard]] QString SingleInstanceLocalServerName(const QString &hash,
 													QString *errorMessage

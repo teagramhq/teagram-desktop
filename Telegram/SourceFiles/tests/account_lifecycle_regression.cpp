@@ -3504,7 +3504,16 @@ RestartDomain(Main::Domain &domain,
 
 [[nodiscard]] bool TeagramIconChoicePersistsAcrossSettingsReload() {
 	auto settings = Core::Settings();
-	if (Core::ReadTeagramIconChoice(settings)
+	if (Core::ReadStoredTeagramIconChoice(settings)
+		|| Core::ReadTeagramIconChoice(settings)
+			   != Core::TeagramIconChoice::TPrimary) {
+		return false;
+	}
+	auto legacyMug = Core::Settings();
+	legacyMug.writePref<bool>(Core::kLegacyTeagramIconChoicePreference, false);
+	auto legacyMugReloaded = Core::Settings();
+	legacyMugReloaded.addFromSerialized(legacyMug.serialize());
+	if (Core::ReadTeagramIconChoice(legacyMugReloaded)
 		!= Core::TeagramIconChoice::MugSignal) {
 		return false;
 	}

@@ -2245,11 +2245,11 @@ void Application::quitDelayed() {
 void Application::refreshApplicationIcon() {
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 	auto &appSettings = settings();
-	if (const auto fileIconOwned = Platform::UpdateApplicationBundleIcon(
-			ReadTeagramIconChoice(appSettings),
-			ReadTeagramIconFileOwned(appSettings),
+	if (const auto fileIcon = Platform::UpdateApplicationBundleIcon(
+			ReadStoredTeagramIconChoice(appSettings),
+			ReadTeagramIconFileState(appSettings),
 			appSettings.macRoundIconDigest().has_value())) {
-		WriteTeagramIconFileOwned(appSettings, *fileIconOwned);
+		WriteTeagramIconFileState(appSettings, *fileIcon);
 		saveSettingsDelayed();
 	}
 #endif // Q_OS_MAC && !OS_MAC_STORE
@@ -2265,14 +2265,19 @@ void Application::refreshApplicationIcon(Main::Session *session) {
 	auto icon = Window::CreateIcon(session, Platform::IsMac());
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 	if constexpr (Platform::IsMac()) {
-		const auto choice = ReadTeagramIconChoice(settings());
-		const auto custom
-			= !support && (choice != TeagramIconChoice::MugSignal);
-		const auto applied = custom
+		auto &appSettings = settings();
+		const auto stored = ReadStoredTeagramIconChoice(appSettings);
+		const auto dock = TeagramDockIconChoice(
+			stored, appSettings.macRoundIconDigest().has_value(),
+			(stored == TeagramIconChoice::MugSignal)
+				&& Platform::HasForeignApplicationBundleIcon(
+					ReadTeagramIconFileState(appSettings)));
+		const auto applied = !support && dock
 							 && Platform::SetApplicationIcon(
-								 Core::RenderTeagramIconImage(choice));
+								 Core::RenderTeagramIconImage(*dock));
 		LOG(("Teagram icon: choice=%1 applied=%2")
-				.arg(static_cast<int>(choice))
+				.arg(static_cast<int>(
+					stored.value_or(kDefaultTeagramIconChoice)))
 				.arg(applied ? 1 : 0));
 		if (applied) {
 			return;

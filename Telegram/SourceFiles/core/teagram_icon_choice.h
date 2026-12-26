@@ -8,7 +8,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include <array>
+#include <optional>
 #include <string_view>
+
+#include <QtCore/QByteArray>
 
 class QImage;
 
@@ -35,23 +38,61 @@ enum class TeagramIconFileAction : int {
 	Clear,
 };
 
+// The icon the app bundle itself carries.
+inline constexpr auto kDefaultTeagramIconChoice = TeagramIconChoice::TPrimary;
+
 inline constexpr auto kTeagramIconFileOwnedPreference
 	= std::string_view("teagram-icon-file-owned");
+inline constexpr auto kTeagramIconFileDigestPreference
+	= std::string_view("teagram-icon-file-digest");
 
-[[nodiscard]] constexpr TeagramIconFileAction TeagramIconFileActionForChoice(
-		TeagramIconChoice choice,
-		bool bundleWritable,
-		bool fileIconOwned,
-		bool roundIconActive) {
+// What Teagram last wrote as the bundle's custom Finder icon.
+struct TeagramIconFileState {
+	bool owned = false;
+	unsigned long long digest = 0;
+};
+
+// The current digest is zero without a custom icon and empty when one is
+// there but can't be read.
+[[nodiscard]] constexpr bool
+IsForeignTeagramFileIcon(std::optional<unsigned long long> current,
+						 TeagramIconFileState written) {
+	if (!current) {
+		return true;
+	} else if (!*current) {
+		return false;
+	}
+	return !written.owned || (written.digest && written.digest != *current);
+}
+
+// An empty choice means that nobody ever chose one. Mug Signal used to be the
+// bundle icon, so like the default it never replaces a foreign custom icon.
+[[nodiscard]] constexpr TeagramIconFileAction
+TeagramIconFileActionForChoice(std::optional<TeagramIconChoice> stored,
+							   bool bundleWritable, bool fileIconOwned,
+							   bool roundIconActive, bool foreignFileIcon) {
 	if (!bundleWritable || roundIconActive) {
 		return TeagramIconFileAction::Skip;
-	}
-	if (choice == TeagramIconChoice::MugSignal) {
+	} else if (!stored) {
 		return fileIconOwned
 			? TeagramIconFileAction::Clear
 			: TeagramIconFileAction::Skip;
+	} else if (*stored == TeagramIconChoice::MugSignal && foreignFileIcon) {
+		return TeagramIconFileAction::Skip;
 	}
 	return TeagramIconFileAction::Set;
+}
+
+// The choice to show in the Dock while running, empty to leave the Dock with
+// the icon of the bundle.
+[[nodiscard]] constexpr std::optional<TeagramIconChoice>
+TeagramDockIconChoice(std::optional<TeagramIconChoice> stored,
+					  bool roundIconActive, bool foreignFileIcon) {
+	if (stored == TeagramIconChoice::MugSignal
+		&& (roundIconActive || foreignFileIcon)) {
+		return std::nullopt;
+	}
+	return stored;
 }
 
 inline constexpr auto kTeagramIconChoicePreference
@@ -60,11 +101,11 @@ inline constexpr auto kLegacyTeagramIconChoicePreference
 	= std::string_view("teagram-icon-is-t");
 
 inline constexpr auto kTeagramIconSvgResources = std::array{
-	std::string_view(":/gui/art/teagram-icon.svg"),
+	std::string_view(":/gui/art/teagram-app-icon-mug-signal.svg"),
 	std::string_view(":/gui/art/teagram-app-icon-mug-tea.svg"),
 	std::string_view(":/gui/art/teagram-app-icon-mug-green.svg"),
 	std::string_view(":/gui/art/teagram-app-icon-mug-sky.svg"),
-	std::string_view(":/gui/art/teagram-app-icon-t.svg"),
+	std::string_view(":/gui/art/teagram-icon.svg"),
 	std::string_view(":/gui/art/teagram-app-icon-t-navy.svg"),
 	std::string_view(":/gui/art/teagram-app-icon-t-night.svg"),
 	std::string_view(":/gui/art/teagram-app-icon-t-paper.svg"),
@@ -77,17 +118,12 @@ inline constexpr auto kTeagramIconChoiceCount = static_cast<int>(
 	kTeagramIconSvgResources.size());
 
 inline constexpr auto kTeagramIconPickerOrder = std::array{
-	TeagramIconChoice::MugSignal,
-	TeagramIconChoice::MugGreen,
-	TeagramIconChoice::MugSky,
-	TeagramIconChoice::MugCrimson,
+	TeagramIconChoice::TPrimary,  TeagramIconChoice::TNavy,
+	TeagramIconChoice::TNight,	  TeagramIconChoice::TPaper,
+	TeagramIconChoice::TCrimson,  TeagramIconChoice::TBrown,
+	TeagramIconChoice::MugSignal, TeagramIconChoice::MugGreen,
+	TeagramIconChoice::MugSky,	  TeagramIconChoice::MugCrimson,
 	TeagramIconChoice::MugBrown,
-	TeagramIconChoice::TPrimary,
-	TeagramIconChoice::TNavy,
-	TeagramIconChoice::TNight,
-	TeagramIconChoice::TPaper,
-	TeagramIconChoice::TCrimson,
-	TeagramIconChoice::TBrown,
 };
 inline constexpr auto kTeagramIconPickerChoiceCount = static_cast<int>(
 	kTeagramIconPickerOrder.size());
@@ -96,14 +132,17 @@ inline constexpr auto kTeagramIconPickerChoiceCount = static_cast<int>(
 		TeagramIconChoice choice) {
 	const auto index = static_cast<int>(choice);
 	return (index >= 0 && index < kTeagramIconChoiceCount)
-		? kTeagramIconSvgResources[index]
-		: kTeagramIconSvgResources[0];
+			   ? kTeagramIconSvgResources[index]
+			   : kTeagramIconSvgResources[static_cast<int>(
+					 kDefaultTeagramIconChoice)];
 }
 
 [[nodiscard]] QImage RenderTeagramIconImage(TeagramIconChoice choice);
 
+// Empty when neither this setting nor the older "T or not" one was stored.
 template <typename Settings>
-[[nodiscard]] TeagramIconChoice ReadTeagramIconChoice(Settings &settings) {
+[[nodiscard]] std::optional<TeagramIconChoice>
+ReadStoredTeagramIconChoice(Settings &settings) {
 	const auto choice = settings.template readPref<int>(
 		kTeagramIconChoicePreference,
 		-1);
@@ -113,10 +152,21 @@ template <typename Settings>
 			? TeagramIconChoice::MugSignal
 			: result;
 	}
-	return settings.template readPref<bool>(
-		kLegacyTeagramIconChoicePreference)
-		? TeagramIconChoice::TPrimary
-		: TeagramIconChoice::MugSignal;
+	// Only a stored value reads the same with both fallbacks.
+	const auto legacy = settings.template readPref<bool>(
+		kLegacyTeagramIconChoicePreference, false);
+	if (legacy
+		!= settings.template readPref<bool>(kLegacyTeagramIconChoicePreference,
+											true)) {
+		return std::nullopt;
+	}
+	return legacy ? TeagramIconChoice::TPrimary : TeagramIconChoice::MugSignal;
+}
+
+template <typename Settings>
+[[nodiscard]] TeagramIconChoice ReadTeagramIconChoice(Settings &settings) {
+	return ReadStoredTeagramIconChoice(settings).value_or(
+		kDefaultTeagramIconChoice);
 }
 
 template <typename Settings>
@@ -132,17 +182,24 @@ void WriteTeagramIconChoice(
 }
 
 template <typename Settings>
-[[nodiscard]] bool ReadTeagramIconFileOwned(Settings &settings) {
-	return settings.template readPref<bool>(
-		kTeagramIconFileOwnedPreference,
-		false);
+[[nodiscard]] TeagramIconFileState
+ReadTeagramIconFileState(Settings &settings) {
+	return {
+		.owned = settings.template readPref<bool>(
+			kTeagramIconFileOwnedPreference, false),
+		.digest
+		= settings
+			  .template readPref<QByteArray>(kTeagramIconFileDigestPreference)
+			  .toULongLong(),
+	};
 }
 
 template <typename Settings>
-void WriteTeagramIconFileOwned(Settings &settings, bool owned) {
-	settings.template writePref<bool>(
-		kTeagramIconFileOwnedPreference,
-		owned);
+void WriteTeagramIconFileState(Settings &settings, TeagramIconFileState state) {
+	settings.template writePref<bool>(kTeagramIconFileOwnedPreference,
+									  state.owned);
+	settings.template writePref<QByteArray>(kTeagramIconFileDigestPreference,
+											QByteArray::number(state.digest));
 }
 
 } // namespace Core
