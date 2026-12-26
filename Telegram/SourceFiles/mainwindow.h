@@ -69,6 +69,7 @@ public:
 	[[nodiscard]] bool setSignupInviteSecret(const QString &secret,
 											 const QString &discoveryOrigin);
 	void setupMain(MsgId singlePeerShowAtMsgId, QPixmap oldContentCache);
+	void setupRestorePlaceholder();
 
 	void showSettings();
 

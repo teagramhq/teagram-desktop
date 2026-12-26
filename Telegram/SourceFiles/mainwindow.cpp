@@ -339,6 +339,12 @@ bool MainWindow::submitPasscodeForRegressionTest(const QString &passcode) {
 }
 #endif
 
+void MainWindow::setupRestorePlaceholder() {
+	destroyLayer();
+	controller().resetFloatPlayerDelegate();
+	clearWidgets();
+}
+
 void MainWindow::setupMain(
 		MsgId singlePeerShowAtMsgId,
 		QPixmap oldContentCache) {

@@ -290,7 +290,7 @@ void Controller::showAccount(
 		} else {
 			sideBarChanged();
 			if (account->storedSessionRestorePending()) {
-				_widget.clearWidgets();
+				_widget.setupRestorePlaceholder();
 			} else {
 				setupIntro(accountBeforeIntro.get(),
 						   std::move(oldContentCache));
@@ -763,6 +763,12 @@ void Controller::restoreFloatPlayerDelegate(
 		_replacementFloatPlayerDelegate = nullptr;
 		_floatPlayerDelegate = _defaultFloatPlayerDelegate;
 	}
+}
+
+void Controller::resetFloatPlayerDelegate() {
+	_defaultFloatPlayerDelegate = nullptr;
+	_replacementFloatPlayerDelegate = nullptr;
+	_floatPlayerDelegate = nullptr;
 }
 
 auto Controller::floatPlayerDelegate() const -> FloatDelegate* {

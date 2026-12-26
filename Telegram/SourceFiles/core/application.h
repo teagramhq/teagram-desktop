@@ -466,6 +466,8 @@ private:
 	const std::unique_ptr<Tray> _tray;
 
 	std::unique_ptr<Media::Player::FloatController> _floatPlayers;
+	rpl::event_stream<FullMsgId> _floatPlayerCloses;
+	rpl::lifetime _floatPlayerClosesLifetime;
 	rpl::lifetime _floatPlayerDelegateLifetime;
 	bool _floatPlayerGifsPaused = false;
 

@@ -1213,9 +1213,7 @@ void Application::floatPlayerToggleGifsPaused(bool paused) {
 }
 
 rpl::producer<FullMsgId> Application::floatPlayerClosed() const {
-	Expects(_floatPlayers != nullptr);
-
-	return _floatPlayers->closeEvents();
+	return _floatPlayerCloses.events();
 }
 
 void Application::logout(Main::Account *account) {
@@ -1894,6 +1892,10 @@ void Application::setLastActiveWindow(Window::Controller *window) {
 		} else if (value) {
 			_floatPlayers = std::make_unique<Media::Player::FloatController>(
 				value);
+			_floatPlayerClosesLifetime.destroy();
+			_floatPlayers->closeEvents()
+				| rpl::start_to_stream(_floatPlayerCloses,
+									   _floatPlayerClosesLifetime);
 		}
 		if (value && _floatPlayerGifsPaused) {
 			value->floatPlayerToggleGifsPaused(true);
