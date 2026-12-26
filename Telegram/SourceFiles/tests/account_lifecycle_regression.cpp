@@ -3898,9 +3898,16 @@ RestartDomain(Main::Domain &domain,
 		|| !second->storedSessionRestorePending()) {
 		return false;
 	}
-	domain.activate(second);
+	const auto original = accountAt(originalIndex);
 	const auto primary = app.activePrimaryWindow();
-	if (!primary || primary->floatPlayerDelegate()) {
+	if (!original || !primary || &primary->account() != original
+		|| !primary->widget()->hasIntro() || !primary->floatPlayerDelegate()) {
+		return false;
+	}
+	// The same window must drop the delegate of the intro the switch destroys.
+	domain.activate(second);
+	if (app.activePrimaryWindow() != primary || &primary->account() != second
+		|| primary->widget()->hasIntro() || primary->floatPlayerDelegate()) {
 		return false;
 	}
 	app.settings().writePref<QByteArray>(stateKey, stored);
