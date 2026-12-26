@@ -936,6 +936,7 @@ void Account::discardStaleServerRecords() {
 			}
 			if (!markerRemoved) {
 				weak->setServerReenrollmentPendingCache(true);
+				weak->_staleServerMarkerStuck = true;
 			}
 		});
 	});

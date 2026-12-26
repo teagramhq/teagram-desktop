@@ -18,6 +18,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/telegram_sticker_import.h"
 #include "webview/webview_common.h"
 
+#include <rpl/variable.h>
+
 #include <QtCore/QStringList>
 
 class History;
@@ -195,6 +197,11 @@ class Account final : public base::has_weak_ptr {
 	// True from the accepted wipe until that key is pinned. Never reads disk.
 	[[nodiscard]] bool hasAcceptedServerKey() const {
 		return _hasAcceptedServerKey;
+	}
+	// True once discardStaleServerRecords() could not remove a wipe marker,
+	// so this slot stays blocked.
+	[[nodiscard]] rpl::producer<bool> staleServerMarkerStuckValue() const {
+		return _staleServerMarkerStuck.value();
 	}
 	void reserveServerReenrollmentSlot();
 	void releaseServerReenrollmentSlot();
@@ -496,6 +503,7 @@ private:
 	bool _serverForgetBlocked = false;
 	bool _serverReenrollmentPending = false;
 	bool _hasAcceptedServerKey = false;
+	rpl::variable<bool> _staleServerMarkerStuck = false;
 	uint32 _acceptedServerKeyWrites = 0;
 	bool _serverReenrollmentWritePending = false;
 	bool _serverReenrollmentCleanupInProgress = false;

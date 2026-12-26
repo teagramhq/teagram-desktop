@@ -2098,10 +2098,20 @@ TEST_CASE(NewAccountSlotDropsALeftoverReenrollmentMarker) {
 		CHECK(done);
 	};
 
+	const auto watch
+		= [](Storage::Account &slot, bool &stuck, rpl::lifetime &lifetime) {
+			  slot.staleServerMarkerStuckValue()
+				  | rpl::on_next([&](bool value) { stuck = value; }, lifetime);
+		  };
+
 	auto slot = open(89);
+	auto slotStuck = false;
+	auto lifetime = rpl::lifetime();
+	watch(*slot, slotStuck, lifetime);
 	CHECK(open(89)->writeServerReenrollmentTombstone());
 	discard(*slot);
 	CHECK(!slot->serverReenrollmentPending());
+	CHECK(!slotStuck);
 	CHECK(!slot->readServerReenrollmentPending());
 
 	// A marker that cannot be removed keeps the slot pending.
@@ -2109,8 +2119,17 @@ TEST_CASE(NewAccountSlotDropsALeftoverReenrollmentMarker) {
 	const auto marker = tdataPath + u"server_reenrollment_"_q
 						+ Storage::details::ToFilePart(97);
 	CHECK(QDir().mkpath(marker + u"s"_q));
+	auto blockedStuck = false;
+	watch(*blocked, blockedStuck, lifetime);
+	CHECK(!blockedStuck);
 	discard(*blocked);
 	CHECK(blocked->serverReenrollmentPending());
+	WaitForRecordOperation([&] { return blockedStuck; });
+
+	// An intro built after the failure still hears about it.
+	auto lateStuck = false;
+	watch(*blocked, lateStuck, lifetime);
+	CHECK(lateStuck);
 }
 
 // A forgotten passcode reset makes a new local key, which cannot read a wipe

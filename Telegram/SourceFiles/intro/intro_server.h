@@ -211,6 +211,7 @@ private:
 	void setupBound();
 	void switchToBound();
 	void switchToSelection();
+	void showStaleMarkerFailure();
 	void selectionChanged();
 	void submitSelection();
 	void beginPublicDiscovery();

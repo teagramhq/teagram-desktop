@@ -152,6 +152,10 @@ ServerWidget::ServerWidget(
 		}
 	}, lifetime());
 	layoutContent();
+
+	account->local().staleServerMarkerStuckValue()
+		| rpl::filter([](bool stuck) { return stuck; })
+		| rpl::on_next([=] { showStaleMarkerFailure(); }, lifetime());
 }
 
 bool ServerWidget::hasBack() const { return !getData()->hasLinkedServer(); }
@@ -432,6 +436,22 @@ void ServerWidget::switchToSelection() {
 	_savedContinue->hide();
 	_addAccount->hide();
 	clearStatus();
+	layoutContent();
+}
+
+// The linked intro has no way back, so it has to say how to recover.
+void ServerWidget::showStaleMarkerFailure() {
+	cancelDiscovery();
+	refreshMode();
+	if (account().mtp().dcOptions().customServer().empty()) {
+		_savedAddressLabel->hide();
+		_savedAddress->hide();
+	}
+	const auto text = tr::lng_intro_server_stale_marker(tr::now);
+	_savedStatus->setText(text);
+	_savedStatus->show();
+	setAccessibleDescription(text);
+	announceStatus();
 	layoutContent();
 }
 
