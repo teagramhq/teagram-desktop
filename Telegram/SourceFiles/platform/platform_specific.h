@@ -13,6 +13,7 @@ namespace Core {
 enum class QuitReason;
 enum class TeagramIconChoice : int;
 struct TeagramIconFileState;
+struct TeagramIconBundleUpdate;
 } // namespace Core
 
 namespace Data {
@@ -56,15 +57,11 @@ enum class SystemSettingsType {
 void SetApplicationIcon(const QIcon &icon);
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 [[nodiscard]] bool SetApplicationIcon(const QImage &image);
-// True when the bundle carries a custom icon that Teagram did not write, empty
-// when access to the bundle was refused or its icon can't be read.
-[[nodiscard]] std::optional<bool>
-HasForeignApplicationBundleIcon(Core::TeagramIconFileState written);
-// Returns what was written to the bundle, empty when nothing changed.
-[[nodiscard]] std::optional<Core::TeagramIconFileState>
+// A pick replaces whatever icon the bundle carries, except the rounded one.
+[[nodiscard]] Core::TeagramIconBundleUpdate
 UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 							Core::TeagramIconFileState written,
-							bool roundIconActive);
+							bool roundIconActive, bool picked);
 #endif
 [[nodiscard]] QString SingleInstanceLocalServerName(const QString &hash,
 													QString *errorMessage

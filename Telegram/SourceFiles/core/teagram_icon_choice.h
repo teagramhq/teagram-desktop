@@ -57,8 +57,8 @@ struct TeagramIconFileState {
 	std::optional<TeagramIconFileWrite> written;
 };
 
-// A write is claimed even when its digest can't be read, so that the next
-// launch writes the icon again and records it.
+// A write is claimed even when its digest can't be read. That icon can't be
+// verified later, so only a new pick replaces it.
 [[nodiscard]] constexpr TeagramIconFileState
 TeagramIconFileStateAfterWrite(std::optional<unsigned long long> digest) {
 	if (!digest || !*digest) {
@@ -67,8 +67,17 @@ TeagramIconFileStateAfterWrite(std::optional<unsigned long long> digest) {
 	return {TeagramIconFileWrite{digest}};
 }
 
+struct TeagramIconBundleUpdate {
+	// Empty when nothing was written to or removed from the bundle.
+	std::optional<TeagramIconFileState> written;
+	// Whether the bundle carries an icon that Teagram did not write, empty when
+	// that can't be verified.
+	std::optional<bool> foreignIcon;
+};
+
 // The current digest is zero without a custom icon and empty when one is
-// there but can't be read, which leaves the answer empty too.
+// there but can't be read. The answer is empty when ownership can't be
+// verified: the icon can't be read or its digest was never recorded.
 [[nodiscard]] constexpr std::optional<bool>
 IsForeignTeagramFileIcon(std::optional<unsigned long long> current,
 						 TeagramIconFileState state) {
@@ -80,27 +89,26 @@ IsForeignTeagramFileIcon(std::optional<unsigned long long> current,
 		return true;
 	}
 	const auto &digest = state.written->digest;
-	return digest && (*digest != *current);
+	if (!digest) {
+		return std::nullopt;
+	}
+	return *digest != *current;
 }
 
-// An empty choice means that nobody ever chose one. Mug Signal used to be the
-// bundle icon, so like the default it never replaces a foreign custom icon.
-// An empty foreignFileIcon means that the bundle's icon could not be checked:
-// access was refused or the icon can't be read.
-[[nodiscard]] constexpr TeagramIconFileAction
-TeagramIconFileActionForChoice(std::optional<TeagramIconChoice> stored,
-							   bool bundleWritable, bool fileIconOwned,
-							   bool roundIconActive,
-							   std::optional<bool> foreignFileIcon) {
+// An empty choice means that nobody ever chose one. On its own Teagram only
+// writes over or removes an icon that it can tell is not someone else's. A
+// pick in the settings replaces any icon but the rounded one.
+[[nodiscard]] constexpr TeagramIconFileAction TeagramIconFileActionForChoice(
+	std::optional<TeagramIconChoice> stored, bool bundleWritable,
+	bool fileIconOwned, bool roundIconActive,
+	std::optional<bool> foreignFileIcon, bool picked) {
 	if (!bundleWritable || roundIconActive) {
 		return TeagramIconFileAction::Skip;
-	} else if (!stored) {
-		return fileIconOwned
-			? TeagramIconFileAction::Clear
-			: TeagramIconFileAction::Skip;
-	} else if (*stored == TeagramIconChoice::MugSignal
-			   && foreignFileIcon.value_or(true)) {
+	} else if (!picked && foreignFileIcon.value_or(true)) {
 		return TeagramIconFileAction::Skip;
+	} else if (!stored) {
+		return fileIconOwned ? TeagramIconFileAction::Clear
+							 : TeagramIconFileAction::Skip;
 	}
 	return TeagramIconFileAction::Set;
 }
@@ -111,8 +119,10 @@ TeagramIconFileActionForChoice(std::optional<TeagramIconChoice> stored,
 TeagramDockIconChoice(std::optional<TeagramIconChoice> stored,
 					  bool roundIconActive,
 					  std::optional<bool> foreignFileIcon) {
-	if (stored == TeagramIconChoice::MugSignal
-		&& (roundIconActive || foreignFileIcon.value_or(false))) {
+	if (roundIconActive) {
+		// The rounded icon is Teagram's own, and the mug never replaces it.
+		return (stored == TeagramIconChoice::MugSignal) ? std::nullopt : stored;
+	} else if (foreignFileIcon.value_or(false)) {
 		return std::nullopt;
 	}
 	return stored;

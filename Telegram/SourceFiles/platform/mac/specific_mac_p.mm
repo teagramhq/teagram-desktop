@@ -284,10 +284,9 @@ namespace {
 			   : std::make_optional(uint64(0));
 }
 
-} // namespace
-
-std::optional<bool>
-HasForeignApplicationBundleIcon(Core::TeagramIconFileState written) {
+// Empty when access to the bundle is refused or its icon can't be verified.
+[[nodiscard]] std::optional<bool>
+HasForeignBundleIcon(Core::TeagramIconFileState written) {
 	auto result = std::optional<bool>();
 	(void)Core::MacProtectedPath::DispatchCustomAppIconIfAllowed(
 		QString(), "platform.teagram-icon.state", [&] {
@@ -297,21 +296,24 @@ HasForeignApplicationBundleIcon(Core::TeagramIconFileState written) {
 	return result;
 }
 
-std::optional<Core::TeagramIconFileState>
+} // namespace
+
+Core::TeagramIconBundleUpdate
 UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 							Core::TeagramIconFileState written,
-							bool roundIconActive) {
+							bool roundIconActive, bool picked) {
 	const auto bundlePath = [[NSBundle mainBundle] bundlePath];
 	const auto writable = [[NSFileManager defaultManager]
 		isWritableFileAtPath:bundlePath];
 	const auto choice = stored.value_or(Core::kDefaultTeagramIconChoice);
-	const auto foreign = (writable && !roundIconActive
-						  && (stored == Core::TeagramIconChoice::MugSignal))
-							 ? HasForeignApplicationBundleIcon(written)
-							 : std::make_optional(false);
+	// Nothing to check without a choice or an earlier write.
+	const auto foreign
+		= (!picked && !roundIconActive && (stored || written.written))
+			  ? HasForeignBundleIcon(written)
+			  : std::make_optional(false);
 	const auto action = Core::TeagramIconFileActionForChoice(
-		stored, writable, written.written.has_value(), roundIconActive,
-		foreign);
+		stored, writable, written.written.has_value(), roundIconActive, foreign,
+		picked);
 	auto result = QString();
 	auto change = std::optional<Core::TeagramIconFileState>();
 	if (roundIconActive) {
@@ -319,7 +321,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	} else if (!writable) {
 		result = u"skipped-unwritable"_q;
 	} else if (action == Core::TeagramIconFileAction::Skip) {
-		result = !foreign	? u"skipped-refused"_q
+		result = !foreign	? u"skipped-unverified"_q
 				 : *foreign ? u"skipped-foreign"_q
 							: u"skipped-unowned"_q;
 	} else {
@@ -365,7 +367,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	LOG(("Teagram icon file: choice=%1 result=%2")
 		.arg(static_cast<int>(choice))
 		.arg(result));
-	return change;
+	return {change, foreign};
 }
 #endif // OS_MAC_STORE
 

@@ -148,24 +148,49 @@ TEST_CASE(PreviouslySavedMugTeaLoadsAsMugSignal) {
 TEST_CASE(TeagramFileIconWritesEveryStoredChoice) {
 	for (const auto choice : kTeagramIconPickerOrder) {
 		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, false,
-													  false, false)),
+													  false, false, false)),
 				 Value(TeagramIconFileAction::Set));
 	}
 }
 
 TEST_CASE(TeagramFileIconLeavesTheBundleWithoutStoredChoice) {
 	CHECK_EQ(Value(TeagramIconFileActionForChoice(std::nullopt, true, false,
-												  false, false)),
+												  false, false, false)),
 			 Value(TeagramIconFileAction::Skip));
 	CHECK_EQ(Value(TeagramIconFileActionForChoice(std::nullopt, true, true,
-												  false, false)),
+												  false, false, false)),
 			 Value(TeagramIconFileAction::Clear));
 }
 
-TEST_CASE(TeagramFileIconMugSignalKeepsForeignIcon) {
-	CHECK_EQ(Value(TeagramIconFileActionForChoice(TeagramIconChoice::MugSignal,
-												  true, false, false, true)),
+TEST_CASE(TeagramFileIconReplacedByHandIsLeftAloneForEveryChoice) {
+	const auto foreign
+		= IsForeignTeagramFileIcon(8, TeagramIconFileStateAfterWrite(7));
+	CHECK(foreign == true);
+	CHECK_EQ(Value(TeagramIconFileActionForChoice(std::nullopt, true, true,
+												  false, foreign, false)),
 			 Value(TeagramIconFileAction::Skip));
+	for (const auto choice : kTeagramIconPickerOrder) {
+		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, true, false,
+													  foreign, false)),
+				 Value(TeagramIconFileAction::Skip));
+		CHECK(!TeagramDockIconChoice(choice, false, foreign));
+		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, true, false,
+													  foreign, true)),
+				 Value(TeagramIconFileAction::Set));
+	}
+}
+
+TEST_CASE(TeagramFileIconThatCannotBeVerifiedIsNotRewritten) {
+	// The digest read failed after a write, then the icon was replaced by hand.
+	const auto foreign = IsForeignTeagramFileIcon(
+		8, TeagramIconFileStateAfterWrite(std::nullopt));
+	CHECK(!foreign.has_value());
+	for (const auto choice : kTeagramIconPickerOrder) {
+		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, true, false,
+													  foreign, false)),
+				 Value(TeagramIconFileAction::Skip));
+		CHECK(TeagramDockIconChoice(choice, false, foreign) == choice);
+	}
 }
 
 TEST_CASE(TeagramFileIconSkipsWhenRoundIconOwnsBundle) {
@@ -175,15 +200,16 @@ TEST_CASE(TeagramFileIconSkipsWhenRoundIconOwnsBundle) {
 			 std::optional(TeagramIconChoice::MugGreen),
 		 }) {
 		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, true, true,
-													  false)),
+													  false, true)),
 				 Value(TeagramIconFileAction::Skip));
 	}
 }
 
 TEST_CASE(TeagramFileIconSkipsWhenBundleIsNotWritable) {
-	CHECK_EQ(Value(TeagramIconFileActionForChoice(TeagramIconChoice::MugSignal,
-												  false, false, false, false)),
-			 Value(TeagramIconFileAction::Skip));
+	CHECK_EQ(
+		Value(TeagramIconFileActionForChoice(TeagramIconChoice::MugSignal,
+											 false, false, false, false, true)),
+		Value(TeagramIconFileAction::Skip));
 }
 
 TEST_CASE(TeagramFileIconTellsForeignIconsFromItsOwn) {
@@ -195,7 +221,7 @@ TEST_CASE(TeagramFileIconTellsForeignIconsFromItsOwn) {
 	CHECK(IsForeignTeagramFileIcon(7, none) == true);
 	CHECK(IsForeignTeagramFileIcon(7, written) == false);
 	CHECK(IsForeignTeagramFileIcon(8, written) == true);
-	CHECK(IsForeignTeagramFileIcon(8, writtenBefore) == false);
+	CHECK(!IsForeignTeagramFileIcon(8, writtenBefore).has_value());
 	CHECK(!IsForeignTeagramFileIcon(std::nullopt, written).has_value());
 }
 
@@ -211,33 +237,15 @@ TEST_CASE(TeagramFileIconIsClaimedWhenItsDigestCannotBeRead) {
 	CHECK(TeagramIconFileStateAfterWrite(7).written->digest == 7ULL);
 }
 
-TEST_CASE(TeagramMugSignalIconWithoutDigestKeepsTheMug) {
-	const auto foreign = IsForeignTeagramFileIcon(
-		7, TeagramIconFileStateAfterWrite(std::nullopt));
-	CHECK(TeagramDockIconChoice(TeagramIconChoice::MugSignal, false, foreign)
-		  == TeagramIconChoice::MugSignal);
-	CHECK_EQ(Value(TeagramIconFileActionForChoice(TeagramIconChoice::MugSignal,
-												  true, true, false, foreign)),
-			 Value(TeagramIconFileAction::Set));
-}
-
-TEST_CASE(TeagramRefusedBundleAccessKeepsMugInDockAndWritesNothing) {
-	CHECK(
-		TeagramDockIconChoice(TeagramIconChoice::MugSignal, false, std::nullopt)
-		== TeagramIconChoice::MugSignal);
-	CHECK_EQ(
-		Value(TeagramIconFileActionForChoice(TeagramIconChoice::MugSignal, true,
-											 false, false, std::nullopt)),
-		Value(TeagramIconFileAction::Skip));
-}
-
 TEST_CASE(TeagramDockIconFollowsTheStoredChoice) {
 	CHECK(!TeagramDockIconChoice(std::nullopt, false, false));
 	for (const auto choice : kTeagramIconPickerOrder) {
 		CHECK(TeagramDockIconChoice(choice, false, false) == choice);
+		CHECK(TeagramDockIconChoice(choice, false, std::nullopt) == choice);
 	}
 	CHECK(!TeagramDockIconChoice(TeagramIconChoice::MugSignal, true, false));
-	CHECK(!TeagramDockIconChoice(TeagramIconChoice::MugSignal, false, true));
+	CHECK(TeagramDockIconChoice(TeagramIconChoice::TNavy, true, false)
+		  == TeagramIconChoice::TNavy);
 }
 
 TEST_CASE(TeagramFileIconStatePersists) {

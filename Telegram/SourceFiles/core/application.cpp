@@ -2242,16 +2242,22 @@ void Application::quitDelayed() {
 	}
 }
 
-void Application::refreshApplicationIcon() {
+void Application::refreshApplicationIcon() { updateApplicationIcon(false); }
+
+void Application::applyPickedApplicationIcon() { updateApplicationIcon(true); }
+
+void Application::updateApplicationIcon(bool iconPicked) {
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 	auto &appSettings = settings();
-	if (const auto fileIcon = Platform::UpdateApplicationBundleIcon(
-			ReadStoredTeagramIconChoice(appSettings),
-			ReadTeagramIconFileState(appSettings),
-			appSettings.macRoundIconDigest().has_value())) {
-		WriteTeagramIconFileState(appSettings, *fileIcon);
+	const auto stored = ReadStoredTeagramIconChoice(appSettings);
+	const auto round = appSettings.macRoundIconDigest().has_value();
+	const auto update = Platform::UpdateApplicationBundleIcon(
+		stored, ReadTeagramIconFileState(appSettings), round, iconPicked);
+	if (update.written) {
+		WriteTeagramIconFileState(appSettings, *update.written);
 		saveSettingsDelayed();
 	}
+	_teagramDockIcon = TeagramDockIconChoice(stored, round, update.foreignIcon);
 #endif // Q_OS_MAC && !OS_MAC_STORE
 	const auto session = (domain().started() && domain().active().sessionExists())
 		? &domain().active().session()
@@ -2265,20 +2271,12 @@ void Application::refreshApplicationIcon(Main::Session *session) {
 	auto icon = Window::CreateIcon(session, Platform::IsMac());
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 	if constexpr (Platform::IsMac()) {
-		auto &appSettings = settings();
-		const auto stored = ReadStoredTeagramIconChoice(appSettings);
-		const auto dock = TeagramDockIconChoice(
-			stored, appSettings.macRoundIconDigest().has_value(),
-			(stored == TeagramIconChoice::MugSignal)
-				? Platform::HasForeignApplicationBundleIcon(
-					  ReadTeagramIconFileState(appSettings))
-				: std::make_optional(false));
-		const auto applied = !support && dock
-							 && Platform::SetApplicationIcon(
-								 Core::RenderTeagramIconImage(*dock));
+		const auto applied
+			= !support && _teagramDockIcon
+			  && Platform::SetApplicationIcon(
+				  Core::RenderTeagramIconImage(*_teagramDockIcon));
 		LOG(("Teagram icon: choice=%1 applied=%2")
-				.arg(static_cast<int>(
-					stored.value_or(kDefaultTeagramIconChoice)))
+				.arg(static_cast<int>(ReadTeagramIconChoice(settings())))
 				.arg(applied ? 1 : 0));
 		if (applied) {
 			return;

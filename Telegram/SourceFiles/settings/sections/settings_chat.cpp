@@ -1036,7 +1036,7 @@ void BuildTeagramIconSection(SectionBuilder &builder) {
 			Core::WriteTeagramIconChoice(
 				Core::App().settings(),
 				choices[value]);
-			Core::App().refreshApplicationIcon();
+			Core::App().applyPickedApplicationIcon();
 		});
 		return SectionBuilder::WidgetToAdd{ .widget = std::move(wrap) };
 	}, [] {

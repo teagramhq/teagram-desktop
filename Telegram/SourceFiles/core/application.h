@@ -117,6 +117,8 @@ class ScreenshotProtection;
 class Settings;
 class Tray;
 
+enum class TeagramIconChoice : int;
+
 enum class LaunchState {
 	Running,
 	QuitRequested,
@@ -342,6 +344,7 @@ public:
 	void postponeCall(FnMut<void()> &&callable);
 	void refreshGlobalProxy();
 	void refreshApplicationIcon();
+	void applyPickedApplicationIcon();
 
 	void quitPreventFinished();
 
@@ -390,6 +393,7 @@ private:
 	void showAccount(not_null<Main::Account*> account);
 	void processCreatedWindow(not_null<Window::Controller*> window);
 	void refreshApplicationIcon(Main::Session *session);
+	void updateApplicationIcon(bool iconPicked);
 
 	friend void QuitAttempt();
 	void quitDelayed();
@@ -479,6 +483,9 @@ private:
 	QList<QUrl> _urlsToOpen;
 
 	std::optional<base::Timer> _saveSettingsTimer;
+	// Decided when the bundle icon is updated, so switching accounts reads
+	// nothing from the disk.
+	std::optional<TeagramIconChoice> _teagramDockIcon;
 
 	struct LeaveFilter {
 		std::vector<QPointer<QWidget>> registered;
