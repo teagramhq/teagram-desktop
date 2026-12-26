@@ -190,19 +190,35 @@ TEST_CASE(TeagramFileIconTellsForeignIconsFromItsOwn) {
 	const auto none = TeagramIconFileState();
 	const auto written = TeagramIconFileStateAfterWrite(7);
 	const auto writtenBefore = TeagramIconFileState{TeagramIconFileWrite()};
-	CHECK(!IsForeignTeagramFileIcon(0, none));
-	CHECK(!IsForeignTeagramFileIcon(0, written));
-	CHECK(IsForeignTeagramFileIcon(7, none));
-	CHECK(!IsForeignTeagramFileIcon(7, written));
-	CHECK(IsForeignTeagramFileIcon(8, written));
-	CHECK(!IsForeignTeagramFileIcon(8, writtenBefore));
-	CHECK(IsForeignTeagramFileIcon(std::nullopt, written));
+	CHECK(IsForeignTeagramFileIcon(0, none) == false);
+	CHECK(IsForeignTeagramFileIcon(0, written) == false);
+	CHECK(IsForeignTeagramFileIcon(7, none) == true);
+	CHECK(IsForeignTeagramFileIcon(7, written) == false);
+	CHECK(IsForeignTeagramFileIcon(8, written) == true);
+	CHECK(IsForeignTeagramFileIcon(8, writtenBefore) == false);
+	CHECK(!IsForeignTeagramFileIcon(std::nullopt, written).has_value());
 }
 
-TEST_CASE(TeagramFileIconIsNotClaimedWithoutItsDigest) {
-	CHECK(!TeagramIconFileStateAfterWrite(std::nullopt).written);
-	CHECK(!TeagramIconFileStateAfterWrite(0).written);
+TEST_CASE(TeagramFileIconIsClaimedWhenItsDigestCannotBeRead) {
+	for (const auto digest : {
+			 std::optional<unsigned long long>(),
+			 std::optional(0ULL),
+		 }) {
+		const auto state = TeagramIconFileStateAfterWrite(digest);
+		CHECK(state.written.has_value());
+		CHECK(!state.written->digest);
+	}
 	CHECK(TeagramIconFileStateAfterWrite(7).written->digest == 7ULL);
+}
+
+TEST_CASE(TeagramMugSignalIconWithoutDigestKeepsTheMug) {
+	const auto foreign = IsForeignTeagramFileIcon(
+		7, TeagramIconFileStateAfterWrite(std::nullopt));
+	CHECK(TeagramDockIconChoice(TeagramIconChoice::MugSignal, false, foreign)
+		  == TeagramIconChoice::MugSignal);
+	CHECK_EQ(Value(TeagramIconFileActionForChoice(TeagramIconChoice::MugSignal,
+												  true, true, false, foreign)),
+			 Value(TeagramIconFileAction::Set));
 }
 
 TEST_CASE(TeagramRefusedBundleAccessKeepsMugInDockAndWritesNothing) {
@@ -242,12 +258,14 @@ TEST_CASE(TeagramFileIconWrittenBeforeDigestsStaysOwned) {
 	CHECK(!state.written->digest);
 }
 
-TEST_CASE(TeagramFileIconWithCorruptDigestIsNotOwned) {
+TEST_CASE(TeagramFileIconWithCorruptDigestStaysOwnedWithoutIt) {
 	auto settings = TeagramIconPreferences{
 		.fileIconOwned = true,
 		.fileIconDigest = QByteArray("12x"),
 	};
-	CHECK(!ReadTeagramIconFileState(settings).written);
+	const auto state = ReadTeagramIconFileState(settings);
+	CHECK(state.written.has_value());
+	CHECK(!state.written->digest);
 }
 
 TEST_CASE(EveryTeagramIconRendersInsideTheMacIconTemplate) {

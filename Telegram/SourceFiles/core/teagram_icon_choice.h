@@ -47,7 +47,8 @@ inline constexpr auto kTeagramIconFileDigestPreference
 	= std::string_view("teagram-icon-file-digest");
 
 struct TeagramIconFileWrite {
-	// Empty for an icon written by a build that did not record digests.
+	// Empty when the digest was not recorded: an earlier build wrote the icon,
+	// or the digest could not be read or parsed.
 	std::optional<unsigned long long> digest;
 };
 
@@ -56,23 +57,23 @@ struct TeagramIconFileState {
 	std::optional<TeagramIconFileWrite> written;
 };
 
-// Without a digest of what was just written, the icon can't be told from
-// someone else's later, so it is not claimed.
+// A write is claimed even when its digest can't be read, so that the next
+// launch writes the icon again and records it.
 [[nodiscard]] constexpr TeagramIconFileState
 TeagramIconFileStateAfterWrite(std::optional<unsigned long long> digest) {
 	if (!digest || !*digest) {
-		return {};
+		return {TeagramIconFileWrite()};
 	}
 	return {TeagramIconFileWrite{digest}};
 }
 
 // The current digest is zero without a custom icon and empty when one is
-// there but can't be read.
-[[nodiscard]] constexpr bool
+// there but can't be read, which leaves the answer empty too.
+[[nodiscard]] constexpr std::optional<bool>
 IsForeignTeagramFileIcon(std::optional<unsigned long long> current,
 						 TeagramIconFileState state) {
 	if (!current) {
-		return true;
+		return std::nullopt;
 	} else if (!*current) {
 		return false;
 	} else if (!state.written) {
@@ -84,7 +85,8 @@ IsForeignTeagramFileIcon(std::optional<unsigned long long> current,
 
 // An empty choice means that nobody ever chose one. Mug Signal used to be the
 // bundle icon, so like the default it never replaces a foreign custom icon.
-// An empty foreignFileIcon means that access to the bundle was refused.
+// An empty foreignFileIcon means that the bundle's icon could not be checked:
+// access was refused or the icon can't be read.
 [[nodiscard]] constexpr TeagramIconFileAction
 TeagramIconFileActionForChoice(std::optional<TeagramIconChoice> stored,
 							   bool bundleWritable, bool fileIconOwned,
@@ -209,14 +211,13 @@ ReadTeagramIconFileState(Settings &settings) {
 										  false)) {
 		return {};
 	}
-	const auto stored = settings.template readPref<QByteArray>(
-		kTeagramIconFileDigestPreference);
-	if (stored.isEmpty()) {
-		return {TeagramIconFileWrite()};
-	}
 	auto ok = false;
-	const auto digest = stored.toULongLong(&ok);
-	return ok ? TeagramIconFileStateAfterWrite(digest) : TeagramIconFileState();
+	const auto digest
+		= settings
+			  .template readPref<QByteArray>(kTeagramIconFileDigestPreference)
+			  .toULongLong(&ok);
+	return TeagramIconFileStateAfterWrite(ok ? std::make_optional(digest)
+											 : std::nullopt);
 }
 
 template <typename Settings>

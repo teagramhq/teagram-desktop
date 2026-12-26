@@ -343,7 +343,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 							const auto digest = BundleCustomIconDigest();
 							change
 								= Core::TeagramIconFileStateAfterWrite(digest);
-							if (!change->written) {
+							if (!change->written->digest) {
 								LOG(("Teagram icon file: digest read failed"));
 							}
 						}

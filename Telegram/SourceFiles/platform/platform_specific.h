@@ -57,7 +57,7 @@ void SetApplicationIcon(const QIcon &icon);
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 [[nodiscard]] bool SetApplicationIcon(const QImage &image);
 // True when the bundle carries a custom icon that Teagram did not write, empty
-// when access to the bundle was refused.
+// when access to the bundle was refused or its icon can't be read.
 [[nodiscard]] std::optional<bool>
 HasForeignApplicationBundleIcon(Core::TeagramIconFileState written);
 // Returns what was written to the bundle, empty when nothing changed.
