@@ -118,6 +118,7 @@ class Settings;
 class Tray;
 
 enum class TeagramIconChoice : int;
+struct TeagramIconFileStamp;
 
 enum class LaunchState {
 	Running,
@@ -396,7 +397,9 @@ private:
 	void updateApplicationIcon(bool iconPicked);
 	void refreshActiveApplicationIcon();
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
-	void applyTeagramIcon(bool iconPicked, std::optional<uint64> current);
+	void applyTeagramIcon(bool iconPicked, std::optional<uint64> current,
+						  std::optional<TeagramIconFileStamp> read);
+	void readWrittenTeagramIconDigest();
 #endif // Q_OS_MAC && !OS_MAC_STORE
 
 	friend void QuitAttempt();

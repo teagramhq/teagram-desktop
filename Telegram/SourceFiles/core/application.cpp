@@ -2268,7 +2268,7 @@ void Application::updateApplicationIcon(bool iconPicked) {
 				updateApplicationIcon(false);
 				return;
 			}
-			applyTeagramIcon(false, current);
+			applyTeagramIcon(false, current, stamp);
 			refreshActiveApplicationIcon();
 		});
 		crl::async([path, apply = std::move(apply)]() mutable {
@@ -2279,7 +2279,7 @@ void Application::updateApplicationIcon(bool iconPicked) {
 			});
 		});
 	} else {
-		applyTeagramIcon(iconPicked, std::nullopt);
+		applyTeagramIcon(iconPicked, std::nullopt, std::nullopt);
 	}
 #endif // Q_OS_MAC && !OS_MAC_STORE
 	refreshActiveApplicationIcon();
@@ -2287,18 +2287,45 @@ void Application::updateApplicationIcon(bool iconPicked) {
 
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 void Application::applyTeagramIcon(bool iconPicked,
-								   std::optional<uint64> current) {
+								   std::optional<uint64> current,
+								   std::optional<TeagramIconFileStamp> read) {
 	auto &appSettings = settings();
 	const auto stored = ReadStoredTeagramIconChoice(appSettings);
 	const auto round = appSettings.macRoundIconDigest().has_value();
 	const auto update = Platform::UpdateApplicationBundleIcon(
 		stored, ReadTeagramIconFileState(appSettings), round, iconPicked,
-		current);
+		current, read);
 	if (update.written) {
 		WriteTeagramIconFileState(appSettings, *update.written);
 		saveSettingsDelayed();
+		if (update.written->written) {
+			readWrittenTeagramIconDigest();
+		}
 	}
 	_teagramDockIcon = TeagramDockIconChoice(stored, round, update.foreignIcon);
+}
+
+void Application::readWrittenTeagramIconDigest() {
+	const auto path = Platform::ApplicationBundleIconPath();
+	const auto written = ReadTeagramIconFileStamp(path);
+	auto apply = crl::guard(this, [=](std::optional<uint64> digest) {
+		auto &appSettings = settings();
+		const auto state = TeagramIconFileStateWithDigest(
+			ReadTeagramIconFileState(appSettings), written,
+			ReadTeagramIconFileStamp(path), digest);
+		if (!state) {
+			return;
+		} else if (!state->written->digest) {
+			LOG(("Teagram icon file: digest read failed"));
+		}
+		WriteTeagramIconFileState(appSettings, *state);
+		saveSettingsDelayed();
+	});
+	crl::async([apply = std::move(apply)]() mutable {
+		const auto digest = Platform::ApplicationBundleIconDigest();
+		crl::on_main(
+			[=, apply = std::move(apply)]() mutable { apply(digest); });
+	});
 }
 #endif // Q_OS_MAC && !OS_MAC_STORE
 

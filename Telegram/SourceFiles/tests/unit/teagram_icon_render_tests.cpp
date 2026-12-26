@@ -283,41 +283,52 @@ TEST_CASE(TeagramFileIconIsWrittenWhenItIsNotTheOneForTheChoice) {
 }
 
 TEST_CASE(TeagramFileIconSetWhileItsReadIsPendingIsNotOverwritten) {
-	const auto state
-		= TeagramIconFileStateAfterWrite(7, TeagramIconChoice::TNavy);
-	// Teagram's own icon at the time of the read, another one since.
-	auto current = std::make_optional(7ULL);
+	const auto read = TeagramIconFileStamp{.size = 1};
 	auto writes = 0;
 	const auto written = WriteTeagramFileIconIfUnchanged(
-		current, false, [] { return std::make_optional(8ULL); },
-		[&] { ++writes; });
+		std::make_optional(read),
+		[] { return TeagramIconFileStamp{.size = 2}; }, [&] { ++writes; });
 	CHECK(!written);
 	CHECK_EQ(writes, 0);
-	CHECK(IsForeignTeagramFileIcon(current, state) == true);
 }
 
 TEST_CASE(TeagramFileIconUnchangedSinceItsReadIsWritten) {
-	auto current = std::make_optional(7ULL);
+	const auto read = TeagramIconFileStamp{.size = 1};
 	auto writes = 0;
 	CHECK(WriteTeagramFileIconIfUnchanged(
-		current, false, [] { return std::make_optional(7ULL); },
-		[&] { ++writes; }));
+		std::make_optional(read), [&] { return read; }, [&] { ++writes; }));
 	CHECK_EQ(writes, 1);
 }
 
-TEST_CASE(TeagramFileIconPickIsWrittenWithoutReading) {
-	auto current = std::optional<unsigned long long>();
-	auto reads = 0;
+TEST_CASE(TeagramFileIconPickIsWrittenWithoutAComparison) {
+	auto stamps = 0;
 	auto writes = 0;
 	CHECK(WriteTeagramFileIconIfUnchanged(
-		current, true,
+		std::nullopt,
 		[&] {
-			++reads;
-			return std::make_optional(8ULL);
+			++stamps;
+			return TeagramIconFileStamp();
 		},
 		[&] { ++writes; }));
-	CHECK_EQ(reads, 0);
+	CHECK_EQ(stamps, 0);
 	CHECK_EQ(writes, 1);
+}
+
+TEST_CASE(TeagramFileIconDigestReadLaterVerifiesTheWrite) {
+	const auto claimed = TeagramIconFileStateAfterWrite(
+		std::nullopt, TeagramIconChoice::MugSignal);
+	const auto stamp = TeagramIconFileStamp{.size = 1};
+	const auto state = TeagramIconFileStateWithDigest(claimed, stamp, stamp, 7);
+	CHECK(state.has_value());
+	CHECK(IsTeagramFileIconUpToDate(7, *state, TeagramIconChoice::MugSignal));
+}
+
+TEST_CASE(TeagramFileIconReplacedBeforeItsDigestReadStaysUnverified) {
+	const auto claimed = TeagramIconFileStateAfterWrite(
+		std::nullopt, TeagramIconChoice::MugSignal);
+	CHECK(
+		!TeagramIconFileStateWithDigest(claimed, {.size = 1}, {.size = 2}, 8));
+	CHECK(!TeagramIconFileStateWithDigest({}, {}, {}, 8));
 }
 
 TEST_CASE(TeagramFileIconStampTellsThatTheIconChanged) {

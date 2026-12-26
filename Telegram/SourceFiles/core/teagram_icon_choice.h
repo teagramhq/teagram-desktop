@@ -150,21 +150,29 @@ ReadTeagramIconFileStamp(const QString &path) {
 }
 
 // The digest an automatic write was decided on can be old by then, so the icon
-// is read again right before it. A changed icon drops the write and replaces
-// `current`. A pick writes without reading.
-template <typename Read, typename Write>
+// file is checked again right before it. A pick has read nothing to compare.
+template <typename Stamp, typename Write>
 [[nodiscard]] bool
-WriteTeagramFileIconIfUnchanged(std::optional<unsigned long long> &current,
-								bool picked, Read &&read, Write &&write) {
-	if (!picked) {
-		const auto fresh = read();
-		if (fresh != current) {
-			current = fresh;
-			return false;
-		}
+WriteTeagramFileIconIfUnchanged(const std::optional<TeagramIconFileStamp> &read,
+								Stamp &&stamp, Write &&write) {
+	if (read && *read != stamp()) {
+		return false;
 	}
 	write();
 	return true;
+}
+
+// The digest of a write is read later. An icon that changed since the write
+// may not be the written one, so it is left unverified.
+[[nodiscard]] inline std::optional<TeagramIconFileState>
+TeagramIconFileStateWithDigest(TeagramIconFileState state,
+							   const TeagramIconFileStamp &written,
+							   const TeagramIconFileStamp &now,
+							   std::optional<unsigned long long> digest) {
+	if (!state.written || written != now) {
+		return std::nullopt;
+	}
+	return TeagramIconFileStateAfterWrite(digest, state.written->choice);
 }
 
 // The choice to show in the Dock while running, empty to leave the Dock with

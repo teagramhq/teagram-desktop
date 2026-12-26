@@ -311,7 +311,8 @@ Core::TeagramIconBundleUpdate
 UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 							Core::TeagramIconFileState written,
 							bool roundIconActive, bool picked,
-							std::optional<uint64> current) {
+							std::optional<uint64> current,
+							std::optional<Core::TeagramIconFileStamp> read) {
 	const auto bundlePath = [[NSBundle mainBundle] bundlePath];
 	const auto writable = [[NSFileManager defaultManager]
 		isWritableFileAtPath:bundlePath];
@@ -354,12 +355,9 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 												   options:0];
 				result = applied ? u"set"_q : u"set-failed"_q;
 				if (applied) {
-					const auto digest = BundleCustomIconDigest();
-					change
-						= Core::TeagramIconFileStateAfterWrite(digest, choice);
-					if (!change->written->digest) {
-						LOG(("Teagram icon file: digest read failed"));
-					}
+					// The caller reads the digest off the main thread.
+					change = Core::TeagramIconFileStateAfterWrite(std::nullopt,
+																  choice);
 				}
 			} else {
 				const auto applied =
@@ -375,11 +373,14 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 		const auto dispatched
 			= Core::MacProtectedPath::DispatchCustomAppIconIfAllowed(
 				QString(), "platform.teagram-icon", [&] {
-					if (!Core::WriteTeagramFileIconIfUnchanged(
-							current, picked, BundleCustomIconDigest, write)) {
+					const auto stamp = [] {
+						return Core::ReadTeagramIconFileStamp(
+							NS2QString(BundleCustomIconPath()));
+					};
+					if (!Core::WriteTeagramFileIconIfUnchanged(read, stamp,
+															   write)) {
 						result = u"skipped-changed"_q;
-						foreign
-							= Core::IsForeignTeagramFileIcon(current, written);
+						foreign = std::nullopt;
 					}
 				});
 		if (!dispatched) {

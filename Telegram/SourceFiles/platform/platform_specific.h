@@ -13,6 +13,7 @@ namespace Core {
 enum class QuitReason;
 enum class TeagramIconChoice : int;
 struct TeagramIconFileState;
+struct TeagramIconFileStamp;
 struct TeagramIconBundleUpdate;
 } // namespace Core
 
@@ -66,11 +67,14 @@ void SetApplicationIcon(const QIcon &icon);
 [[nodiscard]] bool ApplicationBundleIconAccessAllowed();
 // A pick replaces whatever icon the bundle carries, except the rounded one.
 // Otherwise `current` decides, and is empty when the icon was not read.
+// `read` is the icon file as it was when `current` was read. A written icon
+// comes back without a digest, which the caller reads off the main thread.
 [[nodiscard]] Core::TeagramIconBundleUpdate
 UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 							Core::TeagramIconFileState written,
 							bool roundIconActive, bool picked,
-							std::optional<uint64> current);
+							std::optional<uint64> current,
+							std::optional<Core::TeagramIconFileStamp> read);
 #endif
 [[nodiscard]] QString SingleInstanceLocalServerName(const QString &hash,
 													QString *errorMessage
