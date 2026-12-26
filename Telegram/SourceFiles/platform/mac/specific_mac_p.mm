@@ -383,7 +383,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 					if (!Core::WriteTeagramFileIconIfUnchanged(read, stamp,
 															   write)) {
 						result = u"skipped-changed"_q;
-						ownership = Core::FileIconOwnership::Unknown;
+						ownership = Core::FileIconOwnership::Changed;
 					}
 				});
 		if (!dispatched) {

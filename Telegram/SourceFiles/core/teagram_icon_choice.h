@@ -60,6 +60,8 @@ enum class FileIconOwnership : int {
 	Teagram,
 	Foreign,
 	Unknown,
+	// Replaced since it was read, so it has to be read again.
+	Changed,
 };
 
 // The icon the app bundle itself carries.
@@ -145,6 +147,7 @@ TeagramIconFileActionForChoice(std::optional<TeagramIconChoice> stored,
 		switch (fileIcon) {
 		case FileIconOwnership::Foreign:
 		case FileIconOwnership::Unknown:
+		case FileIconOwnership::Changed:
 			return TeagramIconFileAction::Skip;
 		case FileIconOwnership::Teagram:
 			if (upToDate) {
@@ -230,6 +233,7 @@ TeagramDockIconChoice(std::optional<TeagramIconChoice> stored,
 	}
 	switch (fileIcon) {
 	case FileIconOwnership::Foreign:
+	case FileIconOwnership::Changed:
 		return std::nullopt;
 	case FileIconOwnership::Teagram:
 	case FileIconOwnership::Unknown:

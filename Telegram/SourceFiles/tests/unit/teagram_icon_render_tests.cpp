@@ -316,6 +316,13 @@ TEST_CASE(TeagramFileIconSetWhileItsReadIsPendingIsNotOverwritten) {
 	CHECK_EQ(writes, 0);
 }
 
+TEST_CASE(TeagramFileIconChangedBeforeItsWriteKeepsTheDockOffTheChoice) {
+	for (const auto choice : kTeagramIconPickerOrder) {
+		CHECK(
+			!TeagramDockIconChoice(choice, false, FileIconOwnership::Changed));
+	}
+}
+
 TEST_CASE(TeagramFileIconUnchangedSinceItsReadIsWritten) {
 	const auto read = TeagramIconFileStamp{.size = 1};
 	auto writes = 0;

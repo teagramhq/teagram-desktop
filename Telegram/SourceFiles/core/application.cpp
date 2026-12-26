@@ -2307,6 +2307,9 @@ void Application::applyTeagramIcon(bool iconPicked, TeagramIconDigest current,
 		}
 	}
 	_teagramDockIcon = TeagramDockIconChoice(stored, round, update.fileIcon);
+	if (update.fileIcon == FileIconOwnership::Changed) {
+		updateApplicationIcon(false);
+	}
 }
 
 void Application::readWrittenTeagramIconDigest() {
