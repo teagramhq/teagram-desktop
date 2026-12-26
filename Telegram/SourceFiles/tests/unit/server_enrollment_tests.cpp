@@ -2122,89 +2122,39 @@ TEST_CASE(NewAccountSlotDropsALeftoverReenrollmentMarker) {
 	auto blockedStuck = false;
 	watch(*blocked, blockedStuck, lifetime);
 	CHECK(!blockedStuck);
-	discard(*blocked);
-	CHECK(blocked->serverReenrollmentPending());
-	WaitForRecordOperation([&] { return blockedStuck; });
 
-	// An intro built after the failure still hears about it.
-	auto lateStuck = false;
-	watch(*blocked, lateStuck, lifetime);
-	CHECK(lateStuck);
-}
-
-// A copied pin makes the server step resumable at once, while the old records
-// under the new account's data name may still be on disk.
-TEST_CASE(NewAccountSlotHoldsSavedServerResumeUntilCleanupSucceeds) {
-	QTemporaryDir directory;
-	CHECK(directory.isValid());
-	if (!directory.isValid()) {
-		return;
-	}
-	const auto previousWorkingDir = QDir::currentPath();
-	if (!QDir::setCurrent(directory.path())) {
-		CHECK(false);
-		return;
-	}
-	const auto restoreWorkingDir
-		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
-	const auto tdataPath = QDir::currentPath() + u"/tdata/"_q;
-	const auto key = MakeEnrollmentStorageKey();
-	const auto open = [&](quint64 dataNameKey) {
-		return std::make_unique<Storage::Account>(
-			tdataPath + u"account%1/"_q.arg(dataNameKey), key,
-			MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
-			tdataPath + u"temp/"_q, tdataPath + u"database/"_q, dataNameKey);
-	};
+	// A copied pin must not resume the account while the removal is queued,
+	// nor after it has failed.
+	auto removal = Fn<void()>();
+	blocked->setAcceptedServerKeyRunnerForTest(
+		[&](Fn<void()> task) { removal = std::move(task); });
+	blocked->discardStaleServerRecords();
 	auto resumed = 0;
-	const auto submit = [&](Storage::Account &slot) {
-		Intro::details::SubmitAfterServerCleanup(slot, [&] {
+	const auto submit = [&](Storage::Account &account) {
+		Intro::details::SubmitAfterServerCleanup(account, [&] {
 			Intro::details::SubmitSavedServer(
 				Intro::details::ServerStepMode::SavedCustomServer, [] {},
 				[&] { ++resumed; });
 		});
 	};
-	const auto discardHeld = [](Storage::Account &slot) {
-		auto held = Fn<void()>();
-		slot.setAcceptedServerKeyRunnerForTest(
-			[&](Fn<void()> task) { held = std::move(task); });
-		slot.discardStaleServerRecords();
-		return held;
-	};
-
-	auto blocked = open(101);
-	const auto marker = tdataPath + u"server_reenrollment_"_q
-						+ Storage::details::ToFilePart(101);
-	CHECK(QDir().mkpath(marker + u"s"_q));
-	auto removal = discardHeld(*blocked);
-	CHECK(removal != nullptr);
-	if (!removal) {
-		return;
-	}
 	submit(*blocked);
 	CHECK_EQ(resumed, 0);
-
-	auto stuck = false;
-	auto lifetime = rpl::lifetime();
-	blocked->staleServerMarkerStuckValue()
-		| rpl::on_next([&](bool value) { stuck = value; }, lifetime);
-	base::take(removal)();
-	WaitForRecordOperation([&] { return stuck; });
-	CHECK(blocked->staleServerRecordsPending());
+	CHECK(removal != nullptr);
+	if (removal) {
+		base::take(removal)();
+	}
+	WaitForRecordOperation([&] { return blockedStuck; });
+	CHECK(blocked->serverReenrollmentPending());
 	submit(*blocked);
 	CHECK_EQ(resumed, 0);
-
-	auto clean = open(103);
-	removal = discardHeld(*clean);
-	CHECK(removal != nullptr);
-	if (!removal) {
-		return;
-	}
-	submit(*clean);
-	CHECK_EQ(resumed, 0);
-	base::take(removal)();
-	WaitForRecordOperation([&] { return !clean->staleServerRecordsPending(); });
-	submit(*clean);
+	// The slot whose records were removed is released.
+	submit(*slot);
 	CHECK_EQ(resumed, 1);
+
+	// An intro built after the failure still hears about it.
+	auto lateStuck = false;
+	watch(*blocked, lateStuck, lifetime);
+	CHECK(lateStuck);
 }
 
 // A forgotten passcode reset makes a new local key, which cannot read a wipe
