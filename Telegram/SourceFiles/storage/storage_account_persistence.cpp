@@ -906,31 +906,38 @@ void Account::runAcceptedServerKeyTask(Fn<void()> task) {
 	AcceptedServerKeysQueue().async(std::move(task));
 }
 
-void Account::discardStaleAcceptedServerKey() {
+void Account::discardStaleServerRecords() {
 	// Nothing was accepted for this account yet. A UI thread caller must not
 	// wait here: another account may hold the record lock through a slow write.
 	_hasAcceptedServerKey = false;
 	const auto operation = details::BeginWriteOperation();
 	if (!operation) {
-		LOG(("Storage Error: shutting down, a stale accepted server key "
-			 "stays."));
+		LOG(("Storage Error: shutting down, stale server records stay."));
 		return;
 	}
 	runAcceptedServerKeyTask([weak = base::make_weak(this),
 							  dataNameKey = _dataNameKey,
 							  globalPath = BaseGlobalPath(), operation] {
-		auto removed = false;
+		auto keyRemoved = false;
 		{
 			QMutexLocker lock(&AcceptedServerKeysMutex);
-			removed = RemoveFileVariants(globalPath,
-										 AcceptedServerKeyName(dataNameKey));
+			keyRemoved = RemoveFileVariants(globalPath,
+											AcceptedServerKeyName(dataNameKey));
 		}
-		if (removed) {
+		const auto markerRemoved = RemoveFileVariants(
+			globalPath, ServerReenrollmentTombstoneName(dataNameKey));
+		if (keyRemoved && markerRemoved) {
 			return;
 		}
-		LOG(("Storage Error: could not remove a stale accepted server "
-			 "key."));
-		crl::on_main(weak, [weak] { weak->_hasAcceptedServerKey = true; });
+		LOG(("Storage Error: could not remove stale server records."));
+		crl::on_main(weak, [weak, keyRemoved, markerRemoved] {
+			if (!keyRemoved) {
+				weak->_hasAcceptedServerKey = true;
+			}
+			if (!markerRemoved) {
+				weak->setServerReenrollmentPendingCache(true);
+			}
+		});
 	});
 }
 
@@ -994,6 +1001,17 @@ bool Account::clearAcceptedServerFingerprint() {
 		BaseGlobalPath(), AcceptedServerKeyName(_dataNameKey));
 	_hasAcceptedServerKey = !removed;
 	return removed;
+}
+
+void Account::clearServerRecordsOfEarlierKey() {
+	static_cast<void>(clearAcceptedServerFingerprint());
+	if (!RemoveFileVariants(BaseGlobalPath(),
+							ServerReenrollmentTombstoneName(_dataNameKey))) {
+		LOG(("Storage Error: could not remove a stale server re-enrollment "
+			 "marker."));
+		// Block the slot now, before anyone can sign in to it.
+		setServerReenrollmentPendingCache(true);
+	}
 }
 
 void Account::writeServerReenrollmentTombstoneAsync(AcceptedServerKey accepted,

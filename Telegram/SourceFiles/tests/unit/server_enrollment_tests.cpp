@@ -2046,7 +2046,7 @@ TEST_CASE(NewAccountSlotDoesNotWaitForADelayedAcceptedKeyWrite) {
 	});
 	CHECK(entered.tryAcquire(1, 5000));
 
-	slot->discardStaleAcceptedServerKey();
+	slot->discardStaleServerRecords();
 	CHECK(!slot->hasAcceptedServerKey());
 	auto recorded = std::optional<std::optional<uint64>>();
 	slot->acceptedServerFingerprintAsync(
@@ -2065,6 +2065,96 @@ TEST_CASE(NewAccountSlotDoesNotWaitForADelayedAcceptedKeyWrite) {
 	CHECK(recorded
 		  == std::optional<std::optional<uint64>>(std::optional<uint64>(0)));
 	CHECK(!slot->hasAcceptedServerKey());
+}
+
+TEST_CASE(NewAccountSlotDropsALeftoverReenrollmentMarker) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto tdataPath = QDir::currentPath() + u"/tdata/"_q;
+	const auto key = MakeEnrollmentStorageKey();
+	const auto open = [&](quint64 dataNameKey) {
+		return std::make_unique<Storage::Account>(
+			tdataPath + u"account%1/"_q.arg(dataNameKey), key,
+			MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
+			tdataPath + u"temp/"_q, tdataPath + u"database/"_q, dataNameKey);
+	};
+	const auto discard = [](Storage::Account &slot) {
+		slot.discardStaleServerRecords();
+		// Record tasks run in order, so the removal is done once this answers.
+		auto done = false;
+		slot.acceptedServerFingerprintAsync(
+			"beta|443", [&](std::optional<uint64>) { done = true; });
+		WaitForRecordOperation([&] { return done; });
+		CHECK(done);
+	};
+
+	auto slot = open(89);
+	CHECK(open(89)->writeServerReenrollmentTombstone());
+	discard(*slot);
+	CHECK(!slot->serverReenrollmentPending());
+	CHECK(!slot->readServerReenrollmentPending());
+
+	// A marker that cannot be removed keeps the slot pending.
+	auto blocked = open(97);
+	const auto marker = tdataPath + u"server_reenrollment_"_q
+						+ Storage::details::ToFilePart(97);
+	CHECK(QDir().mkpath(marker + u"s"_q));
+	discard(*blocked);
+	CHECK(blocked->serverReenrollmentPending());
+}
+
+// A forgotten passcode reset makes a new local key, which cannot read a wipe
+// marker written under the old one.
+TEST_CASE(StartFromScratchDropsAnEarlierReenrollmentMarker) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto dataName = u"reset-reenrollment"_q;
+	auto earlier = std::make_unique<Storage::Account>(
+		Main::Account::storageBasePathForTest(dataName, 0),
+		MakeEnrollmentStorageKey(), MakeEnrollmentConfig(), false,
+		[] { return QByteArray(); }, nullptr, nullptr,
+		Main::Account::storageTempPathForTest(dataName, 0),
+		Main::Account::storageDatabasePathForTest(dataName, 0),
+		Storage::FileKey(1));
+	CHECK(earlier->writeServerReenrollmentTombstone());
+	earlier = nullptr;
+
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().writeAccounts(true));
+		Storage::details::Sync();
+	}
+
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start(QByteArray())
+		  == Storage::StartResult::Success);
+	CHECK_EQ(int(restarted.accounts().size()), 1);
+	if (restarted.accounts().size() == 1) {
+		auto &local = restarted.accounts().front().account->local();
+		CHECK(!local.serverReenrollmentPending());
+		CHECK(!local.serverReenrollmentSlotReserved());
+	}
 }
 
 TEST_CASE(RedundantSlotPruningReadsTheAcceptedServerKeyFromMemory) {

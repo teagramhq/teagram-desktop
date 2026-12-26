@@ -473,7 +473,7 @@ void Account::startAdded(MTP::AuthKeyPtr localKey) {
 
 	_localKey = std::move(localKey);
 	clearLegacyFiles();
-	discardStaleAcceptedServerKey();
+	discardStaleServerRecords();
 }
 
 void Account::clearLegacyFiles() {
