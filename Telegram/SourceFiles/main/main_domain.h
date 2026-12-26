@@ -139,7 +139,9 @@ private:
 	  const auto after = select();
 	  return after ? after : before;
   }
-  void keepPreferencesForLinkedServer(Fn<void(bool)> done);
+  void keepPreferencesForLinkedServer(
+	  Fn<void(bool)> done,
+	  std::shared_ptr<std::optional<bool>> markerExisted = nullptr);
   // enroll() returns whether it created the account.
   void enrollLinkedServer(Fn<bool(details::LinkedEnrollmentStart)> enroll);
   [[nodiscard]] bool addKeptLinkedServer(MTP::Environment environment,
@@ -165,8 +167,9 @@ private:
   int _accountToActivate = -1;
   int _lastActiveIndex = -1;
   int _linkedEnrollmentAttempt = 0;
-  // Set while an attempt is pending: whether the marker predates it.
-  std::optional<bool> _linkedMarkerExisted;
+  // Set while an attempt is pending. The first marker write of those attempts
+  // fills it with whether a marker was there before them.
+  std::shared_ptr<std::optional<bool>> _linkedMarkerExisted;
   bool _writeAccountsScheduled = false;
   bool _writeAccountsAgain = false;
 

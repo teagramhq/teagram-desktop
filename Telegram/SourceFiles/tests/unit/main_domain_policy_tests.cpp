@@ -1817,6 +1817,50 @@ TEST_CASE(LinkedEnrollmentWithoutAnAccountTakesItsMarkerBack) {
 	CHECK(domain.local().hasLinkedEnrollmentMarker());
 }
 
+TEST_CASE(LinkedEnrollmentDoesNotLookTheMarkerUpOnTheUiThread) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	using Start = Main::details::LinkedEnrollmentStart;
+	auto domain = Main::Domain(u"held-enrollment-lookup"_q);
+	domain.local().startFromScratch();
+	Storage::Domain::drainLinkedEnrollmentTasksForTest();
+
+	QSemaphore release;
+	std::atomic<bool> timedOut = false;
+	auto started = std::optional<Start>();
+	auto lookedUp = false;
+	{
+		// The checker only sees lookups made on this thread.
+		Core::MacProtectedPath::ScopedPathCheckerForTesting checker(
+			[&](Core::MacProtectedPath::Operation, const QString &path,
+				const char *) {
+				lookedUp |= path.endsWith(u"linked_enrollment"_q);
+				return true;
+			});
+		domain.local().setLinkedEnrollmentTaskBeforeRunForTest(
+			[&] { timedOut = !release.tryAcquire(1, 5000); });
+		Main::DomainTestAccess::enrollLinkedServer(domain, [&](Start start) {
+			started = start;
+			return false;
+		});
+	}
+	CHECK(!lookedUp);
+	CHECK(!started.has_value());
+	CHECK(!timedOut);
+
+	release.release();
+	CHECK(ProcessEventsUntil([&] { return started.has_value(); }));
+	CHECK(!timedOut);
+	Storage::Domain::drainLinkedEnrollmentTasksForTest();
+	CHECK(!domain.local().hasLinkedEnrollmentMarker());
+}
+
 TEST_CASE(SupersededLinkedEnrollmentLeavesTheMarkerToTheNewerOne) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();

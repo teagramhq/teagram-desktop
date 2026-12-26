@@ -57,7 +57,8 @@ bool Domain::removePasscodeIfEmpty(Application &app) {
 // Opening a linked server is not a logout, so the next launch must not treat
 // the signed-out slots it leaves behind as one. done() gets false when that
 // could not be recorded, and runs later when it has to wait for the disk.
-inline void Domain::keepPreferencesForLinkedServer(Fn<void(bool)> done) {
+inline void Domain::keepPreferencesForLinkedServer(
+	Fn<void(bool)> done, std::shared_ptr<std::optional<bool>> markerExisted) {
 	const auto signedIn = [](const AccountWithIndex &entry) {
 		return entry.account->sessionExists();
 	};
@@ -76,7 +77,8 @@ inline void Domain::keepPreferencesForLinkedServer(Fn<void(bool)> done) {
 				weak->_local->clearLinkedEnrollmentMarker();
 			}
 			done(written);
-		});
+		},
+		std::move(markerExisted));
 }
 
 // A marker added for an account that never got created would pass for a
@@ -87,7 +89,7 @@ Domain::enrollLinkedServer(Fn<bool(details::LinkedEnrollmentStart)> enroll) {
 	using Start = details::LinkedEnrollmentStart;
 	const auto attempt = ++_linkedEnrollmentAttempt;
 	if (!_linkedMarkerExisted) {
-		_linkedMarkerExisted = _local->hasLinkedEnrollmentMarker();
+		_linkedMarkerExisted = std::make_shared<std::optional<bool>>();
 	}
 	keepPreferencesForLinkedServer(
 		[this, attempt, enroll = std::move(enroll)](bool kept) {
@@ -95,14 +97,16 @@ Domain::enrollLinkedServer(Fn<bool(details::LinkedEnrollmentStart)> enroll) {
 				enroll(Start::Superseded);
 				return;
 			}
-			const auto existed = *base::take(_linkedMarkerExisted);
+			const auto existed = base::take(_linkedMarkerExisted);
 			const auto added = enroll(_accounts.empty() ? Start::Superseded
 									  : kept			? Start::Ready
 														: Start::NotRecorded);
-			if (!added && !existed) {
+			// Unset when nothing was written, so nothing is taken back.
+			if (!added && *existed == std::optional(false)) {
 				_local->discardLinkedEnrollmentMarker();
 			}
-		});
+		},
+		_linkedMarkerExisted);
 }
 
 template <typename Application>

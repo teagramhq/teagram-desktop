@@ -195,8 +195,11 @@ public:
 	void runAfterPasscodeChange(Fn<void()> write);
 	[[nodiscard]] bool writeAccountsSaveFailureMarker();
 	[[nodiscard]] bool consumeAccountsSaveFailureMarker();
-	// done() runs on the main thread.
-	void writeLinkedEnrollmentMarkerAsync(Fn<void(bool)> done);
+	// done() runs on the main thread. An unset |existed| first gets whether
+	// a marker was there before this write.
+	void writeLinkedEnrollmentMarkerAsync(
+		Fn<void(bool)> done,
+		std::shared_ptr<std::optional<bool>> existed = nullptr);
 	[[nodiscard]] bool hasLinkedEnrollmentMarker() const;
 	// Queued behind earlier marker writes and ahead of later ones.
 	void clearLinkedEnrollmentMarker();

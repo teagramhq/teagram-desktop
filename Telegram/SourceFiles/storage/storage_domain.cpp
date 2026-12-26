@@ -136,17 +136,25 @@ bool Domain::consumeAccountsSaveFailureMarker() {
 	return true;
 }
 
-void Domain::writeLinkedEnrollmentMarkerAsync(Fn<void(bool)> done) {
+void Domain::writeLinkedEnrollmentMarkerAsync(
+	Fn<void(bool)> done, std::shared_ptr<std::optional<bool>> existed) {
 	auto operation = details::BeginWriteOperation();
 	if (!operation) {
 		done(false);
 		return;
 	}
 	auto task = [path = LinkedEnrollmentMarkerPath(),
-				 operation = std::move(operation),
-				 done = std::move(done)]() mutable {
+				 operation = std::move(operation), done = std::move(done),
+				 existed = std::move(existed)]() mutable {
+		const auto before = existed && GlobalMarkerMayExist(path);
 		const auto written = WriteGlobalMarker(path);
-		crl::on_main([written, done = std::move(done)] { done(written); });
+		crl::on_main([before, written, done = std::move(done),
+					  existed = std::move(existed)] {
+			if (existed && !existed->has_value()) {
+				*existed = before;
+			}
+			done(written);
+		});
 	};
 #ifdef TDESKTOP_UNIT_TESTS
 	if (const auto runner = base::take(_linkedEnrollmentWriteRunnerForTest)) {
