@@ -2256,7 +2256,7 @@ void Application::updateApplicationIcon(bool iconPicked) {
 	const auto read = !iconPicked
 					  && !appSettings.macRoundIconDigest().has_value()
 					  && (ReadStoredTeagramIconChoice(appSettings)
-						  || ReadTeagramIconFileState(appSettings).written);
+						  || ReadTeagramIconFileState(appSettings).written());
 	if (read) {
 		const auto path = Platform::ApplicationBundleIconPath();
 		auto apply = crl::guard(this, [=](TeagramIconRead read) {
@@ -2302,13 +2302,10 @@ void Application::applyTeagramIcon(bool iconPicked, TeagramIconDigest current,
 	const auto update = Platform::UpdateApplicationBundleIcon(
 		stored, ReadTeagramIconFileState(appSettings), round, iconPicked,
 		current, read);
-	if (update.written) {
-		WriteTeagramIconFileState(appSettings, *update.written);
-		saveSettingsDelayed();
-		if (update.written->written) {
-			readWrittenTeagramIconDigest();
-		}
-	}
+	_teagramIconOwnership = update.fileIcon;
+	StoreTeagramIconBundleChange(appSettings, update.change,
+								 stored.value_or(kDefaultTeagramIconChoice),
+								 [&] { readWrittenTeagramIconDigest(); });
 	UpdateTeagramDockIcon(_teagramDockIcon, stored, round, update,
 						  [&] { updateApplicationIcon(false); });
 }
@@ -2324,11 +2321,10 @@ void Application::readWrittenTeagramIconDigest() {
 		if (!state) {
 			LOG(("Teagram icon file: changed before its digest was read"));
 			return;
-		} else if (!state->written->digest) {
+		} else if (!state->written()->digest) {
 			LOG(("Teagram icon file: digest read failed"));
 		}
 		WriteTeagramIconFileState(appSettings, *state);
-		saveSettingsDelayed();
 	});
 	crl::async([apply = std::move(apply)]() mutable {
 		const auto digest = Platform::ApplicationBundleIconDigest();
@@ -2355,8 +2351,13 @@ void Application::refreshApplicationIcon(Main::Session *session) {
 			= !support && _teagramDockIcon
 			  && Platform::SetApplicationIcon(
 				  Core::RenderTeagramIconImage(*_teagramDockIcon));
-		LOG(("Teagram icon: choice=%1 applied=%2")
+		// -1 until the bundle's icon was looked at.
+		const auto ownership = _teagramIconOwnership
+								   ? static_cast<int>(*_teagramIconOwnership)
+								   : -1;
+		LOG(("Teagram icon: choice=%1 ownership=%2 applied=%3")
 				.arg(static_cast<int>(ReadTeagramIconChoice(settings())))
+				.arg(ownership)
 				.arg(applied ? 1 : 0));
 		if (applied) {
 			return;

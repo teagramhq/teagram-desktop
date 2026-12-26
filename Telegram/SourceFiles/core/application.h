@@ -120,6 +120,7 @@ class Tray;
 enum class TeagramIconChoice : int;
 struct TeagramIconFileStamp;
 struct TeagramIconDigest;
+enum class FileIconOwnership : int;
 
 enum class LaunchState {
 	Running,
@@ -493,6 +494,7 @@ private:
 	std::optional<base::Timer> _saveSettingsTimer;
 	// Cached so that switching accounts reads nothing from the disk.
 	std::optional<TeagramIconChoice> _teagramDockIcon;
+	std::optional<FileIconOwnership> _teagramIconOwnership;
 	// Drops the icon read of a request that a newer one has replaced.
 	int _teagramIconRequest = 0;
 

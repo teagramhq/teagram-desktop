@@ -59,6 +59,11 @@ struct TeagramIconPreferences {
 		}
 		return fallback;
 	}
+	void clearPref(std::string_view key) {
+		if (key == kTeagramIconFileOwnedPreference) {
+			fileIconOwned = false;
+		}
+	}
 	template <typename Type>
 	void writePref(std::string_view key, Type value) {
 		if constexpr (std::is_same_v<Type, int>) {
@@ -195,7 +200,7 @@ TEST_CASE(TeagramFileIconIsRemovedWhenTheDefaultIsPickedAgain) {
 		const auto stored = ReadStoredTeagramIconChoice(settings);
 		const auto state = ReadTeagramIconFileState(settings);
 		return Value(TeagramIconFileActionForChoice(
-			stored, true, state.written.has_value(), false,
+			stored, true, state.written().has_value(), false,
 			TeagramFileIconOwnership(current, state), picked));
 	};
 
@@ -354,7 +359,7 @@ TEST_CASE(TeagramFileIconSkipsWhenBundleIsNotWritable) {
 TEST_CASE(TeagramFileIconTellsForeignIconsFromItsOwn) {
 	const auto none = TeagramIconFileState();
 	const auto written = TeagramIconFileStateAfterWrite(Present(7));
-	const auto writtenBefore = TeagramIconFileState{TeagramIconFileWrite()};
+	const auto writtenBefore = TeagramIconFileStateAfterWrite(kUnreadable);
 	const auto check = [](TeagramIconDigest current, TeagramIconFileState state,
 						  FileIconOwnership expected) {
 		CHECK_EQ(Value(TeagramFileIconOwnership(current, state)),
@@ -372,10 +377,10 @@ TEST_CASE(TeagramFileIconTellsForeignIconsFromItsOwn) {
 TEST_CASE(TeagramFileIconIsClaimedWhenItsDigestCannotBeRead) {
 	for (const auto digest : {kUnreadable, kNoIcon}) {
 		const auto state = TeagramIconFileStateAfterWrite(digest);
-		CHECK(state.written.has_value());
-		CHECK(!state.written->digest);
+		CHECK(state.written().has_value());
+		CHECK(!state.written()->digest);
 	}
-	CHECK(TeagramIconFileStateAfterWrite(Present(7)).written->digest == 7ULL);
+	CHECK(TeagramIconFileStateAfterWrite(Present(7)).written()->digest == 7ULL);
 }
 
 TEST_CASE(TeagramDockIconFollowsTheStoredChoice) {
@@ -587,23 +592,23 @@ TEST_CASE(TeagramFileIconStampTellsThatTheIconChanged) {
 
 TEST_CASE(TeagramFileIconStatePersists) {
 	auto settings = TeagramIconPreferences();
-	CHECK(!ReadTeagramIconFileState(settings).written);
+	CHECK(!ReadTeagramIconFileState(settings).written());
 	WriteTeagramIconFileState(
 		settings, TeagramIconFileStateAfterWrite(Present(0xFFFFFFFFFFFFFFFFULL),
 												 TeagramIconChoice::MugSky));
-	CHECK(ReadTeagramIconFileState(settings).written->digest
+	CHECK(ReadTeagramIconFileState(settings).written()->digest
 		  == 0xFFFFFFFFFFFFFFFFULL);
-	CHECK(ReadTeagramIconFileState(settings).written->choice
+	CHECK(ReadTeagramIconFileState(settings).written()->choice
 		  == TeagramIconChoice::MugSky);
 	WriteTeagramIconFileState(settings, {});
-	CHECK(!ReadTeagramIconFileState(settings).written);
+	CHECK(!ReadTeagramIconFileState(settings).written());
 }
 
 TEST_CASE(TeagramFileIconWrittenBeforeDigestsStaysOwned) {
 	auto settings = TeagramIconPreferences{.fileIconOwned = true};
 	const auto state = ReadTeagramIconFileState(settings);
-	CHECK(state.written.has_value());
-	CHECK(!state.written->digest);
+	CHECK(state.written().has_value());
+	CHECK(!state.written()->digest);
 }
 
 TEST_CASE(TeagramFileIconWithCorruptDigestStaysOwnedWithoutIt) {
@@ -612,8 +617,8 @@ TEST_CASE(TeagramFileIconWithCorruptDigestStaysOwnedWithoutIt) {
 		.fileIconDigest = QByteArray("12x"),
 	};
 	const auto state = ReadTeagramIconFileState(settings);
-	CHECK(state.written.has_value());
-	CHECK(!state.written->digest);
+	CHECK(state.written().has_value());
+	CHECK(!state.written()->digest);
 }
 
 TEST_CASE(TeagramFileIconOnlyAStoredDigestCanBeCorrupt) {
@@ -628,7 +633,77 @@ TEST_CASE(TeagramFileIconOnlyAStoredDigestCanBeCorrupt) {
 	CHECK(corrupt(true, "0"));
 	CHECK(!corrupt(true, ""));
 	CHECK(!corrupt(true, "7"));
-	CHECK(!corrupt(false, "12x"));
+	CHECK(corrupt(false, "12x"));
+	CHECK(!corrupt(false, ""));
+}
+
+TEST_CASE(TeagramIconDigestOfZeroIsUnreadable) {
+	CHECK(PresentTeagramIconDigest(0).kind
+		  == TeagramIconDigestKind::Unreadable);
+}
+
+TEST_CASE(TeagramFileIconBundleChangeFollowsTheWrite) {
+	using Action = TeagramIconFileAction;
+	using Outcome = TeagramIconWriteOutcome;
+	using Change = TeagramIconBundleChange;
+	const auto check
+		= [](Action action, Outcome outcome, Change change, bool reread) {
+			  const auto update = TeagramIconBundleUpdateAfter(
+				  action, outcome, FileIconOwnership::Foreign);
+			  CHECK(update.change == change);
+			  CHECK(update.reread == reread);
+			  CHECK(update.fileIcon == FileIconOwnership::Foreign);
+		  };
+	check(Action::Set, Outcome::Applied, Change::Written, false);
+	check(Action::Clear, Outcome::Applied, Change::Cleared, false);
+	check(Action::Skip, Outcome::NotApplied, Change::None, false);
+	for (const auto action : {Action::Set, Action::Clear}) {
+		check(action, Outcome::NotApplied, Change::None, false);
+		check(action, Outcome::Changed, Change::None, true);
+	}
+}
+
+TEST_CASE(TeagramFileIconBundleChangeIsStored) {
+	auto settings = TeagramIconPreferences();
+	auto reads = 0;
+	const auto store = [&](TeagramIconBundleChange change) {
+		StoreTeagramIconBundleChange(
+			settings, change, TeagramIconChoice::TNavy, [&] {
+				// The digest read finds the write already claimed.
+				CHECK(ReadTeagramIconFileState(settings).written().has_value());
+				++reads;
+			});
+	};
+
+	store(TeagramIconBundleChange::Written);
+	CHECK_EQ(reads, 1);
+	CHECK(!ReadTeagramIconFileState(settings).written()->digest);
+	CHECK(ReadTeagramIconFileState(settings).written()->choice
+		  == TeagramIconChoice::TNavy);
+
+	store(TeagramIconBundleChange::None);
+	CHECK(ReadTeagramIconFileState(settings).written().has_value());
+
+	store(TeagramIconBundleChange::Cleared);
+	CHECK(!ReadTeagramIconFileState(settings).written());
+	CHECK_EQ(reads, 1);
+}
+
+TEST_CASE(TeagramFileIconFlagOfOlderInstallsGoesWithTheIcon) {
+	auto settings = TeagramIconPreferences{.fileIconOwned = true};
+	StoreTeagramIconBundleChange(settings, TeagramIconBundleChange::Cleared,
+								 TeagramIconChoice::TPrimary, [] {});
+	CHECK(!settings.fileIconOwned);
+	CHECK(!ReadTeagramIconFileState(settings).written());
+}
+
+TEST_CASE(TeagramFileIconWriteDoesNotStoreTheFlagOfOlderInstalls) {
+	auto settings = TeagramIconPreferences();
+	WriteTeagramIconFileState(
+		settings,
+		TeagramIconFileStateAfterWrite(Present(7), TeagramIconChoice::TNavy));
+	CHECK(!settings.fileIconOwned);
+	CHECK(ReadTeagramIconFileState(settings).written().has_value());
 }
 
 TEST_CASE(EveryTeagramIconRendersInsideTheMacIconTemplate) {

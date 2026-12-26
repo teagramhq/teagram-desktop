@@ -12,7 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Core {
 enum class QuitReason;
 enum class TeagramIconChoice : int;
-struct TeagramIconFileState;
+class TeagramIconFileState;
 struct TeagramIconDigest;
 struct TeagramIconFileStamp;
 struct TeagramIconBundleUpdate;

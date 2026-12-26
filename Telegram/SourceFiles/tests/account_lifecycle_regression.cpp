@@ -3549,7 +3549,7 @@ RestartDomain(Main::Domain &domain,
 	settings.resetOnLastLogout();
 	auto loggedOut = Core::Settings();
 	loggedOut.addFromSerialized(settings.serialize());
-	const auto kept = Core::ReadTeagramIconFileState(loggedOut).written;
+	const auto kept = Core::ReadTeagramIconFileState(loggedOut).written();
 	if (Core::ReadTeagramIconChoice(loggedOut)
 			!= Core::TeagramIconChoice::MugSignal
 		|| !kept || kept->digest != 7ULL

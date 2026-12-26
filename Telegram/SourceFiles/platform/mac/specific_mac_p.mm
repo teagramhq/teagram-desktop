@@ -287,8 +287,7 @@ namespace {
 		return {Core::TeagramIconDigestKind::Absent};
 	}
 	const auto digest = base::Platform::CurrentCustomAppIconDigest();
-	return (digest && *digest) ? Core::PresentTeagramIconDigest(*digest)
-							   : Core::TeagramIconDigest();
+	return Core::PresentTeagramIconDigest(digest.value_or(0));
 }
 
 } // namespace
@@ -322,18 +321,17 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	const auto choice = stored.value_or(Core::kDefaultTeagramIconChoice);
 	// Nothing to check without a choice or an earlier write.
 	const auto check
-		= !picked && !roundIconActive && (stored || written.written);
+		= !picked && !roundIconActive && (stored || written.written());
 	auto ownership = check ? Core::TeagramFileIconOwnership(current, written)
 						   : Core::FileIconOwnership::Teagram;
 	const auto upToDate
 		= check && stored
 		  && Core::IsTeagramFileIconUpToDate(current, written, *stored);
 	const auto action = Core::TeagramIconFileActionForChoice(
-		stored, writable, written.written.has_value(), roundIconActive,
+		stored, writable, written.written().has_value(), roundIconActive,
 		ownership, picked, upToDate);
 	auto result = QString();
-	auto change = std::optional<Core::TeagramIconFileState>();
-	auto reread = false;
+	auto outcome = Core::TeagramIconWriteOutcome::NotApplied;
 	if (roundIconActive) {
 		result = u"skipped-round-icon"_q;
 	} else if (!writable) {
@@ -360,8 +358,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 												   options:0];
 				result = applied ? u"set"_q : u"set-failed"_q;
 				if (applied) {
-					// The caller reads the digest off the main thread.
-					change = Core::TeagramIconFileStateAfterWrite({}, choice);
+					outcome = Core::TeagramIconWriteOutcome::Applied;
 				}
 			} else {
 				const auto applied =
@@ -370,7 +367,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 												   options:0];
 				result = applied ? u"cleared"_q : u"clear-failed"_q;
 				if (applied) {
-					change = Core::TeagramIconFileState();
+					outcome = Core::TeagramIconWriteOutcome::Applied;
 				}
 			}
 		};
@@ -384,7 +381,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 					if (!Core::WriteTeagramFileIconIfUnchanged(read, stamp,
 															   write)) {
 						result = u"skipped-changed"_q;
-						reread = true;
+						outcome = Core::TeagramIconWriteOutcome::Changed;
 					}
 				});
 		if (!dispatched) {
@@ -394,7 +391,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	LOG(("Teagram icon file: choice=%1 result=%2")
 		.arg(static_cast<int>(choice))
 		.arg(result));
-	return {change, ownership, reread};
+	return Core::TeagramIconBundleUpdateAfter(action, outcome, ownership);
 }
 #endif // OS_MAC_STORE
 
