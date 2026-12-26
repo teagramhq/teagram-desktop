@@ -286,8 +286,9 @@ namespace {
 
 } // namespace
 
-bool HasForeignApplicationBundleIcon(Core::TeagramIconFileState written) {
-	auto result = true;
+std::optional<bool>
+HasForeignApplicationBundleIcon(Core::TeagramIconFileState written) {
+	auto result = std::optional<bool>();
 	(void)Core::MacProtectedPath::DispatchCustomAppIconIfAllowed(
 		QString(), "platform.teagram-icon.state", [&] {
 			result = Core::IsForeignTeagramFileIcon(BundleCustomIconDigest(),
@@ -304,11 +305,13 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	const auto writable = [[NSFileManager defaultManager]
 		isWritableFileAtPath:bundlePath];
 	const auto choice = stored.value_or(Core::kDefaultTeagramIconChoice);
-	const auto foreign = writable && !roundIconActive
-						 && (stored == Core::TeagramIconChoice::MugSignal)
-						 && HasForeignApplicationBundleIcon(written);
+	const auto foreign = (writable && !roundIconActive
+						  && (stored == Core::TeagramIconChoice::MugSignal))
+							 ? HasForeignApplicationBundleIcon(written)
+							 : std::make_optional(false);
 	const auto action = Core::TeagramIconFileActionForChoice(
-		stored, writable, written.owned, roundIconActive, foreign);
+		stored, writable, written.written.has_value(), roundIconActive,
+		foreign);
 	auto result = QString();
 	auto change = std::optional<Core::TeagramIconFileState>();
 	if (roundIconActive) {
@@ -316,7 +319,9 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	} else if (!writable) {
 		result = u"skipped-unwritable"_q;
 	} else if (action == Core::TeagramIconFileAction::Skip) {
-		result = foreign ? u"skipped-foreign"_q : u"skipped-unowned"_q;
+		result = !foreign	? u"skipped-refused"_q
+				 : *foreign ? u"skipped-foreign"_q
+							: u"skipped-unowned"_q;
 	} else {
 		const auto dispatched
 			= Core::MacProtectedPath::DispatchCustomAppIconIfAllowed(
@@ -335,10 +340,12 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 							options:0];
 						result = applied ? u"set"_q : u"set-failed"_q;
 						if (applied) {
-							change = Core::TeagramIconFileState{
-								.owned = true,
-								.digest = BundleCustomIconDigest().value_or(0),
-							};
+							const auto digest = BundleCustomIconDigest();
+							change
+								= Core::TeagramIconFileStateAfterWrite(digest);
+							if (!change->written) {
+								LOG(("Teagram icon file: digest read failed"));
+							}
 						}
 					} else {
 						const auto applied = [[NSWorkspace sharedWorkspace]

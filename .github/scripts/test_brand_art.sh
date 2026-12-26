@@ -7,7 +7,7 @@ telegram_dir="${repo_root}/Telegram"
 # SHA-256 of each Teagram brand file. A mismatch means the file is Telegram's
 # original again, a default place carries another mark, or the art was changed
 # without updating this list. The one-colour files are the design's, byte for
-# byte; the only mug listed is the one the icon picker offers as Mug Signal.
+# byte; the only mugs listed are artwork of the icon picker.
 brand_hashes=(
   "Resources/art/logo_256.png 74b0b04c02fe52cd59bdfda9f89992a605a56c3ba3e5db83e011156c937fc3d4"
   "Resources/art/logo_256_no_margin.png 9e943257c7e931782ca742e6a4a4e3fbb5ebf946bfa145f6450e7f727486fb4e"
@@ -58,6 +58,9 @@ brand_hashes=(
   "Telegram/Images.xcassets/Icon.appiconset/icon512.png 150a1332053249bb1418a3d8e51c74bf7eb8ba9656429da199771337ed1c86d5"
   "Telegram/Images.xcassets/Icon.appiconset/icon512@2x.png e261b9641afb73f49fc2b2b0672f553562722acde93ccef1fde2b747e0c80b72"
   "Resources/art/teagram-app-icon-mug-signal.svg b42c446dd88091710621bb936e2b31ea44b2cea2344b47df0ac37a4855acb16e"
+  "Resources/art/teagram-app-icon-mug-tea.svg c0a4bbca7fcf5e2aefe34de9d1f9388c4aadcfe7e8a532d3a92fac74affb2ff8"
+  "Resources/art/teagram-app-icon-mug-green.svg eacc5cb346476ced0d63162be9113140e8bd3dc2d5d03814c931c54240d0866c"
+  "Resources/art/teagram-app-icon-mug-sky.svg 0206370ec8ac4ce7f1eacab57477f4c71f02bbd760c24e35bf9cf2f78b6ca0d3"
   "Resources/icons/mac_tray_icon.png 518b58b3f21cf5dddf6ddb0fe6280b966526f7256b8cc72b749fb00eae03b12a"
   "Resources/icons/mac_tray_icon@2x.png 11041e55b1ff7b455d1e874ea5f46a14a33ea429d7060e7bf414db0ea125c952"
   "Resources/icons/mac_tray_icon@3x.png 3c0c2d621b06951f426d1fb277e5486b1e4900925d96a04b444c0dea9b962f8f"

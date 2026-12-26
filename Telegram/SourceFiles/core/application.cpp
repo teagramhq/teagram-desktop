@@ -2270,8 +2270,9 @@ void Application::refreshApplicationIcon(Main::Session *session) {
 		const auto dock = TeagramDockIconChoice(
 			stored, appSettings.macRoundIconDigest().has_value(),
 			(stored == TeagramIconChoice::MugSignal)
-				&& Platform::HasForeignApplicationBundleIcon(
-					ReadTeagramIconFileState(appSettings)));
+				? Platform::HasForeignApplicationBundleIcon(
+					  ReadTeagramIconFileState(appSettings))
+				: std::make_optional(false));
 		const auto applied = !support && dock
 							 && Platform::SetApplicationIcon(
 								 Core::RenderTeagramIconImage(*dock));
