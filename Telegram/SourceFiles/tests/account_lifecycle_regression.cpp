@@ -3541,6 +3541,21 @@ RestartDomain(Main::Domain &domain,
 			return false;
 		}
 	}
+	Core::WriteTeagramIconChoice(settings, Core::TeagramIconChoice::MugSignal);
+	Core::WriteTeagramIconFileState(settings,
+									Core::TeagramIconFileStateAfterWrite(
+										Core::PresentTeagramIconDigest(7),
+										Core::TeagramIconChoice::MugSignal));
+	settings.resetOnLastLogout();
+	auto loggedOut = Core::Settings();
+	loggedOut.addFromSerialized(settings.serialize());
+	const auto kept = Core::ReadTeagramIconFileState(loggedOut).written;
+	if (Core::ReadTeagramIconChoice(loggedOut)
+			!= Core::TeagramIconChoice::MugSignal
+		|| !kept || kept->digest != 7ULL
+		|| kept->choice != Core::TeagramIconChoice::MugSignal) {
+		return false;
+	}
 	std::fprintf(stderr,
 				 "Teagram icon choice persistence regression passed.\n");
 	return true;

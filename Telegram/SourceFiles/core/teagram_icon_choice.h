@@ -136,12 +136,14 @@ TeagramFileIconOwnership(TeagramIconDigest current,
 
 // WHY: nobody chose an icon when the choice is empty. On its own Teagram only
 // touches an icon it can tell is its own, while a pick in the settings
-// replaces any icon but the rounded one.
+// replaces any icon but the rounded one. The default is the bundle's own icon,
+// so it takes no custom one, which would break the bundle's strict signature.
 [[nodiscard]] constexpr TeagramIconFileAction
 TeagramIconFileActionForChoice(std::optional<TeagramIconChoice> stored,
 							   bool bundleWritable, bool fileIconOwned,
 							   bool roundIconActive, FileIconOwnership fileIcon,
 							   bool picked, bool upToDate = false) {
+	const auto bundled = !stored || (*stored == kDefaultTeagramIconChoice);
 	if (!bundleWritable || roundIconActive) {
 		return TeagramIconFileAction::Skip;
 	} else if (!picked) {
@@ -150,15 +152,15 @@ TeagramIconFileActionForChoice(std::optional<TeagramIconChoice> stored,
 		case FileIconOwnership::Unknown:
 			return TeagramIconFileAction::Skip;
 		case FileIconOwnership::Teagram:
-			if (upToDate) {
+			if (upToDate && !bundled) {
 				return TeagramIconFileAction::Skip;
 			}
 			break;
 		}
 	}
-	if (!stored) {
-		return fileIconOwned ? TeagramIconFileAction::Clear
-							 : TeagramIconFileAction::Skip;
+	if (bundled) {
+		return (picked || fileIconOwned) ? TeagramIconFileAction::Clear
+										 : TeagramIconFileAction::Skip;
 	}
 	return TeagramIconFileAction::Set;
 }
@@ -282,6 +284,26 @@ inline constexpr auto kTeagramIconChoicePreference
 	= std::string_view("teagram-icon-choice");
 inline constexpr auto kLegacyTeagramIconChoicePreference
 	= std::string_view("teagram-icon-is-t");
+
+inline constexpr auto kTeagramIconPreferences = std::array{
+	kTeagramIconChoicePreference,	  kLegacyTeagramIconChoicePreference,
+	kTeagramIconFileOwnedPreference,  kTeagramIconFileDigestPreference,
+	kTeagramIconFileChoicePreference,
+};
+
+// WHY: the icon belongs to the app, not to an account, and its custom Finder
+// icon stays on the bundle after the last logout.
+template <typename Prefs>
+[[nodiscard]] Prefs TeagramIconPreferencesToKeep(const Prefs &prefs) {
+	auto result = Prefs();
+	for (const auto key : kTeagramIconPreferences) {
+		const auto i = prefs.find(QByteArray(key.data(), key.size()));
+		if (i != prefs.end()) {
+			result.emplace(i->first, i->second);
+		}
+	}
+	return result;
+}
 
 inline constexpr auto kTeagramIconSvgResources = std::array{
 	std::string_view(":/gui/art/teagram-app-icon-mug-signal.svg"),

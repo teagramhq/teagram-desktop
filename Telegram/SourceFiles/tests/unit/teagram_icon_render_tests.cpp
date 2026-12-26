@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <array>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -176,13 +177,71 @@ TEST_CASE(PreviouslySavedMugTeaLoadsAsMugSignal) {
 			 Value(TeagramIconChoice::MugSignal));
 }
 
-TEST_CASE(TeagramFileIconWritesEveryStoredChoice) {
+TEST_CASE(TeagramFileIconWritesEveryStoredNonDefaultChoice) {
 	for (const auto choice : kTeagramIconPickerOrder) {
+		if (choice == kDefaultTeagramIconChoice) {
+			continue;
+		}
 		CHECK_EQ(
 			Value(TeagramIconFileActionForChoice(
 				choice, true, false, false, FileIconOwnership::Teagram, false)),
 			Value(TeagramIconFileAction::Set));
 	}
+}
+
+TEST_CASE(TeagramFileIconIsRemovedWhenTheDefaultIsPickedAgain) {
+	auto settings = TeagramIconPreferences();
+	const auto run = [&](TeagramIconDigest current, bool picked) {
+		const auto stored = ReadStoredTeagramIconChoice(settings);
+		const auto state = ReadTeagramIconFileState(settings);
+		return Value(TeagramIconFileActionForChoice(
+			stored, true, state.written.has_value(), false,
+			TeagramFileIconOwnership(current, state), picked));
+	};
+
+	WriteTeagramIconChoice(settings, TeagramIconChoice::MugSignal);
+	CHECK_EQ(run(kNoIcon, true), Value(TeagramIconFileAction::Set));
+	WriteTeagramIconFileState(
+		settings, TeagramIconFileStateAfterWrite(Present(7),
+												 TeagramIconChoice::MugSignal));
+
+	WriteTeagramIconChoice(settings, TeagramIconChoice::TPrimary);
+	CHECK_EQ(run(Present(7), true), Value(TeagramIconFileAction::Clear));
+	WriteTeagramIconFileState(settings, {});
+
+	// A clean restart.
+	CHECK(ReadStoredTeagramIconChoice(settings) == TeagramIconChoice::TPrimary);
+	CHECK_EQ(run(kNoIcon, false), Value(TeagramIconFileAction::Skip));
+}
+
+TEST_CASE(TeagramFileIconWrittenForTheDefaultIsRemovedAtStartup) {
+	const auto state
+		= TeagramIconFileStateAfterWrite(Present(7), kDefaultTeagramIconChoice);
+	CHECK_EQ(Value(TeagramIconFileActionForChoice(
+				 kDefaultTeagramIconChoice, true, true, false,
+				 TeagramFileIconOwnership(Present(7), state), false,
+				 IsTeagramFileIconUpToDate(Present(7), state,
+										   kDefaultTeagramIconChoice))),
+			 Value(TeagramIconFileAction::Clear));
+}
+
+TEST_CASE(TeagramIconPreferencesSurviveTheLastLogout) {
+	const auto key = [](std::string_view name) {
+		return QByteArray(name.data(), name.size());
+	};
+	auto prefs = std::map<QByteArray, QByteArray>{
+		{key(kTeagramIconChoicePreference), "0"},
+		{key(kLegacyTeagramIconChoicePreference), ""},
+		{key(kTeagramIconFileOwnedPreference), "\x1"},
+		{key(kTeagramIconFileDigestPreference), "7"},
+		{key(kTeagramIconFileChoicePreference), "0"},
+	};
+	const auto icon = prefs;
+	prefs.emplace("account-preference", "1");
+	CHECK(TeagramIconPreferencesToKeep(prefs) == icon);
+	// Nothing appears that was not stored.
+	CHECK(TeagramIconPreferencesToKeep(std::map<QByteArray, QByteArray>())
+			  .empty());
 }
 
 TEST_CASE(TeagramFileIconLeavesTheBundleWithoutStoredChoice) {
@@ -210,7 +269,9 @@ TEST_CASE(TeagramFileIconReplacedByHandIsLeftAloneForEveryChoice) {
 		CHECK(!TeagramDockIconChoice(choice, false, foreign));
 		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, true, false,
 													  foreign, true)),
-				 Value(TeagramIconFileAction::Set));
+				 Value((choice == kDefaultTeagramIconChoice)
+						   ? TeagramIconFileAction::Clear
+						   : TeagramIconFileAction::Set));
 	}
 }
 
@@ -246,11 +307,12 @@ TEST_CASE(TeagramFileIconReplacedByHandComesBackWithOneClickOnItsChoice) {
 
 	previews[0].click();
 	CHECK_EQ(static_cast<int>(actions.size()), 1);
-	CHECK_EQ(actions.back(), Value(TeagramIconFileAction::Set));
+	CHECK_EQ(actions.back(), Value(TeagramIconFileAction::Clear));
 	CHECK(previews[0].selected);
 
 	previews[1].click();
 	CHECK_EQ(static_cast<int>(actions.size()), 2);
+	CHECK_EQ(actions.back(), Value(TeagramIconFileAction::Set));
 	CHECK(!previews[0].selected);
 	CHECK(previews[1].selected);
 	CHECK(ReadStoredTeagramIconChoice(settings) == kTeagramIconPickerOrder[1]);
@@ -338,10 +400,13 @@ TEST_CASE(TeagramFileIconAlreadyWrittenForTheChoiceIsNotRewritten) {
 		const auto upToDate
 			= IsTeagramFileIconUpToDate(Present(7), state, choice);
 		CHECK(upToDate);
-		CHECK_EQ(Value(TeagramIconFileActionForChoice(
-					 choice, true, true, false, FileIconOwnership::Teagram,
-					 false, upToDate)),
-				 Value(TeagramIconFileAction::Skip));
+		// The default is never left written, see the test for its removal.
+		if (choice != kDefaultTeagramIconChoice) {
+			CHECK_EQ(Value(TeagramIconFileActionForChoice(
+						 choice, true, true, false, FileIconOwnership::Teagram,
+						 false, upToDate)),
+					 Value(TeagramIconFileAction::Skip));
+		}
 		CHECK(TeagramDockIconChoice(choice, false, FileIconOwnership::Teagram)
 			  == choice);
 	}
