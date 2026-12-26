@@ -2256,33 +2256,36 @@ void Application::updateApplicationIcon(bool iconPicked) {
 	const auto read = !iconPicked
 					  && !appSettings.macRoundIconDigest().has_value()
 					  && (ReadStoredTeagramIconChoice(appSettings)
-						  || ReadTeagramIconFileState(appSettings).written)
-					  && Platform::ApplicationBundleIconAccessAllowed();
+						  || ReadTeagramIconFileState(appSettings).written);
 	if (read) {
 		const auto path = Platform::ApplicationBundleIconPath();
-		auto apply = crl::guard(
-			this, [=](TeagramIconFileStamp stamp, TeagramIconDigest current) {
-				const auto now = [&] { return ReadTeagramIconFileStamp(path); };
-				switch (CheckTeagramIconRead(request, _teagramIconRequest,
-											 stamp, now)) {
-				case TeagramIconReadResult::Superseded:
-					return;
-				case TeagramIconReadResult::Changed:
-					updateApplicationIcon(false);
-					return;
-				case TeagramIconReadResult::Current:
-					break;
-				}
-				applyTeagramIcon(false, current, stamp);
-				refreshActiveApplicationIcon();
-			});
-		crl::async([path, apply = std::move(apply)]() mutable {
-			const auto stamp = ReadTeagramIconFileStamp(path);
-			const auto current = Platform::ApplicationBundleIconDigest();
-			crl::on_main([=, apply = std::move(apply)]() mutable {
-				apply(stamp, current);
-			});
+		auto apply = crl::guard(this, [=](TeagramIconRead read) {
+			const auto stamp = read.stamp.value_or(TeagramIconFileStamp());
+			const auto now = [&] {
+				return read.stamp ? ReadTeagramIconFileStamp(path) : stamp;
+			};
+			switch (CheckTeagramIconRead(request, _teagramIconRequest, stamp,
+										 now)) {
+			case TeagramIconReadResult::Superseded:
+				return;
+			case TeagramIconReadResult::Changed:
+				updateApplicationIcon(false);
+				return;
+			case TeagramIconReadResult::Current:
+				break;
+			}
+			applyTeagramIcon(false, read.digest, read.stamp);
+			refreshActiveApplicationIcon();
 		});
+		ReadTeagramIconAsync(
+			[](auto &&task) { crl::async(std::forward<decltype(task)>(task)); },
+			[] { return Platform::ApplicationBundleIconAccessAllowed(); },
+			[=] { return ReadTeagramIconFileStamp(path); },
+			[] { return Platform::ApplicationBundleIconDigest(); },
+			[apply = std::move(apply)](TeagramIconRead read) mutable {
+				crl::on_main(
+					[=, apply = std::move(apply)]() mutable { apply(read); });
+			});
 	} else {
 		applyTeagramIcon(iconPicked, TeagramIconDigest(), std::nullopt);
 	}

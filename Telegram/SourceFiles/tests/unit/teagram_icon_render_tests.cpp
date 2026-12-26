@@ -11,10 +11,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <array>
 #include <chrono>
+#include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 #include <QtCore/QByteArray>
 #include <QtCore/QFile>
@@ -91,6 +95,16 @@ struct TeagramIconPreferences {
 constexpr auto Present = PresentTeagramIconDigest;
 constexpr auto kNoIcon = TeagramIconDigest{TeagramIconDigestKind::Absent};
 constexpr auto kUnreadable = TeagramIconDigest();
+
+struct FakeTeagramIconPreview {
+	std::function<void()> click;
+	bool selected = false;
+
+	void setClickedCallback(std::function<void()> callback) {
+		click = std::move(callback);
+	}
+	void setSelected(bool value) { selected = value; }
+};
 
 } // namespace
 
@@ -198,6 +212,48 @@ TEST_CASE(TeagramFileIconReplacedByHandIsLeftAloneForEveryChoice) {
 													  foreign, true)),
 				 Value(TeagramIconFileAction::Set));
 	}
+}
+
+TEST_CASE(TeagramFileIconReplacedByHandComesBackWithOneClickOnItsChoice) {
+	auto settings = TeagramIconPreferences{
+		.savedChoice = Value(TeagramIconChoice::TPrimary),
+		.fileIconOwned = true,
+		.fileIconDigest = QByteArray("7"),
+	};
+	const auto replaced = TeagramFileIconOwnership(
+		Present(8), ReadTeagramIconFileState(settings));
+	const auto action = [&](TeagramIconChoice choice, bool picked) {
+		return Value(TeagramIconFileActionForChoice(choice, true, true, false,
+													replaced, picked));
+	};
+	// Start-up leaves it alone.
+	CHECK_EQ(action(ReadTeagramIconChoice(settings), false),
+			 Value(TeagramIconFileAction::Skip));
+
+	auto previews
+		= std::array<FakeTeagramIconPreview, kTeagramIconPickerChoiceCount>();
+	auto pointers
+		= std::array<FakeTeagramIconPreview *, kTeagramIconPickerChoiceCount>();
+	for (auto index = 0; index != kTeagramIconPickerChoiceCount; ++index) {
+		pointers[index] = &previews[index];
+	}
+	previews[0].selected = true;
+	auto actions = std::vector<int>();
+	ConnectTeagramIconPreviews(pointers, [&](TeagramIconChoice choice) {
+		WriteTeagramIconChoice(settings, choice);
+		actions.push_back(action(choice, true));
+	});
+
+	previews[0].click();
+	CHECK_EQ(static_cast<int>(actions.size()), 1);
+	CHECK_EQ(actions.back(), Value(TeagramIconFileAction::Set));
+	CHECK(previews[0].selected);
+
+	previews[1].click();
+	CHECK_EQ(static_cast<int>(actions.size()), 2);
+	CHECK(!previews[0].selected);
+	CHECK(previews[1].selected);
+	CHECK(ReadStoredTeagramIconChoice(settings) == kTeagramIconPickerOrder[1]);
 }
 
 TEST_CASE(TeagramFileIconThatCannotBeVerifiedIsNotRewritten) {
@@ -389,6 +445,37 @@ TEST_CASE(TeagramIconUnchangedDuringItsReadIsUsed) {
 	CHECK(CheckTeagramIconRead(2, 2, {.size = 1},
 							   [] { return TeagramIconFileStamp{.size = 1}; })
 		  == TeagramIconReadResult::Current);
+}
+
+TEST_CASE(TeagramIconIsCheckedAndReadOnlyByTheWorker) {
+	for (const auto allowed : {true, false}) {
+		auto calls = std::string();
+		auto worker = std::function<void()>();
+		auto result = std::optional<TeagramIconRead>();
+		ReadTeagramIconAsync([&](auto task) { worker = std::move(task); },
+							 [&] {
+								 calls += 'c';
+								 return allowed;
+							 },
+							 [&] {
+								 calls += 's';
+								 return TeagramIconFileStamp{.size = 1};
+							 },
+							 [&] {
+								 calls += 'd';
+								 return Present(7);
+							 },
+							 [&](TeagramIconRead read) { result = read; });
+		CHECK(calls.empty());
+
+		worker();
+		CHECK(calls == (allowed ? "csd" : "c"));
+		CHECK(result.has_value());
+		CHECK(result->stamp.has_value() == allowed);
+		CHECK(result->digest.kind
+			  == (allowed ? TeagramIconDigestKind::Present
+						  : TeagramIconDigestKind::Unreadable));
+	}
 }
 
 TEST_CASE(TeagramFileIconDigestReadLaterVerifiesTheWrite) {

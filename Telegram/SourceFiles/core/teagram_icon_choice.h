@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <array>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 #include <QtCore/QByteArray>
 #include <QtCore/QDateTime>
@@ -213,6 +214,28 @@ CheckTeagramIconRead(int request, int latest, const TeagramIconFileStamp &read,
 							 : TeagramIconReadResult::Changed;
 }
 
+struct TeagramIconRead {
+	// Empty when the protected path policy refused the read.
+	std::optional<TeagramIconFileStamp> stamp;
+	TeagramIconDigest digest;
+};
+
+// WHY: the path check walks to the bundle, and a slow volume can stall it, so
+// it runs where the icon is read.
+template <typename Async, typename Allowed, typename Stamp, typename Digest,
+		  typename Done>
+void ReadTeagramIconAsync(Async &&async, Allowed allowed, Stamp stamp,
+						  Digest digest, Done done) {
+	async([=, done = std::move(done)]() mutable {
+		auto read = TeagramIconRead();
+		if (allowed()) {
+			read.stamp = stamp();
+			read.digest = digest();
+		}
+		done(read);
+	});
+}
+
 [[nodiscard]] inline std::optional<TeagramIconFileState>
 TeagramIconFileStateWithDigest(TeagramIconFileState state,
 							   const TeagramIconFileStamp &written,
@@ -294,6 +317,21 @@ inline constexpr auto kTeagramIconPickerChoiceCount = static_cast<int>(
 			   ? kTeagramIconSvgResources[index]
 			   : kTeagramIconSvgResources[static_cast<int>(
 					 kDefaultTeagramIconChoice)];
+}
+
+// WHY: a click on the selected preview is a pick too, as the bundle's icon can
+// have been replaced since it was picked.
+template <typename Previews, typename Pick>
+void ConnectTeagramIconPreviews(const Previews &previews, Pick pick) {
+	for (auto index = 0; index != kTeagramIconPickerChoiceCount; ++index) {
+		previews[index]->setClickedCallback([=] {
+			for (auto other = 0; other != kTeagramIconPickerChoiceCount;
+				 ++other) {
+				previews[other]->setSelected(other == index);
+			}
+			pick(kTeagramIconPickerOrder[index]);
+		});
+	}
 }
 
 [[nodiscard]] QImage RenderTeagramIconImage(TeagramIconChoice choice);
