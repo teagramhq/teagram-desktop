@@ -2250,6 +2250,9 @@ void Application::updateApplicationIcon(bool iconPicked) {
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 	const auto request = ++_teagramIconRequest;
 	auto &appSettings = settings();
+	if (IsTeagramIconFileDigestCorrupt(appSettings)) {
+		LOG(("Teagram icon file: stored digest is corrupt"));
+	}
 	// An automatic update has to know what the bundle carries. Reading and
 	// hashing it happens off the main thread.
 	const auto read = !iconPicked
@@ -2317,6 +2320,7 @@ void Application::readWrittenTeagramIconDigest() {
 			ReadTeagramIconFileState(appSettings), written,
 			ReadTeagramIconFileStamp(path), digest);
 		if (!state) {
+			LOG(("Teagram icon file: changed before its digest was read"));
 			return;
 		} else if (!state->written->digest) {
 			LOG(("Teagram icon file: digest read failed"));

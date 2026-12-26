@@ -432,6 +432,21 @@ TEST_CASE(TeagramFileIconWithCorruptDigestStaysOwnedWithoutIt) {
 	CHECK(!state.written->digest);
 }
 
+TEST_CASE(TeagramFileIconOnlyAStoredDigestCanBeCorrupt) {
+	const auto corrupt = [](bool owned, const char *digest) {
+		auto settings = TeagramIconPreferences{
+			.fileIconOwned = owned,
+			.fileIconDigest = QByteArray(digest),
+		};
+		return IsTeagramIconFileDigestCorrupt(settings);
+	};
+	CHECK(corrupt(true, "12x"));
+	CHECK(corrupt(true, "0"));
+	CHECK(!corrupt(true, ""));
+	CHECK(!corrupt(true, "7"));
+	CHECK(!corrupt(false, "12x"));
+}
+
 TEST_CASE(EveryTeagramIconRendersInsideTheMacIconTemplate) {
 	CHECK_EQ(kTeagramIconChoiceCount, 12);
 	for (auto index = 0; index != kTeagramIconChoiceCount; ++index) {

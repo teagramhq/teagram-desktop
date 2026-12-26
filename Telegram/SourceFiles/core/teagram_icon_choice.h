@@ -351,6 +351,15 @@ ReadTeagramIconFileState(Settings &settings) {
 			: std::nullopt);
 }
 
+// Older builds stored no digest, so only a stored one can be corrupt.
+template <typename Settings>
+[[nodiscard]] bool IsTeagramIconFileDigestCorrupt(Settings &settings) {
+	const auto stored = settings.template readPref<QByteArray>(
+		kTeagramIconFileDigestPreference);
+	const auto state = ReadTeagramIconFileState(settings);
+	return !stored.isEmpty() && state.written && !state.written->digest;
+}
+
 template <typename Settings>
 void WriteTeagramIconFileState(Settings &settings, TeagramIconFileState state) {
 	const auto &written = state.written;
