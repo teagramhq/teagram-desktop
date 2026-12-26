@@ -61,8 +61,6 @@ enum class FileIconOwnership : int {
 	Teagram,
 	Foreign,
 	Unknown,
-	// Replaced since it was read, so it has to be read again.
-	Changed,
 };
 
 // The icon the app bundle itself carries.
@@ -110,6 +108,8 @@ struct TeagramIconBundleUpdate {
 	// Empty when nothing was written to or removed from the bundle.
 	std::optional<TeagramIconFileState> written;
 	FileIconOwnership fileIcon = FileIconOwnership::Unknown;
+	// The icon was replaced since it was read, so it has to be read again.
+	bool reread = false;
 };
 
 [[nodiscard]] constexpr FileIconOwnership
@@ -148,7 +148,6 @@ TeagramIconFileActionForChoice(std::optional<TeagramIconChoice> stored,
 		switch (fileIcon) {
 		case FileIconOwnership::Foreign:
 		case FileIconOwnership::Unknown:
-		case FileIconOwnership::Changed:
 			return TeagramIconFileAction::Skip;
 		case FileIconOwnership::Teagram:
 			if (upToDate) {
@@ -256,7 +255,6 @@ TeagramDockIconChoice(std::optional<TeagramIconChoice> stored,
 	}
 	switch (fileIcon) {
 	case FileIconOwnership::Foreign:
-	case FileIconOwnership::Changed:
 		return std::nullopt;
 	case FileIconOwnership::Teagram:
 	case FileIconOwnership::Unknown:
@@ -269,11 +267,14 @@ TeagramDockIconChoice(std::optional<TeagramIconChoice> stored,
 template <typename Reread>
 void UpdateTeagramDockIcon(std::optional<TeagramIconChoice> &dock,
 						   std::optional<TeagramIconChoice> stored,
-						   bool roundIconActive, FileIconOwnership fileIcon,
+						   bool roundIconActive,
+						   const TeagramIconBundleUpdate &update,
 						   Reread &&reread) {
-	dock = TeagramDockIconChoice(stored, roundIconActive, fileIcon);
-	if (fileIcon == FileIconOwnership::Changed) {
+	if (update.reread) {
+		dock = std::nullopt;
 		reread();
+	} else {
+		dock = TeagramDockIconChoice(stored, roundIconActive, update.fileIcon);
 	}
 }
 

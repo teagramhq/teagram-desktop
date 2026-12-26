@@ -2309,7 +2309,7 @@ void Application::applyTeagramIcon(bool iconPicked, TeagramIconDigest current,
 			readWrittenTeagramIconDigest();
 		}
 	}
-	UpdateTeagramDockIcon(_teagramDockIcon, stored, round, update.fileIcon,
+	UpdateTeagramDockIcon(_teagramDockIcon, stored, round, update,
 						  [&] { updateApplicationIcon(false); });
 }
 

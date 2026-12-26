@@ -333,6 +333,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 		ownership, picked, upToDate);
 	auto result = QString();
 	auto change = std::optional<Core::TeagramIconFileState>();
+	auto reread = false;
 	if (roundIconActive) {
 		result = u"skipped-round-icon"_q;
 	} else if (!writable) {
@@ -383,7 +384,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 					if (!Core::WriteTeagramFileIconIfUnchanged(read, stamp,
 															   write)) {
 						result = u"skipped-changed"_q;
-						ownership = Core::FileIconOwnership::Changed;
+						reread = true;
 					}
 				});
 		if (!dispatched) {
@@ -393,7 +394,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	LOG(("Teagram icon file: choice=%1 result=%2")
 		.arg(static_cast<int>(choice))
 		.arg(result));
-	return {change, ownership};
+	return {change, ownership, reread};
 }
 #endif // OS_MAC_STORE
 
