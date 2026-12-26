@@ -73,8 +73,6 @@ inline constexpr auto kTeagramIconFileChoicePreference
 	= std::string_view("teagram-icon-file-choice");
 
 struct TeagramIconFileWrite {
-	// Empty when the digest was not recorded: an earlier build wrote the icon,
-	// or the digest could not be read or parsed.
 	std::optional<unsigned long long> digest;
 	// The choice the icon was drawn for, empty when that was not recorded.
 	std::optional<TeagramIconChoice> choice;
@@ -162,8 +160,7 @@ TeagramIconFileActionForChoice(std::optional<TeagramIconChoice> stored,
 	return TeagramIconFileAction::Set;
 }
 
-// Changes when the icon file is rewritten, replaced or removed. Unlike reading
-// the icon, taking it is cheap enough for the main thread.
+// Cheap enough for the main thread, unlike reading the icon.
 struct TeagramIconFileStamp {
 	QDateTime modified;
 	QDateTime changed;
@@ -181,8 +178,9 @@ ReadTeagramIconFileStamp(const QString &path) {
 			   : TeagramIconFileStamp();
 }
 
-// The digest an automatic write was decided on can be old by then, so the icon
-// file is checked again right before it. A pick has read nothing to compare.
+// WHY: the digest an automatic write was decided on can be old by then, so the
+// icon file is checked again right before it. A pick has read nothing to
+// compare.
 template <typename Stamp, typename Write>
 [[nodiscard]] bool
 WriteTeagramFileIconIfUnchanged(const std::optional<TeagramIconFileStamp> &read,
@@ -212,8 +210,6 @@ CheckTeagramIconRead(int request, int latest, const TeagramIconFileStamp &read,
 							 : TeagramIconReadResult::Changed;
 }
 
-// The digest of a write is read later. An icon that changed since the write
-// may not be the written one, so it is left unverified.
 [[nodiscard]] inline std::optional<TeagramIconFileState>
 TeagramIconFileStateWithDigest(TeagramIconFileState state,
 							   const TeagramIconFileStamp &written,
@@ -225,8 +221,6 @@ TeagramIconFileStateWithDigest(TeagramIconFileState state,
 	return TeagramIconFileStateAfterWrite(digest, state.written->choice);
 }
 
-// The choice to show in the Dock while running, empty to leave the Dock with
-// the icon of the bundle.
 [[nodiscard]] constexpr std::optional<TeagramIconChoice>
 TeagramDockIconChoice(std::optional<TeagramIconChoice> stored,
 					  bool roundIconActive, FileIconOwnership fileIcon) {

@@ -491,8 +491,7 @@ private:
 	QList<QUrl> _urlsToOpen;
 
 	std::optional<base::Timer> _saveSettingsTimer;
-	// Decided when the bundle icon is updated, so switching accounts reads
-	// nothing from the disk.
+	// Cached so that switching accounts reads nothing from the disk.
 	std::optional<TeagramIconChoice> _teagramDockIcon;
 	// Drops the icon read of a request that a newer one has replaced.
 	int _teagramIconRequest = 0;

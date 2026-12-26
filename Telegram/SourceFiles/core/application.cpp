@@ -2253,8 +2253,6 @@ void Application::updateApplicationIcon(bool iconPicked) {
 	if (IsTeagramIconFileDigestCorrupt(appSettings)) {
 		LOG(("Teagram icon file: stored digest is corrupt"));
 	}
-	// An automatic update has to know what the bundle carries. Reading and
-	// hashing it happens off the main thread.
 	const auto read = !iconPicked
 					  && !appSettings.macRoundIconDigest().has_value()
 					  && (ReadStoredTeagramIconChoice(appSettings)
