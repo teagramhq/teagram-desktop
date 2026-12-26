@@ -117,6 +117,11 @@ class ScreenshotProtection;
 class Settings;
 class Tray;
 
+enum class TeagramIconChoice : int;
+struct TeagramIconFileStamp;
+class TeagramIconDigest;
+enum class FileIconOwnership : int;
+
 enum class LaunchState {
 	Running,
 	QuitRequested,
@@ -342,6 +347,7 @@ public:
 	void postponeCall(FnMut<void()> &&callable);
 	void refreshGlobalProxy();
 	void refreshApplicationIcon();
+	void applyPickedApplicationIcon();
 
 	void quitPreventFinished();
 
@@ -390,6 +396,13 @@ private:
 	void showAccount(not_null<Main::Account*> account);
 	void processCreatedWindow(not_null<Window::Controller*> window);
 	void refreshApplicationIcon(Main::Session *session);
+	void updateApplicationIcon(bool iconPicked);
+	void refreshActiveApplicationIcon();
+#if defined Q_OS_MAC && !defined OS_MAC_STORE
+	void applyTeagramIcon(bool iconPicked, TeagramIconDigest current,
+						  std::optional<TeagramIconFileStamp> read);
+	void readWrittenTeagramIconDigest();
+#endif // Q_OS_MAC && !OS_MAC_STORE
 
 	friend void QuitAttempt();
 	void quitDelayed();
@@ -479,6 +492,11 @@ private:
 	QList<QUrl> _urlsToOpen;
 
 	std::optional<base::Timer> _saveSettingsTimer;
+	// Cached so that switching accounts reads nothing from the disk.
+	std::optional<TeagramIconChoice> _teagramDockIcon;
+	std::optional<FileIconOwnership> _teagramIconOwnership;
+	// Drops the icon read of a request that a newer one has replaced.
+	int _teagramIconRequest = 0;
 
 	struct LeaveFilter {
 		std::vector<QPointer<QWidget>> registered;

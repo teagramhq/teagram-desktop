@@ -2242,17 +2242,100 @@ void Application::quitDelayed() {
 	}
 }
 
-void Application::refreshApplicationIcon() {
+void Application::refreshApplicationIcon() { updateApplicationIcon(false); }
+
+void Application::applyPickedApplicationIcon() { updateApplicationIcon(true); }
+
+void Application::updateApplicationIcon(bool iconPicked) {
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
+	const auto request = ++_teagramIconRequest;
 	auto &appSettings = settings();
-	if (const auto fileIconOwned = Platform::UpdateApplicationBundleIcon(
-			ReadTeagramIconChoice(appSettings),
-			ReadTeagramIconFileOwned(appSettings),
-			appSettings.macRoundIconDigest().has_value())) {
-		WriteTeagramIconFileOwned(appSettings, *fileIconOwned);
-		saveSettingsDelayed();
+	if (IsTeagramIconFileDigestCorrupt(appSettings)) {
+		LOG(("Teagram icon file: stored digest is corrupt"));
+	}
+	const auto read = NeedsTeagramIconRead(
+		ReadStoredTeagramIconChoice(appSettings),
+		ReadTeagramIconFileState(appSettings),
+		appSettings.macRoundIconDigest().has_value(), iconPicked);
+	if (read) {
+		const auto path = Platform::ApplicationBundleIconPath();
+		auto apply = crl::guard(this, [=](TeagramIconRead read) {
+			const auto stamp = read.stamp.value_or(TeagramIconFileStamp());
+			const auto now = [&] {
+				return read.stamp ? ReadTeagramIconFileStamp(path) : stamp;
+			};
+			switch (CheckTeagramIconRead(request, _teagramIconRequest, stamp,
+										 now)) {
+			case TeagramIconReadResult::Superseded:
+				return;
+			case TeagramIconReadResult::Changed:
+				updateApplicationIcon(iconPicked);
+				return;
+			case TeagramIconReadResult::Current:
+				break;
+			}
+			applyTeagramIcon(iconPicked, read.digest, read.stamp);
+			refreshActiveApplicationIcon();
+		});
+		ReadTeagramIconAsync(
+			[](auto &&task) { crl::async(std::forward<decltype(task)>(task)); },
+			[] { return Platform::ApplicationBundleIconAccessAllowed(); },
+			[=] { return ReadTeagramIconFileStamp(path); },
+			[] { return Platform::ApplicationBundleIconDigest(); },
+			[apply = std::move(apply)](TeagramIconRead read) mutable {
+				crl::on_main(
+					[=, apply = std::move(apply)]() mutable { apply(read); });
+			});
+	} else {
+		applyTeagramIcon(iconPicked, TeagramIconDigest(), std::nullopt);
 	}
 #endif // Q_OS_MAC && !OS_MAC_STORE
+	refreshActiveApplicationIcon();
+}
+
+#if defined Q_OS_MAC && !defined OS_MAC_STORE
+void Application::applyTeagramIcon(bool iconPicked, TeagramIconDigest current,
+								   std::optional<TeagramIconFileStamp> read) {
+	auto &appSettings = settings();
+	const auto stored = ReadStoredTeagramIconChoice(appSettings);
+	const auto round
+		= IsTeagramRoundIconActive(appSettings.macRoundIconDigest(), current);
+	const auto update = Platform::UpdateApplicationBundleIcon(
+		stored, ReadTeagramIconFileState(appSettings), round, iconPicked,
+		current, read);
+	_teagramIconOwnership = update.fileIcon;
+	StoreTeagramIconBundleChange(appSettings, update.change,
+								 stored.value_or(kDefaultTeagramIconChoice),
+								 [&] { readWrittenTeagramIconDigest(); });
+	UpdateTeagramDockIcon(_teagramDockIcon, stored, round, update,
+						  [&] { updateApplicationIcon(iconPicked); });
+}
+
+void Application::readWrittenTeagramIconDigest() {
+	const auto path = Platform::ApplicationBundleIconPath();
+	const auto written = ReadTeagramIconFileStamp(path);
+	auto apply = crl::guard(this, [=](TeagramIconDigest digest) {
+		auto &appSettings = settings();
+		const auto state = TeagramIconFileStateWithDigest(
+			ReadTeagramIconFileState(appSettings), written,
+			ReadTeagramIconFileStamp(path), digest);
+		if (!state) {
+			LOG(("Teagram icon file: changed before its digest was read"));
+			return;
+		} else if (!state->digest()) {
+			LOG(("Teagram icon file: digest read failed"));
+		}
+		WriteTeagramIconFileState(appSettings, *state);
+	});
+	crl::async([apply = std::move(apply)]() mutable {
+		const auto digest = Platform::ApplicationBundleIconDigest();
+		crl::on_main(
+			[=, apply = std::move(apply)]() mutable { apply(digest); });
+	});
+}
+#endif // Q_OS_MAC && !OS_MAC_STORE
+
+void Application::refreshActiveApplicationIcon() {
 	const auto session = (domain().started() && domain().active().sessionExists())
 		? &domain().active().session()
 		: nullptr;
@@ -2265,14 +2348,17 @@ void Application::refreshApplicationIcon(Main::Session *session) {
 	auto icon = Window::CreateIcon(session, Platform::IsMac());
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 	if constexpr (Platform::IsMac()) {
-		const auto choice = ReadTeagramIconChoice(settings());
-		const auto custom
-			= !support && (choice != TeagramIconChoice::MugSignal);
-		const auto applied = custom
-							 && Platform::SetApplicationIcon(
-								 Core::RenderTeagramIconImage(choice));
-		LOG(("Teagram icon: choice=%1 applied=%2")
-				.arg(static_cast<int>(choice))
+		const auto applied
+			= !support && _teagramDockIcon
+			  && Platform::SetApplicationIcon(
+				  Core::RenderTeagramIconImage(*_teagramDockIcon));
+		// -1 until the bundle's icon was looked at.
+		const auto ownership = _teagramIconOwnership
+								   ? static_cast<int>(*_teagramIconOwnership)
+								   : -1;
+		LOG(("Teagram icon: choice=%1 ownership=%2 applied=%3")
+				.arg(static_cast<int>(ReadTeagramIconChoice(settings())))
+				.arg(ownership)
 				.arg(applied ? 1 : 0));
 		if (applied) {
 			return;

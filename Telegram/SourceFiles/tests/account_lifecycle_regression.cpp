@@ -3504,7 +3504,16 @@ RestartDomain(Main::Domain &domain,
 
 [[nodiscard]] bool TeagramIconChoicePersistsAcrossSettingsReload() {
 	auto settings = Core::Settings();
-	if (Core::ReadTeagramIconChoice(settings)
+	if (Core::ReadStoredTeagramIconChoice(settings)
+		|| Core::ReadTeagramIconChoice(settings)
+			   != Core::TeagramIconChoice::TPrimary) {
+		return false;
+	}
+	auto legacyMug = Core::Settings();
+	legacyMug.writePref<bool>(Core::kLegacyTeagramIconChoicePreference, false);
+	auto legacyMugReloaded = Core::Settings();
+	legacyMugReloaded.addFromSerialized(legacyMug.serialize());
+	if (Core::ReadTeagramIconChoice(legacyMugReloaded)
 		!= Core::TeagramIconChoice::MugSignal) {
 		return false;
 	}
@@ -3531,6 +3540,21 @@ RestartDomain(Main::Domain &domain,
 		if (Core::ReadTeagramIconChoice(reloaded) != choice) {
 			return false;
 		}
+	}
+	Core::WriteTeagramIconChoice(settings, Core::TeagramIconChoice::MugSignal);
+	Core::WriteTeagramIconFileState(settings,
+									Core::TeagramIconFileStateAfterWrite(
+										Core::TeagramIconDigest::Present(7),
+										Core::TeagramIconChoice::MugSignal));
+	settings.resetOnLastLogout();
+	auto loggedOut = Core::Settings();
+	loggedOut.addFromSerialized(settings.serialize());
+	const auto kept = Core::ReadTeagramIconFileState(loggedOut);
+	if (Core::ReadTeagramIconChoice(loggedOut)
+			!= Core::TeagramIconChoice::MugSignal
+		|| kept.digest() != 7ULL
+		|| kept.choice() != Core::TeagramIconChoice::MugSignal) {
+		return false;
 	}
 	std::fprintf(stderr,
 				 "Teagram icon choice persistence regression passed.\n");

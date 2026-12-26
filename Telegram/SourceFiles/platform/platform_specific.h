@@ -12,6 +12,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Core {
 enum class QuitReason;
 enum class TeagramIconChoice : int;
+class TeagramIconFileState;
+class TeagramIconDigest;
+struct TeagramIconFileStamp;
+struct TeagramIconBundleUpdate;
 } // namespace Core
 
 namespace Data {
@@ -55,10 +59,19 @@ enum class SystemSettingsType {
 void SetApplicationIcon(const QIcon &icon);
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 [[nodiscard]] bool SetApplicationIcon(const QImage &image);
-[[nodiscard]] std::optional<bool> UpdateApplicationBundleIcon(
-	Core::TeagramIconChoice choice,
-	bool fileIconOwned,
-	bool roundIconActive);
+// The file that holds the bundle's custom icon, there or not.
+[[nodiscard]] QString ApplicationBundleIconPath();
+// Reads and hashes the bundle's custom icon, so call it off the main thread.
+[[nodiscard]] Core::TeagramIconDigest ApplicationBundleIconDigest();
+// False when the protected path policy keeps Teagram from the bundle's icon.
+[[nodiscard]] bool ApplicationBundleIconAccessAllowed();
+// A written icon comes back without a digest, for the caller to read later.
+[[nodiscard]] Core::TeagramIconBundleUpdate
+UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
+							Core::TeagramIconFileState written,
+							bool roundIconActive, bool picked,
+							Core::TeagramIconDigest current,
+							std::optional<Core::TeagramIconFileStamp> read);
 #endif
 [[nodiscard]] QString SingleInstanceLocalServerName(const QString &hash,
 													QString *errorMessage
