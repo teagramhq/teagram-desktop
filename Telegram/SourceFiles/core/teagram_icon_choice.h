@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <string_view>
 
 #include <QtCore/QByteArray>
+#include <QtCore/QDateTime>
+#include <QtCore/QFileInfo>
 
 class QImage;
 
@@ -126,6 +128,25 @@ IsForeignTeagramFileIcon(std::optional<unsigned long long> current,
 							 : TeagramIconFileAction::Skip;
 	}
 	return TeagramIconFileAction::Set;
+}
+
+// Changes when the icon file is rewritten, replaced or removed. Unlike reading
+// the icon, taking it is cheap enough for the main thread.
+struct TeagramIconFileStamp {
+	QDateTime modified;
+	QDateTime changed;
+	qint64 size = 0;
+
+	bool operator==(const TeagramIconFileStamp &) const = default;
+};
+
+[[nodiscard]] inline TeagramIconFileStamp
+ReadTeagramIconFileStamp(const QString &path) {
+	const auto info = QFileInfo(path);
+	return info.exists()
+			   ? TeagramIconFileStamp{info.lastModified(),
+									  info.metadataChangeTime(), info.size()}
+			   : TeagramIconFileStamp();
 }
 
 // The digest an automatic write was decided on can be old by then, so the icon

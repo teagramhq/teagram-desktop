@@ -10,11 +10,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/teagram_icon_choice.h"
 
 #include <array>
+#include <chrono>
 #include <optional>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 
 #include <QtCore/QByteArray>
+#include <QtCore/QFile>
+#include <QtCore/QTemporaryDir>
 #include <QtGui/QColor>
 #include <QtGui/QImage>
 
@@ -314,6 +318,28 @@ TEST_CASE(TeagramFileIconPickIsWrittenWithoutReading) {
 		[&] { ++writes; }));
 	CHECK_EQ(reads, 0);
 	CHECK_EQ(writes, 1);
+}
+
+TEST_CASE(TeagramFileIconStampTellsThatTheIconChanged) {
+	const auto directory = QTemporaryDir();
+	const auto path = directory.filePath(QString::fromLatin1("Icon"));
+	const auto write = [&](const QByteArray &content) {
+		// Past the granularity of the file times.
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		auto file = QFile(path);
+		CHECK(file.open(QIODevice::WriteOnly));
+		CHECK_EQ(file.write(content), content.size());
+	};
+	const auto none = ReadTeagramIconFileStamp(path);
+	write("teagram");
+	const auto own = ReadTeagramIconFileStamp(path);
+	CHECK(own != none);
+	CHECK(own == ReadTeagramIconFileStamp(path));
+	// The same size, as another icon can have.
+	write("another");
+	CHECK(own != ReadTeagramIconFileStamp(path));
+	CHECK(QFile::remove(path));
+	CHECK(ReadTeagramIconFileStamp(path) == none);
 }
 
 TEST_CASE(TeagramFileIconStatePersists) {

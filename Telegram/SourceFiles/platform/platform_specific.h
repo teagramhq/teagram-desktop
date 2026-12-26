@@ -57,6 +57,8 @@ enum class SystemSettingsType {
 void SetApplicationIcon(const QIcon &icon);
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 [[nodiscard]] bool SetApplicationIcon(const QImage &image);
+// The file that holds the bundle's custom icon, there or not.
+[[nodiscard]] QString ApplicationBundleIconPath();
 // Reads and hashes the bundle's custom icon, so call it off the main thread.
 // Zero without one, empty when it can't be read.
 [[nodiscard]] std::optional<uint64> ApplicationBundleIconDigest();

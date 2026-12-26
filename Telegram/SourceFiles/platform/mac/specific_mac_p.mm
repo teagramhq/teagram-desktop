@@ -276,15 +276,25 @@ bool SetApplicationIcon(const QImage &image) {
 #ifndef OS_MAC_STORE
 namespace {
 
-[[nodiscard]] std::optional<uint64> BundleCustomIconDigest() {
-	NSString *icon = [[[NSBundle mainBundle] bundlePath]
+[[nodiscard]] NSString *BundleCustomIconPath() {
+	return [[[NSBundle mainBundle] bundlePath]
 		stringByAppendingPathComponent:@"Icon\r"];
+}
+
+[[nodiscard]] std::optional<uint64> BundleCustomIconDigest() {
+	NSString *icon = BundleCustomIconPath();
 	return [[NSFileManager defaultManager] fileExistsAtPath:icon]
 			   ? base::Platform::CurrentCustomAppIconDigest()
 			   : std::make_optional(uint64(0));
 }
 
 } // namespace
+
+QString ApplicationBundleIconPath() {
+	@autoreleasepool {
+		return NS2QString(BundleCustomIconPath());
+	}
+}
 
 std::optional<uint64> ApplicationBundleIconDigest() {
 	@autoreleasepool {

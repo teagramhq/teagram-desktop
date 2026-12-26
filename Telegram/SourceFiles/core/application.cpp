@@ -2258,16 +2258,25 @@ void Application::updateApplicationIcon(bool iconPicked) {
 						  || ReadTeagramIconFileState(appSettings).written)
 					  && Platform::ApplicationBundleIconAccessAllowed();
 	if (read) {
-		auto apply = crl::guard(this, [=](std::optional<uint64> current) {
-			if (request == _teagramIconRequest) {
-				applyTeagramIcon(false, current);
-				refreshActiveApplicationIcon();
+		const auto path = Platform::ApplicationBundleIconPath();
+		auto apply = crl::guard(this, [=](TeagramIconFileStamp stamp,
+										  std::optional<uint64> current) {
+			if (request != _teagramIconRequest) {
+				return;
+			} else if (stamp != ReadTeagramIconFileStamp(path)) {
+				// The icon changed while it was being read.
+				updateApplicationIcon(false);
+				return;
 			}
+			applyTeagramIcon(false, current);
+			refreshActiveApplicationIcon();
 		});
-		crl::async([apply = std::move(apply)]() mutable {
+		crl::async([path, apply = std::move(apply)]() mutable {
+			const auto stamp = ReadTeagramIconFileStamp(path);
 			const auto current = Platform::ApplicationBundleIconDigest();
-			crl::on_main(
-				[=, apply = std::move(apply)]() mutable { apply(current); });
+			crl::on_main([=, apply = std::move(apply)]() mutable {
+				apply(stamp, current);
+			});
 		});
 	} else {
 		applyTeagramIcon(iconPicked, std::nullopt);
