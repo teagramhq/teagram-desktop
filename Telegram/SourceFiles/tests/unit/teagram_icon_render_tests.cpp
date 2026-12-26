@@ -338,6 +338,28 @@ TEST_CASE(TeagramFileIconPickIsWrittenWithoutAComparison) {
 	CHECK_EQ(writes, 1);
 }
 
+TEST_CASE(TeagramIconReadOfAReplacedRequestIsDropped) {
+	auto stamps = 0;
+	const auto result = CheckTeagramIconRead(1, 2, {.size = 1}, [&] {
+		++stamps;
+		return TeagramIconFileStamp{.size = 2};
+	});
+	CHECK(result == TeagramIconReadResult::Superseded);
+	CHECK_EQ(stamps, 0);
+}
+
+TEST_CASE(TeagramIconChangedDuringItsReadIsReadAgain) {
+	CHECK(CheckTeagramIconRead(2, 2, {.size = 1},
+							   [] { return TeagramIconFileStamp{.size = 2}; })
+		  == TeagramIconReadResult::Changed);
+}
+
+TEST_CASE(TeagramIconUnchangedDuringItsReadIsUsed) {
+	CHECK(CheckTeagramIconRead(2, 2, {.size = 1},
+							   [] { return TeagramIconFileStamp{.size = 1}; })
+		  == TeagramIconReadResult::Current);
+}
+
 TEST_CASE(TeagramFileIconDigestReadLaterVerifiesTheWrite) {
 	const auto claimed = TeagramIconFileStateAfterWrite(
 		kUnreadable, TeagramIconChoice::MugSignal);

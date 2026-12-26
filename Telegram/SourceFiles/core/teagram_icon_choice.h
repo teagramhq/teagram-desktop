@@ -194,6 +194,24 @@ WriteTeagramFileIconIfUnchanged(const std::optional<TeagramIconFileStamp> &read,
 	return true;
 }
 
+enum class TeagramIconReadResult : int {
+	Superseded,
+	Changed,
+	Current,
+};
+
+// A newer request reads the icon for itself, so an older read never retries.
+template <typename Stamp>
+[[nodiscard]] TeagramIconReadResult
+CheckTeagramIconRead(int request, int latest, const TeagramIconFileStamp &read,
+					 Stamp &&stamp) {
+	if (request != latest) {
+		return TeagramIconReadResult::Superseded;
+	}
+	return (read == stamp()) ? TeagramIconReadResult::Current
+							 : TeagramIconReadResult::Changed;
+}
+
 // The digest of a write is read later. An icon that changed since the write
 // may not be the written one, so it is left unverified.
 [[nodiscard]] inline std::optional<TeagramIconFileState>

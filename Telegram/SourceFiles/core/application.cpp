@@ -2261,12 +2261,16 @@ void Application::updateApplicationIcon(bool iconPicked) {
 		const auto path = Platform::ApplicationBundleIconPath();
 		auto apply = crl::guard(
 			this, [=](TeagramIconFileStamp stamp, TeagramIconDigest current) {
-				if (request != _teagramIconRequest) {
+				const auto now = [&] { return ReadTeagramIconFileStamp(path); };
+				switch (CheckTeagramIconRead(request, _teagramIconRequest,
+											 stamp, now)) {
+				case TeagramIconReadResult::Superseded:
 					return;
-				} else if (stamp != ReadTeagramIconFileStamp(path)) {
-					// The icon changed while it was being read.
+				case TeagramIconReadResult::Changed:
 					updateApplicationIcon(false);
 					return;
+				case TeagramIconReadResult::Current:
+					break;
 				}
 				applyTeagramIcon(false, current, stamp);
 				refreshActiveApplicationIcon();
