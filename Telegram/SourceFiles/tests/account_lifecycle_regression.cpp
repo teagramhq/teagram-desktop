@@ -5335,8 +5335,8 @@ template <typename Condition>
 		u"tg://settings/MY-PROFILE/ARCHIVED-POSTS"_q,
 	};
 	const auto sameUserId
-		= stock->session().uniqueId() == pinned->session().uniqueId()
-		  && pinned->session().uniqueId() == blocked->session().uniqueId();
+		= stock->session().userId() == pinned->session().userId()
+		  && pinned->session().userId() == blocked->session().userId();
 	const auto stockPaidSupported = stock->session().paidFeaturesSupported();
 	const auto customPaidUnsupported
 		= !pinned->session().paidFeaturesSupported();
@@ -7386,8 +7386,8 @@ AcceptedMiniAppOpens(not_null<Main::Session *> session,
 	const auto restoreActive
 		= gsl::finally([&] { app.domain().activate(activeAtStart); });
 	const auto sameIdentity
-		= stock->session().uniqueId() == pinned->session().uniqueId()
-		  && stock->session().uniqueId() == blocked->session().uniqueId();
+		= stock->session().userId() == pinned->session().userId()
+		  && stock->session().userId() == blocked->session().userId();
 	const auto channelId = ChannelId(1251);
 	const auto accessHash = uint64(125100);
 	const auto username = u"regression_boost"_q;
@@ -18187,7 +18187,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 							   std::make_unique<Main::SessionSettings>())) {
 		return failPrerequisite("could not create the pinned test session");
 	}
-	if (stock->session().uniqueId() != pinned->session().uniqueId()) {
+	if (stock->session().userId() != pinned->session().userId()) {
 		return failPrerequisite(
 			"stock and pinned sessions did not share the same user id");
 	}
@@ -18446,7 +18446,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return failPrerequisite(
 			"previous-session teardown fixture was not blocked and paused");
 	}
-	if (discarded->session().uniqueId() != stock->session().uniqueId()) {
+	if (discarded->session().userId() != stock->session().userId()) {
 		return failPrerequisite(
 			"previous-session teardown fixture did not share the stock user "
 			"id");
