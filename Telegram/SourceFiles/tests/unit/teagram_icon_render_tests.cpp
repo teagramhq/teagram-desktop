@@ -650,13 +650,12 @@ TEST_CASE(TeagramFileIconBundleChangeFollowsTheWrite) {
 	using Action = TeagramIconFileAction;
 	using Outcome = TeagramIconWriteOutcome;
 	using Change = TeagramIconBundleChange;
-	const auto check
-		= [](Action action, Outcome outcome, Change change) {
-			  const auto update = TeagramIconBundleUpdateAfter(
-				  action, outcome, FileIconOwnership::Foreign);
-			  CHECK(update.change == change);
-			  CHECK(update.fileIcon == FileIconOwnership::Foreign);
-		  };
+	const auto check = [](Action action, Outcome outcome, Change change) {
+		const auto update = TeagramIconBundleUpdateAfter(
+			action, outcome, FileIconOwnership::Foreign);
+		CHECK(update.change == change);
+		CHECK(update.fileIcon == FileIconOwnership::Foreign);
+	};
 	check(Action::Set, Outcome::Applied, Change::Written);
 	check(Action::Clear, Outcome::Applied, Change::Cleared);
 	check(Action::Skip, Outcome::NotApplied, Change::None);
