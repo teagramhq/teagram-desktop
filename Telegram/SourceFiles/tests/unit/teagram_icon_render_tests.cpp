@@ -316,10 +316,34 @@ TEST_CASE(TeagramFileIconSetWhileItsReadIsPendingIsNotOverwritten) {
 	CHECK_EQ(writes, 0);
 }
 
-TEST_CASE(TeagramFileIconChangedBeforeItsWriteKeepsTheDockOffTheChoice) {
+TEST_CASE(TeagramFileIconChangedBeforeItsWriteIsReadAgain) {
 	for (const auto choice : kTeagramIconPickerOrder) {
-		CHECK(
-			!TeagramDockIconChoice(choice, false, FileIconOwnership::Changed));
+		auto dock = std::make_optional(choice);
+		auto rereads = 0;
+		UpdateTeagramDockIcon(dock, choice, false, FileIconOwnership::Changed,
+							  [&] {
+								  CHECK(!dock);
+								  ++rereads;
+							  });
+		CHECK_EQ(rereads, 1);
+		CHECK(!dock);
+	}
+}
+
+TEST_CASE(TeagramDockIconIsSetWithoutAnotherRead) {
+	for (const auto ownership : {
+			 FileIconOwnership::Teagram,
+			 FileIconOwnership::Unknown,
+			 FileIconOwnership::Foreign,
+		 }) {
+		auto dock = std::optional<TeagramIconChoice>();
+		auto rereads = 0;
+		UpdateTeagramDockIcon(dock, TeagramIconChoice::TNavy, false, ownership,
+							  [&] { ++rereads; });
+		CHECK_EQ(rereads, 0);
+		CHECK(dock
+			  == TeagramDockIconChoice(TeagramIconChoice::TNavy, false,
+									   ownership));
 	}
 }
 

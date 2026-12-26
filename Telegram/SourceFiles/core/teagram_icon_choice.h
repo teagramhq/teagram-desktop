@@ -242,6 +242,18 @@ TeagramDockIconChoice(std::optional<TeagramIconChoice> stored,
 	return stored;
 }
 
+// WHY: a replaced icon leaves the Dock without a choice until it is read again.
+template <typename Reread>
+void UpdateTeagramDockIcon(std::optional<TeagramIconChoice> &dock,
+						   std::optional<TeagramIconChoice> stored,
+						   bool roundIconActive, FileIconOwnership fileIcon,
+						   Reread &&reread) {
+	dock = TeagramDockIconChoice(stored, roundIconActive, fileIcon);
+	if (fileIcon == FileIconOwnership::Changed) {
+		reread();
+	}
+}
+
 inline constexpr auto kTeagramIconChoicePreference
 	= std::string_view("teagram-icon-choice");
 inline constexpr auto kLegacyTeagramIconChoicePreference
