@@ -278,6 +278,44 @@ TEST_CASE(TeagramFileIconIsWrittenWhenItIsNotTheOneForTheChoice) {
 									 TeagramIconChoice::TNavy));
 }
 
+TEST_CASE(TeagramFileIconSetWhileItsReadIsPendingIsNotOverwritten) {
+	const auto state
+		= TeagramIconFileStateAfterWrite(7, TeagramIconChoice::TNavy);
+	// Teagram's own icon at the time of the read, another one since.
+	auto current = std::make_optional(7ULL);
+	auto writes = 0;
+	const auto written = WriteTeagramFileIconIfUnchanged(
+		current, false, [] { return std::make_optional(8ULL); },
+		[&] { ++writes; });
+	CHECK(!written);
+	CHECK_EQ(writes, 0);
+	CHECK(IsForeignTeagramFileIcon(current, state) == true);
+}
+
+TEST_CASE(TeagramFileIconUnchangedSinceItsReadIsWritten) {
+	auto current = std::make_optional(7ULL);
+	auto writes = 0;
+	CHECK(WriteTeagramFileIconIfUnchanged(
+		current, false, [] { return std::make_optional(7ULL); },
+		[&] { ++writes; }));
+	CHECK_EQ(writes, 1);
+}
+
+TEST_CASE(TeagramFileIconPickIsWrittenWithoutReading) {
+	auto current = std::optional<unsigned long long>();
+	auto reads = 0;
+	auto writes = 0;
+	CHECK(WriteTeagramFileIconIfUnchanged(
+		current, true,
+		[&] {
+			++reads;
+			return std::make_optional(8ULL);
+		},
+		[&] { ++writes; }));
+	CHECK_EQ(reads, 0);
+	CHECK_EQ(writes, 1);
+}
+
 TEST_CASE(TeagramFileIconStatePersists) {
 	auto settings = TeagramIconPreferences();
 	CHECK(!ReadTeagramIconFileState(settings).written);

@@ -128,6 +128,24 @@ IsForeignTeagramFileIcon(std::optional<unsigned long long> current,
 	return TeagramIconFileAction::Set;
 }
 
+// The digest an automatic write was decided on can be old by then, so the icon
+// is read again right before it. A changed icon drops the write and replaces
+// `current`. A pick writes without reading.
+template <typename Read, typename Write>
+[[nodiscard]] bool
+WriteTeagramFileIconIfUnchanged(std::optional<unsigned long long> &current,
+								bool picked, Read &&read, Write &&write) {
+	if (!picked) {
+		const auto fresh = read();
+		if (fresh != current) {
+			current = fresh;
+			return false;
+		}
+	}
+	write();
+	return true;
+}
+
 // The choice to show in the Dock while running, empty to leave the Dock with
 // the icon of the bundle.
 [[nodiscard]] constexpr std::optional<TeagramIconChoice>

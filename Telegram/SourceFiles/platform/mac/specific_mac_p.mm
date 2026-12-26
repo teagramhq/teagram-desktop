@@ -309,9 +309,8 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	// Nothing to check without a choice or an earlier write.
 	const auto check
 		= !picked && !roundIconActive && (stored || written.written);
-	const auto foreign = check
-							 ? Core::IsForeignTeagramFileIcon(current, written)
-							 : std::make_optional(false);
+	auto foreign = check ? Core::IsForeignTeagramFileIcon(current, written)
+						 : std::make_optional(false);
 	const auto upToDate
 		= check && stored
 		  && Core::IsTeagramFileIconUpToDate(current, written, *stored);
@@ -330,39 +329,47 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 				 : *foreign ? u"skipped-foreign"_q
 							: u"skipped-unowned"_q;
 	} else {
+		const auto write = [&] {
+			if (action == Core::TeagramIconFileAction::Set) {
+				const auto image = Core::RenderTeagramIconImage(choice);
+				auto *native = Q2NSImage(image);
+				if (!native) {
+					result = u"image-conversion-failed"_q;
+					return;
+				}
+				[native setSize:NSMakeSize(512, 512)];
+				const auto applied =
+					[[NSWorkspace sharedWorkspace] setIcon:native
+												   forFile:bundlePath
+												   options:0];
+				result = applied ? u"set"_q : u"set-failed"_q;
+				if (applied) {
+					const auto digest = BundleCustomIconDigest();
+					change
+						= Core::TeagramIconFileStateAfterWrite(digest, choice);
+					if (!change->written->digest) {
+						LOG(("Teagram icon file: digest read failed"));
+					}
+				}
+			} else {
+				const auto applied =
+					[[NSWorkspace sharedWorkspace] setIcon:nil
+												   forFile:bundlePath
+												   options:0];
+				result = applied ? u"cleared"_q : u"clear-failed"_q;
+				if (applied) {
+					change = Core::TeagramIconFileState();
+				}
+			}
+		};
 		const auto dispatched
 			= Core::MacProtectedPath::DispatchCustomAppIconIfAllowed(
 				QString(), "platform.teagram-icon", [&] {
-					if (action == Core::TeagramIconFileAction::Set) {
-						const auto image = Core::RenderTeagramIconImage(choice);
-						auto *native = Q2NSImage(image);
-						if (!native) {
-							result = u"image-conversion-failed"_q;
-							return;
-						}
-						[native setSize:NSMakeSize(512, 512)];
-						const auto applied = [[NSWorkspace sharedWorkspace]
-							setIcon:native
-							forFile:bundlePath
-							options:0];
-						result = applied ? u"set"_q : u"set-failed"_q;
-						if (applied) {
-							const auto digest = BundleCustomIconDigest();
-							change = Core::TeagramIconFileStateAfterWrite(
-								digest, choice);
-							if (!change->written->digest) {
-								LOG(("Teagram icon file: digest read failed"));
-							}
-						}
-					} else {
-						const auto applied = [[NSWorkspace sharedWorkspace]
-							setIcon:nil
-							forFile:bundlePath
-							options:0];
-						result = applied ? u"cleared"_q : u"clear-failed"_q;
-						if (applied) {
-							change = Core::TeagramIconFileState();
-						}
+					if (!Core::WriteTeagramFileIconIfUnchanged(
+							current, picked, BundleCustomIconDigest, write)) {
+						result = u"skipped-changed"_q;
+						foreign
+							= Core::IsForeignTeagramFileIcon(current, written);
 					}
 				});
 		if (!dispatched) {
