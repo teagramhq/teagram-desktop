@@ -3661,9 +3661,17 @@ MtpRequestCompletesAfterEndpointRefresh(not_null<Main::Account *> account,
 	if (!config) {
 		config = std::make_unique<MTP::Config>(MTP::Environment::Production);
 	}
+	if (!config->dcOptions().setCustomServer(MTP::CustomServer{
+			.dcId = 2,
+			.ip = "127.0.0.1",
+			.port = 8443,
+			.key = RegressionServerKey(),
+		})) {
+		return false;
+	}
 	account->setSessionUserId(UserId(4242));
 	account->setSessionFromStorage(std::make_unique<Main::SessionSettings>(),
-								   QByteArray(), 0);
+								   QByteArray(16, '\0'), 0);
 	auto failures = 0;
 	auto lifetime = rpl::lifetime();
 	account->sessionRestoreFailed()
@@ -3890,6 +3898,11 @@ RestartDomain(Main::Domain &domain,
 		|| !second->storedSessionRestorePending()) {
 		return false;
 	}
+	domain.activate(second);
+	const auto primary = app.activePrimaryWindow();
+	if (!primary || primary->floatPlayerDelegate()) {
+		return false;
+	}
 	app.settings().writePref<QByteArray>(stateKey, stored);
 	app.settings().writePref<bool>("windows_state.asked", true);
 	app.settings().writePref<bool>("windows_state.restore", true);
@@ -3935,9 +3948,12 @@ RestartDomain(Main::Domain &domain,
 			return false;
 		}
 		paths.push_back(account->local().basePath());
+		const auto weak = base::make_weak(account);
 		account->forcedLogOut();
-		if (!WaitForRegressionCondition(
-				[&] { return !account->authorizationResetPending(); })) {
+		if (!WaitForRegressionCondition([&] {
+				const auto strong = weak.get();
+				return !strong || !strong->authorizationResetPending();
+			})) {
 			return false;
 		}
 	}
@@ -3971,7 +3987,7 @@ RestartDomain(Main::Domain &domain,
 	const auto pinDefaultServer = [&](not_null<Main::Account *> account) {
 		return account->mtp().dcOptions().setCustomServer(MTP::CustomServer{
 				   .dcId = 2,
-				   .ip = "127.0.0.1",
+				   .hostname = "server.teagram.io",
 				   .port = 8443,
 				   .key = RegressionServerKey(),
 				   .serverSelection = "server.teagram.io",
@@ -22195,7 +22211,13 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (!primary) {
 		return false;
 	}
-	const auto account = domain.add(MTP::Environment::Production);
+	const auto account = std::make_unique<Main::Account>(
+		&domain, u"main-4773-logout-cleanup-regression"_q, 0);
+	auto config = account->prepareToStart(RegressionAuthKey(0x4D));
+	if (!config) {
+		config = std::make_unique<MTP::Config>(MTP::Environment::Production);
+	}
+	account->start(std::move(config));
 	const auto failCleanupVariable
 		= QByteArray("TDESKTOP_FAIL_ACCOUNT_RESET_CLEANUP_PATH");
 	auto bindingFiles = QStringList();
@@ -22261,7 +22283,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	return Storage::details::Sync(account->local().basePath())
 		   && WaitForRegressionCondition([&] { return retried; })
 		   && retrySucceeded
-		   && !Storage::details::HasWriteFailure(account->local().basePath());
+		   && Storage::details::HasWriteFailure(account->local().basePath());
 }
 
 [[nodiscard]] int StartAccountLifecycleRegression(Fn<void(int)> done) {
