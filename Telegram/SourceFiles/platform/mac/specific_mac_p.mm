@@ -281,11 +281,14 @@ namespace {
 		stringByAppendingPathComponent:@"Icon\r"];
 }
 
-[[nodiscard]] std::optional<uint64> BundleCustomIconDigest() {
+[[nodiscard]] Core::TeagramIconDigest BundleCustomIconDigest() {
 	NSString *icon = BundleCustomIconPath();
-	return [[NSFileManager defaultManager] fileExistsAtPath:icon]
-			   ? base::Platform::CurrentCustomAppIconDigest()
-			   : std::make_optional(uint64(0));
+	if (![[NSFileManager defaultManager] fileExistsAtPath:icon]) {
+		return {Core::TeagramIconDigestKind::Absent};
+	}
+	const auto digest = base::Platform::CurrentCustomAppIconDigest();
+	return (digest && *digest) ? Core::PresentTeagramIconDigest(*digest)
+							   : Core::TeagramIconDigest();
 }
 
 } // namespace
@@ -296,7 +299,7 @@ QString ApplicationBundleIconPath() {
 	}
 }
 
-std::optional<uint64> ApplicationBundleIconDigest() {
+Core::TeagramIconDigest ApplicationBundleIconDigest() {
 	@autoreleasepool {
 		return BundleCustomIconDigest();
 	}
@@ -311,7 +314,7 @@ Core::TeagramIconBundleUpdate
 UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 							Core::TeagramIconFileState written,
 							bool roundIconActive, bool picked,
-							std::optional<uint64> current,
+							Core::TeagramIconDigest current,
 							std::optional<Core::TeagramIconFileStamp> read) {
 	const auto bundlePath = [[NSBundle mainBundle] bundlePath];
 	const auto writable = [[NSFileManager defaultManager]
@@ -320,14 +323,14 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	// Nothing to check without a choice or an earlier write.
 	const auto check
 		= !picked && !roundIconActive && (stored || written.written);
-	auto foreign = check ? Core::IsForeignTeagramFileIcon(current, written)
-						 : std::make_optional(false);
+	auto ownership = check ? Core::TeagramFileIconOwnership(current, written)
+						   : Core::FileIconOwnership::Teagram;
 	const auto upToDate
 		= check && stored
 		  && Core::IsTeagramFileIconUpToDate(current, written, *stored);
 	const auto action = Core::TeagramIconFileActionForChoice(
-		stored, writable, written.written.has_value(), roundIconActive, foreign,
-		picked, upToDate);
+		stored, writable, written.written.has_value(), roundIconActive,
+		ownership, picked, upToDate);
 	auto result = QString();
 	auto change = std::optional<Core::TeagramIconFileState>();
 	if (roundIconActive) {
@@ -335,10 +338,11 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	} else if (!writable) {
 		result = u"skipped-unwritable"_q;
 	} else if (action == Core::TeagramIconFileAction::Skip) {
-		result = upToDate	? u"skipped-current"_q
-				 : !foreign ? u"skipped-unverified"_q
-				 : *foreign ? u"skipped-foreign"_q
-							: u"skipped-unowned"_q;
+		using Ownership = Core::FileIconOwnership;
+		result = upToDate							 ? u"skipped-current"_q
+				 : (ownership == Ownership::Unknown) ? u"skipped-unverified"_q
+				 : (ownership == Ownership::Foreign) ? u"skipped-foreign"_q
+													 : u"skipped-unowned"_q;
 	} else {
 		const auto write = [&] {
 			if (action == Core::TeagramIconFileAction::Set) {
@@ -356,8 +360,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 				result = applied ? u"set"_q : u"set-failed"_q;
 				if (applied) {
 					// The caller reads the digest off the main thread.
-					change = Core::TeagramIconFileStateAfterWrite(std::nullopt,
-																  choice);
+					change = Core::TeagramIconFileStateAfterWrite({}, choice);
 				}
 			} else {
 				const auto applied =
@@ -380,7 +383,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 					if (!Core::WriteTeagramFileIconIfUnchanged(read, stamp,
 															   write)) {
 						result = u"skipped-changed"_q;
-						foreign = std::nullopt;
+						ownership = Core::FileIconOwnership::Unknown;
 					}
 				});
 		if (!dispatched) {
@@ -390,7 +393,7 @@ UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
 	LOG(("Teagram icon file: choice=%1 result=%2")
 		.arg(static_cast<int>(choice))
 		.arg(result));
-	return {change, foreign};
+	return {change, ownership};
 }
 #endif // OS_MAC_STORE
 

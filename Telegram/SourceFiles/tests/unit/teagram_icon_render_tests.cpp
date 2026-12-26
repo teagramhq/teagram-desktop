@@ -84,6 +84,14 @@ struct TeagramIconPreferences {
 	return static_cast<int>(action);
 }
 
+[[nodiscard]] int Value(FileIconOwnership ownership) {
+	return static_cast<int>(ownership);
+}
+
+constexpr auto Present = PresentTeagramIconDigest;
+constexpr auto kNoIcon = TeagramIconDigest{TeagramIconDigestKind::Absent};
+constexpr auto kUnreadable = TeagramIconDigest();
+
 } // namespace
 
 TEST_CASE(TeagramIconPickerListsTPrimaryFirst) {
@@ -156,25 +164,28 @@ TEST_CASE(PreviouslySavedMugTeaLoadsAsMugSignal) {
 
 TEST_CASE(TeagramFileIconWritesEveryStoredChoice) {
 	for (const auto choice : kTeagramIconPickerOrder) {
-		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, false,
-													  false, false, false)),
-				 Value(TeagramIconFileAction::Set));
+		CHECK_EQ(
+			Value(TeagramIconFileActionForChoice(
+				choice, true, false, false, FileIconOwnership::Teagram, false)),
+			Value(TeagramIconFileAction::Set));
 	}
 }
 
 TEST_CASE(TeagramFileIconLeavesTheBundleWithoutStoredChoice) {
-	CHECK_EQ(Value(TeagramIconFileActionForChoice(std::nullopt, true, false,
-												  false, false, false)),
+	CHECK_EQ(Value(TeagramIconFileActionForChoice(
+				 std::nullopt, true, false, false, FileIconOwnership::Teagram,
+				 false)),
 			 Value(TeagramIconFileAction::Skip));
-	CHECK_EQ(Value(TeagramIconFileActionForChoice(std::nullopt, true, true,
-												  false, false, false)),
+	CHECK_EQ(Value(TeagramIconFileActionForChoice(
+				 std::nullopt, true, true, false, FileIconOwnership::Teagram,
+				 false)),
 			 Value(TeagramIconFileAction::Clear));
 }
 
 TEST_CASE(TeagramFileIconReplacedByHandIsLeftAloneForEveryChoice) {
-	const auto foreign
-		= IsForeignTeagramFileIcon(8, TeagramIconFileStateAfterWrite(7));
-	CHECK(foreign == true);
+	const auto foreign = TeagramFileIconOwnership(
+		Present(8), TeagramIconFileStateAfterWrite(Present(7)));
+	CHECK_EQ(Value(foreign), Value(FileIconOwnership::Foreign));
 	CHECK_EQ(Value(TeagramIconFileActionForChoice(std::nullopt, true, true,
 												  false, foreign, false)),
 			 Value(TeagramIconFileAction::Skip));
@@ -191,9 +202,9 @@ TEST_CASE(TeagramFileIconReplacedByHandIsLeftAloneForEveryChoice) {
 
 TEST_CASE(TeagramFileIconThatCannotBeVerifiedIsNotRewritten) {
 	// The digest read failed after a write, then the icon was replaced by hand.
-	const auto foreign = IsForeignTeagramFileIcon(
-		8, TeagramIconFileStateAfterWrite(std::nullopt));
-	CHECK(!foreign.has_value());
+	const auto foreign = TeagramFileIconOwnership(
+		Present(8), TeagramIconFileStateAfterWrite(kUnreadable));
+	CHECK_EQ(Value(foreign), Value(FileIconOwnership::Unknown));
 	for (const auto choice : kTeagramIconPickerOrder) {
 		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, true, false,
 													  foreign, false)),
@@ -208,77 +219,90 @@ TEST_CASE(TeagramFileIconSkipsWhenRoundIconOwnsBundle) {
 			 std::optional(TeagramIconChoice::MugSignal),
 			 std::optional(TeagramIconChoice::MugGreen),
 		 }) {
-		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, true, true,
-													  false, true)),
-				 Value(TeagramIconFileAction::Skip));
+		CHECK_EQ(
+			Value(TeagramIconFileActionForChoice(
+				choice, true, true, true, FileIconOwnership::Teagram, true)),
+			Value(TeagramIconFileAction::Skip));
 	}
 }
 
 TEST_CASE(TeagramFileIconSkipsWhenBundleIsNotWritable) {
-	CHECK_EQ(
-		Value(TeagramIconFileActionForChoice(TeagramIconChoice::MugSignal,
-											 false, false, false, false, true)),
-		Value(TeagramIconFileAction::Skip));
+	CHECK_EQ(Value(TeagramIconFileActionForChoice(
+				 TeagramIconChoice::MugSignal, false, false, false,
+				 FileIconOwnership::Teagram, true)),
+			 Value(TeagramIconFileAction::Skip));
 }
 
 TEST_CASE(TeagramFileIconTellsForeignIconsFromItsOwn) {
 	const auto none = TeagramIconFileState();
-	const auto written = TeagramIconFileStateAfterWrite(7);
+	const auto written = TeagramIconFileStateAfterWrite(Present(7));
 	const auto writtenBefore = TeagramIconFileState{TeagramIconFileWrite()};
-	CHECK(IsForeignTeagramFileIcon(0, none) == false);
-	CHECK(IsForeignTeagramFileIcon(0, written) == false);
-	CHECK(IsForeignTeagramFileIcon(7, none) == true);
-	CHECK(IsForeignTeagramFileIcon(7, written) == false);
-	CHECK(IsForeignTeagramFileIcon(8, written) == true);
-	CHECK(!IsForeignTeagramFileIcon(8, writtenBefore).has_value());
-	CHECK(!IsForeignTeagramFileIcon(std::nullopt, written).has_value());
+	const auto check = [](TeagramIconDigest current, TeagramIconFileState state,
+						  FileIconOwnership expected) {
+		CHECK_EQ(Value(TeagramFileIconOwnership(current, state)),
+				 Value(expected));
+	};
+	check(kNoIcon, none, FileIconOwnership::Teagram);
+	check(kNoIcon, written, FileIconOwnership::Teagram);
+	check(Present(7), none, FileIconOwnership::Foreign);
+	check(Present(7), written, FileIconOwnership::Teagram);
+	check(Present(8), written, FileIconOwnership::Foreign);
+	check(Present(8), writtenBefore, FileIconOwnership::Unknown);
+	check(kUnreadable, written, FileIconOwnership::Unknown);
 }
 
 TEST_CASE(TeagramFileIconIsClaimedWhenItsDigestCannotBeRead) {
-	for (const auto digest : {
-			 std::optional<unsigned long long>(),
-			 std::optional(0ULL),
-		 }) {
+	for (const auto digest : {kUnreadable, kNoIcon}) {
 		const auto state = TeagramIconFileStateAfterWrite(digest);
 		CHECK(state.written.has_value());
 		CHECK(!state.written->digest);
 	}
-	CHECK(TeagramIconFileStateAfterWrite(7).written->digest == 7ULL);
+	CHECK(TeagramIconFileStateAfterWrite(Present(7)).written->digest == 7ULL);
 }
 
 TEST_CASE(TeagramDockIconFollowsTheStoredChoice) {
-	CHECK(!TeagramDockIconChoice(std::nullopt, false, false));
+	CHECK(!TeagramDockIconChoice(std::nullopt, false,
+								 FileIconOwnership::Teagram));
 	for (const auto choice : kTeagramIconPickerOrder) {
-		CHECK(TeagramDockIconChoice(choice, false, false) == choice);
-		CHECK(TeagramDockIconChoice(choice, false, std::nullopt) == choice);
+		CHECK(TeagramDockIconChoice(choice, false, FileIconOwnership::Teagram)
+			  == choice);
+		CHECK(TeagramDockIconChoice(choice, false, FileIconOwnership::Unknown)
+			  == choice);
 	}
-	CHECK(!TeagramDockIconChoice(TeagramIconChoice::MugSignal, true, false));
-	CHECK(TeagramDockIconChoice(TeagramIconChoice::TNavy, true, false)
+	CHECK(!TeagramDockIconChoice(TeagramIconChoice::MugSignal, true,
+								 FileIconOwnership::Teagram));
+	CHECK(TeagramDockIconChoice(TeagramIconChoice::TNavy, true,
+								FileIconOwnership::Teagram)
 		  == TeagramIconChoice::TNavy);
 }
 
 TEST_CASE(TeagramFileIconAlreadyWrittenForTheChoiceIsNotRewritten) {
 	for (const auto choice : kTeagramIconPickerOrder) {
-		const auto state = TeagramIconFileStateAfterWrite(7, choice);
-		const auto upToDate = IsTeagramFileIconUpToDate(7, state, choice);
+		const auto state = TeagramIconFileStateAfterWrite(Present(7), choice);
+		const auto upToDate
+			= IsTeagramFileIconUpToDate(Present(7), state, choice);
 		CHECK(upToDate);
-		CHECK_EQ(Value(TeagramIconFileActionForChoice(choice, true, true, false,
-													  false, false, upToDate)),
+		CHECK_EQ(Value(TeagramIconFileActionForChoice(
+					 choice, true, true, false, FileIconOwnership::Teagram,
+					 false, upToDate)),
 				 Value(TeagramIconFileAction::Skip));
-		CHECK(TeagramDockIconChoice(choice, false, false) == choice);
+		CHECK(TeagramDockIconChoice(choice, false, FileIconOwnership::Teagram)
+			  == choice);
 	}
 }
 
 TEST_CASE(TeagramFileIconIsWrittenWhenItIsNotTheOneForTheChoice) {
 	const auto state
-		= TeagramIconFileStateAfterWrite(7, TeagramIconChoice::TNavy);
+		= TeagramIconFileStateAfterWrite(Present(7), TeagramIconChoice::TNavy);
 	// A pick whose write failed leaves the icon of the previous choice.
-	CHECK(!IsTeagramFileIconUpToDate(7, state, TeagramIconChoice::MugSignal));
+	CHECK(!IsTeagramFileIconUpToDate(Present(7), state,
+									 TeagramIconChoice::MugSignal));
 	// The app was replaced, so the bundle carries no custom icon.
-	CHECK(!IsTeagramFileIconUpToDate(0, state, TeagramIconChoice::TNavy));
-	CHECK(!IsTeagramFileIconUpToDate(std::nullopt, state,
+	CHECK(!IsTeagramFileIconUpToDate(kNoIcon, state, TeagramIconChoice::TNavy));
+	CHECK(!IsTeagramFileIconUpToDate(kUnreadable, state,
 									 TeagramIconChoice::TNavy));
-	CHECK(!IsTeagramFileIconUpToDate(7, TeagramIconFileStateAfterWrite(7),
+	CHECK(!IsTeagramFileIconUpToDate(Present(7),
+									 TeagramIconFileStateAfterWrite(Present(7)),
 									 TeagramIconChoice::TNavy));
 }
 
@@ -316,19 +340,21 @@ TEST_CASE(TeagramFileIconPickIsWrittenWithoutAComparison) {
 
 TEST_CASE(TeagramFileIconDigestReadLaterVerifiesTheWrite) {
 	const auto claimed = TeagramIconFileStateAfterWrite(
-		std::nullopt, TeagramIconChoice::MugSignal);
+		kUnreadable, TeagramIconChoice::MugSignal);
 	const auto stamp = TeagramIconFileStamp{.size = 1};
-	const auto state = TeagramIconFileStateWithDigest(claimed, stamp, stamp, 7);
+	const auto state
+		= TeagramIconFileStateWithDigest(claimed, stamp, stamp, Present(7));
 	CHECK(state.has_value());
-	CHECK(IsTeagramFileIconUpToDate(7, *state, TeagramIconChoice::MugSignal));
+	CHECK(IsTeagramFileIconUpToDate(Present(7), *state,
+									TeagramIconChoice::MugSignal));
 }
 
 TEST_CASE(TeagramFileIconReplacedBeforeItsDigestReadStaysUnverified) {
 	const auto claimed = TeagramIconFileStateAfterWrite(
-		std::nullopt, TeagramIconChoice::MugSignal);
-	CHECK(
-		!TeagramIconFileStateWithDigest(claimed, {.size = 1}, {.size = 2}, 8));
-	CHECK(!TeagramIconFileStateWithDigest({}, {}, {}, 8));
+		kUnreadable, TeagramIconChoice::MugSignal);
+	CHECK(!TeagramIconFileStateWithDigest(claimed, {.size = 1}, {.size = 2},
+										  Present(8)));
+	CHECK(!TeagramIconFileStateWithDigest({}, {}, {}, Present(8)));
 }
 
 TEST_CASE(TeagramFileIconStampTellsThatTheIconChanged) {
@@ -357,7 +383,7 @@ TEST_CASE(TeagramFileIconStatePersists) {
 	auto settings = TeagramIconPreferences();
 	CHECK(!ReadTeagramIconFileState(settings).written);
 	WriteTeagramIconFileState(
-		settings, TeagramIconFileStateAfterWrite(0xFFFFFFFFFFFFFFFFULL,
+		settings, TeagramIconFileStateAfterWrite(Present(0xFFFFFFFFFFFFFFFFULL),
 												 TeagramIconChoice::MugSky));
 	CHECK(ReadTeagramIconFileState(settings).written->digest
 		  == 0xFFFFFFFFFFFFFFFFULL);

@@ -40,6 +40,28 @@ enum class TeagramIconFileAction : int {
 	Clear,
 };
 
+enum class TeagramIconDigestKind : int {
+	Absent,
+	Present,
+	Unreadable,
+};
+
+struct TeagramIconDigest {
+	TeagramIconDigestKind kind = TeagramIconDigestKind::Unreadable;
+	unsigned long long value = 0;
+};
+
+[[nodiscard]] constexpr TeagramIconDigest
+PresentTeagramIconDigest(unsigned long long value) {
+	return {TeagramIconDigestKind::Present, value};
+}
+
+enum class FileIconOwnership : int {
+	Teagram,
+	Foreign,
+	Unknown,
+};
+
 // The icon the app bundle itself carries.
 inline constexpr auto kDefaultTeagramIconChoice = TeagramIconChoice::TPrimary;
 
@@ -63,67 +85,77 @@ struct TeagramIconFileState {
 	std::optional<TeagramIconFileWrite> written;
 };
 
-// A write is claimed even when its digest can't be read. That icon can't be
-// verified later, so only a new pick replaces it.
+// Claimed even without a digest, so that a new pick can still replace it.
 [[nodiscard]] constexpr TeagramIconFileState
-TeagramIconFileStateAfterWrite(std::optional<unsigned long long> digest,
+TeagramIconFileStateAfterWrite(TeagramIconDigest digest,
 							   std::optional<TeagramIconChoice> choice
 							   = std::nullopt) {
-	if (!digest || !*digest) {
+	if (digest.kind != TeagramIconDigestKind::Present) {
 		return {TeagramIconFileWrite{std::nullopt, choice}};
 	}
-	return {TeagramIconFileWrite{digest, choice}};
+	return {TeagramIconFileWrite{digest.value, choice}};
 }
 
 // Whether the bundle already carries the icon written for this choice.
 [[nodiscard]] constexpr bool
-IsTeagramFileIconUpToDate(std::optional<unsigned long long> current,
-						  TeagramIconFileState state,
+IsTeagramFileIconUpToDate(TeagramIconDigest current, TeagramIconFileState state,
 						  TeagramIconChoice choice) {
-	return current && state.written && (state.written->digest == current)
+	return (current.kind == TeagramIconDigestKind::Present) && state.written
+		   && (state.written->digest == current.value)
 		   && (state.written->choice == choice);
 }
 
 struct TeagramIconBundleUpdate {
 	// Empty when nothing was written to or removed from the bundle.
 	std::optional<TeagramIconFileState> written;
-	// Whether the bundle carries an icon that Teagram did not write, empty when
-	// that can't be verified.
-	std::optional<bool> foreignIcon;
+	FileIconOwnership fileIcon = FileIconOwnership::Unknown;
 };
 
-// The current digest is zero without a custom icon and empty when one is
-// there but can't be read. The answer is empty when ownership can't be
-// verified: the icon can't be read or its digest was never recorded.
-[[nodiscard]] constexpr std::optional<bool>
-IsForeignTeagramFileIcon(std::optional<unsigned long long> current,
+[[nodiscard]] constexpr FileIconOwnership
+TeagramFileIconOwnership(TeagramIconDigest current,
 						 TeagramIconFileState state) {
-	if (!current) {
-		return std::nullopt;
-	} else if (!*current) {
-		return false;
-	} else if (!state.written) {
-		return true;
+	switch (current.kind) {
+	case TeagramIconDigestKind::Absent:
+		return FileIconOwnership::Teagram;
+	case TeagramIconDigestKind::Unreadable:
+		return FileIconOwnership::Unknown;
+	case TeagramIconDigestKind::Present:
+		break;
+	}
+	if (!state.written) {
+		return FileIconOwnership::Foreign;
 	}
 	const auto &digest = state.written->digest;
 	if (!digest) {
-		return std::nullopt;
+		return FileIconOwnership::Unknown;
 	}
-	return *digest != *current;
+	return (*digest == current.value) ? FileIconOwnership::Teagram
+									  : FileIconOwnership::Foreign;
 }
 
-// An empty choice means that nobody ever chose one. On its own Teagram only
-// writes over or removes an icon that it can tell is not someone else's. A
-// pick in the settings replaces any icon but the rounded one.
-[[nodiscard]] constexpr TeagramIconFileAction TeagramIconFileActionForChoice(
-	std::optional<TeagramIconChoice> stored, bool bundleWritable,
-	bool fileIconOwned, bool roundIconActive,
-	std::optional<bool> foreignFileIcon, bool picked, bool upToDate = false) {
+// WHY: nobody chose an icon when the choice is empty. On its own Teagram only
+// touches an icon it can tell is its own, while a pick in the settings
+// replaces any icon but the rounded one.
+[[nodiscard]] constexpr TeagramIconFileAction
+TeagramIconFileActionForChoice(std::optional<TeagramIconChoice> stored,
+							   bool bundleWritable, bool fileIconOwned,
+							   bool roundIconActive, FileIconOwnership fileIcon,
+							   bool picked, bool upToDate = false) {
 	if (!bundleWritable || roundIconActive) {
 		return TeagramIconFileAction::Skip;
-	} else if (!picked && (upToDate || foreignFileIcon.value_or(true))) {
-		return TeagramIconFileAction::Skip;
-	} else if (!stored) {
+	} else if (!picked) {
+		switch (fileIcon) {
+		case FileIconOwnership::Foreign:
+		case FileIconOwnership::Unknown:
+			return TeagramIconFileAction::Skip;
+		case FileIconOwnership::Teagram:
+			if (upToDate) {
+				return TeagramIconFileAction::Skip;
+			}
+			break;
+		}
+	}
+	if (!stored) {
 		return fileIconOwned ? TeagramIconFileAction::Clear
 							 : TeagramIconFileAction::Skip;
 	}
@@ -168,7 +200,7 @@ WriteTeagramFileIconIfUnchanged(const std::optional<TeagramIconFileStamp> &read,
 TeagramIconFileStateWithDigest(TeagramIconFileState state,
 							   const TeagramIconFileStamp &written,
 							   const TeagramIconFileStamp &now,
-							   std::optional<unsigned long long> digest) {
+							   TeagramIconDigest digest) {
 	if (!state.written || written != now) {
 		return std::nullopt;
 	}
@@ -179,13 +211,17 @@ TeagramIconFileStateWithDigest(TeagramIconFileState state,
 // the icon of the bundle.
 [[nodiscard]] constexpr std::optional<TeagramIconChoice>
 TeagramDockIconChoice(std::optional<TeagramIconChoice> stored,
-					  bool roundIconActive,
-					  std::optional<bool> foreignFileIcon) {
+					  bool roundIconActive, FileIconOwnership fileIcon) {
 	if (roundIconActive) {
 		// The rounded icon is Teagram's own, and the mug never replaces it.
 		return (stored == TeagramIconChoice::MugSignal) ? std::nullopt : stored;
-	} else if (foreignFileIcon.value_or(false)) {
+	}
+	switch (fileIcon) {
+	case FileIconOwnership::Foreign:
 		return std::nullopt;
+	case FileIconOwnership::Teagram:
+	case FileIconOwnership::Unknown:
+		break;
 	}
 	return stored;
 }
@@ -291,7 +327,7 @@ ReadTeagramIconFileState(Settings &settings) {
 	const auto choice
 		= settings.template readPref<int>(kTeagramIconFileChoicePreference, -1);
 	return TeagramIconFileStateAfterWrite(
-		ok ? std::make_optional(digest) : std::nullopt,
+		(ok && digest) ? PresentTeagramIconDigest(digest) : TeagramIconDigest(),
 		(choice >= 0 && choice < kTeagramIconChoiceCount)
 			? std::make_optional(static_cast<TeagramIconChoice>(choice))
 			: std::nullopt);
