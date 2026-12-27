@@ -3898,9 +3898,11 @@ RestartDomain(Main::Domain &domain,
 		|| !second->storedSessionRestorePending()) {
 		return false;
 	}
-	const auto original = accountAt(originalIndex);
+	// The restart drops the signed-out account listed before the stored ones.
+	const auto fresh = domain.add(MTP::Environment::Production);
+	domain.activate(fresh);
 	const auto primary = app.activePrimaryWindow();
-	if (!original || !primary || &primary->account() != original
+	if (!primary || &primary->account() != fresh.get()
 		|| !primary->widget()->hasIntro() || !primary->floatPlayerDelegate()) {
 		return false;
 	}
@@ -3965,6 +3967,9 @@ RestartDomain(Main::Domain &domain,
 		}
 	}
 	static_cast<void>(Storage::details::Sync());
+	QCoreApplication::processEvents();
+	const auto clean = domain.add(MTP::Environment::Production);
+	domain.activate(clean);
 	QCoreApplication::processEvents();
 	domain.removeRedundantAccounts();
 	for (const auto &path : paths) {
