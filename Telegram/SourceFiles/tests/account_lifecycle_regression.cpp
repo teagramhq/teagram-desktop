@@ -3647,6 +3647,67 @@ MtpRequestCompletesAfterEndpointRefresh(not_null<Main::Account *> account,
 		   && !account->mtp().isServerEnrollmentNetworkAllowed();
 }
 
+[[nodiscard]] std::vector<QWidget *>
+LabelsWithText(not_null<Window::Controller *> window, const QString &text) {
+	auto result = std::vector<QWidget *>();
+	const auto widgets = window->widget()->findChildren<QWidget *>();
+	for (const auto widget : widgets) {
+		const auto label = dynamic_cast<Ui::FlatLabel *>(widget);
+		if (label && label->accessibilityName() == text) {
+			result.push_back(widget);
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] bool RefusedStoredSessionRestoreShowsServerError() {
+	auto &domain = Core::App().domain();
+	const auto primary = Core::App().activePrimaryWindow();
+	if (!primary) {
+		return false;
+	}
+	auto account = std::make_unique<Main::Account>(
+		&domain, u"main-4773-refused-stored-session-regression"_q, 0);
+	auto config = account->prepareToStart(RegressionAuthKey(0x47));
+	if (!config) {
+		config = std::make_unique<MTP::Config>(MTP::Environment::Production);
+	}
+	if (!config->dcOptions().setCustomServer(MTP::CustomServer{
+			.dcId = 2,
+			.ip = "127.0.0.1",
+			.port = 8443,
+			.key = RegressionServerKey(),
+		})) {
+		return false;
+	}
+	const auto hideError
+		= gsl::finally([&] { primary->hideLayer(anim::type::instant); });
+	account->setSessionUserId(UserId(4242));
+	account->setSessionFromStorage(std::make_unique<Main::SessionSettings>(),
+								   QByteArray(16, '\0'), 0);
+	auto failures = 0;
+	auto lifetime = rpl::lifetime();
+	account->sessionRestoreFailed()
+		| rpl::on_next([&] { ++failures; }, lifetime);
+	const auto oldErrors = LabelsWithText(primary, Lang::Hard::ServerError());
+	// A logout still in progress makes createSession refuse the restore
+	// before anything is queued.
+	Tests::AccountLifecycleRegressionAccess::interceptNextLogout(*account);
+	account->logOut();
+	account->start(std::move(config));
+	if (failures != 1 || account->storedSessionRestorePending()
+		|| account->sessionCreationPending() || account->sessionExists()) {
+		return false;
+	}
+	return WaitForRegressionCondition([&] {
+		return ranges::any_of(
+			LabelsWithText(primary, Lang::Hard::ServerError()),
+			[&](QWidget *label) {
+				return !ranges::contains(oldErrors, label);
+			});
+	});
+}
+
 [[nodiscard]] bool StoredSessionWithoutMainDcKeyFailsAfterStart() {
 	auto &domain = Core::App().domain();
 	const auto primary = Core::App().activePrimaryWindow();
@@ -21513,29 +21574,45 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				   && static_cast<uint32>(capture.requests.back().body.front())
 						  == mtpc_messages_getDialogFilters;
 		};
-		const auto failureVariable
-			= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_WRITE");
-		qputenv(failureVariable.constData(), "1");
-		if (!authenticate()
-			|| !FailUsernameSessionRequestForRegressionTest(
-				capture, capture.requests.size() - 1)
-			|| !WaitForRegressionCondition([&] {
-				   return !step.pendingForRegressionTest()
-						  && !step.usernameFieldReadOnlyForRegressionTest()
-						  && buttonText() == nextText
-						  && step.errorTextForRegressionTest() == serverError
-						  && step.stepAccessibleDescriptionForRegressionTest()
-								 == serverError
-						  && step.fieldAccessibleDescriptionForRegressionTest()
-								 == serverError
-						  && !account->sessionExists()
-						  && !account->sessionCreationPending()
-						  && account->local().mtpAuthorizationWriteFailed();
-			   })) {
-			qunsetenv(failureVariable.constData());
-			return false;
+		const auto failureKinds = std::vector<std::vector<QByteArray>>{
+			{"TDESKTOP_FAIL_MTP_AUTHORIZATION_WRITE"},
+			{"TDESKTOP_FAIL_MTP_AUTHORIZATION_AFTER_CONFIG"},
+			{"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_PERSISTENT"},
+			{"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_MAP_PERSISTENT",
+			 "TDESKTOP_FORCE_MTP_AUTHORIZATION_CLEAR_MAP"},
+		};
+		for (const auto &variables : failureKinds) {
+			for (const auto &variable : variables) {
+				qputenv(variable.constData(), "1");
+			}
+			const auto unsetVariables = gsl::finally([&] {
+				for (const auto &variable : variables) {
+					qunsetenv(variable.constData());
+				}
+			});
+			step.hideError();
+			if (!authenticate()
+				|| !FailUsernameSessionRequestForRegressionTest(
+					capture, capture.requests.size() - 1)
+				|| !WaitForRegressionCondition([&] {
+					   return !step.pendingForRegressionTest()
+							  && !step.usernameFieldReadOnlyForRegressionTest()
+							  && buttonText() == nextText
+							  && step.errorTextForRegressionTest()
+									 == serverError
+							  && step.stepAccessibleDescriptionForRegressionTest()
+									 == serverError
+							  && step.fieldAccessibleDescriptionForRegressionTest()
+									 == serverError
+							  && !account->sessionExists()
+							  && !account->sessionCreationPending()
+							  && account->local().mtpAuthorizationWriteFailed();
+				   })) {
+				std::fprintf(stderr, "Username retry failed at %s\n",
+							 variables.front().constData());
+				return false;
+			}
 		}
-		qunsetenv(failureVariable.constData());
 		std::atomic_bool postAuthFailureWriteRan = false;
 		auto postAuthFailureQueued = false;
 		auto postAuthSaveInitiallyInactive = false;
@@ -22217,14 +22294,18 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	return submitAfterMismatch();
 }
 
-[[nodiscard]] bool LogoutCleanupFailureShowsLocalSaveError() {
+[[nodiscard]] bool
+LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	auto &domain = Core::App().domain();
 	const auto primary = Core::App().activePrimaryWindow();
 	if (!primary) {
 		return false;
 	}
 	const auto account = std::make_unique<Main::Account>(
-		&domain, u"main-4773-logout-cleanup-regression"_q, 0);
+		&domain,
+		withoutPrimaryWindow ? u"main-4773-deferred-logout-cleanup-regression"_q
+							 : u"main-4773-logout-cleanup-regression"_q,
+		0);
 	auto config = account->prepareToStart(RegressionAuthKey(0x4D));
 	if (!config) {
 		config = std::make_unique<MTP::Config>(MTP::Environment::Production);
@@ -22235,6 +22316,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	auto bindingFiles = QStringList();
 	const auto fixtureCleanup = gsl::finally([&] {
 		qunsetenv(failCleanupVariable.constData());
+		if (!Core::App().activePrimaryWindow()) {
+			Core::App().windowActivated(primary);
+		}
 		primary->hideLayer(anim::type::instant);
 		static_cast<void>(Storage::details::Sync());
 		for (const auto &path : bindingFiles) {
@@ -22262,23 +22346,34 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	if (bindingPath == bindingFiles.end()) {
 		return false;
 	}
+	const auto oldErrors
+		= LabelsWithText(primary, Lang::Hard::SecureSaveError());
 	const auto errorShown = [&] {
-		const auto widgets = primary->widget()->findChildren<QWidget *>();
-		return ranges::any_of(widgets, [](QWidget *widget) {
-			const auto label = dynamic_cast<Ui::FlatLabel *>(widget);
-			return label
-				   && label->accessibilityName()
-						  == Lang::Hard::SecureSaveError();
-		});
+		return ranges::any_of(
+			LabelsWithText(primary, Lang::Hard::SecureSaveError()),
+			[&](QWidget *label) {
+				return !ranges::contains(oldErrors, label);
+			});
 	};
-	if (errorShown()) {
-		return false;
-	}
 	qputenv(failCleanupVariable.constData(), bindingPath->toUtf8());
 	Tests::AccountLifecycleRegressionAccess::interceptNextLogout(*account);
 	account->logOut();
 	Tests::AccountLifecycleRegressionAccess::completeInterceptedLogout(
 		*account);
+	if (withoutPrimaryWindow) {
+		// The cleanup has not completed yet: it runs through the main loop.
+		Core::App().dropActivePrimaryWindowForRegressionTest();
+		if (!WaitForRegressionCondition(
+				[] {
+					return Core::App()
+						.secureSaveErrorPendingForRegressionTest();
+				},
+				10'000)
+			|| errorShown()) {
+			return false;
+		}
+		Core::App().windowActivated(primary);
+	}
 	if (!WaitForRegressionCondition(errorShown, 10'000)) {
 		return false;
 	}
@@ -22385,6 +22480,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	nativeLifecycleResults->StartCase("stored-session-without-main-dc-key");
 	const auto storedSessionWithoutKeyPassed
 		= StoredSessionWithoutMainDcKeyFailsAfterStart()
+		  && RefusedStoredSessionRestoreShowsServerError()
 		  && !shouldInjectFailure("stored-session-without-main-dc-key");
 	nativeLifecycleResults->Report("stored-session-without-main-dc-key",
 								   storedSessionWithoutKeyPassed);
@@ -22402,7 +22498,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 								   signupInviteRestorePassed);
 	nativeLifecycleResults->StartCase("logout-cleanup-failure-message");
 	const auto logoutCleanupMessagePassed
-		= LogoutCleanupFailureShowsLocalSaveError()
+		= LogoutCleanupFailureShowsLocalSaveError(false)
+		  && LogoutCleanupFailureShowsLocalSaveError(true)
 		  && !shouldInjectFailure("logout-cleanup-failure-message");
 	nativeLifecycleResults->Report("logout-cleanup-failure-message",
 								   logoutCleanupMessagePassed);

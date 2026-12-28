@@ -2158,6 +2158,13 @@ bool Account::startMtp(
 					.arg(local().dataName()));
 			_storedSessionRestorePending = false;
 			_sessionRestoreFailed.fire({});
+			if (!_serverCacheBindingMismatchPending) {
+				// The window may set up the intro after this, which destroys
+				// any layer shown right now.
+				crl::on_main(&Core::App(), [] {
+					Ui::show(Ui::MakeInformBox(Lang::Hard::ServerError()));
+				});
+			}
 			return false;
 		}
 	}
@@ -2284,17 +2291,11 @@ void Account::loggedOut(UserId sessionUserId,
 		discardStaleAuthorizationState();
 		_mtpFields.keys.clear();
 	}
-	if (const auto window = Core::App().activePrimaryWindow()) {
-		local().reset(crl::guard(window, [=](bool cleaned) {
-			if (!cleaned) {
-				window->showBox(
-					Ui::MakeInformBox(Lang::Hard::SecureSaveError()),
-					Ui::LayerOption::KeepOther, anim::type::normal);
-			}
-		}));
-	} else {
-		local().reset();
-	}
+	local().reset(crl::guard(&Core::App(), [](bool cleaned) {
+		if (!cleaned) {
+			Core::App().showSecureSaveError();
+		}
+	}));
 	cSetOtherOnline(0);
 }
 

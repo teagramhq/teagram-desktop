@@ -1144,6 +1144,9 @@ bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 
 	const auto bindingPath = _basePath + kServerCacheBindingFile;
 	if (serverCacheBindingRollbackBlocked()) {
+		LOG(("Storage Error: refused to write server cache binding "
+			 "'%1' while its rollback is pending or failed.")
+				.arg(bindingPath));
 		return false;
 	}
 	auto unreadable = false;

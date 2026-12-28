@@ -2210,6 +2210,7 @@ TEST_CASE(ClearCanceledBeforeRemovalKeepsMarker) {
 	auto timeout = QTimer();
 	timeout.setSingleShot(true);
 	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	static_cast<void>(Storage::details::Sync());
 	Storage::details::PauseWriteSchedulingForTest();
 	auto writesPaused = true;
 	const auto resumeWrites = gsl::finally([&] {
@@ -2222,12 +2223,20 @@ TEST_CASE(ClearCanceledBeforeRemovalKeepsMarker) {
 		completed = true;
 		loop.quit();
 	});
+	auto commits = std::atomic_int(0);
+	Storage::details::SetWriteBeforeCommitForTest([&] { ++commits; });
+	const auto resetHook = gsl::finally(
+		[] { Storage::details::SetWriteBeforeCommitForTest({}); });
+	// The whole cancel: stop the clear and queue the marker restore.
 	const auto markerObserved = cancellation->cancelAndObserve(
 		[&] { return account->mtpAuthorizationFailureMarkerPresent(); });
+	account->writeMtpAuthorizationFailureAsync([](bool) {});
+	CHECK_EQ(commits.load(), 0);
 	Storage::details::ResumeWriteSchedulingForTest();
 	writesPaused = false;
 	timeout.start(10'000);
 	loop.exec();
+	static_cast<void>(Storage::details::Sync());
 
 	CHECK(markerObserved);
 	CHECK(completed);
@@ -2955,38 +2964,65 @@ TEST_CASE(PostAuthAuthorizationCancellationKeepsRestartBlocked) {
 
 	const auto basePath = directory.filePath(u"account/"_q);
 	const auto key = MakeEnrollmentStorageKey();
+	const auto previous = QByteArray("previous-authorization");
+	auto config = std::shared_ptr<MTP::Config>(MakeEnrollmentConfig());
+	auto account = std::make_unique<Storage::Account>(
+		basePath, key, config, false, [=] { return previous; });
+	CHECK(account->writeMtpConfig(true));
+	CHECK(account->writeMtpData(true));
+	CHECK(config->dcOptions().markAuthorized(2));
+
 	const auto cancellation
 		= std::make_shared<Storage::details::WriteCancellation>();
-	auto snapshotWrites = 0;
-	auto account
-		= MakeEnrollmentStorageAccount(basePath, key, nullptr, nullptr, [&] {
-			  ++snapshotWrites;
-			  cancellation->cancel();
-			  return true;
-		  });
+	auto snapshotQueued = std::atomic_bool(false);
+	auto snapshotCommits = std::atomic_int(0);
+	Storage::details::SetWriteBeforeCommitForTest([&] {
+		if (snapshotQueued) {
+			++snapshotCommits;
+			cancellation->cancel();
+		}
+	});
+	const auto resetHook = gsl::finally(
+		[] { Storage::details::SetWriteBeforeCommitForTest({}); });
 	auto result = true;
 	auto completed = false;
 	auto loop = QEventLoop();
 	auto timeout = QTimer();
 	timeout.setSingleShot(true);
 	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
-	account->writeMtpAuthorizationAsync(cancellation, [&](bool written) {
-		result = written;
-		completed = true;
-		loop.quit();
-	});
+	account->writeMtpAuthorizationAsync(
+		cancellation,
+		[&]() -> std::optional<QByteArray> {
+			snapshotQueued = true;
+			return QByteArray("canceled-authorization");
+		},
+		[&](bool written) {
+			result = written;
+			completed = true;
+			loop.quit();
+		});
 	timeout.start(10'000);
 	loop.exec();
+	static_cast<void>(Storage::details::Sync());
+	Storage::details::SetWriteBeforeCommitForTest({});
 
 	CHECK(completed);
 	CHECK(!result);
-	CHECK_EQ(snapshotWrites, 1);
+	CHECK(snapshotCommits.load() > 0);
 	CHECK(account->mtpAuthorizationWriteFailed());
 	account.reset();
 
-	auto restarted = MakeEnrollmentStorageAccount(basePath, key);
+	auto restored = QByteArray();
+	auto restarted = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray(); },
+		[&](const QByteArray &value) { restored = value; });
 	restarted->readMtpAuthorizationFailureMarkerForTest();
 	CHECK(restarted->mtpAuthorizationWriteFailed());
+	const auto restoredConfig = ReadEnrollmentConfig(basePath, key);
+	CHECK(restoredConfig != nullptr);
+	CHECK(restoredConfig && !restoredConfig->dcOptions().isAuthorized(2));
+	restarted->readMtpDataForTest();
+	CHECK_EQ(restored, previous);
 }
 
 TEST_CASE(PostAuthAuthorizationTeardownBeforeCompletionKeepsRestartBlocked) {

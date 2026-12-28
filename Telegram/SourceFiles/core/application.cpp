@@ -1725,6 +1725,15 @@ void Application::setActivePrimaryWindow(
 	}
 }
 
+void Application::showSecureSaveError() {
+	if (const auto window = activePrimaryWindow()) {
+		window->showBox(Ui::MakeInformBox(Lang::Hard::SecureSaveError()),
+						Ui::LayerOption::KeepOther, anim::type::normal);
+	} else {
+		_secureSaveErrorPending = true;
+	}
+}
+
 Window::Controller *Application::separateWindowFor(
 		Window::SeparateId id) const {
 	for (const auto &[existingId, window] : _windows) {
@@ -2000,6 +2009,9 @@ void Application::windowActivated(not_null<Window::Controller*> window) {
 
 	if (window->isPrimary()) {
 		_lastActivePrimaryWindow = window;
+		if (base::take(_secureSaveErrorPending)) {
+			crl::on_main(this, [=] { showSecureSaveError(); });
+		}
 	}
 	window->widget()->updateGlobalMenu();
 
