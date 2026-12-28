@@ -22285,7 +22285,7 @@ ForcedLogoutBehindQueuedCallbackDropsKeys(bool cacheBindingRollback) {
 	if (!primary) {
 		return false;
 	}
-	const auto previous = base::make_weak(&domain.active());
+	const auto original = not_null<Main::Account *>(&domain.active());
 	const auto account = domain.add(MTP::Environment::Production);
 	const auto accountRef = base::make_weak(account.get());
 	auto writesPaused = false;
@@ -22294,9 +22294,8 @@ ForcedLogoutBehindQueuedCallbackDropsKeys(bool cacheBindingRollback) {
 			Storage::details::ResumeWriteSchedulingForTest();
 		}
 		primary->hideLayer(anim::type::instant);
-		if (const auto original = previous.get()) {
-			domain.activate(original);
-		}
+		domain.activate(original);
+		original->setSessionUserId(UserId());
 		if (const auto current = accountRef.get()) {
 			current->forcedLogOut();
 		}
@@ -22305,6 +22304,8 @@ ForcedLogoutBehindQueuedCallbackDropsKeys(bool cacheBindingRollback) {
 		domain.removeRedundantAccounts();
 		QCoreApplication::processEvents();
 	});
+	// Keeps the harness account from being dropped as redundant.
+	original->setSessionUserId(UserId(54549));
 	domain.activate(account);
 	account->mtp().stopForServerEnrollment();
 	if (!ConfigurePinnedServer(account, RegressionServerKey())
