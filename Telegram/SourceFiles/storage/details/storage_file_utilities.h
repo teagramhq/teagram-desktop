@@ -22,36 +22,27 @@ namespace details {
 
 class WriteCancellation final {
   public:
+	// Does not wait for a write or a removal that the writer has already let
+	// through. Order anything that must win over it behind it on the writer.
 	void cancel() noexcept {
 		_cancelled.store(true, std::memory_order_release);
-	}
-#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
-	template <typename Observe>
-	[[nodiscard]] auto cancelAndObserve(Observe &&observe) {
-		const auto lock = std::unique_lock(_mutex);
-		_cancelled.store(true, std::memory_order_release);
-		return observe();
-	}
-#endif
-	template <typename Remove>
-	[[nodiscard]] bool removeUnlessCancelled(Remove &&remove) {
-		const auto lock = std::unique_lock(_mutex);
-		return !cancelled() && remove();
 	}
 	[[nodiscard]] bool cancelled() const noexcept {
 		return _cancelled.load(std::memory_order_acquire);
 	}
 
   private:
-	std::mutex _mutex;
 	std::atomic_bool _cancelled = false;
 };
 
 class WriteBatch final {
   public:
+	~WriteBatch();
+
 	void add();
 	void complete(bool success);
 	void finish(bool accepted, Fn<void(bool)> done);
+	[[nodiscard]] bool failed();
 
   private:
 	std::mutex _mutex;

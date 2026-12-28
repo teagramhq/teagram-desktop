@@ -2228,8 +2228,8 @@ TEST_CASE(ClearCanceledBeforeRemovalKeepsMarker) {
 	const auto resetHook = gsl::finally(
 		[] { Storage::details::SetWriteBeforeCommitForTest({}); });
 	// The whole cancel: stop the clear and queue the marker restore.
-	const auto markerObserved = cancellation->cancelAndObserve(
-		[&] { return account->mtpAuthorizationFailureMarkerPresent(); });
+	cancellation->cancel();
+	const auto markerObserved = account->mtpAuthorizationFailureMarkerPresent();
 	account->writeMtpAuthorizationFailureAsync([](bool) {});
 	CHECK_EQ(commits.load(), 0);
 	Storage::details::ResumeWriteSchedulingForTest();
@@ -2276,8 +2276,7 @@ TEST_CASE(ClearCompletedBeforeCancelObservesMarkerAbsent) {
 
 	CHECK(completed);
 	CHECK(cleared);
-	CHECK(!cancellation->cancelAndObserve(
-		[&] { return account->mtpAuthorizationFailureMarkerPresent(); }));
+	cancellation->cancel();
 	CHECK(!account->mtpAuthorizationFailureMarkerPresent());
 }
 
@@ -2412,6 +2411,33 @@ TEST_CASE(ConfigOnlyRetryRestoresPinAfterFirstMapCommitFails) {
 		Storage::AccountTestPeer::ReadStoredCustomServerPin(*restarted);
 		CHECK(restarted->hasStoredCustomServer());
 	}
+}
+
+TEST_CASE(StandaloneConfigWriteWaitsForThePinMarker) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto basePath = directory.filePath(u"account"_q) + QDir::separator();
+	const auto mapPath = basePath + u"maps"_q;
+	CHECK(QDir().mkpath(mapPath));
+	const auto key = MakeEnrollmentStorageKey();
+	auto account = MakeEnrollmentStorageAccount(basePath, key);
+	Storage::details::PauseWriteSchedulingForTest();
+	const auto resumeWrites = gsl::finally(
+		[] { Storage::details::ResumeWriteSchedulingForTest(); });
+
+	CHECK(account->writeMtpConfig());
+	CHECK(!Storage::details::Sync(basePath));
+	QCoreApplication::processEvents();
+	CHECK(!account->hasStoredCustomServer());
+	CHECK(!HasReadableEnrollmentConfig(basePath, key));
+	CHECK(QDir().rmdir(mapPath));
+
+	CHECK(account->writeMtpConfig());
+	CHECK(Storage::details::Sync(basePath));
+	QCoreApplication::processEvents();
+	CHECK(account->hasStoredCustomServer());
+	CHECK(HasReadableEnrollmentConfig(basePath, key));
 }
 
 TEST_CASE(LatePinConfirmationRespectsNewerConfig) {

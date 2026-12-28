@@ -289,10 +289,6 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 		return entry.operation();
 	}
 	if (!entry.removePaths.isEmpty()) {
-		if (entry.cancellation) {
-			return entry.cancellation->removeUnlessCancelled(
-				[&] { return RemovePaths(entry.removePaths); });
-		}
 		return RemovePaths(entry.removePaths);
 	}
 	const auto path = [&](char postfix) {
@@ -643,6 +639,21 @@ AsyncWriteManager Manager;
 
 } // namespace
 
+WriteBatch::~WriteBatch() {
+	// Writes can still be queued at shutdown, so this reports and no more.
+	if (!_sealed || _pending) {
+		LOG(("Storage Error: write batch destroyed without reporting its "
+			 "result (sealed: %1, pending writes: %2).")
+				.arg(_sealed ? 1 : 0)
+				.arg(_pending));
+	}
+}
+
+bool WriteBatch::failed() {
+	const auto guard = std::lock_guard(_mutex);
+	return !_success;
+}
+
 void WriteBatch::add() {
 	const auto guard = std::lock_guard(_mutex);
 	Expects(!_sealed);
@@ -735,6 +746,8 @@ void QueueFileOperation(const QString &name, const QString &basePath,
 void QueueWorkerOperation(const QString &name, const QString &basePath,
 						  Fn<bool()> operation) {
 	Expects(ActiveWriteBatch != nullptr);
+	// A canceled launch would never complete the worker's share of the batch.
+	Expects(!ActiveWriteCancellation);
 	Expects(bool(operation));
 	const auto batch = ActiveWriteBatch;
 	batch->add();

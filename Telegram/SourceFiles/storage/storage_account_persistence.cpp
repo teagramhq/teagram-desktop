@@ -1992,7 +1992,9 @@ bool Account::writeMtpConfig(bool sync) {
 	// The pin marker lives in its own tdata key so that a config blob
 	// that fails to load still fails closed. It is flushed before the
 	// config blob is written, so a crash between the two leaves the
-	// marker set (fail closed) rather than cleared (fail open).
+	// marker set (fail closed) rather than cleared (fail open). A queued
+	// config write is skipped if the queued marker write failed.
+	auto pinBatch = std::shared_ptr<details::WriteBatch>();
 	const auto pinned = config.hasCustomServer();
 	if (pinned != _hasStoredCustomServer || _customServerPinWritePending) {
 		++_customServerPinWriteSerial;
@@ -2006,13 +2008,13 @@ bool Account::writeMtpConfig(bool sync) {
 			return writePrefs(sync) && (sync || writeMap(false));
 		};
 		if (!sync && !details::HasActiveWriteBatch()) {
-			auto batch = std::make_shared<details::WriteBatch>();
-			details::WriteBatchScope scope(batch, nullptr);
+			pinBatch = std::make_shared<details::WriteBatch>();
+			details::WriteBatchScope scope(pinBatch, nullptr);
 			const auto accepted = writePin();
-			finishMtpConfigBatch(batch, accepted, [](bool written) {
+			finishMtpConfigBatch(pinBatch, accepted, [](bool written) {
 				if (!written) {
-					LOG((
-						"Storage Error: Could not persist custom server pin."));
+					LOG(("Storage Error: Could not persist custom server pin, "
+						 "the config was not written."));
 				}
 			});
 			if (!accepted) {
@@ -2034,8 +2036,13 @@ bool Account::writeMtpConfig(bool sync) {
 	EncryptedDescriptor data(size);
 	data.stream << serialized;
 	file.writeEncrypted(data, _localKey);
+	if (pinBatch) {
+		file.setCondition([pinBatch] { return !pinBatch->failed(); });
+	}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	if (beforeConfigCommit) {
+		// The hook's caller owns a batch, so there is no pin condition here.
+		Expects(!pinBatch);
 		const auto markerBase = _basePath + kMtpAuthorizationWriteFailedFile;
 		file.setCondition(
 			[beforeConfigCommit = std::move(beforeConfigCommit), markerBase] {
