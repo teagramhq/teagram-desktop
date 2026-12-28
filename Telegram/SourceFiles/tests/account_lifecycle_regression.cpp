@@ -4178,7 +4178,12 @@ RestartDomain(Main::Domain &domain,
 	QCoreApplication::processEvents();
 	domain.removeRedundantAccounts();
 	QDir(path).removeRecursively();
-	return domain.accounts().size() == 1;
+	static_cast<void>(Storage::details::Sync());
+	// The free slot still holds the signed-out authorization of the account
+	// logged out above, outside the directory just removed.
+	return domain.accounts().size() == 1
+		   && clean->local().removeMtpAuthorizationDataForRegressionTest()
+		   && !clean->local().mtpAuthorizationDataExistsForRegressionTest();
 }
 
 [[nodiscard]] bool PendingSessionRejectsForcedLogout(Main::Domain &domain) {
@@ -22862,6 +22867,10 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle("could not pin the test server");
 	}
 	static_cast<void>(Storage::details::Sync());
+	if (account->local().mtpAuthorizationDataExistsForRegressionTest()) {
+		return failAccountLifecycle(
+			"authorization data existed before the pending-write case");
+	}
 	Storage::details::PauseWriteSchedulingForTest();
 	auto writesPaused = true;
 	const auto resumeWrites = gsl::finally([&] {
