@@ -22,8 +22,6 @@ namespace details {
 
 class WriteCancellation final {
   public:
-	// Does not wait for a write or a removal that the writer has already let
-	// through. Order anything that must win over it behind it on the writer.
 	void cancel() noexcept {
 		_cancelled.store(true, std::memory_order_release);
 	}
@@ -181,6 +179,7 @@ bool ReadEncryptedFile(
 [[nodiscard]] bool HasWriteFailure(const QString &basePath);
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SyncAsync(Fn<void(bool)> done, const QString &basePath = QString());
+void SettleWritesForTest(const QString &basePath = QString());
 #endif
 void Finish();
 

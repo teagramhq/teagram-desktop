@@ -1029,8 +1029,6 @@ void Account::writeMtpConfigAndDataAsync(Fn<void(bool)> done) {
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	auto markerAtConfigCommit = std::make_shared<std::atomic<int>>(-1);
-#else
-	auto markerAtConfigCommit = std::shared_ptr<std::atomic<int>>();
 #endif
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
@@ -1046,10 +1044,12 @@ void Account::writeMtpConfigAndDataAsync(Fn<void(bool)> done) {
 #endif
 		accepted = writeMtpData(false) && accepted;
 	}
-	auto finished = crl::guard(this, [&, markerAtConfigCommit,
-									  done
-									  = std::move(done)](bool written) mutable {
-		static_cast<void>(markerAtConfigCommit);
+	auto finished = crl::guard(this, [&, done = std::move(done)
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+											 ,
+									  markerAtConfigCommit
+#endif
+	](bool written) mutable {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 		if (written) {
 			const auto markerPresent
@@ -1992,9 +1992,7 @@ bool Account::writeMtpConfig(bool sync) {
 	// The pin marker lives in its own tdata key so that a config blob
 	// that fails to load still fails closed. It is flushed before the
 	// config blob is written, so a crash between the two leaves the
-	// marker set (fail closed) rather than cleared (fail open). A queued
-	// config write is skipped unless the queued marker writes have all
-	// succeeded by then.
+	// marker set (fail closed) rather than cleared (fail open).
 	auto pinBatch = std::shared_ptr<details::WriteBatch>();
 	const auto pinned = config.hasCustomServer();
 	if (pinned != _hasStoredCustomServer || _customServerPinWritePending) {

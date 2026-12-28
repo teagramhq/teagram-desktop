@@ -496,9 +496,6 @@ struct details::PendingSessionCreation final {
 	bool _writeMtpDataOnCompletion = false;
 	bool _writeMtpConfigOnCompletion = false;
 	std::optional<Storage::MtpAuthorizationWriteFailure> _writeFailure;
-	// Written on the main thread only, under the failure mutex. Other threads
-	// read it only in recordAuthorizationFailure(), under that mutex, so the
-	// unlocked main-thread reads cannot race a write.
 	State _state = State::Pending;
 	bool _authorizationFailureHandled = false;
 	std::shared_ptr<AuthorizationFailure> _authorizationFailure;
@@ -1178,7 +1175,7 @@ bool Account::createSession(
 				}
 			} else {
 				if (_mtp.get() == instance) {
-					static_cast<void>(instance->dcOptions().clearAuthorized());
+					instance->dcOptions().clearAuthorized();
 					instance->dcOptions().constructBlocked();
 				}
 			}
@@ -1284,10 +1281,9 @@ void Account::cancelPendingSessionCreation() {
 		  || pending->state() == PendingSessionCreation::State::ClearingIntent
 		  || pending->state() == PendingSessionCreation::State::Published;
 	pending->cancellation()->cancel();
-	// The writer runs queued writes in order. The marker restore queued here
-	// lands before any replacement write the reset queues after this cancel,
-	// so a crash after the wipe starts still leaves the account closed. A
-	// failed restore is not retried; the replacement writes close the account.
+	// WHY: the writer is ordered, so this marker restore lands before
+	// any replacement write and a crash mid-wipe stays closed. It isn't
+	// retried, because a failed restore is closed by those writes.
 	const auto shouldRestoreFailureMarker = authorizationWriteStarted;
 	const auto sessionWasPublished
 		= _session && (_sessionValue.current() == _session.get());
@@ -1493,7 +1489,7 @@ void Account::finishPendingSessionCreation(
 				_mtp->dcOptions().constructBlocked();
 			}
 		} else {
-			static_cast<void>(_mtp->dcOptions().clearAuthorized());
+			_mtp->dcOptions().clearAuthorized();
 			_mtp->dcOptions().constructBlocked();
 		}
 	}
@@ -1920,8 +1916,6 @@ bool Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
 				return false;
 			}
 			cancelPendingSessionCreation();
-			// Released only if the tombstone fails. After success the slot
-			// stays held, so the restart finds this account to clean up.
 			++_serverReenrollmentsQueued;
 			_local->writeServerReenrollmentTombstoneAsync(crl::guard(
 				this, [this, done = std::move(done)](bool written) mutable {
@@ -2177,8 +2171,6 @@ bool Account::startMtp(
 			_storedSessionRestorePending = false;
 			_sessionRestoreFailed.fire({});
 			if (!_serverCacheBindingMismatchPending) {
-				// The window may set up the intro after this, which destroys
-				// any layer shown right now.
 				crl::on_main(&Core::App(), [] {
 					Ui::show(Ui::MakeInformBox(Lang::Hard::ServerError()));
 				});
@@ -2209,7 +2201,10 @@ bool Account::checkForUpdates(const MTP::Response &message) {
 		LOG(("MTP Error: forced logout during session creation."));
 		pending->cancellation()->cancel();
 		crl::on_main(this, [=] {
-			static_cast<void>(handlePendingAuthorizationFailure(pending));
+			if (!handlePendingAuthorizationFailure(pending)) {
+				LOG(("MTP Error: forced logout ignored for a replaced or "
+					 "stale session creation."));
+			}
 		});
 	}
 	_mtpUpdates.fire(std::move(updates));
@@ -2262,10 +2257,6 @@ void Account::forcedLogOut() {
 }
 
 UserId Account::loggedOutUserId() {
-	// A published session has already zeroed _sessionUserId, and
-	// destroySession() and resetAuthorizationKeys() zero it again, so the
-	// user the server forget binds to is read from the live session first,
-	// then from a pending first login that has no session yet.
 	if (sessionExists()) {
 		return session().userId();
 	}
@@ -2298,7 +2289,7 @@ void Account::loggedOut(UserId sessionUserId,
 		// authorization, so a proxy callback cannot restart the old pin.
 		_mtp->stopForServerEnrollment();
 		discardStaleAuthorizationState();
-		static_cast<void>(_mtp->dcOptions().clearAuthorized());
+		_mtp->dcOptions().clearAuthorized();
 		const auto unbound = !_mtp->dcOptions().blocked()
 			&& !_mtp->dcOptions().hasCustomServer();
 		if (unbound) {
@@ -2809,7 +2800,7 @@ void Account::resetAuthorizationKeys(UserId sessionUserId) {
 	{
 		const auto old = base::take(_mtp);
 		auto config = std::make_unique<MTP::Config>(old->config());
-		static_cast<void>(config->dcOptions().clearAuthorized());
+		config->dcOptions().clearAuthorized();
 		const auto customServer = config->customServer();
 		if (!_sessionUserId
 			&& !config->blocked()

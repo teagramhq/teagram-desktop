@@ -931,10 +931,7 @@ void Account::reset(Fn<void(bool)> done) {
 			= qEnvironmentVariable("TDESKTOP_FAIL_ACCOUNT_RESET_CLEANUP_PATH");
 #endif
 		for (const auto &name : names) {
-			// Fail closed across logout: clearing local data does not prove
-			// that the failed authorization write was repaired, so only a
-			// later successful write or an explicit server Forget may remove
-			// the marker.
+			// Logout does not repair a failed authorization write, so it stays.
 			if (name.startsWith(kMtpAuthorizationWriteFailedFilePrefix)) {
 				continue;
 			}

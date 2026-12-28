@@ -3690,8 +3690,6 @@ LabelsWithText(not_null<Window::Controller *> window, const QString &text) {
 	account->sessionRestoreFailed()
 		| rpl::on_next([&] { ++failures; }, lifetime);
 	const auto oldErrors = LabelsWithText(primary, Lang::Hard::ServerError());
-	// A logout still in progress makes createSession refuse the restore
-	// before anything is queued.
 	Tests::AccountLifecycleRegressionAccess::interceptNextLogout(*account);
 	account->logOut();
 	account->start(std::move(config));
@@ -3818,7 +3816,7 @@ RestartDomain(Main::Domain &domain,
 	if (teardownWriteCounts) {
 		*teardownWriteCounts = GetLifecycleWriteCountsForRegressionTest();
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (pauseWritesOnStart) {
 		Storage::details::PauseWriteSchedulingForTest();
 		if (writesPaused) {
@@ -3984,7 +3982,7 @@ RestartDomain(Main::Domain &domain,
 		auto restore = Window::SavedWindows(&app);
 		restore.startRestore();
 		const auto windowOpened = [&](int index) {
-			static_cast<void>(Storage::details::Sync());
+			Storage::details::SettleWritesForTest();
 			return archiveWindows(index) == 1;
 		};
 		passed = !archiveWindows(indices[0]) && !archiveWindows(indices[1])
@@ -4027,7 +4025,7 @@ RestartDomain(Main::Domain &domain,
 			return false;
 		}
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	const auto clean = domain.add(MTP::Environment::Production);
 	domain.activate(clean);
@@ -4112,7 +4110,7 @@ RestartDomain(Main::Domain &domain,
 	Storage::details::ResumeWriteSchedulingForTest();
 	writesPaused = false;
 	if (!WaitForRegressionCondition([&] {
-			static_cast<void>(Storage::details::Sync());
+			Storage::details::SettleWritesForTest();
 			return bool(release);
 		})) {
 		return false;
@@ -4157,7 +4155,7 @@ RestartDomain(Main::Domain &domain,
 																   nullptr);
 	base::take(release)();
 	if (!WaitForRegressionCondition([&] {
-			static_cast<void>(Storage::details::Sync());
+			Storage::details::SettleWritesForTest();
 			return !held->sessionPending();
 		})) {
 		return false;
@@ -4170,7 +4168,7 @@ RestartDomain(Main::Domain &domain,
 		})) {
 		return false;
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	domain.removeRedundantAccounts();
 	const auto clean = domain.add(environment);
@@ -4178,9 +4176,7 @@ RestartDomain(Main::Domain &domain,
 	QCoreApplication::processEvents();
 	domain.removeRedundantAccounts();
 	QDir(path).removeRecursively();
-	static_cast<void>(Storage::details::Sync());
-	// The free slot still holds the signed-out authorization of the account
-	// logged out above, outside the directory just removed.
+	Storage::details::SettleWritesForTest();
 	return domain.accounts().size() == 1
 		   && clean->local().removeMtpAuthorizationDataForRegressionTest()
 		   && !clean->local().mtpAuthorizationDataExistsForRegressionTest();
@@ -4207,7 +4203,7 @@ RestartDomain(Main::Domain &domain,
 		return false;
 	}
 	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x72));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 
 	Storage::details::PauseWriteSchedulingForTest();
 	auto writesPaused = true;
@@ -4220,7 +4216,7 @@ RestartDomain(Main::Domain &domain,
 	account->createSessionAsync(RegressionUser(UserId(4242), true, QString()),
 								std::make_unique<Main::SessionSettings>(),
 								[=](bool created) { *result = created; });
-	static_cast<void>(Storage::details::Sync(account->local().basePath()));
+	Storage::details::SettleWritesForTest(account->local().basePath());
 	QCoreApplication::processEvents();
 	if (*result
 		|| !Tests::AccountLifecycleRegressionAccess::
@@ -4248,7 +4244,7 @@ RestartDomain(Main::Domain &domain,
 		|| account->mtp().dcOptions().isAuthorized(2)) {
 		return false;
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	account = nullptr;
 
@@ -21467,7 +21463,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (const auto current = accountRef.get()) {
 			current->forcedLogOut();
 		}
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		QCoreApplication::processEvents();
 		if (const auto current = accountRef.get()) {
 			const auto binding = Storage::ServerCacheBinding{
@@ -21519,8 +21515,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		fixtureCleanupDone = true;
 		return fixtureCleanupSucceeded;
 	};
-	const auto fixtureCleanup
-		= gsl::finally([&] { static_cast<void>(cleanFixture()); });
+	const auto fixtureCleanup = gsl::finally([&] { cleanFixture(); });
 	const auto user = RegressionUser(userId, true, QString());
 	account->mtp().stopForServerEnrollment();
 	if (!ConfigurePinnedServer(account, RegressionServerKey())
@@ -21799,7 +21794,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	Storage::SetMtpDataCommitFailuresForTest(0);
 	domain.removeRedundantAccounts();
 	QCoreApplication::processEvents();
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	const auto redundant = domain.add(MTP::Environment::Production);
 	const auto redundantRef = base::make_weak(redundant.get());
 	if (redundant->mtp().config().blocked()) {
@@ -21850,7 +21845,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			if (current->sessionExists() || current->sessionCreationPending()) {
 				current->forcedLogOut();
 			}
-			static_cast<void>(Storage::details::Sync());
+			Storage::details::SettleWritesForTest();
 			QCoreApplication::processEvents();
 			QCoreApplication::processEvents();
 			const auto resetFinished = WaitForRegressionCondition(
@@ -21870,7 +21865,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			const auto authorizationDataRemoved
 				= current->local()
 					  .removeMtpAuthorizationDataForRegressionTest();
-			static_cast<void>(Storage::details::Sync());
+			Storage::details::SettleWritesForTest();
 			cleanupSucceeded
 				= resetFinished && configRestored && markerClearFinished
 				  && markerClearSucceeded && authorizationDataRemoved
@@ -21884,7 +21879,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			domain.local().setPasscode(QByteArray());
 		}
 		app.settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		if (const auto primary = app.activePrimaryWindow();
 			primary && primary->isLayerShown()) {
 			primary->hideLayer(anim::type::instant);
@@ -21892,8 +21887,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		cleanupDone = true;
 		return cleanupSucceeded;
 	};
-	const auto cleanup
-		= gsl::finally([&] { static_cast<void>(cleanFixture()); });
+	const auto cleanup = gsl::finally([&] { cleanFixture(); });
 	domain.local().setPasscode(QByteArray("lifecycle-reset-passcode"));
 	app.settings().setSystemUnlockEnabled(true);
 	if (!Storage::details::Sync()) {
@@ -21983,7 +21977,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 				|| current->sessionCreationPending())) {
 			current->forcedLogOut();
 		}
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		QCoreApplication::processEvents();
 		QCoreApplication::processEvents();
 		auto siblingMarkerCleared = true;
@@ -22026,7 +22020,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			app.settings().setSystemUnlockEnabled(systemUnlockWasEnabled);
 			app.settings().setModerateModeEnabled(moderateModeWasEnabled);
 			app.settings().setMainMenuAccountsShown(mainMenuAccountsShown);
-			static_cast<void>(Storage::details::Sync());
+			Storage::details::SettleWritesForTest();
 			QCoreApplication::processEvents();
 			domain.removeRedundantAccounts();
 			cleanupSucceeded
@@ -22042,8 +22036,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		cleanupDone = true;
 		return cleanupSucceeded;
 	};
-	const auto cleanup
-		= gsl::finally([&] { static_cast<void>(cleanFixture()); });
+	const auto cleanup = gsl::finally([&] { cleanFixture(); });
 	if (!ConfigurePinnedServer(pending, RegressionServerKey())
 		|| !Storage::details::Sync()) {
 		return false;
@@ -22056,7 +22049,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		return false;
 	}
 	QCoreApplication::processEvents();
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	domain.local().setPasscode(QByteArray("lifecycle-passcode"));
 	app.settings().setSystemUnlockEnabled(true);
 	app.settings().setModerateModeEnabled(true);
@@ -22120,7 +22113,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (const auto current = accountRef.get()) {
 			current->forcedLogOut();
 		}
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		QCoreApplication::processEvents();
 		if (const auto current = accountRef.get()) {
 			auto cleared = false;
@@ -22148,8 +22141,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		fixtureCleanupDone = true;
 		return fixtureCleanupSucceeded;
 	};
-	const auto fixtureCleanup
-		= gsl::finally([&] { static_cast<void>(cleanFixture()); });
+	const auto fixtureCleanup = gsl::finally([&] { cleanFixture(); });
 	const auto user = RegressionUser(UserId(54546), true, QString());
 	auto senderPassed = false;
 	{
@@ -22174,7 +22166,9 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		auto step = Intro::details::UsernameWidget(
 			nullptr, account, not_null<Intro::details::Data *>(&introData));
 		auto *const mtpBeforeLogout = &account->mtp();
-		static_cast<void>(step.api());
+		if (&step.api().instance() != mtpBeforeLogout) {
+			return false;
+		}
 		account->forcedLogOut();
 		if (&account->mtp() == mtpBeforeLogout
 			|| !account->sessionCreationPending()) {
@@ -22217,7 +22211,7 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		if (const auto current = accountRef.get()) {
 			current->forcedLogOut();
 		}
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		for (const auto &path : bindingFiles) {
 			QFile::remove(path);
 		}
@@ -22325,7 +22319,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			Core::App().windowActivated(primary);
 		}
 		primary->hideLayer(anim::type::instant);
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		for (const auto &path : bindingFiles) {
 			QFile::remove(path);
 		}
@@ -22866,7 +22860,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	if (!ConfigurePinnedServer(account, originalKey)) {
 		return failAccountLifecycle("could not pin the test server");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (account->local().mtpAuthorizationDataExistsForRegressionTest()) {
 		return failAccountLifecycle(
 			"authorization data existed before the pending-write case");
@@ -22891,7 +22885,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 									"authorization persistence");
 	}
 	QCoreApplication::processEvents();
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	const auto pendingConfig
 		= account->local().readMtpConfigForRegressionTest();
 	if (account->local().mtpAuthorizationDataExistsForRegressionTest()
@@ -22903,7 +22897,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	account->cancelPendingSessionCreation();
 	Storage::details::ResumeWriteSchedulingForTest();
 	writesPaused = false;
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
 	account->setSessionUserId(UserId());
@@ -22971,7 +22965,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			"key reset did not finish canceling the pending authorization "
 			"write");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle("could not restart after key reset during "
@@ -23022,7 +23016,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"account-removal fixture did not leave session creation pending");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (pendingRemoval->local().checkServerCacheBinding(originalFingerprint,
 														4243)
 		!= Storage::ServerCacheBindingStatus::Match) {
@@ -23057,7 +23051,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	removalWritesPaused = false;
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (ranges::any_of(pendingRemovalBindingFiles, [](const QString &path) {
 			return QFileInfo::exists(path);
 		})) {
@@ -23185,7 +23179,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"the main-DC auth failure handler retained the pending session");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	QCoreApplication::processEvents();
 	const auto snapshotsAfterFailure
@@ -23194,7 +23188,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"forced logout allowed a late session or authorization snapshot");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	const auto savedLogoutConfig
 		= account->local().readMtpConfigForRegressionTest();
 	if (!savedLogoutConfig || savedLogoutConfig->dcOptions().isAuthorized(2)) {
@@ -23317,7 +23311,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle("first-login logout config failure did not "
 									"block the account and offer Forget");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	const auto forgetBinding = Tests::AccountLifecycleRegressionAccess::
 		forgetBindingForRegressionTest(*account);
@@ -23756,7 +23750,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	const auto retryLoggedOut
 		= !rollbackRetryAccount->sessionExists()
 		  && HasNoAuthorizationState(rollbackRetryAccount);
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	if (!retryLoggedOut || !WaitForRegressionCondition([&] {
 			return domain.accounts().size() == 1;
@@ -23878,11 +23872,11 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 									rejectedPublicationCompletion->completed
 										= true;
 								});
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	Tests::AccountLifecycleRegressionAccess::recordPendingAuthorizationFailure(
 		*account);
 	QCoreApplication::processEvents();
@@ -23895,7 +23889,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	rejectedPublicationWritesPaused = false;
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!WaitForRegressionCondition(
 			[&] { return rejectedPublicationCompletion->completed; })
 		|| rejectedPublicationCompletion->result || account->sessionExists()
@@ -23962,11 +23956,11 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 									cancellationCompletion->result = created;
 									cancellationCompletion->completed = true;
 								});
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	const auto writesBeforeCancellation
 		= GetLifecycleWriteCountsForRegressionTest();
 	if (cancellationCompletion->completed || account->sessionExists()
@@ -23996,7 +23990,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	cancellationWritesPaused = false;
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!WaitForRegressionCondition(
 			[&] { return cancellationCompletion->completed; })
 		|| cancellationCompletion->result || account->sessionExists()
@@ -24074,7 +24068,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 									"failure published a session");
 	}
 	qunsetenv(persistentClearFailureVariable.constData());
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!RestartDomain(domain)) {
 		return failAccountLifecycle("could not restart after persistent "
 									"authorization marker-clear failure");
@@ -24530,11 +24524,13 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	auto startupResolveCapture
 		= Tests::StartupUrlResolveRequestCaptureForRegressionTest();
 	const auto restoreStartupResolveCapture = gsl::finally(
-		[previous = Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+		[&startupResolveCapture,
+		 previous = Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
 			 &startupResolveCapture)] {
-			static_cast<void>(
-				Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
-					previous));
+			const auto replaced
+				= Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+					previous);
+			Ensures(replaced == &startupResolveCapture);
 		});
 	domain.local().setPasscode(restorePasscode);
 	Core::App().settings().setSystemUnlockEnabled(true);
@@ -25024,7 +25020,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	restoredSecondary->forcedLogOut();
 	restoredTertiary->forcedLogOut();
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!Main::details::CommitServerForget(
 			&restoredSecondary->local(),
 			Storage::ServerCacheBinding{
@@ -25076,7 +25072,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 									resetRestoreSessionCommitted = committed;
 									resetRestoreSessionCompleted = true;
 								});
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!WaitForRegressionCondition(
 			[&] { return resetRestoreSessionCompleted; })
 		|| !resetRestoreSessionCommitted || !account->sessionExists()) {
@@ -25118,7 +25114,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"reset-during-restore left session creation pending");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!Main::details::CommitServerForget(&account->local(), originalBinding,
 										   [] {})
 		|| !RestartDomain(domain)) {
@@ -25141,7 +25137,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 									forcedRestoreSetupCommitted = committed;
 									forcedRestoreSetupCompleted = true;
 								});
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!WaitForRegressionCondition([&] { return forcedRestoreSetupCompleted; })
 		|| !forcedRestoreSetupCommitted || !account->sessionExists()) {
 		return failAccountLifecycle(
@@ -25194,7 +25190,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle("the canceled stored-restore callback "
 									"changed the forced-logout UI");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!Main::details::CommitServerForget(&account->local(), originalBinding,
 										   [] {})
 		|| !RestartDomain(domain)) {
@@ -25304,7 +25300,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"the canceled restore changed the intro after ordinary logout");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x6A));
 
 	account->setSessionUserId(UserId(4242));
@@ -25636,7 +25632,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			return failAccountLifecycle(
 				"could not prepare the account-switch re-enrollment fixture");
 		}
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		const auto leavingLifetime = base::make_weak(leaving.get());
 		domain.activate(leaving);
 		Storage::SetServerReenrollmentWriteFailuresForTest(failTombstone ? 1
@@ -25744,7 +25740,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		}
 		reenrollmentPendingAccount->mtp().dcPersistentKeyChanged(
 			2, RegressionAuthKey(0x5E));
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		reenrollmentPendingAccount->setSessionUserId(reenrollmentPendingUser);
 		Storage::details::PauseWriteSchedulingForTest();
 		auto reenrollmentWritesPaused = true;
@@ -25861,7 +25857,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		}
 		observerAccount->mtp().dcPersistentKeyChanged(2,
 													  RegressionAuthKey(0x5D));
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		observerAccount->setSessionUserId(observerResetUser);
 		auto observerStarted = false;
 		auto observerCompletionCalls = 0;
@@ -25936,7 +25932,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			return failAccountLifecycle(
 				"observer-driven key change did not fail session creation");
 		}
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		if (observerCompletionCalls != 1
 			|| !observerAccount->local().mtpAuthorizationFailureMarkerPresent()
 			|| !observerAccount->local().mtpAuthorizationWriteFailed()
@@ -25978,7 +25974,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	observerReenrollmentAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5F));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	observerReenrollmentAccount->setSessionUserId(observerReenrollmentUser);
 	auto observerReenrollmentStarted = false;
 	auto observerReenrollmentCompletion = false;
@@ -26019,7 +26015,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"observer-driven re-enrollment retained the published session");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	if (!observerReenrollmentTombstoneCompleted
 		|| !observerReenrollmentTombstoneWritten
@@ -26077,7 +26073,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		}
 		changedDuringWriteAccount->mtp().dcPersistentKeyChanged(
 			2, RegressionAuthKey(0x68));
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		changedDuringWriteAccount->setSessionUserId(changedDuringWriteUser);
 		auto changedDuringWriteObserved = false;
 		auto changedDuringWriteSubscription = rpl::lifetime();
@@ -26182,7 +26178,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	changingKeyAccount->mtp().dcPersistentKeyChanged(2,
 													 RegressionAuthKey(0x68));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	Storage::details::PauseWriteSchedulingForTest();
 	auto changingKeyWritesPaused = true;
 	const auto resumeChangingKeyWrites = gsl::finally([&] {
@@ -26249,7 +26245,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"main-DC key removal published its stale authorization snapshot");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	changingKeyAccount.reset();
 	auto changedKeyRestart = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-main-key-removal"_q, 0);
@@ -26376,7 +26372,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	reentrantLogoutAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5F));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	reentrantLogoutAccount->setSessionUserId(UserId(4252));
 	auto reentrantLogoutCompletion = false;
 	auto reentrantLogoutResult = true;
@@ -26423,13 +26419,13 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	reentrantLogoutWritesPaused = false;
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!WaitForRegressionCondition([&] { return reentrantLogoutCompletion; })
 		|| reentrantLogoutResult || reentrantLogoutAccount->sessionExists()) {
 		return failAccountLifecycle(
 			"reentrant logout did not cancel session publication");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!reentrantLogoutAccount->local().mtpAuthorizationWriteFailed()
 		|| GetLifecycleWriteCountsForRegressionTest().authorizationFailureMarker
 			   != 2) {
@@ -26460,7 +26456,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	reentrantDestroyAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5B));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	reentrantDestroyAccount->setSessionUserId(UserId(4260));
 	auto reentrantDestroyCompletions = 0;
 	auto reentrantDestroyResult = true;
@@ -26488,7 +26484,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"reentrant destroy did not cancel session publication once");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 
 	auto publicationFailureAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-publication-auth-failure"_q, 0);
@@ -26513,7 +26509,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	publicationFailureAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5C));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	publicationFailureAccount->setSessionUserId(publicationFailureUser);
 	auto publicationFailurePublished = false;
 	auto publicationFailureSessionCleared = false;
@@ -26558,7 +26554,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 									"did not complete false once "
 									"and close the account");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	const auto publicationFailureConfig
 		= publicationFailureAccount->local().readMtpConfigForRegressionTest();
@@ -26593,7 +26589,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	rejectedBeforePublicationAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5E));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	rejectedBeforePublicationAccount->setSessionUserId(
 		rejectedBeforePublicationUser);
 	Tests::AccountLifecycleRegressionAccess::
@@ -26625,7 +26621,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"rejection-before-publication did not complete its attempt");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (rejectedBeforePublicationObserved
 		|| rejectedBeforePublicationCompletion->result
 		|| rejectedBeforePublicationCompletion->calls != 1
@@ -26709,7 +26705,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	rejectionRollbackWritesPaused = false;
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	QCoreApplication::processEvents();
 	const auto rejectedDuringRollbackConfig
 		= rejectedDuringRollbackAccount->local()
@@ -26740,7 +26736,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	staleFailureAccount->mtp().dcPersistentKeyChanged(2,
 													  RegressionAuthKey(0x60));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	staleFailureAccount->setSessionUserId(staleFailureUser);
 	Storage::details::PauseWriteSchedulingForTest();
 	auto staleWritesPaused = true;
@@ -26798,7 +26794,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	staleWritesPaused = false;
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!WaitForRegressionCondition([&] { return staleAttemptB->calls >= 1; })
 		|| !staleAttemptB->result || !staleFailureAccount->sessionExists()
 		|| staleFailureAccount->loggingOut()) {
@@ -26888,7 +26884,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			return failAccountLifecycle(
 				"could not prepare forced logout with a sticker token");
 		}
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		std::mutex writerMutex;
 		std::condition_variable writerCondition;
 		auto writerReachedCommit = false;
@@ -26953,7 +26949,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		}
 		releaseHeldWriter.join();
 		Storage::details::SetWriteBeforeCommitForTest({});
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		QCoreApplication::processEvents();
 		if (logoutElapsed >= std::chrono::milliseconds(500)
 			|| !WaitForRegressionCondition(
@@ -26998,7 +26994,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			return "could not prepare the cancel-after-clear fixture";
 		}
 		cancelAccount->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x61));
-		static_cast<void>(Storage::details::Sync());
+		Storage::details::SettleWritesForTest();
 		Storage::details::PauseWriteSchedulingForTest();
 		auto writesPaused = true;
 		const auto resumeWrites = gsl::finally([&] {
@@ -27113,7 +27109,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 				   "synchronously";
 		}
 		for (auto drain = 0; drain < 3; ++drain) {
-			static_cast<void>(Storage::details::Sync());
+			Storage::details::SettleWritesForTest();
 			QCoreApplication::processEvents();
 		}
 		const auto replacementCommits
@@ -27217,7 +27213,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	reentrantUserLogoutAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x5D));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	reentrantUserLogoutAccount->setSessionUserId(UserId(4250));
 	auto reentrantUserLogoutPublished = false;
 	auto reentrantUserLogoutFinished = false;
@@ -27250,7 +27246,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"reentrant user logout skipped or stalled its session teardown");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	const auto userIdAfterLogout
 		= reentrantUserLogoutAccount->local()
 			  .storedMtpAuthorizationUserIdForRegressionTest();
@@ -27283,7 +27279,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			"could not prepare the reentrant publication account");
 	}
 	reentrantAccount->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5E));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	reentrantAccount->setSessionUserId(UserId(4251));
 	auto reentrantDestroyedOnPublish = false;
 	auto reentrantCompletion = false;
@@ -27333,14 +27329,14 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	reentrantWritesPaused = false;
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	if (!WaitForRegressionCondition([&] { return reentrantCompletion; })
 		|| !reentrantDestroyedOnPublish || !reentrantWeak.empty()
 		|| reentrantResult) {
 		return failAccountLifecycle("session publication did not survive "
 									"reentrant account destruction");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 
 	auto reentrantLogOutAccount = std::make_unique<Main::Account>(
 		&domain, u"lifecycle-reentrant-logout"_q, 0);
@@ -27364,7 +27360,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	reentrantLogOutAccount->mtp().dcPersistentKeyChanged(
 		2, RegressionAuthKey(0x60));
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 	reentrantLogOutAccount->setSessionUserId(UserId(4252));
 	auto reentrantLogOutStarted = false;
 	auto reentrantLogOutCompletion = false;
@@ -27391,7 +27387,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"reentrant logout retained a published session");
 	}
-	static_cast<void>(Storage::details::Sync());
+	Storage::details::SettleWritesForTest();
 
 	nativeLifecycleResults->Report("account-authorization-lifecycle", true);
 	ReportCallRegressionCheckpoint("account lifecycle setup complete");

@@ -1270,6 +1270,12 @@ bool HasWriteFailure(const QString &basePath) {
 void SyncAsync(Fn<void(bool)> done, const QString &basePath) {
 	Manager.syncAsync(std::move(done), basePath);
 }
+
+void SettleWritesForTest(const QString &basePath) {
+	if (!Sync(basePath)) {
+		LOG(("Storage Info: settled writes with a recorded failure."));
+	}
+}
 #endif
 
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)

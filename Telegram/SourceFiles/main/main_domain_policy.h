@@ -40,8 +40,6 @@ SelectSignupInviteWindow(Window *separateWindow, bool isActiveAccount,
 	return isActiveAccount ? activePrimaryWindow() : nullptr;
 }
 
-// A pending primary account has no session yet, so neither of the earlier
-// sources returns it.
 template <typename Account, typename LastOrSomeAuthedAccount,
 		  typename PrimaryAccount>
 [[nodiscard]] Account *
