@@ -649,9 +649,9 @@ WriteBatch::~WriteBatch() {
 	}
 }
 
-bool WriteBatch::failed() {
+bool WriteBatch::succeeded() {
 	const auto guard = std::lock_guard(_mutex);
-	return !_success;
+	return _sealed && !_pending && _success;
 }
 
 void WriteBatch::add() {

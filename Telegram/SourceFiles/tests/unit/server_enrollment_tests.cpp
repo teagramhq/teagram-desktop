@@ -2438,6 +2438,32 @@ TEST_CASE(StandaloneConfigWriteWaitsForThePinMarker) {
 	QCoreApplication::processEvents();
 	CHECK(account->hasStoredCustomServer());
 	CHECK(HasReadableEnrollmentConfig(basePath, key));
+
+	// A batch queued behind the config makes a synchronous preferences
+	// rewrite flush the config while the marker write is still pending.
+	const auto overtakenPath
+		= directory.filePath(u"overtaken"_q) + QDir::separator();
+	auto overtaken = MakeEnrollmentStorageAccount(overtakenPath, key);
+	CHECK(overtaken->writeMtpConfig());
+	const auto unrelated = std::make_shared<Storage::details::WriteBatch>();
+	{
+		Storage::details::WriteBatchScope scope(unrelated, nullptr);
+		Storage::details::FileWriteDescriptor file(u"unrelated"_q,
+												   overtakenPath);
+		file.writeData(QByteArray("unrelated"));
+		CHECK(file.finish());
+	}
+	unrelated->finish(true, [](bool) {});
+	const auto prefsPath = overtakenPath
+						   + Storage::details::ToFilePart(
+							   Storage::AccountTestPeer::PrefsKey(*overtaken));
+	CHECK(QDir().mkpath(prefsPath + u"s"_q));
+	CHECK(QDir().mkpath(prefsPath + u"0"_q));
+
+	CHECK(!overtaken->writeMtpConfig(true));
+	CHECK(!HasReadableEnrollmentConfig(overtakenPath, key));
+	CHECK(!overtaken->hasStoredCustomServer());
+	Storage::details::ClearWriteFailuresForTest();
 }
 
 TEST_CASE(LatePinConfirmationRespectsNewerConfig) {

@@ -42,7 +42,7 @@ class WriteBatch final {
 	void add();
 	void complete(bool success);
 	void finish(bool accepted, Fn<void(bool)> done);
-	[[nodiscard]] bool failed();
+	[[nodiscard]] bool succeeded();
 
   private:
 	std::mutex _mutex;

@@ -1993,7 +1993,8 @@ bool Account::writeMtpConfig(bool sync) {
 	// that fails to load still fails closed. It is flushed before the
 	// config blob is written, so a crash between the two leaves the
 	// marker set (fail closed) rather than cleared (fail open). A queued
-	// config write is skipped if the queued marker write failed.
+	// config write is skipped unless the queued marker writes have all
+	// succeeded by then.
 	auto pinBatch = std::shared_ptr<details::WriteBatch>();
 	const auto pinned = config.hasCustomServer();
 	if (pinned != _hasStoredCustomServer || _customServerPinWritePending) {
@@ -2037,7 +2038,7 @@ bool Account::writeMtpConfig(bool sync) {
 	data.stream << serialized;
 	file.writeEncrypted(data, _localKey);
 	if (pinBatch) {
-		file.setCondition([pinBatch] { return !pinBatch->failed(); });
+		file.setCondition([pinBatch] { return pinBatch->succeeded(); });
 	}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	if (beforeConfigCommit) {
