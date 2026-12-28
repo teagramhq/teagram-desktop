@@ -315,46 +315,46 @@ void Controller::showAccount(
 			},
 			_accountLifetime);
 
-	account->mtp().pinnedServerFailure(
-	) | rpl::on_next([=](
-			std::optional<MTP::PinnedServerFailureReport> report) {
-		if (!report || !account->sessionExists()) {
-			return;
-		}
-		const auto pin = account->mtp().dcOptions().customServer();
-		if (MTP::ShouldShowPinnedServerIdentityChange(
-			*report,
-			pin.key != nullptr,
-			account->mtp().dcOptions().isAuthorized(pin.dcId))) {
-			if (_serverIdentityDialogShown) {
-				return;
-			}
-			_serverIdentityDialogShown = true;
-			const auto weak = base::make_weak(this);
-			Intro::ShowServerIdentityChange(
-				account,
-				*report,
-				uiShow(),
-				[weak] {
-					if (weak) {
-						weak->_serverIdentityDialogShown = false;
+	account->mtpValue() | rpl::map([](not_null<MTP::Instance *> instance) {
+		return instance->pinnedServerFailure();
+	}) | rpl::flatten_latest()
+		| rpl::on_next(
+			[=](std::optional<MTP::PinnedServerFailureReport> report) {
+				if (!report || !account->sessionExists()) {
+					return;
+				}
+				const auto pin = account->mtp().dcOptions().customServer();
+				if (MTP::ShouldShowPinnedServerIdentityChange(
+						*report, pin.key != nullptr,
+						account->mtp().dcOptions().isAuthorized(pin.dcId))) {
+					if (_serverIdentityDialogShown) {
+						return;
 					}
-				},
-				[weak] {
-					if (weak) {
-						weak->showToast(
-							tr::lng_intro_server_reenrollment_failed(
-								tr::now));
-					}
-				});
-			return;
-		}
-		const auto text = (report->failure
-			== MTP::PinnedServerFailure::KeyMismatch)
-			? tr::lng_intro_server_key_mismatch(tr::now)
-			: tr::lng_intro_server_dc_mismatch(tr::now);
-		showToast(text);
-	}, _accountLifetime);
+					_serverIdentityDialogShown = true;
+					const auto weak = base::make_weak(this);
+					Intro::ShowServerIdentityChange(
+						account, *report, uiShow(),
+						[weak] {
+							if (weak) {
+								weak->_serverIdentityDialogShown = false;
+							}
+						},
+						[weak] {
+							if (weak) {
+								weak->showToast(
+									tr::lng_intro_server_reenrollment_failed(
+										tr::now));
+							}
+						});
+					return;
+				}
+				const auto text
+					= (report->failure == MTP::PinnedServerFailure::KeyMismatch)
+						  ? tr::lng_intro_server_key_mismatch(tr::now)
+						  : tr::lng_intro_server_dc_mismatch(tr::now);
+				showToast(text);
+			},
+			_accountLifetime);
 }
 
 void Controller::setupSideBar() {

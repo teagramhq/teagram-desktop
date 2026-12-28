@@ -954,9 +954,13 @@ bool Account::createSession(
 				if (!resumable) {
 					if (strong
 						&& strong->_pendingSessionCreation == reservation) {
+						static_cast<void>(
+							strong->handlePendingAuthorizationFailure(
+								reservation));
 						strong->clearPendingSessionCreation(reservation);
 					}
-					if (!reservation->finish(false)) {
+					if (!reservation->isCompleted()
+						&& !reservation->finish(false)) {
 						LOG(("MTP Error: refused to complete the rejected "
 							 "session reservation."));
 					}
@@ -990,6 +994,10 @@ bool Account::createSession(
 					},
 					false, reservation);
 				if (reservation->authorizationFailureObserved()) {
+					// Copied: the logout resets the member.
+					const auto current = strong->_pendingSessionCreation;
+					static_cast<void>(
+						strong->handlePendingAuthorizationFailure(current));
 					if (strong->_pendingSessionCreation) {
 						strong->cancelPendingSessionCreation();
 					} else if (!reservation->isCompleted()
@@ -1548,6 +1556,9 @@ void Account::finishPendingSessionCreationAfterFailureMarker(
 		|| pending->state() != PendingSessionCreation::State::RestoringIntent) {
 		return;
 	}
+	// A forced logout recorded behind this callback has its handler still
+	// queued, and that handler only acts on the current attempt.
+	static_cast<void>(handlePendingAuthorizationFailure(pending));
 	clearPendingSessionCreation(pending);
 	pending->finishAfterFailureMarker(written);
 }
@@ -2169,6 +2180,8 @@ bool Account::startMtp(
 				 "could not be restored; keeping the account blocked.")
 					.arg(local().dataName()));
 			_storedSessionRestorePending = false;
+			// The intro set up by this signal follows mtpValue().
+			_mtpValue = _mtp.get();
 			_sessionRestoreFailed.fire({});
 			if (!_serverCacheBindingMismatchPending) {
 				crl::on_main(&Core::App(), [] {

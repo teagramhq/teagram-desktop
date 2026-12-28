@@ -169,28 +169,32 @@ Widget::Widget(
 	// send the user off to check their connection: a key mismatch in
 	// particular can be something on the path answering for the
 	// server, and retrying through it is the one wrong reaction.
-	_account->mtp().pinnedServerFailure(
-	) | rpl::on_next([=](
-			std::optional<MTP::PinnedServerFailureReport> report) {
-		if (!report) {
-			return;
-		}
-		const auto pin = _account->mtp().dcOptions().customServer();
-		if (MTP::ShouldShowPinnedServerIdentityChange(
-			*report,
-			pin.key != nullptr,
-			_account->mtp().dcOptions().isAuthorized(pin.dcId))) {
-			showServerIdentityChange(*report);
-			return;
-		}
-		const auto text = (
-			report->failure == MTP::PinnedServerFailure::KeyMismatch
-		)	? tr::lng_intro_server_key_mismatch(tr::now)
-		: tr::lng_intro_server_dc_mismatch(tr::now);
-		getStep()->showError(rpl::single(text));
-	}, lifetime());
+	_account->mtpValue() | rpl::map([](not_null<MTP::Instance *> instance) {
+		return instance->pinnedServerFailure();
+	}) | rpl::flatten_latest()
+		| rpl::on_next(
+			[=](std::optional<MTP::PinnedServerFailureReport> report) {
+				if (!report) {
+					return;
+				}
+				const auto pin = _account->mtp().dcOptions().customServer();
+				if (MTP::ShouldShowPinnedServerIdentityChange(
+						*report, pin.key != nullptr,
+						_account->mtp().dcOptions().isAuthorized(pin.dcId))) {
+					showServerIdentityChange(*report);
+					return;
+				}
+				const auto text
+					= (report->failure == MTP::PinnedServerFailure::KeyMismatch)
+						  ? tr::lng_intro_server_key_mismatch(tr::now)
+						  : tr::lng_intro_server_dc_mismatch(tr::now);
+				getStep()->showError(rpl::single(text));
+			},
+			lifetime());
 
-	_account->mtp().browserOnlyServerRefused()
+	_account->mtpValue() | rpl::map([](not_null<MTP::Instance *> instance) {
+		return instance->browserOnlyServerRefused();
+	}) | rpl::flatten_latest()
 		| rpl::on_next(
 			[=] { getStep()->showError(tr::lng_intro_server_browser_only()); },
 			lifetime());

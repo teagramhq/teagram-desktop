@@ -22198,6 +22198,172 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	return senderPassed && cleanFixture();
 }
 
+// A forced logout recorded while a pending-session callback is already queued
+// is handled after that callback has retired the attempt.
+[[nodiscard]] bool
+ForcedLogoutBehindQueuedCallbackDropsKeys(bool cacheBindingRollback) {
+	auto &domain = Core::App().domain();
+	auto account = std::make_unique<Main::Account>(
+		&domain,
+		cacheBindingRollback ? u"main-4773-logout-behind-rollback-regression"_q
+							 : u"main-4773-logout-behind-restore-regression"_q,
+		0);
+	account->prepareToStartAdded(RegressionAuthKey(0x48));
+	account->start(std::make_unique<MTP::Config>(MTP::Environment::Production));
+	account->mtp().stopForServerEnrollment();
+	if (cacheBindingRollback) {
+		// A failed earlier rollback makes the next attempt retry it first.
+		const auto binding = Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = 0,
+			.userIdKnown = true,
+			.userId = 54546,
+		};
+		if (!account->local().ensureServerCacheBinding(binding)) {
+			return false;
+		}
+		const auto removed = std::make_shared<std::optional<bool>>();
+		Storage::SetServerCacheBindingRollbackFailuresForTest(1);
+		const auto resetFailures = gsl::finally(
+			[] { Storage::SetServerCacheBindingRollbackFailuresForTest(0); });
+		account->local().rollbackServerCacheBindingAsync(
+			binding, [removed](bool result) { *removed = result; });
+		if (!WaitForRegressionCondition([&] { return removed->has_value(); })
+			|| **removed
+			|| !account->local().serverCacheBindingRollbackBlocked()) {
+			return false;
+		}
+	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x49));
+	Storage::details::SettleWritesForTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto results = std::make_shared<std::vector<bool>>();
+	account->createSessionAsync(
+		RegressionUser(UserId(54547), true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[results](bool created) { results->push_back(created); });
+	if (!cacheBindingRollback) {
+		if (!AccountLifecycleRegressionAccess::pendingAuthorizationWriteStarted(
+				*account)) {
+			return false;
+		}
+		account->cancelPendingSessionCreation();
+	}
+	if (!account->sessionCreationPending() || !results->empty()) {
+		return false;
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	// Queues the callback on the main thread without running it.
+	Storage::details::SettleWritesForTest();
+	if (!results->empty()) {
+		return false;
+	}
+	auto *const mtpBeforeLogout = &account->mtp();
+	AccountLifecycleRegressionAccess::triggerMtpGlobalFail(*account);
+	if (!WaitForRegressionCondition([&] { return !results->empty(); })) {
+		return false;
+	}
+	QCoreApplication::processEvents();
+	return *results == std::vector<bool>{false}
+		   && !account->sessionCreationPending()
+		   && &account->mtp() != mtpBeforeLogout
+		   && HasNoAuthorizationState(not_null<Main::Account *>(account.get()));
+}
+
+// A forced logout before publication replaces MTP without rebuilding the intro
+// or the window, so their server warnings have to follow the replacement.
+[[nodiscard]] bool ServerWarningsFollowForcedLogoutReplacement() {
+	auto &domain = Core::App().domain();
+	const auto primary = Core::App().activePrimaryWindow();
+	if (!primary) {
+		return false;
+	}
+	const auto previous = base::make_weak(&domain.active());
+	const auto account = domain.add(MTP::Environment::Production);
+	const auto accountRef = base::make_weak(account.get());
+	auto writesPaused = false;
+	const auto fixtureCleanup = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+		primary->hideLayer(anim::type::instant);
+		if (const auto original = previous.get()) {
+			domain.activate(original);
+		}
+		if (const auto current = accountRef.get()) {
+			current->forcedLogOut();
+		}
+		Storage::details::SettleWritesForTest();
+		QCoreApplication::processEvents();
+		domain.removeRedundantAccounts();
+		QCoreApplication::processEvents();
+	});
+	domain.activate(account);
+	account->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(account, RegressionServerKey())
+		|| &primary->account() != account.get()
+		|| !primary->widget()->hasIntro()) {
+		return false;
+	}
+	const auto user = RegressionUser(UserId(54548), true, QString());
+	const auto results = std::make_shared<std::vector<bool>>();
+	const auto signIn = [&] {
+		account->createSessionAsync(
+			user, std::make_unique<Main::SessionSettings>(),
+			[results](bool created) { results->push_back(created); });
+	};
+	const auto shown = [&](const QString &text) {
+		return WaitForRegressionCondition(
+			[&] { return !LabelsWithText(primary, text).empty(); });
+	};
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x4E));
+	Storage::details::SettleWritesForTest();
+	Storage::details::PauseWriteSchedulingForTest();
+	writesPaused = true;
+	signIn();
+	auto *const mtpBeforeLogout = &account->mtp();
+	account->forcedLogOut();
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	Storage::details::SettleWritesForTest();
+	if (!WaitForRegressionCondition([&] {
+			return !results->empty() && !account->authorizationResetPending();
+		})
+		|| results->front() || &account->mtp() == mtpBeforeLogout
+		|| !primary->widget()->hasIntro()) {
+		return false;
+	}
+	account->mtp().onBrowserOnlyServerRefused();
+	if (!shown(tr::lng_intro_server_browser_only(tr::now))) {
+		return false;
+	}
+	account->mtp().onPinnedServerFailure(
+		2, MTP::PinnedServerFailure::DcIdMismatch);
+	if (!shown(tr::lng_intro_server_dc_mismatch(tr::now))) {
+		return false;
+	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x4F));
+	signIn();
+	if (!WaitForRegressionCondition([&] { return results->size() == 2; })
+		|| !results->back() || !account->sessionExists()
+		|| primary->widget()->hasIntro()) {
+		return false;
+	}
+	account->mtp().onPinnedServerFailure(
+		2, MTP::PinnedServerFailure::KeyMismatch, 12345);
+	return shown(tr::lng_intro_server_identity_changed(
+		tr::now, lt_pinned_fingerprint,
+		QString::number(qint64(RegressionServerKey()->fingerprint())),
+		lt_presented_fingerprint, u"12345"_q));
+}
+
 [[nodiscard]] bool UsernameStepShowsServerErrorOnCacheBindingMismatch() {
 	auto &domain = Core::App().domain();
 	const auto primary = Core::App().activePrimaryWindow();
@@ -22449,6 +22615,9 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	nativeLifecycleResults->StartCase("username-forced-logout-sender");
 	const auto usernameForcedLogoutSenderPassed
 		= UsernameStepSenderRebindsAfterForcedLogout()
+		  && ForcedLogoutBehindQueuedCallbackDropsKeys(false)
+		  && ForcedLogoutBehindQueuedCallbackDropsKeys(true)
+		  && ServerWarningsFollowForcedLogoutReplacement()
 		  && !shouldInjectFailure("username-forced-logout-sender");
 	nativeLifecycleResults->Report("username-forced-logout-sender",
 								   usernameForcedLogoutSenderPassed);
