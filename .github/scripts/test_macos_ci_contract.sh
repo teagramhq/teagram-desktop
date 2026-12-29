@@ -3893,7 +3893,19 @@ grep -Fq '"meson|' <<< "$tool_entries" \
 expect_script_contains "$build_tools_script" "$build_tools_body" \
   'for command in m4 autoconf automake autoreconf libtoolize glibtool nasm meson; do'
 prepare_recipe="Telegram/build/prepare/prepare.py"
-mutable_checkouts="$(grep -nE '^ *git checkout ' "$prepare_recipe" \
+# A stage may name its revision through a *Revision variable, which counts
+# only when that variable is assigned a literal commit SHA.
+pinned_recipe="$(python3 -I - "$prepare_recipe" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+pins = dict(re.findall(r"^(\w+Revision) = '([0-9a-f]{7,40})'$", text, re.M))
+reference = r'""" \+ (\w+) \+ """'
+print(re.sub(reference, lambda m: pins.get(m[1], m[0]), text), end="")
+PY
+)"
+mutable_checkouts="$(grep -nE '^ *git checkout ' <<< "$pinned_recipe" \
   | grep -vE 'git checkout ([0-9a-f]{7,40}|v[0-9]+(\.[0-9]+)+)$' || true)"
 [[ -z "$mutable_checkouts" ]] \
   || contract_fail "$prepare_recipe must check out a commit SHA or a version tag:
