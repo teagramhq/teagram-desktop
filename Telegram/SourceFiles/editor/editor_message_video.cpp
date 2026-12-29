@@ -42,8 +42,8 @@ constexpr auto kMaxExtensionLength = 5;
 }
 
 [[nodiscard]] QString TempVideoPath(not_null<DocumentData*> document) {
-	const auto fileTemplate = Media::Encode::TempFileTemplate(
-		VideoExtension(document));
+	const auto fileTemplate
+		= Media::Encode::TempFileTemplate(VideoExtension(document));
 	if (fileTemplate.isEmpty()) {
 		return QString();
 	}

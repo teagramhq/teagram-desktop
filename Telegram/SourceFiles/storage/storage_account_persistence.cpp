@@ -1061,9 +1061,8 @@ bool Account::writeMap(bool sync) {
 		mapData.stream << quint64(_mediaLastPlaybackPositionsKey);
 	}
 	if (!_walletEngineStoragesMap.empty()) {
-		mapData.stream
-			<< quint32(lskWalletEngineStorages)
-			<< quint32(_walletEngineStoragesMap.size());
+		mapData.stream << quint32(lskWalletEngineStorages)
+					   << quint32(_walletEngineStoragesMap.size());
 		for (const auto &[key, value] : _walletEngineStoragesMap) {
 			mapData.stream << quint64(value) << key;
 		}
@@ -1313,8 +1312,7 @@ void Account::writePrefImpl<bool>(std::string_view key, bool value) {
 }
 
 template <>
-std::optional<QString> Account::readPrefImpl<QString>(
-		std::string_view key) {
+std::optional<QString> Account::readPrefImpl<QString>(std::string_view key) {
 	if (const auto data = readPrefGeneric(key)) {
 		return QString::fromUtf8(*data);
 	}
@@ -1322,9 +1320,7 @@ std::optional<QString> Account::readPrefImpl<QString>(
 }
 
 template <>
-void Account::writePrefImpl<QString>(
-		std::string_view key,
-		QString value) {
+void Account::writePrefImpl<QString>(std::string_view key, QString value) {
 	writePrefGeneric(key, value.toUtf8());
 }
 

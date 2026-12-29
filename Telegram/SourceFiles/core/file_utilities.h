@@ -40,9 +40,8 @@ void ShowUnsupportedUrl();
 // Those functions are async wrappers to Platform::File::Unsafe* calls.
 void OpenUrl(const QString &url, bool customSchemeApproved = false);
 // Only for a url that has just got our own auto-login token.
-void OpenUrlWithOwnAutoLogin(
-	const QString &url,
-	bool customSchemeApproved = false);
+void OpenUrlWithOwnAutoLogin(const QString &url,
+							 bool customSchemeApproved = false);
 void OpenEmailLink(const QString &email);
 void OpenWith(const QString &filepath);
 void Launch(const QString &filepath);

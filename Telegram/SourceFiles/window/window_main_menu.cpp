@@ -738,8 +738,8 @@ void MainMenu::setupMenu() {
 										   st::mainMenuButton,
 										   {&st::menuIconProfile}))
 				->setClickedCallback([=] {
-					controller->showSection(
-						Info::Stories::MakeMyProfile(controller->session().user()));
+					controller->showSection(Info::Stories::MakeMyProfile(
+						controller->session().user()));
 				});
 
 			SetupMenuBots(_menu, controller);

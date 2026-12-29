@@ -3400,8 +3400,7 @@ std::unique_ptr<Ui::DropdownMenu> MakeAttachBotsMenu(
 									   [&] { buildComplete(); });
 		}
 	}
-	if (const auto user = peer->asUser()
-		; user && session->walletSupported()) {
+	if (const auto user = peer->asUser(); user && session->walletSupported()) {
 		const auto wallet = &session->wallet();
 		const auto userId = peerToUser(user->id);
 		const auto weakSession = base::make_weak(session);

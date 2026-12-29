@@ -2112,8 +2112,8 @@ struct TranscodeAttempt {
 		}
 	}
 
-	const auto fileTemplate = Media::Encode::TempFileTemplate(
-		webm ? u"webm"_q : u"mp4"_q);
+	const auto fileTemplate
+		= Media::Encode::TempFileTemplate(webm ? u"webm"_q : u"mp4"_q);
 	if (fileTemplate.isEmpty()) {
 		return {};
 	}

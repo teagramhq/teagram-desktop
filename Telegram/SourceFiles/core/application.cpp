@@ -1465,15 +1465,15 @@ void Application::checkStartUrls() {
 						return false;
 					} else if (url.scheme() == u"ton"_q) {
 						const auto window = _lastActivePrimaryWindow;
-						const auto controller = (window && !window->locked())
-							? window->sessionController()
-							: nullptr;
+						const auto controller
+							= (window && !window->locked())
+								  ? window->sessionController()
+								  : nullptr;
 						if (!controller) {
 							return true;
 						}
 						Wallet::OpenTransferLink(
-							controller,
-							url.toString(QUrl::FullyEncoded));
+							controller, url.toString(QUrl::FullyEncoded));
 						return false;
 					} else if (_lastActivePrimaryWindow) {
 						const auto local = TryConvertUrlToLocal(url.toString());

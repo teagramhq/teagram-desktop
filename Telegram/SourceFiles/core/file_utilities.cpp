@@ -196,14 +196,10 @@ void ShowUnsupportedUrl() {
 }
 
 void OpenUrl(const QString &url, bool customSchemeApproved) {
-	OpenUrlWithOwnAutoLogin(
-		UrlWithoutWebAuthTokens(url),
-		customSchemeApproved);
+	OpenUrlWithOwnAutoLogin(UrlWithoutWebAuthTokens(url), customSchemeApproved);
 }
 
-void OpenUrlWithOwnAutoLogin(
-		const QString &url,
-		bool customSchemeApproved) {
+void OpenUrlWithOwnAutoLogin(const QString &url, bool customSchemeApproved) {
 	crl::on_main([=] {
 		Ui::PreventDelayedActivation();
 		Platform::File::UnsafeOpenUrl(url, customSchemeApproved);

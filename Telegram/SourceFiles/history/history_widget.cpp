@@ -7617,8 +7617,7 @@ bool HistoryWidget::updateCmdStartShown() {
 	} else if (!_botMenu || _botMenuPeer != bot->id) {
 		buttonChanged = true;
 		_botMenu = std::make_unique<HistoryView::BotMenuButton>(
-			this,
-			bot->botInfo->botMenuButtonText,
+			this, bot->botInfo->botMenuButtonText,
 			_fieldCharsCountManager.count() > kSmallMenuAfter,
 			[=] {
 				const auto user = _peer ? _peer->asUser() : nullptr;
