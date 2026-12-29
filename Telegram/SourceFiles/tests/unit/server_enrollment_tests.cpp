@@ -1607,8 +1607,8 @@ TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 		0));
 
 	auto restarted = Main::Domain(dataName);
-	CHECK(restarted.local().start(QByteArray())
-		== Storage::StartResult::Success);
+	CHECK(restarted.local().start(restarted.local().prepareOpen(QByteArray()))
+		  == Storage::StartResult::Success);
 	const auto &restored = restarted.accounts();
 	CHECK_EQ(int(restored.size()), 2);
 	auto restoredIndices = base::flat_set<int>();

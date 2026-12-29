@@ -87,8 +87,8 @@ RedactSavedWindowTitlesForLocalPasscode(std::vector<SavedWindow> &windows,
 	return redacted;
 }
 
-// A passcode set before this launch fires no change event, and the locked
-// domain isn't started yet to report it, so this goes by the lock.
+// A passcode set before this launch fires no change event, so this goes by
+// the lock.
 inline void
 RewriteStoredSavedWindowsOnLockedLaunch(std::vector<SavedWindow> &stored,
 										bool locked, Fn<void()> rewrite) {
