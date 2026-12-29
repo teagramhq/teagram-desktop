@@ -231,6 +231,9 @@ SetBoostRequestCaptureForRegressionTest(
 	not_null<MTP::Instance *> instance, int32 requestId,
 	const MTP::details::SerializedRequest &request,
 	MTP::ResponseHandler &callbacks);
+// True while a capture takes requests instead of handing them to MTP.
+[[nodiscard]] bool
+CapturesRequestsForRegressionTest(not_null<MTP::Instance *> instance);
 #endif
 
 void RunAccountLifecycleRegression(Fn<void(int)> done);

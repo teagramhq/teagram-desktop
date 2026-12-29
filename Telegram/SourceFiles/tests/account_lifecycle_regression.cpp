@@ -1055,6 +1055,12 @@ bool CaptureBoostRequestForRegressionTest(
 	}
 }
 
+bool CapturesRequestsForRegressionTest(not_null<MTP::Instance *> instance) {
+	const auto capture = gChannelSaveRequestCapture;
+	return capture && capture->instance == instance
+		   && !capture->observeRestoreRequests;
+}
+
 bool CaptureChannelSaveRequestForRegressionTest(
 	not_null<MTP::Instance *> instance, int32 requestId,
 	const MTP::details::SerializedRequest &request,

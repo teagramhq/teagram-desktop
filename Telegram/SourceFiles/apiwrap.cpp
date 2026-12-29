@@ -109,6 +109,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/download_manager_mtproto.h"
 #include "storage/file_upload.h"
 #include "storage/storage_account.h"
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "tests/account_lifecycle_regression.h"
+#endif
 
 namespace {
 
@@ -1020,7 +1023,13 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 	}
 
 	// Paused MTP refuses the request, and the failure counts as received.
-	if (!_session->mtp().isServerEnrollmentNetworkAllowed()) {
+	auto refused = !_session->mtp().isServerEnrollmentNetworkAllowed();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	// A test capture takes the request before MTP can refuse it.
+	refused = refused
+			  && !Tests::CapturesRequestsForRegressionTest(&_session->mtp());
+#endif
+	if (refused) {
 		if (!std::exchange(state->requestedWhilePaused, true)) {
 			_session->mtp().resumed() | rpl::take(1)
 				| rpl::on_next(
