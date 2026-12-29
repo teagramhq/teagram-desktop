@@ -1022,24 +1022,14 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 		return;
 	}
 
-	// Paused MTP refuses the request, and the failure counts as received.
-	auto refused = !_session->mtp().isServerEnrollmentNetworkAllowed();
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	// A test capture takes the request before MTP can refuse it.
-	refused = refused
-			  && !Tests::CapturesRequestsForRegressionTest(&_session->mtp());
-#endif
-	if (refused) {
+	if (pausedMtpRefusesRequests()) {
 		if (!std::exchange(state->requestedWhilePaused, true)) {
-			_session->mtp().resumed() | rpl::take(1)
-				| rpl::on_next(
-					[this, folder] {
-						if (const auto state = dialogsLoadState(folder)) {
-							state->requestedWhilePaused = false;
-							requestMoreDialogs(folder);
-						}
-					},
-					_session->lifetime());
+			onMtpResumed([this, folder] {
+				if (const auto state = dialogsLoadState(folder)) {
+					state->requestedWhilePaused = false;
+					requestMoreDialogs(folder);
+				}
+			});
 		}
 		return;
 	}
@@ -1106,6 +1096,22 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 	if (!folder) {
 		refreshDialogsLoadBlocked();
 	}
+}
+
+bool ApiWrap::pausedMtpRefusesRequests() const {
+	// Paused MTP refuses the request, and the failure counts as received.
+	auto refused = !_session->mtp().isServerEnrollmentNetworkAllowed();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	// A test capture takes the request before MTP can refuse it.
+	refused = refused
+			  && !Tests::CapturesRequestsForRegressionTest(&_session->mtp());
+#endif
+	return refused;
+}
+
+void ApiWrap::onMtpResumed(Fn<void()> retry) {
+	_session->mtp().resumed() | rpl::take(1)
+		| rpl::on_next(std::move(retry), _session->lifetime());
 }
 
 void ApiWrap::refreshDialogsLoadBlocked() {
@@ -1220,6 +1226,16 @@ void ApiWrap::requestPinnedDialogs(Data::Folder *folder) {
 	const auto state = dialogsLoadState(folder);
 	if (!state || state->pinnedReceived || state->pinnedRequestId) {
 		return;
+	} else if (pausedMtpRefusesRequests()) {
+		if (!std::exchange(state->pinnedRequestedWhilePaused, true)) {
+			onMtpResumed([this, folder] {
+				if (const auto state = dialogsLoadState(folder)) {
+					state->pinnedRequestedWhilePaused = false;
+					requestPinnedDialogs(folder);
+				}
+			});
+		}
+		return;
 	}
 
 	state->pinnedRequestId = sendPinnedDialogsRequest(folder, [=] {
@@ -1233,6 +1249,12 @@ void ApiWrap::requestPinnedDialogs(Data::Folder *folder) {
 
 void ApiWrap::reloadPinnedDialogs(Data::Folder *folder) {
 	if (!_pinnedDialogsReloads.emplace(folder).second) {
+		return;
+	} else if (pausedMtpRefusesRequests()) {
+		onMtpResumed([this, folder] {
+			_pinnedDialogsReloads.remove(folder);
+			reloadPinnedDialogs(folder);
+		});
 		return;
 	}
 	sendPinnedDialogsRequest(folder, [=] {

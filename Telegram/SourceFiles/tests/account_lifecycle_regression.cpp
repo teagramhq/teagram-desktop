@@ -4345,6 +4345,16 @@ RestartDomain(Main::Domain &domain,
 	if (!primary) {
 		return failed("the restart left no primary window.");
 	}
+	// Switching to the restored account logs this slot out and may erase it.
+	const auto weakThird = base::make_weak(third);
+	auto thirdPublished = false;
+	auto thirdSessions = rpl::lifetime();
+	third->sessionValue()
+		| rpl::on_next(
+			[&](Main::Session *session) {
+				thirdPublished = thirdPublished || (session != nullptr);
+			},
+			thirdSessions);
 	{
 		auto introData = Intro::details::Data{
 			.controller = not_null<Window::Controller *>(primary),
@@ -4362,7 +4372,7 @@ RestartDomain(Main::Domain &domain,
 				Storage::details::SettleWritesForTest();
 				return held->sessionExists() && &domain.active() == held.get();
 			})
-			|| third->sessionExists() || third->sessionPending()) {
+			|| thirdPublished || (weakThird && weakThird->sessionPending())) {
 			return failed("the sign-in did not go to the restored account.");
 		}
 	}
@@ -24944,6 +24954,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			| rpl::on_next([=] { mtp->pauseForServerEndpointRefresh(); },
 						   pausedAgain);
 		account->session().api().requestDialogs(archive);
+		account->session().api().requestPinnedDialogs(archive);
 		mtp->resume();
 		if (mtp->isServerEnrollmentNetworkAllowed()) {
 			return failAccountLifecycle("could not pause MTP during the "
@@ -24982,6 +24993,30 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			|| !admittedWith(mtpc_account_updateStatus, 1, mtpc_boolTrue)) {
 			return failAccountLifecycle("resumed MTP did not send the "
 										"deferred requests once each");
+		}
+		// Come online, then learn about going offline elsewhere while paused.
+		account->session().updates().updateOnline(crl::now());
+		capture.requests.clear();
+		mtp->pauseForServerEndpointRefresh();
+		account->session().api().reloadPinnedDialogs(archive);
+		const auto now = base::unixtime::now();
+		account->session().updates().applyUpdates(MTP_updateShort(
+			MTP_updateUserStatus(MTP_long(account->session().userId().bare),
+								 MTP_userStatusOffline(MTP_int(now))),
+			MTP_int(now)));
+		account->session().updates().updateOnline(crl::now());
+		if (!capture.requests.empty()) {
+			return failAccountLifecycle("paused MTP was given a pinned reload "
+										"or a corrective online status");
+		}
+		mtp->resume();
+		if (sent(mtpc_messages_getPinnedDialogs) != 1
+			|| sent(mtpc_account_updateStatus) != 1
+			|| !admittedWith(mtpc_messages_getPinnedDialogs, 1,
+							 Data::Folder::kId)
+			|| !admittedWith(mtpc_account_updateStatus, 1, mtpc_boolFalse)) {
+			return failAccountLifecycle("resumed MTP did not send the pinned "
+										"reload and corrective online status");
 		}
 	}
 	if (!WaitForRegressionCondition([&] {

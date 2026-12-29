@@ -195,13 +195,15 @@ Domain::StartModernResult Domain::startModern(
 		auto config = account->prepareToStart(_localKey);
 		const auto sessionId = account->willHaveSessionUniqueId(
 			config.get());
+		// WHY: a slot closed by a failed authorization write stays for
+		// recovery, but its user may have signed in again in another slot.
+		const auto closed
+			= sessionId && account->local().mtpAuthorizationWriteFailed();
 		// A pending wipe deliberately has no session id. Keep it even if
 		// another unenrolled slot already contributed the zero sentinel.
 		const auto wasEmpty = selector.empty();
-		if (selector.keep(
-				sessionId,
-				pendingServerReenrollment,
-				entry.isLast)) {
+		if (selector.keep(closed ? 0 : sessionId,
+						  pendingServerReenrollment || closed, entry.isLast)) {
 			if (wasEmpty) {
 				active = entry.index;
 			}

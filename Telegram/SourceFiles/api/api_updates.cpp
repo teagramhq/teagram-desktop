@@ -291,7 +291,10 @@ Updates::Updates(not_null<Main::Session *> session)
 	) | rpl::on_next([=] {
 		recoverAfterEnrollment();
 		if (const auto lastNonIdleTime = base::take(_pendingOnlineUpdate)) {
-			updateOnline(*lastNonIdleTime);
+			updateOnline(*lastNonIdleTime,
+						 base::take(_pendingOtherOffline)
+							 ? UpdateOnlineReason::OtherOffline
+							 : UpdateOnlineReason::Regular);
 		}
 	}, _lifetime);
 
@@ -1296,6 +1299,8 @@ void Updates::updateOnlineImpl(crl::time lastNonIdleTime,
 	// Paused MTP refuses the request, so keep the change for the resume.
 	if (!session().mtp().isServerEnrollmentNetworkAllowed()) {
 		_pendingOnlineUpdate = lastNonIdleTime;
+		_pendingOtherOffline = _pendingOtherOffline
+							   || (reason == UpdateOnlineReason::OtherOffline);
 		return;
 	}
 	lastNonIdleTime = idleSince;

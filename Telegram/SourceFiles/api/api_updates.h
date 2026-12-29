@@ -425,6 +425,7 @@ private:
 
 	mtpRequestId _onlineRequest = 0;
 	std::optional<crl::time> _pendingOnlineUpdate;
+	bool _pendingOtherOffline = false;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	OnlineUpdateCountsForRegressionTest _onlineUpdateCountsForRegressionTest;
 	DeferredOnlineUpdateDispatchCountsForRegressionTest

@@ -1644,6 +1644,45 @@ TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 	CHECK(QDir(activeDatabasePath).exists());
 }
 
+TEST_CASE(FailedAuthorizationSlotDoesNotReserveItsUserAfterRestart) {
+	for (const auto closedFirst : {true, false}) {
+		QTemporaryDir directory;
+		CHECK(directory.isValid());
+
+		const auto previousWorkingDir = QDir::currentPath();
+		QDir::setCurrent(directory.path());
+		const auto restoreWorkingDir
+			= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+		const auto dataName = u"failedauthorization"_q;
+		const auto tdataPath = directory.path() + u"/tdata/"_q;
+		const auto key = MakeEnrollmentStorageKey();
+		CHECK(QDir().mkpath(tdataPath));
+		QFile sharedUser(tdataPath + u"shared_user_for_test"_q);
+		CHECK(sharedUser.open(QIODevice::WriteOnly));
+		sharedUser.close();
+
+		auto closed = MakeEnrollmentStorageAccount(
+			Main::Account::storageBasePathForTest(dataName, 0), key);
+		CHECK(closed->writeMtpAuthorizationFailure());
+		closed.reset();
+
+		const auto indices
+			= closedFirst ? std::vector<int>{0, 1} : std::vector<int>{1, 0};
+		CHECK(WriteEnrollmentAccountList(dataName, tdataPath, key, indices, 1));
+
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(QByteArray())
+			  == Storage::StartResult::Success);
+		const auto &restored = restarted.accounts();
+		CHECK_EQ(int(restored.size()), 2);
+		for (const auto &[index, account] : restored) {
+			CHECK_EQ(account->local().mtpAuthorizationWriteFailed(),
+					 (index == 0));
+		}
+	}
+}
+
 TEST_CASE(ServerReenrollmentTombstoneReplaysAfterInterruption) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

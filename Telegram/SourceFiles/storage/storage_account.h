@@ -249,7 +249,8 @@ class Account final : public base::has_weak_ptr {
 	[[nodiscard]] bool serverReenrollmentPending() const;
 #ifdef TDESKTOP_UNIT_TESTS
 	void readMtpDataForTest();
-	void readMtpAuthorizationFailureMarkerForTest();
+	void readMtpAuthorizationFailureMarkerForTest(MTP::AuthKeyPtr localKey
+												  = nullptr);
 	[[nodiscard]] std::unique_ptr<MTP::Config> startServerReenrollmentForTest(
 		MTP::AuthKeyPtr localKey);
 	[[nodiscard]] bool completeServerForgetForTest(

@@ -516,10 +516,13 @@ private:
 		bool listReceived = false;
 
 		mtpRequestId pinnedRequestId = 0;
+		bool pinnedRequestedWhilePaused = false;
 		bool pinnedReceived = false;
 	};
 
 	void setupSupportMode();
+	[[nodiscard]] bool pausedMtpRefusesRequests() const;
+	void onMtpResumed(Fn<void()> retry);
 	void refreshDialogsLoadBlocked();
 	void updateDialogsOffset(
 		Data::Folder *folder,

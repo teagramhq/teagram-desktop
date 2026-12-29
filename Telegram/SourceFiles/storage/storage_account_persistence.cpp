@@ -1834,7 +1834,11 @@ void Account::readMtpDataForTest() {
 	}
 }
 
-void Account::readMtpAuthorizationFailureMarkerForTest() {
+void Account::readMtpAuthorizationFailureMarkerForTest(
+	MTP::AuthKeyPtr localKey) {
+	if (localKey) {
+		_localKey = std::move(localKey);
+	}
 	readMtpAuthorizationFailureMarker();
 }
 
