@@ -79,13 +79,6 @@ void ClearCacheDatabase(const QString &path,
 						const Cache::Database::Settings &settings,
 						Fn<void(bool)> done) {
 	const auto callsite = "Storage::Account::clearCache";
-	const auto identity
-		= std::make_shared<Core::MacProtectedPath::CachePathIdentity>();
-	if (!Core::MacProtectedPath::CheckCachePathAndCaptureIdentity(
-			path, callsite, identity.get())) {
-		done(false);
-		return;
-	}
 	// Databases::get() allows one holder, so the pointer is released at once.
 	Core::App()
 		.databases()
@@ -93,8 +86,11 @@ void ClearCacheDatabase(const QString &path,
 		->clearWithChecks(
 			true,
 			[=] {
-				return Core::MacProtectedPath::CheckCachePathIdentity(
-						   path, callsite, identity.get())
+				// Walks the whole cache, so it runs on the database thread,
+				// after any clear the logged out session queued.
+				auto identity = Core::MacProtectedPath::CachePathIdentity();
+				return Core::MacProtectedPath::CheckCachePathAndCaptureIdentity(
+						   path, callsite, &identity)
 						   ? Cache::Error::NoError()
 						   : Cache::Error{Cache::Error::Type::IO, path};
 			},
@@ -887,7 +883,7 @@ Account::ReadMapResult Account::readMapWith(
 	return ReadMapResult::Success;
 }
 
-void Account::reset(Fn<void(bool)> done, bool clearCaches) {
+void Account::reset(Fn<void(bool)> done, ResetCaches caches) {
 	_writeSearchSuggestionsTimer.cancel();
 
 	auto names = collectGoodNames();
@@ -955,8 +951,9 @@ void Account::reset(Fn<void(bool)> done, bool clearCaches) {
 
 	_mapChanged = true;
 
+	const auto keepBinding = (caches != ResetCaches::Ignore);
 	const auto cleanupFiles = [base = _basePath, names = std::move(names),
-							   clearCaches] {
+							   keepBinding] {
 		auto success = true;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 		const auto failFileRemovalPath
@@ -968,7 +965,7 @@ void Account::reset(Fn<void(bool)> done, bool clearCaches) {
 				continue;
 			}
 			// Kept until the caches it protects are cleared.
-			if (clearCaches && name.startsWith(u"server_cache_binding"_q)) {
+			if (keepBinding && name.startsWith(u"server_cache_binding"_q)) {
 				continue;
 			}
 			if (!name.endsWith(u"map0"_q) && !name.endsWith(u"map1"_q)
@@ -1065,7 +1062,7 @@ void Account::reset(Fn<void(bool)> done, bool clearCaches) {
 		success = removeDirectory(temp) && success;
 		return success;
 	};
-	if (clearCaches) {
+	if (caches == ResetCaches::Clear) {
 		// done waits for both the reset writes and the cache cleanup.
 		const auto left = std::make_shared<std::pair<int, bool>>(2, true);
 		done = [left, done = std::move(done)](bool success) {
@@ -1086,13 +1083,20 @@ void Account::clearCachesThenRemoveBinding(Fn<void(bool)> done) {
 	const auto left = std::make_shared<std::pair<int, bool>>(2, true);
 	const auto cleared = [left, basePath = _basePath,
 						  removeBinding = serverCacheBindingRemoval(),
+						  writes = _serverCacheBindingWrites,
+						  writesAtReset = *_serverCacheBindingWrites,
 						  done = std::move(done)](bool success) {
 		left->second = left->second && success;
 		if (--left->first) {
 			return;
 		}
 		if (left->second) {
-			removeBinding(done);
+			// A login since then uses the binding again.
+			if (*writes != writesAtReset) {
+				done(true);
+			} else {
+				removeBinding(done);
+			}
 			return;
 		}
 		LOG(("Local Storage Error: could not clear the caches, keeping the "

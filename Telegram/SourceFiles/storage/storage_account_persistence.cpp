@@ -1141,6 +1141,7 @@ QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 
 bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 	Expects(_localKey != nullptr);
+	++*_serverCacheBindingWrites;
 
 	const auto bindingPath = _basePath + kServerCacheBindingFile;
 	if (serverCacheBindingRollbackBlocked()) {
@@ -1179,6 +1180,7 @@ void Account::ensureServerCacheBindingAsync(
 	Expects(_localKey != nullptr);
 	Expects(cancellation != nullptr);
 	Expects(bool(done));
+	++*_serverCacheBindingWrites;
 	const auto basePath = _basePath;
 	const auto localKey = _localKey;
 	const auto bindingPath = basePath + kServerCacheBindingFile;

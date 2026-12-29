@@ -143,8 +143,14 @@ class Account final : public base::has_weak_ptr {
 	[[nodiscard]] const QString &dataName() const { return _dataName; }
 	[[nodiscard]] const QString &basePath() const { return _basePath; }
 
-	// clearCaches is for a logout that had no session to clear them.
-	void reset(Fn<void(bool)> done = nullptr, bool clearCaches = false);
+	// What reset() does with the caches and the binding that protects them.
+	enum class ResetCaches {
+		Ignore, // Remove the binding with the other files.
+		Clear,	// Clear the caches, then remove the binding.
+		Held,	// A session still holds the caches: keep the binding.
+	};
+	void reset(Fn<void(bool)> done = nullptr,
+			   ResetCaches caches = ResetCaches::Ignore);
 
 	[[nodiscard]] QString tempDirectory() const;
 	[[nodiscard]] QString supportModePath() const;
@@ -507,6 +513,9 @@ private:
 	const QString _dataName;
 	const FileKey _dataNameKey = 0;
 	const QString _basePath;
+	// Counts binding writes, so a pending logout removal can stand down.
+	const std::shared_ptr<int> _serverCacheBindingWrites
+		= std::make_shared<int>(0);
 	const QString _tempPath;
 	const QString _databasePath;
 

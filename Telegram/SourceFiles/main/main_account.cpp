@@ -2306,8 +2306,6 @@ void Account::loggedOut(UserId sessionUserId,
 			}
 		}));
 	Media::Player::mixer()->stopAndClear();
-	// A session clears its own caches. One being destroyed still holds them.
-	const auto clearCaches = !_session;
 	destroySession(DestroyReason::LoggedOut);
 	Expects(!sessionExists());
 	if (_mtp) {
@@ -2328,13 +2326,16 @@ void Account::loggedOut(UserId sessionUserId,
 		discardStaleAuthorizationState();
 		_mtpFields.keys.clear();
 	}
+	// A session still being destroyed up the stack holds the caches, and
+	// opening them a second time aborts.
+	using ResetCaches = Storage::Account::ResetCaches;
 	local().reset(crl::guard(&Core::App(),
 							 [](bool cleaned) {
 								 if (!cleaned) {
 									 Core::App().showSecureSaveError();
 								 }
 							 }),
-				  clearCaches);
+				  _session ? ResetCaches::Held : ResetCaches::Clear);
 	cSetOtherOnline(0);
 }
 

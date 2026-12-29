@@ -108,8 +108,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/info_section_widget.h"
 #include "info/info_wrap_widget.h"
 #include "inline_bots/bot_attach_web_view.h"
+#include "intro/intro_password_check.h"
 #include "intro/intro_server.h"
 #include "intro/intro_server_discovery.h"
+#include "intro/intro_signup_password.h"
 #include "intro/intro_username.h"
 #include "intro/intro_widget.h"
 #include "iv/iv_rich_page.h"
@@ -5198,17 +5200,38 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 			return false;
 		}
 	}
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 0,
+		.userIdKnown = true,
+		.userId = selfId.bare,
+	};
 	const auto created
-		= guarded->createSession(RegressionUser(selfId, true, QString()),
-								 std::make_unique<Main::SessionSettings>());
+		= guarded->local().ensureServerCacheBinding(binding)
+		  && guarded->createSession(RegressionUser(selfId, true, QString()),
+									std::make_unique<Main::SessionSettings>());
 	if (!created) {
 		return false;
 	}
 	auto &data = guarded->session().data();
 	const auto initializationPending
 		= !data.cacheInitializationFinishedForTesting(mediaCache);
+	// The logged out account may be dropped once events run, so nothing
+	// reads it after that.
+	const auto bindingFiles
+		= guarded->local().serverCacheBindingFilesForRegressionTest();
+	const auto bindingExists = [&] {
+		return ranges::any_of(bindingFiles, [](const QString &file) {
+			return QFileInfo::exists(file);
+		});
+	};
+	const auto reopenKey = mediaCache ? guarded->local().cacheBigFileKey()
+									  : guarded->local().cacheKey();
 	guarded->forcedLogOut();
 	const auto sessionDestroyed = !guarded->sessionExists();
+	// The gate holds one cache clear back, so the binding has to stay.
+	Storage::details::SettleWritesForTest();
+	const auto bindingKept = bindingExists();
 	auto cacheDatabase = Core::App().databases().get(
 		guarded->local().cachePath(), guarded->local().cacheSettings());
 	auto mediaCacheDatabase
@@ -5218,10 +5241,11 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 	auto &otherCacheDatabase = mediaCache ? cacheDatabase : mediaCacheDatabase;
 	gate->resume.release();
 	verification->sync();
+	const auto bindingRemoved
+		= WaitForRegressionCondition([&] { return !bindingExists(); });
 	const auto reopened = CacheOperationSucceeded(
 		AwaitCacheCallback<Storage::Cache::Error>([&](auto done) {
-			auto key = mediaCache ? guarded->local().cacheBigFileKey()
-								  : guarded->local().cacheKey();
+			auto key = reopenKey;
 			verification->open(std::move(key), std::move(done));
 		}));
 	const auto value = reopened
@@ -5236,15 +5260,17 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 	verification->sync();
 	otherCacheDatabase->close();
 	otherCacheDatabase->sync();
-	const auto passed = initializationPending && sessionDestroyed && cleared
-						&& closed && (*closed == 1);
+	const auto passed = initializationPending && sessionDestroyed && bindingKept
+						&& bindingRemoved && cleared && closed
+						&& (*closed == 1);
 	if (!passed) {
 		std::fprintf(
 			stderr,
 			"Logout before cache initialization regression failed: media=%d "
-			"pending=%d destroyed=%d cleared=%d path=%s.\n",
-			mediaCache, initializationPending, sessionDestroyed, cleared,
-			qPrintable(path));
+			"pending=%d destroyed=%d binding_kept=%d binding_removed=%d "
+			"cleared=%d path=%s.\n",
+			mediaCache, initializationPending, sessionDestroyed, bindingKept,
+			bindingRemoved, cleared, qPrintable(path));
 	}
 	return passed && accountCleanup.cleanup();
 }
@@ -22203,14 +22229,26 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		nullptr, account.get(), not_null<Intro::details::Data *>(&introData));
 	auto username = Intro::details::UsernameWidget(
 		nullptr, account.get(), not_null<Intro::details::Data *>(&introData));
-	auto returned = false;
-	username.setStepBelowCallback(
-		[&]() -> Intro::details::Step * { return &server; });
-	username.setGoCallback([&](Intro::details::Step *,
-							   Intro::details::StackAction action,
-							   Intro::details::Animate) {
-		returned = (action == Intro::details::StackAction::Back);
-	});
+	introData.pwdState.hasPassword = true;
+	auto signin = Intro::details::PasswordCheckWidget(
+		nullptr, account.get(), not_null<Intro::details::Data *>(&introData));
+	auto signup = Intro::details::SignUpPasswordWidget(
+		nullptr, account.get(), not_null<Intro::details::Data *>(&introData));
+	auto returned = 0;
+	const auto steps = {
+		static_cast<Intro::details::Step *>(&username),
+		static_cast<Intro::details::Step *>(&signin),
+		static_cast<Intro::details::Step *>(&signup),
+	};
+	for (const auto step : steps) {
+		step->setStepBelowCallback(
+			[&]() -> Intro::details::Step * { return &server; });
+		step->setGoCallback([&](Intro::details::Step *,
+								Intro::details::StackAction action,
+								Intro::details::Animate) {
+			returned += (action == Intro::details::StackAction::Back);
+		});
+	}
 
 	const auto completion = std::make_shared<bool>(false);
 	Storage::details::PauseWriteSchedulingForTest();
@@ -22230,7 +22268,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	username.setUsernameForRegressionTest(name);
 	username.submit();
 	if (username.pendingForRegressionTest()
-		|| !WaitForRegressionCondition([&] { return returned; })) {
+		|| !WaitForRegressionCondition([&] { return returned == 1; })) {
+		return false;
+	}
+	signin.submit();
+	if (!WaitForRegressionCondition([&] { return returned == 2; })) {
+		return false;
+	}
+	signup.submit();
+	if (!WaitForRegressionCondition([&] { return returned == 3; })) {
 		return false;
 	}
 	auto next = std::unique_ptr<Intro::details::Step>();
@@ -27557,6 +27603,9 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			return failAccountLifecycle(
 				"cache cleanup fixture did not hold the stored restore");
 		}
+#if defined(TDESKTOP_MAC_PROTECTED_PATH_INTEGRATION_TEST)
+		Core::MacProtectedPath::ResetCachePathWalkCountForTesting();
+#endif
 		if (forced) {
 			account->forcedLogOut();
 		} else {
@@ -27566,6 +27615,12 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			Tests::AccountLifecycleRegressionAccess::completeInterceptedLogout(
 				*account);
 		}
+#if defined(TDESKTOP_MAC_PROTECTED_PATH_INTEGRATION_TEST)
+		if (Core::MacProtectedPath::CachePathWalkMainThreadCountForTesting()) {
+			return failAccountLifecycle(
+				"logout walked a cache tree on the main thread");
+		}
+#endif
 		Storage::details::ResumeWriteSchedulingForTest();
 		writesPaused = false;
 		if (!WaitForRegressionCondition([&] {
