@@ -5,6 +5,12 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 retry_script="$script_dir/macos_runner_retry.sh"
+# The bound under test is the one the workflow configures.
+max_attempts="$(sed -n 's/^ *MAX_ATTEMPTS: "\([0-9]*\)"$/\1/p' "$script_dir/../workflows/mac_runner_retry.yml")"
+if [[ "$max_attempts" != 37 ]]; then
+  echo "FAIL the workflow must allow 37 attempts per run, got '$max_attempts'" >&2
+  exit 1
+fi
 temp_dir="$(mktemp -d)"
 trap 'rm -rf -- "$temp_dir"' EXIT
 
@@ -154,7 +160,7 @@ run_case() {
     RUN_ID=48176386698 RUN_ATTEMPT="${RUN_ATTEMPT:-1}" EVENT_NAME="${EVENT_NAME:-pull_request}" \
     HEAD_BRANCH="$HEAD_BRANCH" \
     EVENT_HEAD_SHA="$HEAD_SHA" PR_NUMBER="${PR_NUMBER-316}" \
-    MAX_ATTEMPTS=3 RETRY_DELAY_SECONDS=0 \
+    MAX_ATTEMPTS="$max_attempts" RETRY_DELAY_SECONDS=0 \
     bash "$retry_script" > "$temp_dir/out.txt" 2> "$temp_dir/err.txt" || status=$?
   if [[ "$status" != "$expected" ]]; then
     echo "FAIL $name: exit $status, expected $expected" >&2
@@ -188,10 +194,13 @@ expect_text retry "$temp_dir/gh.log" "--job $CAPACITY_JOB"
 expect_text retry "$temp_dir/out.txt" "Re-running job $CAPACITY_JOB"
 
 # Capacity cancel on the last attempt: the run fails, the error reaches stderr and the summary.
-RUN_ATTEMPT=3 run_case exhausted 1
+RUN_ATTEMPT=36 run_case last-retry 0
+expect_rerun last-retry 1
+
+RUN_ATTEMPT=37 run_case exhausted 1
 expect_rerun exhausted 0
-expect_text exhausted "$temp_dir/err.txt" "::error::Run 48176386698 attempt 3: MacOS (non-store) never got a runner after 3 attempts"
-expect_text exhausted "$temp_dir/summary.md" "never got a runner after 3 attempts"
+expect_text exhausted "$temp_dir/err.txt" "::error::Run 48176386698 attempt 37: MacOS (non-store) never got a runner after 37 attempts"
+expect_text exhausted "$temp_dir/summary.md" "never got a runner after 37 attempts"
 
 # The pull request moved on: the old run is left alone.
 write_pull "$OTHER_SHA"
@@ -212,7 +221,7 @@ expect_text moved-during-wait "$temp_dir/out.txt" "no longer needs a retry after
 rm -f "$fixtures/pull-after-wait.json"
 
 # The run gets a newer attempt during the wait (a manual re-run, or a retry from elsewhere):
-# this worker stops at its second check and schedules nothing, so attempt 4 is never asked for.
+# this worker stops at its second check and schedules nothing.
 write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
 printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
 write_pull "$HEAD_SHA"
@@ -268,7 +277,7 @@ expect_text newer-run-during-wait "$temp_dir/out.txt" "no longer needs a retry a
 rm -f "$fixtures/workflow-runs-after-wait.json"
 
 # An unrelated label starts a newer run whose build job is skipped: the capacity retry stays eligible.
-printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":"skipped"},{"name":"check: macos-pr-approval","conclusion":"success"}]}\n' \
+printf '{"jobs":[{"name":"MacOS","conclusion":"skipped"},{"name":"check: macos-pr-approval","conclusion":"success"}]}\n' \
   > "$fixtures/run-jobs-48190000001.json"
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000001)"
 write_jobs "$(job_json "$CAPACITY_JOB" 'MacOS (non-store)' cancelled 0 '[]')"
@@ -287,7 +296,7 @@ run_case newer-other-pr-and-repo-ignored 0
 expect_rerun newer-other-pr-and-repo-ignored 1
 
 # A skipped newer run does not hide a later run that does request the build.
-printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":"skipped"}]}\n' > "$fixtures/run-jobs-48190000004.json"
+printf '{"jobs":[{"name":"MacOS","conclusion":"skipped"}]}\n' > "$fixtures/run-jobs-48190000004.json"
 printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":"success"}]}\n' > "$fixtures/run-jobs-48190000005.json"
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" \
   "$(run_entry 48190000004)" "$(run_entry 48190000005)"
@@ -325,7 +334,7 @@ expect_rerun newer-dispatch-build-superseded 0
 expect_text newer-dispatch-build-superseded "$temp_dir/out.txt" "no longer current"
 
 # A newer dispatch whose build is skipped does not stop the retry.
-printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":"skipped"}]}\n' > "$fixtures/run-jobs-48190000011.json"
+printf '{"jobs":[{"name":"MacOS","conclusion":"skipped"}]}\n' > "$fixtures/run-jobs-48190000011.json"
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(run_entry 48190000011 "$REPO" - workflow_dispatch)"
 run_case newer-dispatch-skipped-keeps-retry 0
 expect_rerun newer-dispatch-skipped-keeps-retry 1
@@ -360,7 +369,7 @@ expect_rerun unattributed-pr-run-superseded 0
 expect_text unattributed-pr-run-superseded "$temp_dir/out.txt" "no longer current"
 
 # An unattributed newer run whose build is skipped does not stop the retry.
-printf '{"jobs":[{"name":"MacOS (non-store)","conclusion":"skipped"}]}\n' > "$fixtures/run-jobs-48190000031.json"
+printf '{"jobs":[{"name":"MacOS","conclusion":"skipped"}]}\n' > "$fixtures/run-jobs-48190000031.json"
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)" "$(unattributed_entry 48190000031)"
 run_case unattributed-skipped-keeps-retry 0
 expect_rerun unattributed-skipped-keeps-retry 1
@@ -415,6 +424,37 @@ write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698 "$REPO" - pus
   "$(run_entry 48190000022 "$REPO" - push other/branch)"
 PR_NUMBER='' EVENT_NAME=push HEAD_BRANCH=dev run_case newer-push-other-branch-ignored 0
 expect_rerun newer-push-other-branch-ignored 1
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
+
+# The dependency artifact build of a dev push or nightly run is cancelled for lack of a
+# runner, which leaves MacOS skipped (run 52556982810). Re-running that job also re-runs
+# the jobs that need it.
+write_jobs "$(job_json "$CAPACITY_JOB" 'build: macos-deps-artifact' cancelled 0 '[]'),$(job_json 162624714369 MacOS skipped null '[]')"
+printf '%s\n' "$CAPACITY_NOTES" > "$fixtures/ann-$CAPACITY_JOB.json"
+for event in push schedule; do
+  write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698 "$REPO" - "$event" dev)"
+  PR_NUMBER='' EVENT_NAME="$event" HEAD_BRANCH=dev run_case "deps-$event-retry" 0
+  expect_rerun "deps-$event-retry" 1
+  expect_text "deps-$event-retry" "$temp_dir/gh.log" "--job $CAPACITY_JOB"
+done
+
+RUN_ATTEMPT=37 PR_NUMBER='' EVENT_NAME=schedule HEAD_BRANCH=dev run_case deps-exhausted 1
+expect_rerun deps-exhausted 0
+expect_text deps-exhausted "$temp_dir/summary.md" "build: macos-deps-artifact never got a runner after 37 attempts"
+
+# A newer dev run that is still building dependencies, or lost that build to a capacity
+# cancel, holds the group: the older run is not re-run.
+write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698 "$REPO" - push dev)" \
+  "$(run_entry 48190000040 "$REPO" - schedule dev)"
+for jobs in \
+  '{"name":"build: macos-deps-artifact","conclusion":null}' \
+  '{"name":"build: macos-deps-artifact","conclusion":"cancelled"},{"name":"MacOS","conclusion":"skipped"}' \
+  '{"name":"build: macos-deps-artifact","conclusion":"skipped"}'; do
+  printf '{"jobs":[%s]}\n' "$jobs" > "$fixtures/run-jobs-48190000040.json"
+  PR_NUMBER='' EVENT_NAME=push HEAD_BRANCH=dev run_case deps-newer-seed-superseded 0
+  expect_rerun deps-newer-seed-superseded 0
+  expect_text deps-newer-seed-superseded "$temp_dir/out.txt" "superseded by newer run 48190000040"
+done
 write_runs "$fixtures/workflow-runs.json" "$(run_entry 48176386698)"
 
 # Concurrency cancel with real GitHub text: not retried.

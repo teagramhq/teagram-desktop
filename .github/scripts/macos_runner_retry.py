@@ -3,7 +3,7 @@
 it got a hosted runner, so the retry workflow may re-run that job.
 
 A job qualifies only when all of these hold:
-- its name is a `MacOS (...)` job,
+- it is a `MacOS (...)` job or the `build: macos-deps-artifact` job,
 - it was cancelled,
 - it never got a runner and ran no steps,
 - GitHub's own annotation says the job was not acquired by a runner.
@@ -19,11 +19,13 @@ import json
 import sys
 
 JOB_PREFIX = "MacOS ("
+DEPS_JOB = "build: macos-deps-artifact"
 CAPACITY_MESSAGE = "was not acquired by Runner of type hosted"
 
 
 def is_runner_less_cancel(job: dict) -> bool:
-    if not str(job.get("name", "")).startswith(JOB_PREFIX):
+    name = str(job.get("name", ""))
+    if not (name.startswith(JOB_PREFIX) or name == DEPS_JOB):
         return False
     if job.get("conclusion") != "cancelled":
         return False

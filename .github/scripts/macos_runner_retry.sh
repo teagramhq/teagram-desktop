@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Re-runs the macOS job of a MacOS. run that GitHub cancelled before a runner
-# was assigned. mac_runner_retry.yml calls this with the run's values in the
+# Re-runs a macOS job of a MacOS. run that GitHub cancelled before a runner was
+# assigned: the build itself or the dependency artifact build it waits for.
+# mac_runner_retry.yml calls this with the run's values in the
 # environment; macos_runner_retry.py decides which jobs qualify.
 # The jq programs quote their variables with $, so SC2016 does not apply here.
 # shellcheck disable=SC2016
@@ -40,7 +41,8 @@ collect() {
   local job_id check_run_id notes annotations
   gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
     --jq '.jobs[]' | jq -s '.' > "$jobs_file" || fail "Could not read the jobs of run $RUN_ID."
-  jq -r '.[] | select(.name | startswith("MacOS (")) | select(.conclusion == "cancelled")
+  jq -r '.[] | select((.name | startswith("MacOS (")) or .name == "build: macos-deps-artifact")
+    | select(.conclusion == "cancelled")
     | [.id, (.check_run_url | split("/") | last)] | @tsv' "$jobs_file" > "$rows_file" \
     || fail "Could not read the job list of run $RUN_ID."
   annotations='{}'
@@ -75,7 +77,8 @@ ensure_latest_attempt() {
 # repo and branch with other pull request runs. A dispatch can join a PR group through
 # pull_request_branch, which is not in the API, so every dispatch counts for pull request
 # runs. Dispatched runs are never retried (see above). A run started by an unrelated label
-# skips the build job and does not count.
+# skips the build jobs and does not count. GitHub lists a skipped matrix job under its
+# unexpanded name, MacOS. A run that does not list the MacOS job yet is still undecided.
 newer_run() {
   local runs_json candidates candidate states
   runs_json="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" -f per_page=100 \
@@ -102,10 +105,12 @@ newer_run() {
   while read -r candidate; do
     [[ -n "$candidate" ]] || continue
     states="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/jobs?per_page=100" \
-      --jq '.jobs[] | select(.name | startswith("MacOS (")) | (.conclusion // "pending") | tojson' | jq -s '.')" \
+      --jq '.jobs[] | select(.name == "MacOS" or (.name | startswith("MacOS (")) or .name == "build: macos-deps-artifact")
+        | {name, conclusion: (.conclusion // "pending")} | tojson' | jq -s '.')" \
       || fail "Could not read the jobs of newer run $candidate."
-    # A newer run whose build job is not listed yet (queued) may still request it, so it blocks the retry.
-    if jq -e 'length == 0 or any(. != "skipped")' <<<"$states" > /dev/null; then
+    # A newer run whose MacOS job is not listed yet (queued, or still building dependencies) may
+    # still request it, so it blocks the retry.
+    if jq -e 'all(.[]; .name == "build: macos-deps-artifact") or any(.[]; .conclusion != "skipped")' <<<"$states" > /dev/null; then
       printf '%s\n' "$candidate" > "$newer_file"
       echo true
       return 0

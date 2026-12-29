@@ -53,6 +53,20 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(result["job_ids"], [1])
         self.assertEqual(result["job_names"], ["MacOS (non-store)"])
 
+    def test_retries_the_dependency_artifact_build(self):
+        # A cancelled dependency build leaves the MacOS job skipped (run 52556982810).
+        jobs = [
+            job(1, name="build: macos-deps-artifact"),
+            job(2, name="MacOS", conclusion="skipped", runner_id=None),
+        ]
+        result = run(jobs, {1: [CAPACITY, NOTICE]})
+        self.assertEqual(result["decision"], "retry")
+        self.assertEqual(result["job_ids"], [1])
+
+    def test_skips_a_dependency_build_that_got_a_runner(self):
+        ran = job(1, name="build: macos-deps-artifact", runner_id=1000180957, steps=[{"name": "Clone."}])
+        self.assertEqual(run([ran], {1: [CAPACITY]})["decision"], "none")
+
     def test_skips_a_job_that_got_a_runner(self):
         # A job that ran on a runner and was then cancelled is never retried.
         result = run(
