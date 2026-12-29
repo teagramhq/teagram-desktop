@@ -57,8 +57,9 @@ SelectSignupInviteAccount(Account *controllerAccount,
 
 [[nodiscard]] constexpr bool CanReuseAccountForAdding(bool hasSession,
 													  bool sessionPending,
-													  bool sameEnvironment) {
-	return !hasSession && !sessionPending && sameEnvironment;
+													  bool sameEnvironment,
+													  bool blocked) {
+	return !hasSession && !sessionPending && sameEnvironment && !blocked;
 }
 
 [[nodiscard]] constexpr bool

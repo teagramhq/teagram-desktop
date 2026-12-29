@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "base/random.h"
 #include "core/application.h"
+#include "ui/toast/toast.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
@@ -272,7 +273,9 @@ void ServerWidget::setupBound() {
 		submit();
 	});
 	_addAccount->setClickedCallback([=] {
-		Core::App().domain().addActivated(account().mtp().environment());
+		if (!Core::App().domain().addActivated(account().mtp().environment())) {
+			Ui::Toast::Show(window(), tr::lng_accounts_limit_title(tr::now));
+		}
 	});
 
 	_content->add(

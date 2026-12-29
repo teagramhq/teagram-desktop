@@ -112,10 +112,11 @@ TEST_CASE(SignupInviteAccountFallsBackToPendingPrimary) {
 TEST_CASE(AddingAccountDoesNotReusePendingSession) {
 	using Main::details::CanReuseAccountForAdding;
 
-	CHECK(CanReuseAccountForAdding(false, false, true));
-	CHECK(!CanReuseAccountForAdding(false, true, true));
-	CHECK(!CanReuseAccountForAdding(true, false, true));
-	CHECK(!CanReuseAccountForAdding(false, false, false));
+	CHECK(CanReuseAccountForAdding(false, false, true, false));
+	CHECK(!CanReuseAccountForAdding(false, true, true, false));
+	CHECK(!CanReuseAccountForAdding(true, false, true, false));
+	CHECK(!CanReuseAccountForAdding(false, false, false, false));
+	CHECK(!CanReuseAccountForAdding(false, false, true, true));
 }
 
 TEST_CASE(SignupInviteMayBeRetainedOnlyBeforeEnrollmentOrOnDefaultOrigin) {

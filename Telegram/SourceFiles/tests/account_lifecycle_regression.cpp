@@ -4171,6 +4171,47 @@ RestartDomain(Main::Domain &domain,
 		return failed("the invite did not reach the free slot.");
 	}
 
+	fresh->mtp().dcOptions().constructBlocked();
+	domain.activate(fresh);
+	if (!domain.addActivated(environment) || &domain.active() != other.get()) {
+		return failed("adding an account picked a blocked slot.");
+	}
+	other->mtp().dcOptions().constructBlocked();
+	const auto primary = app.activePrimaryWindow();
+	if (!primary) {
+		return failed("no primary window for the account limit.");
+	}
+	{
+		auto introData = Intro::details::Data{
+			.controller = not_null<Window::Controller *>(primary),
+		};
+		auto server = Intro::details::ServerWidget(
+			primary->widget(), other,
+			not_null<Intro::details::Data *>(&introData));
+		const auto buttons = server.findChildren<QWidget *>();
+		const auto i = ranges::find_if(buttons, [](QWidget *widget) {
+			const auto link = dynamic_cast<Ui::LinkButton *>(widget);
+			return link
+				   && link->accessibilityName()
+						  == tr::lng_intro_server_add_account(tr::now);
+		});
+		if (i == buttons.end()) {
+			return failed("the saved server has no Add Account button.");
+		}
+		const auto limit = tr::lng_accounts_limit_title(tr::now);
+		const auto oldToasts = LabelsWithText(primary, limit);
+		const auto add = static_cast<Ui::LinkButton *>(*i);
+		add->clicked(Qt::NoModifier, Qt::LeftButton);
+		if (&domain.active() != other.get() || !WaitForRegressionCondition([&] {
+				return ranges::any_of(
+					LabelsWithText(primary, limit), [&](QWidget *label) {
+						return !ranges::contains(oldToasts, label);
+					});
+			})) {
+			return failed("the Add Account button did not report the limit.");
+		}
+	}
+
 	domain.activate(fresh);
 	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(*held,
 																   nullptr);
@@ -4406,6 +4447,200 @@ RestartDomain(Main::Domain &domain,
 	for (const auto &path : paths) {
 		QDir(path).removeRecursively();
 	}
+	Storage::details::SettleWritesForTest();
+	return domain.accounts().size() == 1;
+}
+
+// A restore that fails before its write starts must close its slot, or the
+// next launch keeps it and drops the login that waited for it.
+[[nodiscard]] bool LaterLoginSurvivesFailedRestore(bool failCacheBinding) {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto environment = MTP::Environment::Production;
+	const auto userId = UserId(failCacheBinding ? 54567 : 54566);
+	const auto failed = [&](const char *step) {
+		std::fprintf(stderr, "Failed restore regression (%s): %s\n",
+					 failCacheBinding ? "cache binding" : "main DC key", step);
+		return false;
+	};
+
+	const auto stored = domain.add(environment);
+	stored->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(stored, RegressionServerKey())) {
+		return failed("could not pin the stored account.");
+	}
+	stored->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x4F));
+	stored->setSessionUserId(userId);
+	if (!stored->createSession(RegressionUser(userId, true, QString()),
+							   std::make_unique<Main::SessionSettings>())) {
+		return failed("could not sign in the stored account.");
+	}
+	domain.activate(stored);
+	QCoreApplication::processEvents();
+	if (!failCacheBinding) {
+		stored->mtp().dcPersistentKeyChanged(2, nullptr);
+		if (!stored->local().writeMtpData(true)) {
+			return failed("could not drop the main DC key.");
+		}
+	}
+
+	auto release = Fn<void()>();
+	auto held = base::weak_ptr<Main::Account>();
+	auto writesPaused = false;
+	const auto restore = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+		if (const auto strong = held.get()) {
+			AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+				*strong, nullptr);
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &writesPaused)
+		|| domain.accounts().size() != 1) {
+		return failed("could not restart into the restore.");
+	}
+	const auto restoring = &domain.active();
+	if (!restoring->storedSessionRestorePending()) {
+		return failed("the stored session was not restoring.");
+	}
+	held = base::make_weak(restoring);
+	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+		*restoring, [&](Fn<void()> resume) { release = std::move(resume); });
+	if (failCacheBinding) {
+		auto broken = 0;
+		for (const auto &name :
+			 restoring->local().serverCacheBindingFilesForRegressionTest()) {
+			auto file = QFile(name);
+			if (file.exists()) {
+				if (!file.open(QIODevice::WriteOnly)
+					|| file.write("broken") < 0) {
+					return failed("could not break the cache binding.");
+				}
+				++broken;
+			}
+		}
+		if (!broken) {
+			return failed("there was no cache binding to break.");
+		}
+	}
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			return bool(release);
+		})) {
+		return failed("the restore did not reach its completion.");
+	}
+
+	if (!domain.addActivated(environment) || &domain.active() == restoring) {
+		return failed("could not add a slot during the restore.");
+	}
+	const auto added = not_null<Main::Account *>(&domain.active());
+	added->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(added, RegressionServerKey())) {
+		return failed("could not pin the added slot.");
+	}
+	added->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x50));
+	ChannelSaveRequestCapture capture{
+		.instance = &added->mtp(),
+		.usernameSessionOnly = true,
+	};
+	const auto restoreRequestCapture = gsl::finally(
+		[previous = std::exchange(gChannelSaveRequestCapture, &capture)] {
+			gChannelSaveRequestCapture = previous;
+		});
+	const auto primary = app.activePrimaryWindow();
+	if (!primary) {
+		return failed("the restart left no primary window.");
+	}
+	{
+		auto introData = Intro::details::Data{
+			.controller = not_null<Window::Controller *>(primary),
+		};
+		auto step = Intro::details::UsernameWidget(
+			nullptr, added, not_null<Intro::details::Data *>(&introData));
+		step.finishAuthenticationForRegressionTest(
+			RegressionUser(userId, true, QString()));
+		if (!capture.requests.empty()) {
+			return failed("the sign-in did not wait for the restore.");
+		}
+		AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+			*restoring, nullptr);
+		base::take(release)();
+		if (!WaitForRegressionCondition([&] {
+				Storage::details::SettleWritesForTest();
+				return !capture.requests.empty();
+			})) {
+			return failed("the sign-in did not continue.");
+		}
+		if (!restoring->local().mtpAuthorizationWriteFailed()) {
+			return failed("the sign-in continued before the slot closed.");
+		}
+		if (!FailUsernameSessionRequestForRegressionTest(capture, 0)
+			|| !WaitForRegressionCondition([&] {
+				   Storage::details::SettleWritesForTest();
+				   return added->sessionExists() && !added->sessionPending();
+			   })) {
+			return failed("the sign-in did not publish a session.");
+		}
+	}
+
+	const auto closedPath = restoring->local().basePath();
+	const auto addedPath = added->local().basePath();
+	Main::Account *closed = nullptr;
+	Main::Account *kept = nullptr;
+	const auto find = [&] {
+		closed = kept = nullptr;
+		for (const auto &entry : domain.accounts()) {
+			const auto account = entry.account.get();
+			if (account->local().basePath() == closedPath) {
+				closed = account;
+			} else if (account->local().basePath() == addedPath) {
+				kept = account;
+			}
+		}
+	};
+	if (!RestartDomain(domain)) {
+		return failed("could not restart after the sign-in.");
+	}
+	if (!WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			find();
+			return kept && kept->sessionExists()
+				   && kept->session().userId() == userId;
+		})) {
+		return failed("the later login did not survive a restart.");
+	}
+	if (!closed || closed->sessionExists()
+		|| !closed->local().mtpAuthorizationWriteFailed()) {
+		return failed("the failed restore did not stay closed.");
+	}
+	if (const auto window = app.activePrimaryWindow()) {
+		window->hideLayer(anim::type::instant);
+	}
+
+	closed->local().reset();
+	const auto weakKept = base::make_weak(kept);
+	kept->forcedLogOut();
+	if (!WaitForRegressionCondition([&] {
+			const auto strong = weakKept.get();
+			return !strong || !strong->authorizationResetPending();
+		})) {
+		return failed("the cleanup logout did not finish.");
+	}
+	Storage::details::SettleWritesForTest();
+	QCoreApplication::processEvents();
+	const auto clean = domain.add(environment);
+	domain.activate(clean);
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	QDir(closedPath).removeRecursively();
+	QDir(addedPath).removeRecursively();
 	Storage::details::SettleWritesForTest();
 	return domain.accounts().size() == 1;
 }
@@ -23027,6 +23262,8 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	const auto signupInviteRestorePassed
 		= SignupInviteSkipsRestoringAccount()
 		  && NewSlotSignInDuringSessionRestore()
+		  && LaterLoginSurvivesFailedRestore(false)
+		  && LaterLoginSurvivesFailedRestore(true)
 		  && !shouldInjectFailure("signup-invite-pending-restore");
 	nativeLifecycleResults->Report("signup-invite-pending-restore",
 								   signupInviteRestorePassed);

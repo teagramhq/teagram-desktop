@@ -369,7 +369,8 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 		for (auto &[index, account] : accounts()) {
 			if (details::CanReuseAccountForAdding(
 					account->sessionExists(), account->sessionPending(),
-					account->mtp().environment() == environment)) {
+					account->mtp().environment() == environment,
+					account->mtp().dcOptions().blocked())) {
 				added(account.get());
 				return true;
 			}

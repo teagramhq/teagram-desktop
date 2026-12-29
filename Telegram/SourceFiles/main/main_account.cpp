@@ -450,6 +450,7 @@ struct details::PendingSessionCreation final {
 		switch (from) {
 		case State::Pending:
 			return to == State::Writing || to == State::ResumingAfterRollback
+				   || to == State::RestoringIntent
 				   || to == State::CompletedUnsuccessfully;
 		case State::ResumingAfterRollback:
 			return to == State::CompletedSuccessfully
@@ -1505,7 +1506,12 @@ void Account::finishPendingSessionCreation(
 		  || pending->state() == PendingSessionCreation::State::Published;
 	const auto authorizationClearFailed
 		= pending->state() == PendingSessionCreation::State::ClearingIntent;
-	const auto shouldRestoreFailureMarker = authorizationWriteStarted;
+	// WHY: a restoring slot already holds its user on disk. Left unmarked,
+	// the next launch keeps it and drops a later login of that user.
+	const auto shouldRestoreFailureMarker
+		= authorizationWriteStarted
+		  || (_storedSessionRestorePending
+			  && _pendingSessionCreation == pending);
 	if (!shouldRestoreFailureMarker && _pendingSessionCreation == pending) {
 		clearPendingSessionCreation(pending);
 	}
