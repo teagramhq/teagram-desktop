@@ -518,6 +518,10 @@ void Instance::createCall(
 			destroyCall(raw);
 		}, raw->lifetime());
 
+		if (_currentCall && _currentCall->ratingInPanel()) {
+			_currentCall->finishRating();
+			destroyCall(_currentCall.get());
+		}
 		if (_currentCall) {
 			_currentCallPanel->replaceCall(raw);
 			std::swap(_currentCall, call);
@@ -907,7 +911,7 @@ void Instance::handleSignalingData(
 }
 
 bool Instance::inCall() const {
-	if (!_currentCall) {
+	if (!_currentCall || _currentCall->ratingInPanel()) {
 		return false;
 	}
 	const auto state = _currentCall->state();
@@ -1293,6 +1297,10 @@ void Instance::showConferenceInvite(
 			destroyCall(raw);
 		}, raw->lifetime());
 
+		if (_currentCall && _currentCall->ratingInPanel()) {
+			_currentCall->finishRating();
+			destroyCall(_currentCall.get());
+		}
 		if (_currentCall) {
 			_currentCallPanel->replaceCall(raw);
 			std::swap(_currentCall, call);
