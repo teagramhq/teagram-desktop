@@ -23,4 +23,19 @@ void FailVideoCover(FullMsgId coverId, WaitingCoverMap &videoWaitingCover,
 	}
 }
 
+template <typename WaitingCoverMap, typename FailVideoCover,
+		  typename FailCoverUpload>
+void FailVideoCoverUpload(
+	FullMsgId itemId, bool markMessageFailed,
+	WaitingCoverMap &videoWaitingCover,
+	base::flat_map<FullMsgId, FullMsgId> &videoIdToCoverId,
+	FailVideoCover &&failVideoCover, FailCoverUpload &&failCoverUpload) {
+	if (const auto coverId = videoIdToCoverId.take(itemId)) {
+		failVideoCover(*coverId, markMessageFailed);
+		failCoverUpload(*coverId, markMessageFailed);
+	} else if (videoWaitingCover.find(itemId) != videoWaitingCover.end()) {
+		failVideoCover(itemId, markMessageFailed);
+	}
+}
+
 } // namespace Storage::details

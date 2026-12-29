@@ -47,6 +47,7 @@ class CacheShutdownIntegration final : public Ui::Integration {
 		}
 		return _enabled ? _folder : QString();
 	}
+	QString fontsCacheFolder() override { return {}; }
 
 	void arm() {
 		_enabled = true;

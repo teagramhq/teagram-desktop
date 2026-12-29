@@ -33,6 +33,9 @@ on:
       - '.github/scripts/test_macos_libraries_image.sh'
       - '.github/scripts/install_macos_build_tools.sh'
       - '.github/scripts/test_ci_cache_contract.sh'
+      - '.github/scripts/macos_updater_fixtures_retry.sh'
+      - '.github/scripts/test_macos_updater_fixtures_retry.sh'
+      - '.github/workflows/macos_updater_fixtures_retry.yml'
       - '.github/scripts/workflow_contract.sh'
       - '.github/scripts/workflow_python_heredocs.py'
       - '.github/scripts/mac_ccache_profile.sh'
@@ -42,6 +45,9 @@ on:
       - '.github/scripts/test_linux_libraries_image.sh'
       - '.github/scripts/detect_linux_changes.sh'
       - '.github/scripts/test_detect_linux_changes.sh'
+      - '.github/scripts/test_linux_text_backend.sh'
+      - 'Telegram/build/docker/build.sh'
+      - 'docs/building-linux.md'
       - '.github/scripts/verify_built_sha.sh'
       - '.github/scripts/test_verify_built_sha.sh'
       - '.github/scripts/qa-linux-desktop-session.sh'
@@ -82,6 +88,9 @@ on:
       - '.github/scripts/test_macos_libraries_image.sh'
       - '.github/scripts/install_macos_build_tools.sh'
       - '.github/scripts/test_ci_cache_contract.sh'
+      - '.github/scripts/macos_updater_fixtures_retry.sh'
+      - '.github/scripts/test_macos_updater_fixtures_retry.sh'
+      - '.github/workflows/macos_updater_fixtures_retry.yml'
       - '.github/scripts/workflow_contract.sh'
       - '.github/scripts/workflow_python_heredocs.py'
       - '.github/scripts/mac_ccache_profile.sh'
@@ -91,6 +100,9 @@ on:
       - '.github/scripts/test_linux_libraries_image.sh'
       - '.github/scripts/detect_linux_changes.sh'
       - '.github/scripts/test_detect_linux_changes.sh'
+      - '.github/scripts/test_linux_text_backend.sh'
+      - 'Telegram/build/docker/build.sh'
+      - 'docs/building-linux.md'
       - '.github/scripts/verify_built_sha.sh'
       - '.github/scripts/test_verify_built_sha.sh'
       - '.github/scripts/qa-linux-desktop-session.sh'
@@ -173,11 +185,17 @@ jobs:
       - name: Test CI cache contract.
         run: bash .github/scripts/test_ci_cache_contract.sh
 
+      - name: Test macOS updater fixture retry.
+        run: bash .github/scripts/test_macos_updater_fixtures_retry.sh
+
       - name: Test Linux change detection.
         run: bash .github/scripts/test_detect_linux_changes.sh
 
       - name: Test Linux dependency image handling.
         run: bash .github/scripts/test_linux_libraries_image.sh
+
+      - name: Test Linux text backend flag.
+        run: bash .github/scripts/test_linux_text_backend.sh
 
       - name: Test built commit verification.
         run: bash .github/scripts/test_verify_built_sha.sh

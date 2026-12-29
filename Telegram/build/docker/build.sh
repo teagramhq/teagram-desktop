@@ -26,7 +26,7 @@ if ! command -v cmake >/dev/null 2>&1; then
   ln -s cmake3 /usr/bin/cmake
 fi
 
-./configure.sh -DDESKTOP_APP_ENABLE_LTO=ON
+./configure.sh -DDESKTOP_APP_ENABLE_LTO=ON -DDESKTOP_APP_USE_PANGO=OFF
 
 cd $ProjectPath
 cmake --build . --config Release --target Telegram

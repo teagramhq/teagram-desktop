@@ -18,6 +18,7 @@ enum class UpdateEntryPoint {
 	CrashWindowRetry,
 	CrashWindowGetApp,
 	Manual,
+	ProtectedInstall,
 };
 
 // The client is enrolled against an operator-selected server and has no
@@ -27,8 +28,13 @@ enum class UpdateEntryPoint {
 	return false;
 }
 
-[[nodiscard]] inline bool AcceptServerAutoupdatePrefix(
-	const QString &) {
+[[nodiscard]] constexpr bool
+ShouldInstallProtectedUpdate(bool installRequested, bool updaterDisabled) {
+	return installRequested && !updaterDisabled
+		   && UpdateNetworkAllowed(UpdateEntryPoint::ProtectedInstall);
+}
+
+[[nodiscard]] inline bool AcceptServerAutoupdatePrefix(const QString &) {
 	return false;
 }
 

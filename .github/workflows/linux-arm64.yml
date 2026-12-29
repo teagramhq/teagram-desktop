@@ -148,7 +148,8 @@ jobs:
             -D CMAKE_COMPILE_WARNING_AS_ERROR=ON \
             -D TDESKTOP_API_TEST=ON \
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=OFF \
-            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=OFF
+            -D DESKTOP_APP_DISABLE_CRASH_REPORTS=OFF \
+            -D DESKTOP_APP_USE_PANGO=OFF
 
       - name: Verify and stage ELF64 aarch64 Teagram executable.
         shell: bash

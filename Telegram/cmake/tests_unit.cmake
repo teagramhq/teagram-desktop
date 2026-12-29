@@ -104,6 +104,7 @@ PRIVATE
     core/teagram_update_state.cpp
     core/teagram_update_download.cpp
     core/local_url_conversion.cpp
+    core/fragment_link_v1.cpp
     core/sticker_import.cpp
     core/telegram_sticker_import.cpp
     api/api_telegram_sticker_pack.cpp
@@ -126,9 +127,17 @@ PRIVATE
     intro/intro_turnstile.cpp
     intro/intro_username_validation.cpp
     mtproto/connection_http.cpp
+    # This app-only path is exercised by the WEB proxy socket regression test.
+    mtproto/connection_tcp.cpp
+    mtproto/details/mtproto_web_proxy_socket.cpp
+    mtproto/web_proxy/web_proxy_frame.cpp
+    mtproto/web_proxy/web_proxy_transport.cpp
+    mtproto/web_proxy/web_proxy_webview.cpp
+    tests/unit/web_proxy_app_stubs.cpp
     settings/sections/settings_invite_state.cpp
     main/main_account_persistence.cpp
     storage/details/storage_file_utilities.cpp
+    storage/serialize_common.cpp
     storage/storage_account_persistence.cpp
     storage/storage_server_forget_startup.cpp
     storage/storage_domain.cpp
@@ -148,6 +157,7 @@ PRIVATE
     tests/unit/emoji_status_promo_tests.cpp
     tests/unit/export_output_string_tests.cpp
     tests/unit/ffmpeg_frame_generator_tests.cpp
+    tests/unit/file_download_image_buffer_tests.cpp
     tests/unit/ffmpeg_frame_storage_tests.cpp
     tests/unit/intro_signup_error_tests.cpp
     tests/unit/intro_signup_invite_validation_tests.cpp
@@ -156,6 +166,8 @@ PRIVATE
     tests/unit/intro_turnstile_tests.cpp
     tests/unit/intro_username_validation_tests.cpp
     tests/unit/local_url_conversion_tests.cpp
+    tests/unit/main_domain_policy_tests.cpp
+    tests/unit/fragment_link_v1_tests.cpp
     tests/unit/media_clip_check_streaming_tests.cpp
     tests/unit/sticker_import_tests.cpp
     tests/unit/url_scheme_policy_tests.cpp
@@ -163,8 +175,12 @@ PRIVATE
     tests/unit/mac_protected_path_policy_tests.cpp
     tests/unit/mtproto_custom_server_input_tests.cpp
     tests/unit/mtproto_dc_options_tests.cpp
+    tests/unit/mtproto_web_proxy_socket_tests.cpp
     tests/unit/mtproto_dump_to_text_tests.cpp
     tests/unit/mtp_instance_tests.cpp
+    core/core_settings_proxy.cpp
+    tests/unit/settings_proxy_tests.cpp
+    tests/unit/profile_temp_directory_tests.cpp
     mtproto/mtp_instance.h
     tests/unit/passport_credentials_secret_tests.cpp
     tests/unit/persistent_key_rejection_tests.cpp
@@ -181,8 +197,10 @@ PRIVATE
     tests/unit/teagram_update_verification_tests.cpp
     tests/unit/upload_limits_tests.cpp
     tests/unit/update_policy_tests.cpp
+    tests/unit/external_control_policy_tests.cpp
     tests/unit/username_check_state_tests.cpp
     tests/unit/video_cover_upload_tests.cpp
+    tests/unit/window_saved_windows_tests.cpp
     tests/unit/unit_test.cpp
     tests/unit/unit_test.h
     mtproto/connection_abstract.h
@@ -284,7 +302,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
         test_unit_td_ui
         tdesktop::td_lang
         desktop-app::lib_lottie
-        desktop-app::external_rlottie
+        desktop-app::external_tlottie
         Qt${QT_VERSION_MAJOR}::QOffscreenIntegrationPlugin
     )
     if (QT_VERSION_MAJOR GREATER_EQUAL 6)

@@ -12,6 +12,7 @@ remote_build=
 remote_run_dir=
 tmp_production_override_dir=
 tmp_unreadable_dir=
+tmp_systemd_private_dir=
 padding="$(head -c 8192 /dev/zero | /usr/bin/tr '\0' x)"
 system_path="${PATH}"
 hup_pid=
@@ -42,6 +43,9 @@ cleanup() {
 	if [[ -n "$tmp_unreadable_dir" && -d "$tmp_unreadable_dir" ]]; then
 		chmod 700 "$tmp_unreadable_dir" || true
 		rm -rf -- "$tmp_unreadable_dir"
+	fi
+	if [[ -n "$tmp_systemd_private_dir" && -d "$tmp_systemd_private_dir" ]]; then
+		rm -rf -- "$tmp_systemd_private_dir"
 	fi
 	if [[ -n "$tmp_production_override_dir" && -d "$tmp_production_override_dir" ]]; then
 		rm -rf -- "$tmp_production_override_dir"
@@ -270,11 +274,20 @@ prepare_run() {
 }
 
 tmp_entries() {
+	# PrivateTmp service directories are host-owned and can appear mid-test.
 	find /tmp -mindepth 1 \
-		\( -path /tmp/.X11-unix -o -path '/tmp/.X[0-9]*-lock' \) -prune -o \
+		\( -path /tmp/.X11-unix -o -path '/tmp/.X[0-9]*-lock' -o -path '/tmp/systemd-private-*' \) -prune -o \
 		-printf '%P\n' \( -type d \( ! -readable -o ! -executable \) -prune \) |
 		LC_ALL=C sort
 }
+
+tmp_systemd_private_dir="$(mktemp -d /tmp/systemd-private-qa-session-test.service.XXXXXXXX)"
+tmp_systemd_private_name="${tmp_systemd_private_dir#/tmp/}"
+tmp_systemd_private_entries="$(tmp_entries)"
+[[ "$tmp_systemd_private_entries" != *"$tmp_systemd_private_name"* ]] ||
+	fail 'The recursive /tmp listing should ignore systemd-private directories.'
+rm -rf -- "$tmp_systemd_private_dir"
+tmp_systemd_private_dir=
 
 tmp_unreadable_dir="$(mktemp -d /tmp/qa-session-unreadable.XXXXXXXX)"
 tmp_unreadable_name="${tmp_unreadable_dir#/tmp/}"

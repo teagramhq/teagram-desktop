@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC1091,SC2016
 set -euo pipefail
 
 scripts_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,7 +38,7 @@ done <<'JOB_NAMES'
 .github/workflows/mac_packaged.yml	publish-release	publish: release
 .github/workflows/mac_pr_approval.yml	ops-clear-macos-approval	ops: clear-macos-approval
 .github/workflows/macos_unit_feedback.yml	test-macos-unit	test: macos-unit (arm64)
-.github/workflows/macos_updater_fixtures.yml	test-updater-fixtures	test: updater-fixtures (macos-arm64)
+.github/workflows/macos_updater_fixtures.yml	test-updater-fixtures	${{ github.event.label.name == 'macos-build' && 'test: updater-fixtures (macos-arm64)' || 'ops: skip-updater-fixtures' }}
 .github/workflows/pr_cache_cleanup.yml	ops-prune-pr-caches	ops: prune-pr-caches
 .github/workflows/pr_cache_cleanup.yml	ops-prune-dev-macos-ccache	ops: prune-dev-macos-ccache
 .github/workflows/pr_cache_cleanup.yml	ops-prune-dev-linux-ccache	ops: prune-dev-linux-ccache
@@ -322,7 +323,7 @@ count_verified_workflow_run_jobs() {
   printf '%s\n' "$workflow_run_jobs"
 }
 expect_equal 'Jobs started by workflow_run with a verified source' \
-  "$(count_verified_workflow_run_jobs .github/workflows)" '2'
+  "$(count_verified_workflow_run_jobs .github/workflows)" '3'
 mkdir -p "$temp_dir/yaml-workflows"
 cat > "$temp_dir/yaml-workflows/untrusted.yaml" <<'UNTRUSTED'
 on:

@@ -90,6 +90,7 @@ class SendButtonIntegration final : public Ui::Integration {
 	void registerLeaveSubscription(not_null<QWidget *>) override {}
 	void unregisterLeaveSubscription(not_null<QWidget *>) override {}
 	QString emojiCacheFolder() override { return QString(); }
+	QString fontsCacheFolder() override { return {}; }
 	QString openglCheckFilePath() override { return QString(); }
 	QString angleBackendFilePath() override { return QString(); }
 	void touchCounterIncrement() override {}

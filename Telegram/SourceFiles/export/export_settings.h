@@ -121,6 +121,7 @@ struct Settings {
 
 struct Environment {
 	QString internalLinksDomain;
+	bool allowHostlessFragmentLinks = false;
 	QByteArray aboutTelegram;
 	QByteArray aboutContacts;
 	QByteArray aboutFrequent;
