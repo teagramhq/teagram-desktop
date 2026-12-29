@@ -275,6 +275,7 @@ prepare_run() {
 
 tmp_entries() {
 	local root="${1:-/tmp}"
+	# PrivateTmp service directories are host-owned and can appear mid-test.
 	find "$root" -mindepth 1 \
 		\( -type d -uid 0 -path "$root/systemd-private-*" -o -path "$root/.X11-unix" -o -path "$root/.X[0-9]*-lock" \) -prune -o \
 		-printf '%P\n' \( -type d \( ! -readable -o ! -executable \) -prune \) |

@@ -20,7 +20,8 @@ docker run --rm -u $(id -u) -v $PWD:/usr/src/tdesktop -e CONFIG=Debug \
 	tdesktop:centos_env \
 	/usr/src/tdesktop/Telegram/build/docker/centos_env/build_tests.sh \
 	-D CMAKE_CONFIGURATION_TYPES=Debug \
-	-D TDESKTOP_API_TEST=ON
+	-D TDESKTOP_API_TEST=ON \
+	-D DESKTOP_APP_USE_PANGO=OFF
 ```
 
 `build_tests.sh` configures the tree, builds `--target test_unit` only, and
