@@ -110,19 +110,45 @@ std::mutex PendingServerCacheBindingRollbacksMutex;
 std::vector<ServerCacheBindingRollbackEntry> PendingServerCacheBindingRollbacks;
 std::vector<ServerCacheBindingRollbackEntry> FailedServerCacheBindingRollbacks;
 
-// Binding writes by path, shared by every account created in the same slot.
-std::mutex ServerCacheBindingWritesMutex;
-std::map<QString, uint64> ServerCacheBindingWrites;
+// Binding writes and removals by path, shared by every account created in
+// the same slot. Never held across file operations: the GUI thread takes it.
+struct ServerCacheBindingSlot final {
+	uint64 writes = 0;
+	bool removing = false;
+};
+std::mutex ServerCacheBindingSlotsMutex;
+std::map<QString, ServerCacheBindingSlot> ServerCacheBindingSlots;
 
-void NoteServerCacheBindingWrite(const QString &path) {
-	const auto lock = std::lock_guard(ServerCacheBindingWritesMutex);
-	++ServerCacheBindingWrites[path];
+// Returns whether the writer is removing the binding right now.
+bool NoteServerCacheBindingWrite(const QString &path) {
+	const auto lock = std::lock_guard(ServerCacheBindingSlotsMutex);
+	auto &slot = ServerCacheBindingSlots[path];
+	++slot.writes;
+	return slot.removing;
 }
 
 [[nodiscard]] uint64 ServerCacheBindingWriteCount(const QString &path) {
-	const auto lock = std::lock_guard(ServerCacheBindingWritesMutex);
-	return ServerCacheBindingWrites[path];
+	const auto lock = std::lock_guard(ServerCacheBindingSlotsMutex);
+	return ServerCacheBindingSlots[path].writes;
 }
+
+// Refused if the binding was written since 'writes' was counted.
+[[nodiscard]] bool BeginServerCacheBindingRemoval(const QString &path,
+												  uint64 writes) {
+	const auto lock = std::lock_guard(ServerCacheBindingSlotsMutex);
+	auto &slot = ServerCacheBindingSlots[path];
+	if (slot.writes != writes) {
+		return false;
+	}
+	slot.removing = true;
+	return true;
+}
+
+void FinishServerCacheBindingRemoval(const QString &path) {
+	const auto lock = std::lock_guard(ServerCacheBindingSlotsMutex);
+	ServerCacheBindingSlots[path].removing = false;
+}
+
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 std::atomic<int> MtpConfigWriteFailuresForTest = 0;
 std::atomic<int> MtpDataCommitFailuresForTest = 0;
@@ -164,6 +190,7 @@ std::atomic<int> ServerReenrollmentWriteFailuresForTest = 0;
 
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 std::atomic<int> ServerCacheBindingRollbackFailuresForTest = 0;
+Fn<void()> ServerCacheBindingRemovalHookForTest;
 
 [[nodiscard]] bool ShouldFailServerCacheBindingRollbackForTest() {
 	auto failures = ServerCacheBindingRollbackFailuresForTest.load();
@@ -563,6 +590,10 @@ void details::QueueAccountResetWrites(const QString &basePath,
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetServerCacheBindingRollbackFailuresForTest(int failures) {
 	ServerCacheBindingRollbackFailuresForTest.store(std::max(0, failures));
+}
+
+void SetServerCacheBindingRemovalHookForTest(Fn<void()> hook) {
+	ServerCacheBindingRemovalHookForTest = std::move(hook);
 }
 
 void SetMtpConfigWriteFailuresForTest(int failures) {
@@ -1158,7 +1189,7 @@ bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 	Expects(_localKey != nullptr);
 
 	const auto bindingPath = _basePath + kServerCacheBindingFile;
-	NoteServerCacheBindingWrite(bindingPath);
+	const auto removing = NoteServerCacheBindingWrite(bindingPath);
 	if (serverCacheBindingRollbackBlocked()) {
 		LOG(("Storage Error: refused to write server cache binding "
 			 "'%1' while its rollback is pending or failed.")
@@ -1166,8 +1197,10 @@ bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 		return false;
 	}
 	auto unreadable = false;
+	// A marker under removal can't be reused: write it again behind that.
 	const auto current
-		= ReadServerCacheBinding(_basePath, _localKey, &unreadable);
+		= removing ? std::nullopt
+				   : ReadServerCacheBinding(_basePath, _localKey, &unreadable);
 	if (unreadable) {
 		return false;
 	}
@@ -1343,13 +1376,17 @@ Fn<void(Fn<void(bool)>)> Account::serverCacheBindingRemoval() const {
 		{
 			details::WriteBatchScope scope(batch, nullptr);
 			details::QueueFileOperation(kServerCacheBindingFile, basePath, [=] {
-				// Held over the removal, so a login can't slip in between.
-				const auto lock
-					= std::lock_guard(ServerCacheBindingWritesMutex);
 				// A login since then uses the binding again.
-				if (ServerCacheBindingWrites[bindingPath] != writes) {
+				if (!BeginServerCacheBindingRemoval(bindingPath, writes)) {
 					return true;
 				}
+				const auto finished = gsl::finally(
+					[&] { FinishServerCacheBindingRemoval(bindingPath); });
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+				if (ServerCacheBindingRemovalHookForTest) {
+					ServerCacheBindingRemovalHookForTest();
+				}
+#endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 				if (qEnvironmentVariable(
 						"TDESKTOP_FAIL_ACCOUNT_RESET_CLEANUP_PATH")

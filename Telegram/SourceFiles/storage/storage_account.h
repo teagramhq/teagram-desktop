@@ -93,6 +93,8 @@ enum class MtpAuthorizationWriteFailure {
 
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetServerCacheBindingRollbackFailuresForTest(int failures);
+// Runs on the writer thread, between the decision to remove and the removal.
+void SetServerCacheBindingRemovalHookForTest(Fn<void()> hook);
 void SetMtpConfigWriteFailuresForTest(int failures);
 void SetMtpDataCommitFailuresForTest(int failures);
 void SetServerReenrollmentWriteFailuresForTest(int failures);

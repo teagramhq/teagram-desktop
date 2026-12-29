@@ -49,6 +49,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -3048,6 +3049,126 @@ TEST_CASE(ServerCacheBindingRemovalReadsBindingAfterQueuedWrite) {
 	CHECK(RunServerCacheBindingRemoval(removal));
 	CHECK(account->checkServerCacheBinding(101, 202)
 		  == Storage::ServerCacheBindingStatus::None);
+}
+
+TEST_CASE(ServerCacheBindingWriteDoesNotWaitForRunningRemoval) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	auto account = MakeEnrollmentStorageAccount(
+		directory.filePath(u"account/"_q), MakeEnrollmentStorageKey());
+	CHECK(account->ensureServerCacheBinding(binding));
+	const auto removal = account->serverCacheBindingRemoval();
+
+	auto entered = std::promise<void>();
+	auto release = std::promise<void>();
+	auto released = release.get_future();
+	auto releasedByCaller = false;
+	Storage::SetServerCacheBindingRemovalHookForTest([&] {
+		entered.set_value();
+		releasedByCaller = (released.wait_for(std::chrono::seconds(5))
+							== std::future_status::ready);
+	});
+	const auto resetHook = gsl::finally(
+		[] { Storage::SetServerCacheBindingRemovalHookForTest(nullptr); });
+
+	auto left = 2;
+	auto succeeded = true;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	const auto done = [&](bool success) {
+		succeeded = succeeded && success;
+		if (!--left) {
+			loop.quit();
+		}
+	};
+	removal(done);
+	const auto held = (entered.get_future().wait_for(std::chrono::seconds(5))
+					   == std::future_status::ready);
+	account->ensureServerCacheBindingAsync(
+		binding, std::make_shared<Storage::details::WriteCancellation>(), done);
+	release.set_value();
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(held);
+	CHECK(releasedByCaller);
+	CHECK(!left && succeeded);
+	CHECK(account->checkServerCacheBinding(101, 202)
+		  == Storage::ServerCacheBindingStatus::Match);
+}
+
+TEST_CASE(LoginDuringRunningServerCacheBindingRemovalKeepsBinding) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	auto account = MakeEnrollmentStorageAccount(
+		directory.filePath(u"account/"_q), MakeEnrollmentStorageKey());
+	CHECK(account->ensureServerCacheBinding(binding));
+	const auto removal = account->serverCacheBindingRemoval();
+
+	auto entered = std::promise<void>();
+	auto release = std::promise<void>();
+	auto released = release.get_future();
+	Storage::SetServerCacheBindingRemovalHookForTest([&] {
+		entered.set_value();
+		released.wait();
+	});
+	const auto resetHook = gsl::finally(
+		[] { Storage::SetServerCacheBindingRemovalHookForTest(nullptr); });
+
+	auto completed = false;
+	auto removed = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	removal([&](bool success) {
+		completed = true;
+		removed = success;
+		loop.quit();
+	});
+	const auto held = (entered.get_future().wait_for(std::chrono::seconds(5))
+					   == std::future_status::ready);
+	// The synchronous write waits for the writer, so release from outside.
+	auto releaser = std::thread([&] {
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		release.set_value();
+	});
+	const auto ensured = account->ensureServerCacheBinding(binding);
+	releaser.join();
+	timeout.start(10'000);
+	loop.exec();
+
+	CHECK(held);
+	CHECK(ensured);
+	CHECK(completed && removed);
+	CHECK(account->checkServerCacheBinding(101, 202)
+		  == Storage::ServerCacheBindingStatus::Match);
 }
 
 TEST_CASE(PostAuthAuthorizationCancellationStopsSnapshot) {
