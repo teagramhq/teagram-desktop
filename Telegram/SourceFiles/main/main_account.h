@@ -101,6 +101,9 @@ public:
 	}
 	// The user a session is being created or restored for, if any.
 	[[nodiscard]] UserId pendingSessionUserId() const;
+	// The user of a failed attempt that may still be stored in this slot
+	// without a durable failure marker.
+	[[nodiscard]] UserId unclosedUserId() const { return _unclosedUserId; }
 	// Fires while the attempt is still unwinding, so react on_main.
 	[[nodiscard]] rpl::producer<> pendingSessionCleared() const {
 		return _pendingSessionCleared.events();
@@ -353,6 +356,7 @@ private:
 	PendingSignupInvite _pendingSignupInvite;
 
 	UserId _sessionUserId = 0;
+	UserId _unclosedUserId = 0;
 	QByteArray _sessionUserSerialized;
 	int32 _sessionUserStreamVersion = 0;
 	Owned<SessionSettings> _storedSessionSettings;

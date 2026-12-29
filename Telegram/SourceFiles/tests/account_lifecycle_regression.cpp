@@ -4452,8 +4452,10 @@ RestartDomain(Main::Domain &domain,
 }
 
 // A restore that fails before its write starts must close its slot, or the
-// next launch keeps it and drops the login that waited for it.
-[[nodiscard]] bool LaterLoginSurvivesFailedRestore(bool failCacheBinding) {
+// next launch keeps it and drops the login that waited for it. If the slot
+// can't be marked closed, that login must fail instead.
+[[nodiscard]] bool LaterLoginSurvivesFailedRestore(bool failCacheBinding,
+												   bool failMarker = false) {
 	auto &app = Core::App();
 	auto &domain = app.domain();
 	if (!domain.started() || domain.accounts().size() != 1
@@ -4461,7 +4463,9 @@ RestartDomain(Main::Domain &domain,
 		return false;
 	}
 	const auto environment = MTP::Environment::Production;
-	const auto userId = UserId(failCacheBinding ? 54567 : 54566);
+	const auto userId = UserId(failMarker		  ? 54568
+							   : failCacheBinding ? 54567
+												  : 54566);
 	const auto failed = [&](const char *step) {
 		std::fprintf(stderr, "Failed restore regression (%s): %s\n",
 					 failCacheBinding ? "cache binding" : "main DC key", step);
@@ -4571,27 +4575,70 @@ RestartDomain(Main::Domain &domain,
 		}
 		AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
 			*restoring, nullptr);
+		const auto markerVariable
+			= QByteArray("TDESKTOP_FAIL_MTP_AUTHORIZATION_MARKER_RESTORE");
+		if (failMarker) {
+			qputenv(markerVariable.constData(), "1");
+		}
+		const auto restoreMarker
+			= gsl::finally([&] { qunsetenv(markerVariable.constData()); });
 		base::take(release)();
 		if (!WaitForRegressionCondition([&] {
 				Storage::details::SettleWritesForTest();
-				return !capture.requests.empty();
+				return !capture.requests.empty()
+					   || !step.errorTextForRegressionTest().isEmpty();
 			})) {
 			return failed("the sign-in did not continue.");
+		}
+		if (failMarker) {
+			const auto refused = [&] {
+				return capture.requests.empty() && !added->sessionExists()
+					   && !added->sessionPending()
+					   && step.errorTextForRegressionTest()
+							  == Lang::Hard::ServerError();
+			};
+			if (!refused()) {
+				return failed("the sign-in continued with the slot unmarked.");
+			}
+			step.finishAuthenticationForRegressionTest(
+				RegressionUser(userId, true, QString()));
+			QCoreApplication::processEvents();
+			if (!refused()) {
+				return failed("a second sign-in was not refused.");
+			}
 		}
 		if (!restoring->local().mtpAuthorizationWriteFailed()) {
 			return failed("the sign-in continued before the slot closed.");
 		}
-		if (!FailUsernameSessionRequestForRegressionTest(capture, 0)
-			|| !WaitForRegressionCondition([&] {
-				   Storage::details::SettleWritesForTest();
-				   return added->sessionExists() && !added->sessionPending();
-			   })) {
+		if (!failMarker
+			&& (!FailUsernameSessionRequestForRegressionTest(capture, 0)
+				|| !WaitForRegressionCondition([&] {
+					   Storage::details::SettleWritesForTest();
+					   return added->sessionExists()
+							  && !added->sessionPending();
+				   }))) {
 			return failed("the sign-in did not publish a session.");
 		}
 	}
 
 	const auto closedPath = restoring->local().basePath();
 	const auto addedPath = added->local().basePath();
+	if (failMarker) {
+		// Cleared by hand: the slot kept its user, unmarked.
+		if (const auto window = app.activePrimaryWindow()) {
+			window->hideLayer(anim::type::instant);
+		}
+		restoring->setSessionUserId(UserId());
+		restoring->local().reset();
+		const auto clean = domain.add(environment);
+		domain.activate(clean);
+		QCoreApplication::processEvents();
+		domain.removeRedundantAccounts();
+		QDir(closedPath).removeRecursively();
+		QDir(addedPath).removeRecursively();
+		Storage::details::SettleWritesForTest();
+		return domain.accounts().size() == 1;
+	}
 	Main::Account *closed = nullptr;
 	Main::Account *kept = nullptr;
 	const auto find = [&] {
@@ -23264,6 +23311,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		  && NewSlotSignInDuringSessionRestore()
 		  && LaterLoginSurvivesFailedRestore(false)
 		  && LaterLoginSurvivesFailedRestore(true)
+		  && LaterLoginSurvivesFailedRestore(false, true)
 		  && !shouldInjectFailure("signup-invite-pending-restore");
 	nativeLifecycleResults->Report("signup-invite-pending-restore",
 								   signupInviteRestorePassed);

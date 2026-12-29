@@ -1482,6 +1482,7 @@ void Account::finishPendingSessionCreation(
 				}
 				return;
 			}
+			strong->_unclosedUserId = 0;
 			strong->clearPendingSessionCreation(pending);
 			strong->local().writeSelf();
 			if (pending->writeMtpDataOnCompletion()) {
@@ -1559,6 +1560,7 @@ void Account::finishPendingSessionCreation(
 		}
 	}
 	if (shouldRestoreFailureMarker) {
+		_unclosedUserId = pending->userId();
 		if (!pending->beginRestoringIntent()) {
 			LOG(("MTP Error: refused to restore the failed authorization "
 				 "intent."));
@@ -1582,6 +1584,9 @@ void Account::finishPendingSessionCreationAfterFailureMarker(
 	if (!pending
 		|| pending->state() != PendingSessionCreation::State::RestoringIntent) {
 		return;
+	}
+	if (written) {
+		_unclosedUserId = 0;
 	}
 	// A forced logout recorded behind this callback has its handler still
 	// queued, and that handler only acts on the current attempt.
@@ -1668,6 +1673,7 @@ void Account::clearPendingSessionCreationIntent(
 void Account::destroySession(DestroyReason reason) {
 	_storedSessionSettings.reset();
 	_sessionUserId = 0;
+	_unclosedUserId = 0;
 	_sessionUserSerialized = {};
 	_storedSessionRestorePending = false;
 	if (!sessionExists()) {

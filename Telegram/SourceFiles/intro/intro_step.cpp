@@ -312,6 +312,11 @@ bool Step::yieldToAccountOfUser(UserId userId, Fn<void()> retry) {
 			raw->pendingSessionCleared() | rpl::take(1)
 				| rpl::on_next([=] { crl::on_main(this, retry); }, lifetime());
 			return true;
+		} else if (raw->unclosedUserId() == userId) {
+			// The next launch could keep that slot and drop this login.
+			sessionCreationFailed();
+			showError(rpl::single(Lang::Hard::ServerError()));
+			return true;
 		}
 	}
 	return false;
