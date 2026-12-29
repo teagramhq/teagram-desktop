@@ -1240,6 +1240,15 @@ void Account::clearPendingSessionCreation(
 	std::atomic_store_explicit(&_pendingSessionCreationFailureTarget,
 							   std::shared_ptr<PendingSessionCreation>(),
 							   std::memory_order_release);
+	_pendingSessionCleared.fire({});
+}
+
+UserId Account::pendingSessionUserId() const {
+	const auto &pending = _pendingSessionCreation;
+	return (pending && !pending->isCompleted()
+			&& !pending->cancellation()->cancelled())
+			   ? pending->userId()
+			   : UserId();
 }
 
 bool Account::pendingAuthorizationFailureApplies(

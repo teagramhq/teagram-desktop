@@ -273,29 +273,48 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 		return;
 	}
 
-	// Check if such account is authorized already.
+	if (yieldToAccountOfUser(
+			UserId(user.c_user().vid()),
+			[=, photo = photo]() mutable { finish(user, std::move(photo)); })) {
+		return;
+	}
+
+	api()
+		.request(MTPmessages_GetDialogFilters())
+		.done([=](const MTPmessages_DialogFilters &result) {
+			const auto &d = result.data();
+			createSession(user, photo, d.vfilters().v, d.is_tags_enabled());
+		})
+		.fail([=] {
+			createSession(user, photo, QVector<MTPDialogFilter>(), false);
+		})
+		.send();
+}
+
+bool Step::yieldToAccountOfUser(UserId userId, Fn<void()> retry) {
+	const auto environment = _account->mtp().environment();
 	for (const auto &[index, existing] : Core::App().domain().accounts()) {
 		const auto raw = existing.get();
+		if (raw == _account || raw->mtp().environment() != environment) {
+			continue;
+		}
 		if (const auto session = raw->maybeSession()) {
-			if (raw->mtp().environment() == _account->mtp().environment()
-				&& UserId(user.c_user().vid()) == session->userId()) {
+			if (session->userId() == userId) {
 				_account->logOut();
 				crl::on_main(raw, [=] {
 					Core::App().domain().activate(raw);
 					Local::sync();
 				});
-				return;
+				return true;
 			}
+		} else if (raw->pendingSessionUserId() == userId) {
+			// Publishing both would make the next launch drop one.
+			raw->pendingSessionCleared() | rpl::take(1)
+				| rpl::on_next([=] { crl::on_main(this, retry); }, lifetime());
+			return true;
 		}
 	}
-
-	api().request(MTPmessages_GetDialogFilters(
-	)).done([=](const MTPmessages_DialogFilters &result) {
-		const auto &d = result.data();
-		createSession(user, photo, d.vfilters().v, d.is_tags_enabled());
-	}).fail([=] {
-		createSession(user, photo, QVector<MTPDialogFilter>(), false);
-	}).send();
+	return false;
 }
 
 void Step::createSession(
@@ -303,6 +322,13 @@ void Step::createSession(
 		QImage photo,
 		const QVector<MTPDialogFilter> &filters,
 		bool tagsEnabled) {
+	// Another account may have started on this user during the request.
+	if (yieldToAccountOfUser(UserId(user.c_user().vid()), [=] {
+			createSession(user, photo, filters, tagsEnabled);
+		})) {
+		return;
+	}
+
 	// Save the default language if we've suggested some other and user ignored it.
 	const auto currentId = Lang::Id();
 	const auto defaultId = Lang::DefaultLanguageId();

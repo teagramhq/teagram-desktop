@@ -834,6 +834,12 @@ void SavedWindows::beginRestore() {
 
 bool SavedWindows::quitting() const { return Core::Quitting(); }
 
+bool SavedWindows::passcodeLocked() const { return _app->passcodeLocked(); }
+
+rpl::producer<bool> SavedWindows::passcodeLockValue() const {
+	return _app->passcodeLockValue();
+}
+
 void SavedWindows::discardRestore() {
 	hideOffer();
 	_toRestore.clear();

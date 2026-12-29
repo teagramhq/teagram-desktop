@@ -3808,7 +3808,8 @@ RestartDomain(Main::Domain &domain,
 			  = nullptr,
 			  bool pauseWritesOnStart = false, bool *writesPaused = nullptr,
 			  const QByteArray &passcode = QByteArray(),
-			  bool checkStartUrlsWithUnboundPasscodeWindow = false) {
+			  bool checkStartUrlsWithUnboundPasscodeWindow = false,
+			  bool writeAccounts = true) {
 	auto &app = Core::App();
 	const auto applicationWindows = [&] {
 		auto result = std::vector<Window::Controller *>();
@@ -3829,7 +3830,9 @@ RestartDomain(Main::Domain &domain,
 	if (!applicationWindows().empty()) {
 		return false;
 	}
-	domain.local().writeAccounts();
+	if (writeAccounts) {
+		domain.local().writeAccounts();
+	}
 	domain.finish();
 	if (teardownWriteCounts) {
 		*teardownWriteCounts = GetLifecycleWriteCountsForRegressionTest();
@@ -4198,6 +4201,203 @@ RestartDomain(Main::Domain &domain,
 	return domain.accounts().size() == 1
 		   && clean->local().removeMtpAuthorizationDataForRegressionTest()
 		   && !clean->local().mtpAuthorizationDataExistsForRegressionTest();
+}
+
+// A slot added while a stored session restores takes new logins: another user
+// has to survive a restart, the restoring user has to wait for that restore.
+[[nodiscard]] bool NewSlotSignInDuringSessionRestore() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto environment = MTP::Environment::Production;
+	const auto storedId = UserId(54564);
+	const auto addedId = UserId(54565);
+	const auto failed = [](const char *step) {
+		std::fprintf(stderr, "New slot restore regression: %s\n", step);
+		return false;
+	};
+	const auto signIn
+		= [](not_null<Main::Account *> account, UserId userId, int key) {
+			  account->mtp().stopForServerEnrollment();
+			  if (!ConfigurePinnedServer(account, RegressionServerKey())) {
+				  return false;
+			  }
+			  account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(key));
+			  account->setSessionUserId(userId);
+			  return account->createSession(
+				  RegressionUser(userId, true, QString()),
+				  std::make_unique<Main::SessionSettings>());
+		  };
+	const auto accountOf = [&](UserId userId) -> Main::Account * {
+		for (const auto &entry : domain.accounts()) {
+			const auto account = entry.account.get();
+			const auto session = account->maybeSession();
+			const auto id
+				= session ? session->userId() : account->pendingSessionUserId();
+			if (id == userId) {
+				return account;
+			}
+		}
+		return nullptr;
+	};
+
+	const auto stored = domain.add(environment);
+	if (!signIn(stored, storedId, 0x4D)) {
+		return failed("could not sign in the stored account.");
+	}
+	domain.activate(stored);
+	QCoreApplication::processEvents();
+
+	auto release = Fn<void()>();
+	auto held = base::weak_ptr<Main::Account>();
+	auto writesPaused = false;
+	const auto restore = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+		if (const auto strong = held.get()) {
+			AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+				*strong, nullptr);
+		}
+	});
+	const auto restartHoldingStored = [&] {
+		release = nullptr;
+		if (!RestartDomain(domain, nullptr, true, &writesPaused)) {
+			return false;
+		}
+		const auto account = accountOf(storedId);
+		if (!account || !account->storedSessionRestorePending()) {
+			return false;
+		}
+		held = base::make_weak(account);
+		AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+			*account, [&](Fn<void()> resume) { release = std::move(resume); });
+		Storage::details::ResumeWriteSchedulingForTest();
+		writesPaused = false;
+		return WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			return bool(release);
+		});
+	};
+	const auto releaseStored = [&] {
+		AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+			*held.get(), nullptr);
+		base::take(release)();
+	};
+	const auto restored = [&](UserId userId) {
+		const auto account = accountOf(userId);
+		return account && account->sessionExists();
+	};
+
+	if (!restartHoldingStored() || domain.accounts().size() != 1) {
+		return failed("could not hold the stored session restore.");
+	}
+	if (!domain.addActivated(environment) || &domain.active() == held.get()) {
+		return failed("could not add a slot during the restore.");
+	}
+	const auto added = not_null<Main::Account *>(&domain.active());
+	QCoreApplication::processEvents();
+	if (!signIn(added, addedId, 0x4E)) {
+		return failed("could not sign in the added account.");
+	}
+	releaseStored();
+	if (!WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			return restored(storedId);
+		})) {
+		return failed("the held restore did not finish.");
+	}
+	// Nothing but the slot switch may have stored the account list.
+	if (!RestartDomain(domain, nullptr, false, nullptr, QByteArray(), false,
+					   false)
+		|| !WaitForRegressionCondition([&] {
+			   Storage::details::SettleWritesForTest();
+			   return restored(storedId) && restored(addedId);
+		   })
+		|| domain.accounts().size() != 2) {
+		return failed("the new login did not survive a restart.");
+	}
+
+	if (!restartHoldingStored()) {
+		return failed("could not hold the restore again.");
+	}
+	if (!domain.addActivated(environment) || &domain.active() == held.get()) {
+		return failed("could not add a second slot during the restore.");
+	}
+	const auto third = not_null<Main::Account *>(&domain.active());
+	third->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(third, RegressionServerKey())) {
+		return failed("could not pin the second slot.");
+	}
+	ChannelSaveRequestCapture capture{
+		.instance = &third->mtp(),
+		.usernameSessionOnly = true,
+	};
+	const auto restoreRequestCapture = gsl::finally(
+		[previous = std::exchange(gChannelSaveRequestCapture, &capture)] {
+			gChannelSaveRequestCapture = previous;
+		});
+	// Each restart recreated the window.
+	const auto primary = app.activePrimaryWindow();
+	if (!primary) {
+		return failed("the restart left no primary window.");
+	}
+	{
+		auto introData = Intro::details::Data{
+			.controller = not_null<Window::Controller *>(primary),
+		};
+		auto step = Intro::details::UsernameWidget(
+			nullptr, third, not_null<Intro::details::Data *>(&introData));
+		step.finishAuthenticationForRegressionTest(
+			RegressionUser(storedId, true, QString()));
+		if (!capture.requests.empty() || third->sessionPending()
+			|| third->sessionExists()) {
+			return failed("a sign-in did not wait for the restore.");
+		}
+		releaseStored();
+		if (!WaitForRegressionCondition([&] {
+				Storage::details::SettleWritesForTest();
+				return held->sessionExists() && &domain.active() == held.get();
+			})
+			|| third->sessionExists() || third->sessionPending()) {
+			return failed("the sign-in did not go to the restored account.");
+		}
+	}
+
+	auto paths = QStringList();
+	for (const auto userId : {storedId, addedId}) {
+		if (!WaitForRegressionCondition([&] {
+				Storage::details::SettleWritesForTest();
+				return restored(userId);
+			})) {
+			return failed("a restore did not finish before the cleanup.");
+		}
+		const auto account = accountOf(userId);
+		paths.push_back(account->local().basePath());
+		const auto weak = base::make_weak(account);
+		account->forcedLogOut();
+		if (!WaitForRegressionCondition([&] {
+				const auto strong = weak.get();
+				return !strong || !strong->authorizationResetPending();
+			})) {
+			return failed("a cleanup logout did not finish.");
+		}
+	}
+	Storage::details::SettleWritesForTest();
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	const auto clean = domain.add(environment);
+	domain.activate(clean);
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	for (const auto &path : paths) {
+		QDir(path).removeRecursively();
+	}
+	Storage::details::SettleWritesForTest();
+	return domain.accounts().size() == 1;
 }
 
 [[nodiscard]] bool PendingSessionRejectsForcedLogout(Main::Domain &domain) {
@@ -22816,6 +23016,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	nativeLifecycleResults->StartCase("signup-invite-pending-restore");
 	const auto signupInviteRestorePassed
 		= SignupInviteSkipsRestoringAccount()
+		  && NewSlotSignInDuringSessionRestore()
 		  && !shouldInjectFailure("signup-invite-pending-restore");
 	nativeLifecycleResults->Report("signup-invite-pending-restore",
 								   signupInviteRestorePassed);

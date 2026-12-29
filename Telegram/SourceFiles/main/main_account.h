@@ -99,6 +99,12 @@ public:
 	[[nodiscard]] bool sessionPending() const {
 		return sessionCreationPending() || storedSessionRestorePending();
 	}
+	// The user a session is being created or restored for, if any.
+	[[nodiscard]] UserId pendingSessionUserId() const;
+	// Fires while the attempt is still unwinding, so react on_main.
+	[[nodiscard]] rpl::producer<> pendingSessionCleared() const {
+		return _pendingSessionCleared.events();
+	}
 	[[nodiscard]] bool serverReenrollmentQueued() const {
 		return _serverReenrollmentsQueued != 0;
 	}
@@ -340,6 +346,7 @@ private:
 	rpl::variable<Session*> _sessionValue;
 	rpl::event_stream<> _sessionRestored;
 	rpl::event_stream<> _sessionRestoreFailed;
+	rpl::event_stream<> _pendingSessionCleared;
 	bool _destroyingSession = false;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;

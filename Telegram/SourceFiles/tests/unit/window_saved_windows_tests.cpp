@@ -147,6 +147,10 @@ class RestoreHost final : public base::has_weak_ptr {
 	}
 
 	[[nodiscard]] bool quitting() const { return _quitting; }
+	[[nodiscard]] bool passcodeLocked() const { return _locked.current(); }
+	[[nodiscard]] rpl::producer<bool> passcodeLockValue() const {
+		return _locked.value();
+	}
 	void hideOffer() { ++_offersHidden; }
 	[[nodiscard]] RestoringAccount *
 	accountFor(const Window::SavedWindow &data) {
@@ -176,6 +180,8 @@ class RestoreHost final : public base::has_weak_ptr {
 	int _finishedChecks = 0;
 	bool _restoring = false;
 	bool _quitting = false;
+	bool _waitingForUnlock = false;
+	rpl::variable<bool> _locked = false;
 	rpl::lifetime _lifetime;
 };
 
@@ -253,4 +259,47 @@ TEST_CASE(SavedWindowsAreNotRestoredWhileQuitting) {
 	CHECK(!host._restoring);
 	CHECK(host._started.empty());
 	CHECK_EQ(int(host._toRestore.size()), 1);
+}
+
+TEST_CASE(SavedWindowsStayQueuedWhileThePasscodeLockIsOn) {
+	auto host = RestoreHost();
+	host._toRestore = {WindowOfAccount(0), WindowOfAccount(1)};
+	const auto deliver = [] { QCoreApplication::processEvents(); };
+
+	host.beginRestore();
+	host._locked = true;
+	host._restored.finishRestore(true);
+	deliver();
+	host._failed.finishRestore(true);
+	deliver();
+
+	CHECK(host._started.empty());
+	CHECK_EQ(int(host._toRestore.size()), 2);
+	CHECK_EQ(host._finishedChecks, 1);
+
+	host._locked = false;
+	deliver();
+
+	CHECK((host._started == std::vector<int>{0, 1}));
+	CHECK(host._toRestore.empty());
+
+	host._locked = true;
+	host._locked = false;
+	deliver();
+
+	CHECK((host._started == std::vector<int>{0, 1}));
+}
+
+TEST_CASE(SavedWindowsAreKeptWhenQuittingDuringASessionRestore) {
+	auto host = RestoreHost();
+	host._toRestore = {WindowOfAccount(0)};
+
+	host.beginRestore();
+	host._quitting = true;
+	host._restored.finishRestore(true);
+	QCoreApplication::processEvents();
+
+	CHECK(host._started.empty());
+	CHECK_EQ(int(host._toRestore.size()), 1);
+	CHECK_EQ(host._finishedChecks, 1);
 }

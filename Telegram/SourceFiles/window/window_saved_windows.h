@@ -160,6 +160,13 @@ template <typename Host> struct SavedWindowsRestore {
 	}
 
 	static void StartReady(Host *host) {
+		if (host->quitting()) {
+			return;
+		} else if (host->passcodeLocked()) {
+			// A shell shows names before finishStep() looks at the lock.
+			StartWhenUnlocked(host);
+			return;
+		}
 		auto waiting = std::vector<SavedWindow>();
 		auto list = host->_toRestore;
 		for (auto &data : list) {
@@ -172,6 +179,20 @@ template <typename Host> struct SavedWindowsRestore {
 		}
 		host->_toRestore = std::move(waiting);
 		host->checkRestoreFinished();
+	}
+
+	static void StartWhenUnlocked(Host *host) {
+		if (std::exchange(host->_waitingForUnlock, true)) {
+			return;
+		}
+		host->passcodeLockValue()
+			| rpl::filter([](bool locked) { return !locked; }) | rpl::take(1)
+			| rpl::on_next(
+				[host](bool) {
+					host->_waitingForUnlock = false;
+					crl::on_main(host, [host] { StartReady(host); });
+				},
+				host->_lifetime);
 	}
 };
 
@@ -215,6 +236,8 @@ private:
 	void beginRestore();
 	friend struct details::SavedWindowsRestore<SavedWindows>;
 	[[nodiscard]] bool quitting() const;
+	[[nodiscard]] bool passcodeLocked() const;
+	[[nodiscard]] rpl::producer<bool> passcodeLockValue() const;
 	void discardRestore();
 	void stashUndecided();
 	void startStep(SavedWindow &&data);
@@ -281,6 +304,7 @@ private:
 	bool _deferUntilActivated = false;
 	bool _restoring = false;
 	bool _restoreFinished = false;
+	bool _waitingForUnlock = false;
 
 	rpl::lifetime _lifetime;
 

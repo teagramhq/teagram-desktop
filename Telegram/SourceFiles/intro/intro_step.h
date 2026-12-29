@@ -165,6 +165,9 @@ protected:
 	// A logout under this step left a paused MTP instance, which only
 	// confirming the saved server resumes. True when going there.
 	[[nodiscard]] bool returnToSavedServerIfPaused();
+	// Signs in through another account that has this user, or waits for
+	// one that is about to. False means this account may go on.
+	[[nodiscard]] bool yieldToAccountOfUser(UserId userId, Fn<void()> retry);
 	void createSession(
 		const MTPUser &user,
 		QImage photo,
