@@ -2038,6 +2038,9 @@ win_mac:
 # revisions ride in the version for that, and the counter in front of them
 # flushes a cache whose generated source the CI prune had already deleted.
 # The wallet-engine patch rewrites those sources, so it is a dependency here.
+# wallet-engine pins versions that crates.io has since yanked, which cargo
+# accepts only from a lockfile. Its own is copied in and it is added first,
+# because each add drops the locked entries nothing uses yet.
 stage('tdesktop_rust', """
 version: 2.""" + tlottieRevision + '.' + walletEngineRevision + """
 depends:patches/wallet-engine.patch
@@ -2062,8 +2065,9 @@ win:
     cd tdesktop_rust
     echo pub use ::tlottie;> src\\lib.rs
     echo pub use ::wallet_engine;>> src\\lib.rs
-    cargo add --path ..\\tlottie --features c-api
+    copy ..\\wallet-engine\\Cargo.lock Cargo.lock
     cargo add --path ..\\wallet-engine
+    cargo add --path ..\\tlottie --features c-api
     cargo rustc --lib --release ^
         --crate-type staticlib --crate-type cdylib ^
         %RUST_BUILD_STD% ^
@@ -2090,8 +2094,9 @@ mac:
     cargo new --lib --vcs none tdesktop_rust
     cd tdesktop_rust
     printf 'pub use ::tlottie;\\npub use ::wallet_engine;\\n' > src/lib.rs
-    cargo add --path ../tlottie --features c-api
+    cp ../wallet-engine/Cargo.lock .
     cargo add --path ../wallet-engine
+    cargo add --path ../tlottie --features c-api
     buildOneArch() {
         cargo rustc --lib --release \\
             --crate-type staticlib --crate-type cdylib \\

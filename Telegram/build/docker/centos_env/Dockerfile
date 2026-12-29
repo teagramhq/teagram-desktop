@@ -1028,8 +1028,12 @@ cd ..
 cargo new --lib --vcs none tdesktop_rust
 cd tdesktop_rust
 printf 'pub use ::tlottie;\npub use ::wallet_engine;\n' > src/lib.rs
-cargo add --path ../tlottie --features c-api
+# wallet-engine pins versions that crates.io has since yanked, which cargo
+# accepts only from a lockfile. Add it before anything else, because each
+# add drops the locked entries nothing uses yet.
+cp ../wallet-engine/Cargo.lock .
 cargo add --path ../wallet-engine
+cargo add --path ../tlottie --features c-api
 cargo rustc --lib --release \
 	--crate-type staticlib --crate-type cdylib \
 	--config "profile.release.opt-level={% if MINSIZE %}'z'{% else %}3{% endif %}" \
