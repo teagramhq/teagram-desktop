@@ -187,7 +187,7 @@ void TurnstileBox::prepare() {
 	QObject::connect(raw->widget(), &QObject::destroyed, this,
 					 [=] { widgetDestroyed(); });
 
-	raw->setNavigationStartHandler([=](const QString &url, bool newWindow) {
+	raw->setNavigationPolicyHandler([=](const QString &url, bool newWindow) {
 		return navigationStarted(url, newWindow);
 	});
 	raw->setNavigationDoneHandler(
