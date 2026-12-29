@@ -400,6 +400,10 @@ bool Session::storiesSupported() const {
 	return details::storiesSupported(mtp().dcOptions());
 }
 
+bool Session::walletSupported() const {
+	return details::walletSupported(mtp().dcOptions());
+}
+
 bool Session::exportSupported() const {
 	return details::exportSupported(mtp().dcOptions());
 }

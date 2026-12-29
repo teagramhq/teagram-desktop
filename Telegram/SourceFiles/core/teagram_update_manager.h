@@ -47,6 +47,9 @@ class TeagramUpdateManagerEnvironment {
 
 	[[nodiscard]] virtual quint64 runningBuild() const = 0;
 	[[nodiscard]] virtual TeagramUpdateChannel compiledChannel() const = 0;
+	[[nodiscard]] virtual bool mainReadsProfile() const {
+		return kTeagramUpdateMainReadsProfile;
+	}
 	[[nodiscard]] virtual TeagramUpdateChannel readChannel() = 0;
 	virtual void writeChannel(TeagramUpdateChannel channel) = 0;
 	[[nodiscard]] virtual quint64 readHighWater() = 0;

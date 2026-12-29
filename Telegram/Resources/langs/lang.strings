@@ -688,6 +688,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_teagram_update_refusal_translocated" = "macOS is running this copy of Teagram from a temporary, read-only location. Quit Teagram, move it to Applications in Finder, then open it.";
 "lng_teagram_update_refusal_unwritable" = "Teagram can't change the folder it's installed in. Move Teagram to a folder you own, such as Applications.";
 "lng_teagram_update_refusal_owner" = "This copy of Teagram belongs to another user on this Mac. Ask them to update it, or install your own copy.";
+"lng_teagram_update_refusal_main" = "Main builds can't open the data this version saves yet. Choose Dev to keep getting updates.";
 "lng_teagram_update_refusal_disk" = "The disk Teagram is on doesn't support safe updates. Move Teagram to your Mac's main disk.";
 "lng_teagram_update_note_auto_on" = "Check for updates looks on GitHub for a newer Teagram build on your channel. Teagram also checks on its own, downloads a newer build, verifies it, and restarts by itself when you're not using it.";
 "lng_teagram_update_note_auto_off" = "Automatic updates are off. Teagram does not check or restart on its own. Check, download and restart still work.";
@@ -1088,7 +1089,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_settings_privacy_premium_link" = "Telegram Premium";
 "lng_settings_passcode_disable" = "Disable passcode";
 "lng_settings_passcode_disable_sure" = "Are you sure you want to disable passcode?";
-"lng_settings_passcode_lock_app" = "Lock Telegram with passcode";
+"lng_settings_passcode_lock_app" = "Lock Teagram with passcode";
 "lng_settings_passcode_wallet_about" = "This passcode protects the wallet keys stored on this device.";
 "lng_settings_passcode_lock_off_wallet" = "Your wallet stays protected by this passcode. Only the launch lock is off.";
 "lng_settings_use_winhello" = "Unlock with Windows Hello";

@@ -27,7 +27,8 @@ namespace Wallet {
 
 struct TonConnectLink;
 
-not_null<Ui::SeparatePanel*> ShowWallet(not_null<Main::Session*> session);
+// Returns nullptr, opening nothing, where the wallet is not supported.
+Ui::SeparatePanel *ShowWallet(not_null<Main::Session *> session);
 
 void CloseWallet(not_null<Main::Session*> session);
 

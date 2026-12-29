@@ -5793,7 +5793,8 @@ void HistoryItem::createServiceFromMtp(const MTPDmessageService &message) {
 						item));
 			}
 		});
-	} else if (type == mtpc_messageActionGramTransfer) {
+	} else if (type == mtpc_messageActionGramTransfer
+			   && _history->session().walletSupported()) {
 		const auto &data = action.c_messageActionGramTransfer();
 		UpdateComponents(HistoryServiceGramTransfer::Bit());
 		const auto transfer = Get<HistoryServiceGramTransfer>();
@@ -5802,7 +5803,8 @@ void HistoryItem::createServiceFromMtp(const MTPDmessageService &message) {
 		transfer->transactionId = qs(data.vtransaction_id());
 		transfer->comment = qs(data.vcomment().value_or_empty());
 		transfer->commentEncrypted = data.is_comment_encrypted();
-	} else if (type == mtpc_messageActionWalletTonConnectRequest) {
+	} else if (type == mtpc_messageActionWalletTonConnectRequest
+			   && _history->session().walletSupported()) {
 		const auto &data = action.c_messageActionWalletTonConnectRequest();
 		UpdateComponents(HistoryServiceTonConnectRequest::Bit());
 		const auto request = Get<HistoryServiceTonConnectRequest>();
@@ -5814,7 +5816,7 @@ void HistoryItem::createServiceFromMtp(const MTPDmessageService &message) {
 		request->declined = data.is_declined();
 		setupTonConnectRequest();
 	} else if (type == mtpc_messageActionGroupCall
-		|| type == mtpc_messageActionGroupCallScheduled) {
+			   || type == mtpc_messageActionGroupCallScheduled) {
 		const auto started = (type == mtpc_messageActionGroupCall);
 		const auto &callData = started
 			? action.c_messageActionGroupCall().vcall()
@@ -6364,12 +6366,17 @@ void HistoryItem::setServiceMessageByAction(const MTPmessageAction &action) {
 	};
 
 	auto prepareGramTransfer = [&](const MTPDmessageActionGramTransfer &) {
-		return prepareGramTransferText();
+		return _history->session().walletSupported()
+				   ? prepareGramTransferText()
+				   : PreparedServiceText{{tr::lng_message_empty(tr::now)}};
 	};
 
-	auto prepareTonConnectRequest = [&](const MTPDmessageActionWalletTonConnectRequest &) {
-		return prepareTonConnectRequestText();
-	};
+	auto prepareTonConnectRequest =
+		[&](const MTPDmessageActionWalletTonConnectRequest &) {
+			return _history->session().walletSupported()
+					   ? prepareTonConnectRequestText()
+					   : PreparedServiceText{{tr::lng_message_empty(tr::now)}};
+		};
 
 	auto preparePaymentSentMe = [&](const MTPDmessageActionPaymentSentMe &data) {
 		auto result = PreparedServiceText();

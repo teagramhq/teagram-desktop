@@ -369,6 +369,16 @@ void TeagramUpdateManager::beginCheck(bool automatic) {
 		setState(TeagramUpdateUiState::Refused);
 		return;
 	}
+	if (_env->compiledChannel() == TeagramUpdateChannel::Dev
+		&& _state.selectedChannel == TeagramUpdateChannel::Main
+		&& !_env->mainReadsProfile()) {
+		_candidate.reset();
+		_state.candidateBuild = 0;
+		_state.refusal = TeagramUpdateRefusal::MainCannotReadProfile;
+		_state.rejectionCode.clear();
+		setState(TeagramUpdateUiState::Refused);
+		return;
+	}
 	_automaticJob = automatic;
 	_state.checkedAt.clear();
 	_state.progressPercent = 0;

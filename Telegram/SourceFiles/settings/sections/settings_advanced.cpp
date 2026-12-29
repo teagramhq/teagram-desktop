@@ -1144,6 +1144,8 @@ QString TeagramUpdateRefusalText(Core::TeagramUpdateRefusal refusal) {
 		return tr::lng_teagram_update_refusal_unwritable(tr::now);
 	case Core::TeagramUpdateRefusal::OtherOwner:
 		return tr::lng_teagram_update_refusal_owner(tr::now);
+	case Core::TeagramUpdateRefusal::MainCannotReadProfile:
+		return tr::lng_teagram_update_refusal_main(tr::now);
 	case Core::TeagramUpdateRefusal::UnsupportedDisk:
 	case Core::TeagramUpdateRefusal::None:
 		return tr::lng_teagram_update_refusal_disk(tr::now);

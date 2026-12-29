@@ -70,10 +70,9 @@ constexpr auto kPublicKeySize = 32;
 
 } // namespace
 
-UserAddresses::UserAddresses(not_null<Main::Session*> session)
-: _session(session)
-, _api(&session->mtp()) {
-}
+UserAddresses::UserAddresses(not_null<Main::Session *> session)
+	: _session(session), _api(&session->mtp()),
+	  _unavailable(!session->walletSupported()) {}
 
 void UserAddresses::resolve(std::vector<UserId> ids, Fn<void()> done) {
 	const auto job = std::make_shared<Job>();

@@ -59,9 +59,21 @@ namespace {
 	return Ui::ParseTonAmountString(amount, u"."_q);
 }
 
+[[nodiscard]] bool
+RefuseUnsupported(not_null<Window::SessionController *> controller) {
+	if (controller->session().walletSupported()) {
+		return false;
+	}
+	controller->showFeatureUnavailableOnServerToast();
+	return true;
+}
+
 } // namespace
 
-not_null<Ui::SeparatePanel*> ShowWallet(not_null<Main::Session*> session) {
+Ui::SeparatePanel *ShowWallet(not_null<Main::Session *> session) {
+	if (!session->walletSupported()) {
+		return nullptr;
+	}
 	auto &wallet = session->wallet();
 	wallet.tonConnect().refreshSessions();
 	if (const auto exists = wallet.panel()) {
@@ -141,7 +153,9 @@ bool MinimizeActiveWindow() {
 void OpenTransferLink(
 		not_null<Window::SessionController*> controller,
 		const QString &url) {
-	if (!TransferLinkValid(url)) {
+	if (RefuseUnsupported(controller)) {
+		return;
+	} else if (!TransferLinkValid(url)) {
 		controller->showToast(tr::lng_wallet_send_invalid_address(tr::now));
 		return;
 	}
@@ -159,6 +173,9 @@ void OpenSendGramsLink(
 		not_null<Window::SessionController*> controller,
 		const QString &to,
 		const QString &amount) {
+	if (RefuseUnsupported(controller)) {
+		return;
+	}
 	const auto amountNano = ParseLinkAmount(amount);
 	if (!amountNano || (to.isEmpty() && !amount.isEmpty())) {
 		controller->showToast(tr::lng_wallet_send_link_invalid(tr::now));
@@ -178,6 +195,9 @@ void OpenSendGramsLink(
 void OpenAddressEntity(
 		not_null<Window::SessionController*> controller,
 		const QString &text) {
+	if (RefuseUnsupported(controller)) {
+		return;
+	}
 	const auto address = text.trimmed();
 	if (!ParseAddress(address)) {
 		controller->showToast(tr::lng_wallet_send_link_invalid(tr::now));
@@ -220,6 +240,9 @@ void OpenSendMoney(
 void OpenTonConnectLink(
 		not_null<Window::SessionController*> controller,
 		const TonConnectLink &link) {
+	if (RefuseUnsupported(controller)) {
+		return;
+	}
 	auto &tonConnect = controller->session().wallet().tonConnect();
 	if (link.kind == TonConnectLinkKind::OpenPending) {
 		tonConnect.requests().openPending(controller, link.clientId);
@@ -233,6 +256,9 @@ void OpenTonConnectLink(
 void OpenTonConnectRequest(
 		not_null<Window::SessionController*> controller,
 		FullMsgId itemId) {
+	if (RefuseUnsupported(controller)) {
+		return;
+	}
 	controller->session().wallet().tonConnect().requests().open(
 		controller,
 		itemId);

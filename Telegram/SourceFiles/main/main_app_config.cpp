@@ -14,6 +14,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "main/main_account.h"
 #include "main/main_session.h"
+#include "main/session_feature_support.h"
+#include "mtproto/mtproto_dc_options.h"
 #include "ui/chat/chat_style.h"
 
 namespace Main {
@@ -287,7 +289,8 @@ QString AppConfig::oldWalletBotUsername() const {
 }
 
 bool AppConfig::walletAvailable() const {
-	return get<bool>(u"wallet_available"_q, true);
+	return details::walletSupported(_account->mtp().dcOptions())
+		   && get<bool>(u"wallet_available"_q, true);
 }
 
 int AppConfig::storiesAlbumsLimit() const {

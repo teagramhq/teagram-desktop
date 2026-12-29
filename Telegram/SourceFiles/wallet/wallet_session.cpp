@@ -2372,6 +2372,10 @@ Session::Session(not_null<Main::Session*> session)
 , _decryptRetryTimer([=] { settleDeferredDecrypts(); })
 , _walletAvailable(session->appConfig().walletAvailable())
 , _transferMinNanos(TransferMinNanos(session)) {
+	// An unavailable wallet asks the server for nothing.
+	if (!session->walletSupported()) {
+		_presence = Presence::Unavailable;
+	}
 	vault().protectionChanges() | rpl::on_next([=] {
 		updateDeviceCustodyState(true);
 	}, _lifetime);

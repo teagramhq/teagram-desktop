@@ -140,6 +140,7 @@ public:
 	[[nodiscard]] bool botAppsSupported() const;
 	[[nodiscard]] bool paidFeaturesSupported() const;
 	[[nodiscard]] bool storiesSupported() const;
+	[[nodiscard]] bool walletSupported() const;
 	[[nodiscard]] bool exportSupported() const;
 	[[nodiscard]] bool passportSupported() const;
 	[[nodiscard]] bool aiComposeSupported() const;

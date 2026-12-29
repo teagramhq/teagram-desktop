@@ -688,9 +688,9 @@ QString LogoutConfirmationText(Main::Account *account) {
 	if (account) {
 		append(Wallet::WalletLossWarning(
 			Wallet::WalletLossOnLogout(account)));
-	} else if (!domain.started()) {
-		append(tr::lng_sure_logout_wallet_unknown(tr::now));
-	} else {
+	} else if (domain.started()) {
+		// Before the start nothing is known, and no account of this
+		// client can hold wallet keys, so no wallet warning is shown.
 		auto loss = Wallet::WalletLoss();
 		for (const auto &[index, one] : domain.accounts()) {
 			loss.add(Wallet::WalletLossOnLogout(one.get()));

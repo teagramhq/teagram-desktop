@@ -3234,27 +3234,37 @@ void Updates::feedUpdate(const MTPUpdate &update) {
 
 	case mtpc_updateWalletState: {
 		const auto &data = update.c_updateWalletState();
-		_session->wallet().applyUpdate(data);
+		if (_session->walletSupported()) {
+			_session->wallet().applyUpdate(data);
+		}
 	} break;
 
 	case mtpc_updateSentWalletTransaction: {
 		const auto &data = update.c_updateSentWalletTransaction();
-		_session->wallet().applyUpdate(data);
+		if (_session->walletSupported()) {
+			_session->wallet().applyUpdate(data);
+		}
 	} break;
 
 	case mtpc_updateWalletGaslessInfo: {
 		const auto &data = update.c_updateWalletGaslessInfo();
-		_session->wallet().applyUpdate(data);
+		if (_session->walletSupported()) {
+			_session->wallet().applyUpdate(data);
+		}
 	} break;
 
 	case mtpc_updateWalletTonConnectSession: {
 		const auto &data = update.c_updateWalletTonConnectSession();
-		_session->wallet().applyUpdate(data);
+		if (_session->walletSupported()) {
+			_session->wallet().applyUpdate(data);
+		}
 	} break;
 
 	case mtpc_updateWalletTonConnectPendingDisconnect: {
 		const auto &data = update.c_updateWalletTonConnectPendingDisconnect();
-		_session->wallet().applyUpdate(data);
+		if (_session->walletSupported()) {
+			_session->wallet().applyUpdate(data);
+		}
 	} break;
 
 	case mtpc_updatePaidReactionPrivacy: {

@@ -3155,6 +3155,8 @@ struct ManagerFixture {
 	std::function<std::shared_ptr<TeagramUpdateInstallJob>()> installer;
 	std::optional<TeagramUpdateChannel> channel;
 	std::vector<TeagramUpdateChannel> channelWrites;
+	// Most cases exercise a main branch that already reads our profile.
+	bool mainReadsProfile = true;
 	quint64 highWater = 0;
 	std::vector<quint64> committedHighWaters;
 	bool automatic = true;
@@ -3247,6 +3249,9 @@ class ManagerEnvironment final : public TeagramUpdateManagerEnvironment {
 	quint64 runningBuild() const override { return 100; }
 	TeagramUpdateChannel compiledChannel() const override {
 		return TeagramUpdateChannel::Dev;
+	}
+	bool mainReadsProfile() const override {
+		return _fixture->mainReadsProfile;
 	}
 	TeagramUpdateChannel readChannel() override {
 		return _fixture->channel.value_or(compiledChannel());
@@ -3576,6 +3581,39 @@ TEST_CASE(TeagramUpdateManagerChannelSwitchOffersOlderMain) {
 			  {TeagramUpdateChannel::Main, TeagramUpdateChannel::Dev}));
 	CHECK(!fixture->deferredCandidate);
 	CHECK(fixture->requestedOnlyFixedSource());
+}
+
+TEST_CASE(TeagramUpdateManagerRefusesMainThatCannotReadTheProfile) {
+	const auto signingKey = GenerateTestSigningKey();
+	auto staging = QTemporaryDir();
+	CHECK(staging.isValid());
+	if (!signingKey || !staging.isValid()) {
+		return;
+	}
+	const auto fixture = std::make_shared<ManagerFixture>();
+	fixture->trustedKey = signingKey->publicKey;
+	fixture->staging = staging.path();
+	fixture->mainReadsProfile = false;
+	fixture->transport->addRelease("teagram-build-101", "dev", "101",
+								   signingKey->privateKey.get(),
+								   QByteArrayLiteral("signed dev 101"), true);
+	fixture->transport->addRelease("teagram-build-102", "main", "102",
+								   signingKey->privateKey.get(),
+								   QByteArrayLiteral("signed main 102"), false);
+	fixture->transport->addReleaseList();
+	auto manager = CreateManager(fixture);
+
+	manager->start();
+	CHECK(WaitForState(*manager, TeagramUpdateUiState::Ready));
+
+	manager->setChannel(TeagramUpdateChannel::Main);
+	CHECK(WaitForState(*manager, TeagramUpdateUiState::Refused));
+	CHECK(manager->state().refusal
+		  == TeagramUpdateRefusal::MainCannotReadProfile);
+	CHECK_EQ(manager->state().candidateBuild, quint64(0));
+
+	manager->setChannel(TeagramUpdateChannel::Dev);
+	CHECK(WaitForState(*manager, TeagramUpdateUiState::Ready));
 }
 
 TEST_CASE(TeagramUpdateManagerDefersOlderMainUntilStorageShutdown) {
