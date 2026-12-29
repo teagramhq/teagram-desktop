@@ -16,7 +16,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_encryption.h"
 #include "storage/storage_clear_legacy.h"
 #include "storage/storage_server_forget_startup.h"
+#include "storage/cache/storage_cache_database.h"
 #include "storage/cache/storage_cache_types.h"
+#include "storage/storage_databases.h"
 #include "storage/details/storage_file_utilities.h"
 #include "storage/details/storage_settings_scheme.h"
 #include "storage/serialize_common.h"
@@ -71,6 +73,35 @@ using Core::MacProtectedPath::Operation;
 [[nodiscard]] bool CheckAccountPath(Operation operation, const QString &path,
 									const char *callsite) {
 	return Core::MacProtectedPath::CheckPath(operation, path, callsite);
+}
+
+void ClearCacheDatabase(const QString &path,
+						const Cache::Database::Settings &settings,
+						Fn<void(bool)> done) {
+	const auto callsite = "Storage::Account::clearCache";
+	const auto identity
+		= std::make_shared<Core::MacProtectedPath::CachePathIdentity>();
+	if (!Core::MacProtectedPath::CheckCachePathAndCaptureIdentity(
+			path, callsite, identity.get())) {
+		done(false);
+		return;
+	}
+	// Databases::get() allows one holder, so the pointer is released at once.
+	Core::App()
+		.databases()
+		.get(path, settings)
+		->clearWithChecks(
+			true,
+			[=] {
+				return Core::MacProtectedPath::CheckCachePathIdentity(
+						   path, callsite, identity.get())
+						   ? Cache::Error::NoError()
+						   : Cache::Error{Cache::Error::Type::IO, path};
+			},
+			[=](Cache::Error error) {
+				const auto cleared = (error.type == Cache::Error::Type::None);
+				crl::on_main([=] { done(cleared); });
+			});
 }
 using Database = Cache::Database;
 
@@ -856,7 +887,7 @@ Account::ReadMapResult Account::readMapWith(
 	return ReadMapResult::Success;
 }
 
-void Account::reset(Fn<void(bool)> done) {
+void Account::reset(Fn<void(bool)> done, bool clearCaches) {
 	_writeSearchSuggestionsTimer.cancel();
 
 	auto names = collectGoodNames();
@@ -924,7 +955,8 @@ void Account::reset(Fn<void(bool)> done) {
 
 	_mapChanged = true;
 
-	const auto cleanupFiles = [base = _basePath, names = std::move(names)] {
+	const auto cleanupFiles = [base = _basePath, names = std::move(names),
+							   clearCaches] {
 		auto success = true;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 		const auto failFileRemovalPath
@@ -933,6 +965,10 @@ void Account::reset(Fn<void(bool)> done) {
 		for (const auto &name : names) {
 			// Logout does not repair a failed authorization write, so it stays.
 			if (name.startsWith(kMtpAuthorizationWriteFailedFilePrefix)) {
+				continue;
+			}
+			// Kept until the caches it protects are cleared.
+			if (clearCaches && name.startsWith(u"server_cache_binding"_q)) {
 				continue;
 			}
 			if (!name.endsWith(u"map0"_q) && !name.endsWith(u"map1"_q)
@@ -1029,10 +1065,43 @@ void Account::reset(Fn<void(bool)> done) {
 		success = removeDirectory(temp) && success;
 		return success;
 	};
+	if (clearCaches) {
+		// done waits for both the reset writes and the cache cleanup.
+		const auto left = std::make_shared<std::pair<int, bool>>(2, true);
+		done = [left, done = std::move(done)](bool success) {
+			left->second = left->second && success;
+			if (!--left->first && done) {
+				done(left->second);
+			}
+		};
+		clearCachesThenRemoveBinding(done);
+	}
 	details::QueueAccountResetWrites(
 		_basePath, [this] { return writeMap(); },
 		[this] { return writeMtpData(); }, std::move(cleanupFiles),
 		std::move(cleanupDirectories), std::move(done));
+}
+
+void Account::clearCachesThenRemoveBinding(Fn<void(bool)> done) {
+	const auto left = std::make_shared<std::pair<int, bool>>(2, true);
+	const auto cleared = [left, basePath = _basePath,
+						  removeBinding = serverCacheBindingRemoval(),
+						  done = std::move(done)](bool success) {
+		left->second = left->second && success;
+		if (--left->first) {
+			return;
+		}
+		if (left->second) {
+			removeBinding(done);
+			return;
+		}
+		LOG(("Local Storage Error: could not clear the caches, keeping the "
+			 "server cache binding for '%1'.")
+				.arg(basePath));
+		done(false);
+	};
+	ClearCacheDatabase(cachePath(), cacheSettings(), cleared);
+	ClearCacheDatabase(cacheBigFilePath(), cacheBigFileSettings(), cleared);
 }
 
 void Account::writeLocations() {
@@ -1254,6 +1323,11 @@ void Account::writeSessionSettings(Main::SessionSettings *stored) {
 
 	FileWriteDescriptor file(_settingsKey, _basePath);
 	file.writeEncrypted(data, _localKey);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	if (std::exchange(_failNextSessionSettingsWriteForRegressionTest, false)) {
+		file.setCondition([] { return false; });
+	}
+#endif
 }
 
 ReadSettingsContext Account::prepareReadSettingsContext() const {

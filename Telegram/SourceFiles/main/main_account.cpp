@@ -954,9 +954,7 @@ bool Account::createSession(
 				if (!resumable) {
 					if (strong
 						&& strong->_pendingSessionCreation == reservation) {
-						static_cast<void>(
-							strong->handlePendingAuthorizationFailure(
-								reservation));
+						strong->applyPendingAuthorizationFailure(reservation);
 						strong->clearPendingSessionCreation(reservation);
 					}
 					if (!reservation->isCompleted()
@@ -996,8 +994,7 @@ bool Account::createSession(
 				if (reservation->authorizationFailureObserved()) {
 					// Copied: the logout resets the member.
 					const auto current = strong->_pendingSessionCreation;
-					static_cast<void>(
-						strong->handlePendingAuthorizationFailure(current));
+					strong->applyPendingAuthorizationFailure(current);
 					if (strong->_pendingSessionCreation) {
 						strong->cancelPendingSessionCreation();
 					} else if (!reservation->isCompleted()
@@ -1245,20 +1242,29 @@ void Account::clearPendingSessionCreation(
 							   std::memory_order_release);
 }
 
-bool Account::handlePendingAuthorizationFailure(
-	const std::shared_ptr<PendingSessionCreation> &pending) {
+bool Account::pendingAuthorizationFailureApplies(
+	const std::shared_ptr<PendingSessionCreation> &pending) const {
 	if (!pending || !pending->authorizationFailureObserved()) {
 		return false;
 	}
 	const auto rejectedPublished = pending->sessionPublished() && _session;
-	if ((!rejectedPublished && _pendingSessionCreation != pending)
-		|| !isCurrent(pending)) {
-		return false;
-	}
-	if (pending->claimAuthorizationFailure() && !_loggingOut) {
+	return (rejectedPublished || _pendingSessionCreation == pending)
+		   && isCurrent(pending);
+}
+
+void Account::applyPendingAuthorizationFailure(
+	const std::shared_ptr<PendingSessionCreation> &pending) {
+	if (pendingAuthorizationFailureApplies(pending)
+		&& pending->claimAuthorizationFailure() && !_loggingOut) {
 		loggedOut(loggedOutUserId(), _storedSessionRestorePending);
 	}
-	return true;
+}
+
+bool Account::handlePendingAuthorizationFailure(
+	const std::shared_ptr<PendingSessionCreation> &pending) {
+	const auto applies = pendingAuthorizationFailureApplies(pending);
+	applyPendingAuthorizationFailure(pending);
+	return applies;
 }
 
 void Account::rollbackPendingServerCacheBinding(
@@ -1450,6 +1456,12 @@ void Account::finishPendingSessionCreation(
 					&& afterObservers->_session.get() == attemptSession) {
 					if (afterObservers->_sessionValue.current()
 						== attemptSession) {
+						if (afterObservers->_loggingOut) {
+							// The logout callback finds no session left.
+							afterObservers->destroySession(
+								DestroyReason::LoggedOut);
+							return;
+						}
 						afterObservers->_sessionValue = nullptr;
 					}
 					if (const auto afterUnpublish = weak.get();
@@ -1558,7 +1570,7 @@ void Account::finishPendingSessionCreationAfterFailureMarker(
 	}
 	// A forced logout recorded behind this callback has its handler still
 	// queued, and that handler only acts on the current attempt.
-	static_cast<void>(handlePendingAuthorizationFailure(pending));
+	applyPendingAuthorizationFailure(pending);
 	clearPendingSessionCreation(pending);
 	pending->finishAfterFailureMarker(written);
 }
@@ -2294,6 +2306,8 @@ void Account::loggedOut(UserId sessionUserId,
 			}
 		}));
 	Media::Player::mixer()->stopAndClear();
+	// A session clears its own caches. One being destroyed still holds them.
+	const auto clearCaches = !_session;
 	destroySession(DestroyReason::LoggedOut);
 	Expects(!sessionExists());
 	if (_mtp) {
@@ -2314,11 +2328,13 @@ void Account::loggedOut(UserId sessionUserId,
 		discardStaleAuthorizationState();
 		_mtpFields.keys.clear();
 	}
-	local().reset(crl::guard(&Core::App(), [](bool cleaned) {
-		if (!cleaned) {
-			Core::App().showSecureSaveError();
-		}
-	}));
+	local().reset(crl::guard(&Core::App(),
+							 [](bool cleaned) {
+								 if (!cleaned) {
+									 Core::App().showSecureSaveError();
+								 }
+							 }),
+				  clearCaches);
 	cSetOtherOnline(0);
 }
 

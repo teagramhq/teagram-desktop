@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "intro/intro_step.h"
 
 #include "intro/intro_widget.h"
+#include "intro/intro_server.h"
 #include "intro/intro_signup.h"
 #include "intro/intro_turnstile.h"
 #include "intro/intro_turnstile_panel.h"
@@ -100,9 +101,13 @@ Step::Step(
 		_hasCover
 			? st::introCoverDescription
 			: st::introDescription)) {
-	_account->mtpValue()
-		| rpl::on_next([=](not_null<MTP::Instance *>) { apiClear(); },
-					   lifetime());
+	_account->mtpValue() | rpl::skip(1)
+		| rpl::on_next(
+			[=](not_null<MTP::Instance *>) {
+				_mtpReplaced = true;
+				apiClear();
+			},
+			lifetime());
 
 	hide();
 	style::PaletteChanged(
@@ -198,6 +203,21 @@ rpl::producer<const style::RoundButton*> Step::nextButtonStyle() const {
 
 rpl::producer<> Step::nextButtonFocusRequests() const {
 	return rpl::never();
+}
+
+bool Step::returnToSavedServerIfPaused() {
+	if (!_mtpReplaced || _account->mtp().isServerEnrollmentNetworkAllowed()) {
+		return false;
+	}
+	// Deferred, because this deletes the step while it handles a submit.
+	crl::on_main(this, [=] {
+		if (dynamic_cast<ServerWidget *>(stepBelow())) {
+			goBack();
+		} else {
+			goReplace<ServerWidget>(Animate::Back);
+		}
+	});
+	return true;
 }
 
 void Step::goBack() {
@@ -325,9 +345,6 @@ void Step::createSession(
 				auto &session = account->session();
 				session.data().chatsFilters().setPreloaded(filters,
 														   tagsEnabled);
-				if (hasFilters) {
-					session.saveSettingsDelayed();
-				}
 				if (!photo.isNull()) {
 					session.api().peerPhoto().upload(session.user(),
 													 {std::move(photo)});
@@ -337,6 +354,9 @@ void Step::createSession(
 				if (session.supportMode()) {
 					PrepareSupportMode(&session);
 				}
+				// Written now, not on the timer, so the batch sees it fail.
+				session.saveSettingsDelayed();
+				session.saveSettingsNowIfNeeded();
 			}
 			const auto dataName = account->local().dataName();
 			const auto weak = base::make_weak(account);

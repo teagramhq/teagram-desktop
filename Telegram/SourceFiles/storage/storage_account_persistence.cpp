@@ -1293,6 +1293,31 @@ ServerCacheBindingStatus Account::checkServerCacheBinding(uint64 fingerprint,
 		: ServerCacheBindingStatus::Mismatch;
 }
 
+Fn<void(Fn<void(bool)>)> Account::serverCacheBindingRemoval() const {
+	auto unreadable = !_localKey;
+	const auto binding
+		= unreadable
+			  ? std::nullopt
+			  : ReadServerCacheBinding(_basePath, _localKey, &unreadable);
+	return [basePath = _basePath, localKey = _localKey, binding,
+			unreadable](Fn<void(bool)> done) {
+		auto batch = std::make_shared<details::WriteBatch>();
+		{
+			details::WriteBatchScope scope(batch, nullptr);
+			details::QueueFileOperation(kServerCacheBindingFile, basePath, [=] {
+				if (unreadable) {
+					return RemoveFileVariants(basePath,
+											  kServerCacheBindingFile);
+				}
+				return !binding
+					   || RemoveServerCacheBindingIfMatches(basePath, localKey,
+															*binding);
+			});
+		}
+		batch->finish(true, std::move(done));
+	};
+}
+
 bool Account::serverCacheBindingRollbackBlocked() const {
 	const auto path = _basePath + kServerCacheBindingFile;
 	return ServerCacheBindingRollbackPending(path)

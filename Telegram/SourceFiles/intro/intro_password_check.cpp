@@ -315,7 +315,7 @@ void PasswordCheckWidget::showPasswordError(const QString &text) {
 }
 
 void PasswordCheckWidget::submit() {
-	if (_sentRequest || _turnstilePending) {
+	if (_sentRequest || _turnstilePending || returnToSavedServerIfPaused()) {
 		return;
 	}
 	const auto password = _pwdField->getLastText();

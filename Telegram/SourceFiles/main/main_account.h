@@ -248,6 +248,10 @@ private:
 		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
 	[[nodiscard]] bool isCurrentAuthorizationSnapshot(
 		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
+	[[nodiscard]] bool pendingAuthorizationFailureApplies(
+		const std::shared_ptr<details::PendingSessionCreation> &pending) const;
+	void applyPendingAuthorizationFailure(
+		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	[[nodiscard]] bool handlePendingAuthorizationFailure(
 		const std::shared_ptr<details::PendingSessionCreation> &pending);
 	void rollbackPendingServerCacheBinding(

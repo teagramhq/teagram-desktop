@@ -143,7 +143,8 @@ class Account final : public base::has_weak_ptr {
 	[[nodiscard]] const QString &dataName() const { return _dataName; }
 	[[nodiscard]] const QString &basePath() const { return _basePath; }
 
-	void reset(Fn<void(bool)> done = nullptr);
+	// clearCaches is for a logout that had no session to clear them.
+	void reset(Fn<void(bool)> done = nullptr, bool clearCaches = false);
 
 	[[nodiscard]] QString tempDirectory() const;
 	[[nodiscard]] QString supportModePath() const;
@@ -191,6 +192,8 @@ class Account final : public base::has_weak_ptr {
 		uint64 fingerprint,
 		uint64 userId) const;
 	[[nodiscard]] bool serverCacheBindingRollbackBlocked() const;
+	// Removes the binding present now, and may outlive this account.
+	[[nodiscard]] Fn<void(Fn<void(bool)>)> serverCacheBindingRemoval() const;
 	[[nodiscard]] std::optional<ServerCacheBindingRollback>
 	serverCacheBindingRollbackBinding() const;
 
@@ -248,6 +251,9 @@ class Account final : public base::has_weak_ptr {
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] std::unique_ptr<MTP::Config> readMtpConfigForRegressionTest();
+	void failNextSessionSettingsWriteForRegressionTest() {
+		_failNextSessionSettingsWriteForRegressionTest = true;
+	}
 	[[nodiscard]] uint64
 	postAuthPrefsAndMapDelayCountForRegressionTest() const {
 		return _postAuthPrefsAndMapDelayCountForRegressionTest;
@@ -462,6 +468,7 @@ private:
 		details::FileReadDescriptor &draft,
 		quint64 draftPeerSerialized);
 
+	void clearCachesThenRemoveBinding(Fn<void(bool)> done);
 	void writeStickerSet(
 		QDataStream &stream,
 		const Data::StickersSet &set);
@@ -599,6 +606,7 @@ private:
 	bool _prefsChanged = false;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	uint64 _postAuthPrefsAndMapDelayCountForRegressionTest = 0;
+	bool _failNextSessionSettingsWriteForRegressionTest = false;
 #endif
 	bool _locationsChanged = false;
 

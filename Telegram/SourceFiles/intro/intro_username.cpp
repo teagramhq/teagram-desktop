@@ -320,6 +320,9 @@ void UsernameWidget::submit() {
 		return;
 	}
 
+	if (returnToSavedServerIfPaused()) {
+		return;
+	}
 	startPending();
 	_sentUsername = wire;
 
