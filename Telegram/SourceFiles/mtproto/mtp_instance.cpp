@@ -1035,7 +1035,9 @@ void Instance::Private::dropPersistentKeys() {
 
 	for (const auto &[dcId, key] : base::take(_keysForWrite)) {
 		if (const auto dc = findDc(dcId)) {
-			dc->destroyConfirmedForgottenKey(key->keyId());
+			if (!dc->destroyConfirmedForgottenKey(key->keyId())) {
+				LOG(("Key was not dropped for dc: %1").arg(dcId));
+			}
 		}
 	}
 }
