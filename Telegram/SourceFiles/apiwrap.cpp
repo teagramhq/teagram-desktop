@@ -1019,11 +1019,18 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 		return;
 	}
 
-	if (_session->account().storedSessionRestorePending()) {
-		if (!std::exchange(state->requestedDuringRestore, true)) {
+	// Paused MTP refuses the request, and the failure counts as received.
+	if (!_session->mtp().isServerEnrollmentNetworkAllowed()) {
+		if (!std::exchange(state->requestedWhilePaused, true)) {
 			_session->mtp().resumed() | rpl::take(1)
-				| rpl::on_next([this, folder] { requestMoreDialogs(folder); },
-							   _session->lifetime());
+				| rpl::on_next(
+					[this, folder] {
+						if (const auto state = dialogsLoadState(folder)) {
+							state->requestedWhilePaused = false;
+							requestMoreDialogs(folder);
+						}
+					},
+					_session->lifetime());
 		}
 		return;
 	}

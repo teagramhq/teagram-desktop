@@ -252,12 +252,12 @@ void MainWindow::clearSetupEmailLock() {
 }
 
 void MainWindow::clearPasscodeLock() {
-	if (!_intro && !_main
-		&& controller().account().storedSessionRestorePending()) {
+	// Only the restore placeholder has neither, and it outlives the pending
+	// flag while a logout is in flight.
+	if (!_intro && !_main) {
 		_passcodeLock.destroy();
 		return;
 	}
-	Expects(_intro || _main);
 
 	if (!_passcodeLock) {
 		return;

@@ -512,7 +512,7 @@ private:
 		MsgId offsetId = 0;
 		PeerData *offsetPeer = nullptr;
 		mtpRequestId requestId = 0;
-		bool requestedDuringRestore = false;
+		bool requestedWhilePaused = false;
 		bool listReceived = false;
 
 		mtpRequestId pinnedRequestId = 0;

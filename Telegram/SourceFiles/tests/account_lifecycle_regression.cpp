@@ -329,6 +329,16 @@ class AccountLifecycleRegressionAccess {
 		};
 		return restored;
 	}
+	[[nodiscard]] static bool
+	storedSessionSurvivesRestart(not_null<Main::Account *> account, int index,
+								 UserId userId) {
+		auto &local = account->local();
+		Main::Account restarted(&account->domain(),
+								local.dataName().section(u'#', 0, 0), index);
+		return restarted.prepareToStart(local.peekLegacyLocalKey())
+			   && restarted._sessionUserId == userId
+			   && !restarted._sessionUserSerialized.isEmpty();
+	}
 	static void
 	replaceMainKeyBeforePendingSessionRollbackResume(Main::Account &account,
 													 MTP::AuthKeyPtr key) {
@@ -21477,7 +21487,8 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	return true;
 }
 
-[[nodiscard]] bool UsernameStepRetryUnlocksAfterSessionFailure() {
+[[nodiscard]] bool
+UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 	auto &domain = Core::App().domain();
 	const auto primary = Core::App().activePrimaryWindow();
 	if (!primary) {
@@ -21649,10 +21660,19 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 		auto postAuthSaveInitiallyInactive = false;
 		Intro::details::SetPostAuthBatchWriteForRegressionTest([&] {
 			postAuthFailureQueued = true;
-			account->local().failNextSessionSettingsWriteForRegressionTest();
+			if (failOnlyMapAfterLogin) {
+				account->local().failBatchedMapWritesForRegressionTest(true);
+			} else {
+				account->local()
+					.failNextSessionSettingsWriteForRegressionTest();
+			}
 		});
-		const auto clearPostAuthFailureInjection = gsl::finally(
-			[] { Intro::details::SetPostAuthBatchWriteForRegressionTest({}); });
+		const auto clearPostAuthFailureInjection = gsl::finally([&] {
+			Intro::details::SetPostAuthBatchWriteForRegressionTest({});
+			if (const auto current = accountRef.get()) {
+				current->local().failBatchedMapWritesForRegressionTest(false);
+			}
+		});
 		auto postAuthSessionLifetime = rpl::lifetime();
 		account->sessionValue() | rpl::filter([](Main::Session *session) {
 			return session != nullptr;
@@ -21681,6 +21701,26 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 			return false;
 		}
 		account->session().saveSettingsNowIfNeeded();
+		if (failOnlyMapAfterLogin) {
+			// The map is retried on its own delayed timer.
+			if (!WaitForRegressionCondition([&] {
+					const auto path = account->local().basePath();
+					return Storage::details::Sync(path)
+						   && !Storage::details::HasWriteFailure(path);
+				})) {
+				return false;
+			}
+			const auto added
+				= ranges::find_if(domain.accounts(), [&](const auto &entry) {
+					  return entry.account.get() == account.get();
+				  });
+			if (added == domain.accounts().end()
+				|| !Tests::AccountLifecycleRegressionAccess::
+					   storedSessionSurvivesRestart(account, added->index,
+													userId)) {
+				return false;
+			}
+		}
 		if (!Storage::details::Sync(account->local().basePath())
 			|| Storage::details::HasWriteFailure(account->local().basePath())) {
 			return false;
@@ -21692,6 +21732,10 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	}
 	if (primary->isLayerShown()) {
 		primary->hideLayer(anim::type::instant);
+	}
+	if (failOnlyMapAfterLogin) {
+		// The rest of this case doesn't depend on which write failed.
+		return cleanFixture();
 	}
 	if (!Storage::details::Sync()) {
 		return false;
@@ -22641,7 +22685,8 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		}
 		Core::App().windowActivated(primary);
 	}
-	if (!WaitForRegressionCondition(errorShown, 10'000)) {
+	if (!WaitForRegressionCondition(errorShown, 10'000)
+		|| !QFileInfo::exists(*bindingPath)) {
 		return false;
 	}
 	qunsetenv(failCleanupVariable.constData());
@@ -22726,7 +22771,8 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 								   usernameForcedLogoutSenderPassed);
 	nativeLifecycleResults->StartCase("username-retry-unlock");
 	const auto usernameRetryUnlockPassed
-		= UsernameStepRetryUnlocksAfterSessionFailure()
+		= UsernameStepRetryUnlocksAfterSessionFailure(false)
+		  && UsernameStepRetryUnlocksAfterSessionFailure(true)
 		  && !shouldInjectFailure("username-retry-unlock");
 	nativeLifecycleResults->Report("username-retry-unlock",
 								   usernameRetryUnlockPassed);
@@ -24679,6 +24725,57 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			return failAccountLifecycle("restored MTP did not admit the self "
 										"and notification requests");
 		}
+		// Pause again, as endpoint verification does, and pause once more
+		// before the first replay runs.
+		const auto mtp = &account->mtp();
+		const auto archive
+			= account->session().data().folder(Data::Folder::kId);
+		capture.requests.clear();
+		mtp->pauseForServerEndpointRefresh();
+		auto pausedAgain = rpl::lifetime();
+		mtp->resumed() | rpl::take(1)
+			| rpl::on_next([=] { mtp->pauseForServerEndpointRefresh(); },
+						   pausedAgain);
+		account->session().api().requestDialogs(archive);
+		mtp->resume();
+		if (mtp->isServerEnrollmentNetworkAllowed()) {
+			return failAccountLifecycle("could not pause MTP during the "
+										"dialog replay");
+		}
+		// Idle long enough to go offline.
+		account->session().updates().updateOnline(
+			crl::now() - account->session().serverConfig().offlineIdleTimeout
+			- 1000);
+		const auto sent = [&](uint32 method) {
+			return ranges::count_if(capture.requests, [&](const auto &request) {
+				return uint32(request.body.front()) == method;
+			});
+		};
+		if (sent(mtpc_messages_getDialogs) != 0
+			|| sent(mtpc_messages_getPinnedDialogs) != 0
+			|| sent(mtpc_account_updateStatus) != 0) {
+			return failAccountLifecycle("paused MTP was given dialog or "
+										"online status requests");
+		}
+		mtp->resume();
+		const auto admittedWith = [&](uint32 method, int index, uint32 value) {
+			return ranges::any_of(capture.requests, [&](const auto &request) {
+				return uint32(request.body.front()) == method
+					   && request.body.size() > index
+					   && uint32(request.body[index]) == value
+					   && mtp->hasCallback(request.id);
+			});
+		};
+		if (sent(mtpc_messages_getDialogs) != 1
+			|| sent(mtpc_messages_getPinnedDialogs) != 1
+			|| sent(mtpc_account_updateStatus) != 1
+			|| !admittedWith(mtpc_messages_getPinnedDialogs, 1,
+							 Data::Folder::kId)
+			|| !admittedWith(mtpc_messages_getDialogs, 2, Data::Folder::kId)
+			|| !admittedWith(mtpc_account_updateStatus, 1, mtpc_boolTrue)) {
+			return failAccountLifecycle("resumed MTP did not send the "
+										"deferred requests once each");
+		}
 	}
 	if (!WaitForRegressionCondition([&] {
 			return restoringWindow->maybeSession() == &account->session()
@@ -25551,6 +25648,13 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		|| ordinaryRestoreWindow->widget()->hasIntro()) {
 		return failAccountLifecycle(
 			"ordinary logout changed the placeholder before logout completed");
+	}
+	Core::App().lockByPasscode();
+	Core::App().unlockPasscode();
+	if (Core::App().passcodeLocked()
+		|| ordinaryRestoreWindow->widget()->hasIntro()) {
+		return failAccountLifecycle(
+			"unlock during the held logout did not keep the placeholder");
 	}
 	Tests::AccountLifecycleRegressionAccess::completeInterceptedLogout(
 		*account);

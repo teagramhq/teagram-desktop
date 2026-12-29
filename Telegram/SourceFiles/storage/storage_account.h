@@ -260,6 +260,9 @@ class Account final : public base::has_weak_ptr {
 	void failNextSessionSettingsWriteForRegressionTest() {
 		_failNextSessionSettingsWriteForRegressionTest = true;
 	}
+	void failBatchedMapWritesForRegressionTest(bool fail) {
+		_failBatchedMapWritesForRegressionTest = fail;
+	}
 	[[nodiscard]] uint64
 	postAuthPrefsAndMapDelayCountForRegressionTest() const {
 		return _postAuthPrefsAndMapDelayCountForRegressionTest;
@@ -513,9 +516,6 @@ private:
 	const QString _dataName;
 	const FileKey _dataNameKey = 0;
 	const QString _basePath;
-	// Counts binding writes, so a pending logout removal can stand down.
-	const std::shared_ptr<int> _serverCacheBindingWrites
-		= std::make_shared<int>(0);
 	const QString _tempPath;
 	const QString _databasePath;
 
@@ -616,6 +616,7 @@ private:
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	uint64 _postAuthPrefsAndMapDelayCountForRegressionTest = 0;
 	bool _failNextSessionSettingsWriteForRegressionTest = false;
+	bool _failBatchedMapWritesForRegressionTest = false;
 #endif
 	bool _locationsChanged = false;
 

@@ -2965,6 +2965,91 @@ TEST_CASE(ProvisionalServerCacheBindingRollbackPrecedesSlotReuse) {
 		  == Storage::ServerCacheBindingStatus::Match);
 }
 
+[[nodiscard]] bool
+RunServerCacheBindingRemoval(const Fn<void(Fn<void(bool)>)> &removal) {
+	auto completed = false;
+	auto result = false;
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	removal([&](bool removed) {
+		result = removed;
+		completed = true;
+		loop.quit();
+	});
+	timeout.start(10'000);
+	loop.exec();
+	return completed && result;
+}
+
+TEST_CASE(HeldServerCacheBindingRemovalKeepsLoginInReusedSlot) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.filePath(u"account/"_q);
+	const auto key = MakeEnrollmentStorageKey();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	auto original = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(original->ensureServerCacheBinding(binding));
+	// Logout holds the removal until the caches are cleared.
+	const auto removal = original->serverCacheBindingRemoval();
+	original = nullptr;
+	auto reused = MakeEnrollmentStorageAccount(basePath, key);
+	CHECK(reused->ensureServerCacheBinding(binding));
+
+	CHECK(RunServerCacheBindingRemoval(removal));
+	CHECK(reused->checkServerCacheBinding(101, 202)
+		  == Storage::ServerCacheBindingStatus::Match);
+}
+
+TEST_CASE(ServerCacheBindingRemovalReadsBindingAfterQueuedWrite) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 101,
+		.userIdKnown = true,
+		.userId = 202,
+	};
+	auto account = MakeEnrollmentStorageAccount(
+		directory.filePath(u"account/"_q), MakeEnrollmentStorageKey());
+
+	Storage::details::PauseWriteSchedulingForTest();
+	auto paused = true;
+	const auto resume = gsl::finally([&] {
+		if (paused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	account->ensureServerCacheBindingAsync(
+		binding, std::make_shared<Storage::details::WriteCancellation>(),
+		[](bool) {});
+	const auto removal = account->serverCacheBindingRemoval();
+	Storage::details::ResumeWriteSchedulingForTest();
+	paused = false;
+
+	CHECK(RunServerCacheBindingRemoval(removal));
+	CHECK(account->checkServerCacheBinding(101, 202)
+		  == Storage::ServerCacheBindingStatus::None);
+}
+
 TEST_CASE(PostAuthAuthorizationCancellationStopsSnapshot) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

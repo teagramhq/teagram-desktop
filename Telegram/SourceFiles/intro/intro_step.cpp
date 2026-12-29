@@ -359,15 +359,16 @@ void Step::createSession(
 				session.saveSettingsNowIfNeeded();
 			}
 			const auto dataName = account->local().dataName();
-			const auto weak = base::make_weak(account);
+			const auto weak = base::make_weak(&account->session());
 			batch->finish(true, [dataName, weak](bool written) {
 				if (!written) {
 					LOG(("Local Storage Error: could not flush post-auth "
 						 "state for account '%1'.")
 							.arg(dataName));
-					if (const auto strong = weak.get();
-						strong && strong->sessionExists()) {
-						strong->session().saveSettingsDelayed();
+					if (const auto session = weak.get()) {
+						session->saveSettingsDelayed();
+						// The settings save doesn't rewrite a failed map.
+						session->local().writeSelf();
 						Ui::show(
 							Ui::MakeInformBox(Lang::Hard::SecureSaveError()));
 					}

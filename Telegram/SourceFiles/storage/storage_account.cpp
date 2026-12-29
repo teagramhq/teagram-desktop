@@ -1083,20 +1083,13 @@ void Account::clearCachesThenRemoveBinding(Fn<void(bool)> done) {
 	const auto left = std::make_shared<std::pair<int, bool>>(2, true);
 	const auto cleared = [left, basePath = _basePath,
 						  removeBinding = serverCacheBindingRemoval(),
-						  writes = _serverCacheBindingWrites,
-						  writesAtReset = *_serverCacheBindingWrites,
 						  done = std::move(done)](bool success) {
 		left->second = left->second && success;
 		if (--left->first) {
 			return;
 		}
 		if (left->second) {
-			// A login since then uses the binding again.
-			if (*writes != writesAtReset) {
-				done(true);
-			} else {
-				removeBinding(done);
-			}
+			removeBinding(done);
 			return;
 		}
 		LOG(("Local Storage Error: could not clear the caches, keeping the "

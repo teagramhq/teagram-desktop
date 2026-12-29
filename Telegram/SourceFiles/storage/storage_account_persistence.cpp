@@ -29,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <algorithm>
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <vector>
 
@@ -108,6 +109,20 @@ struct ServerCacheBindingRollbackEntry final {
 std::mutex PendingServerCacheBindingRollbacksMutex;
 std::vector<ServerCacheBindingRollbackEntry> PendingServerCacheBindingRollbacks;
 std::vector<ServerCacheBindingRollbackEntry> FailedServerCacheBindingRollbacks;
+
+// Binding writes by path, shared by every account created in the same slot.
+std::mutex ServerCacheBindingWritesMutex;
+std::map<QString, uint64> ServerCacheBindingWrites;
+
+void NoteServerCacheBindingWrite(const QString &path) {
+	const auto lock = std::lock_guard(ServerCacheBindingWritesMutex);
+	++ServerCacheBindingWrites[path];
+}
+
+[[nodiscard]] uint64 ServerCacheBindingWriteCount(const QString &path) {
+	const auto lock = std::lock_guard(ServerCacheBindingWritesMutex);
+	return ServerCacheBindingWrites[path];
+}
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 std::atomic<int> MtpConfigWriteFailuresForTest = 0;
 std::atomic<int> MtpDataCommitFailuresForTest = 0;
@@ -1141,9 +1156,9 @@ QStringList Account::serverCacheBindingFilesForRegressionTest() const {
 
 bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 	Expects(_localKey != nullptr);
-	++*_serverCacheBindingWrites;
 
 	const auto bindingPath = _basePath + kServerCacheBindingFile;
+	NoteServerCacheBindingWrite(bindingPath);
 	if (serverCacheBindingRollbackBlocked()) {
 		LOG(("Storage Error: refused to write server cache binding "
 			 "'%1' while its rollback is pending or failed.")
@@ -1180,10 +1195,10 @@ void Account::ensureServerCacheBindingAsync(
 	Expects(_localKey != nullptr);
 	Expects(cancellation != nullptr);
 	Expects(bool(done));
-	++*_serverCacheBindingWrites;
 	const auto basePath = _basePath;
 	const auto localKey = _localKey;
 	const auto bindingPath = basePath + kServerCacheBindingFile;
+	NoteServerCacheBindingWrite(bindingPath);
 	auto batch = std::make_shared<details::WriteBatch>();
 	auto accepted = true;
 	{
@@ -1296,24 +1311,62 @@ ServerCacheBindingStatus Account::checkServerCacheBinding(uint64 fingerprint,
 }
 
 Fn<void(Fn<void(bool)>)> Account::serverCacheBindingRemoval() const {
-	auto unreadable = !_localKey;
-	const auto binding
-		= unreadable
-			  ? std::nullopt
-			  : ReadServerCacheBinding(_basePath, _localKey, &unreadable);
-	return [basePath = _basePath, localKey = _localKey, binding,
-			unreadable](Fn<void(bool)> done) {
+	struct Snapshot {
+		std::optional<ServerCacheBinding> binding;
+		bool unreadable = false;
+	};
+	const auto basePath = _basePath;
+	const auto localKey = _localKey;
+	const auto bindingPath = basePath + kServerCacheBindingFile;
+	const auto writes = ServerCacheBindingWriteCount(bindingPath);
+	const auto snapshot = std::make_shared<Snapshot>();
+	{
+		// The writer reads the binding, before any write queued after this.
+		// A separate name, so that a read never clears a failed removal.
+		auto batch = std::make_shared<details::WriteBatch>();
+		{
+			details::WriteBatchScope scope(batch, nullptr);
+			details::QueueFileOperation(
+				kServerCacheBindingFile + u"_snapshot"_q, basePath, [=] {
+					snapshot->unreadable = !localKey;
+					if (localKey) {
+						snapshot->binding = ReadServerCacheBinding(
+							basePath, localKey, &snapshot->unreadable);
+					}
+					return true;
+				});
+		}
+		batch->finish(true, [](bool) {});
+	}
+	return [=](Fn<void(bool)> done) {
 		auto batch = std::make_shared<details::WriteBatch>();
 		{
 			details::WriteBatchScope scope(batch, nullptr);
 			details::QueueFileOperation(kServerCacheBindingFile, basePath, [=] {
-				if (unreadable) {
+				// Held over the removal, so a login can't slip in between.
+				const auto lock
+					= std::lock_guard(ServerCacheBindingWritesMutex);
+				// A login since then uses the binding again.
+				if (ServerCacheBindingWrites[bindingPath] != writes) {
+					return true;
+				}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+				if (qEnvironmentVariable(
+						"TDESKTOP_FAIL_ACCOUNT_RESET_CLEANUP_PATH")
+						.startsWith(bindingPath)) {
+					LOG(("Storage Error: could not remove server cache "
+						 "binding '%1': injected failure.")
+							.arg(bindingPath));
+					return false;
+				}
+#endif
+				if (snapshot->unreadable) {
 					return RemoveFileVariants(basePath,
 											  kServerCacheBindingFile);
 				}
-				return !binding
+				return !snapshot->binding
 					   || RemoveServerCacheBindingIfMatches(basePath, localKey,
-															*binding);
+															*snapshot->binding);
 			});
 		}
 		batch->finish(true, std::move(done));
@@ -1841,6 +1894,10 @@ bool Account::writeMap(bool sync) {
 	if (!sync && gFailClearBatchMapWrite
 		&& qEnvironmentVariableIsSet(
 			"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_MAP_PERSISTENT")) {
+		map.setCondition([] { return false; });
+	}
+	if (_failBatchedMapWritesForRegressionTest
+		&& details::HasActiveWriteBatch()) {
 		map.setCondition([] { return false; });
 	}
 #endif

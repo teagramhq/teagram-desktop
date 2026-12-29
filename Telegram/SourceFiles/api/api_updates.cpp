@@ -1290,16 +1290,15 @@ void Updates::recordDeferredOnlineUpdateExecutedForRegressionTest(
 
 void Updates::updateOnlineImpl(crl::time lastNonIdleTime,
 							   UpdateOnlineReason reason) {
-	if (session().account().storedSessionRestorePending()) {
+	const auto idleSince
+		= lastNonIdleTime ? lastNonIdleTime : Core::App().lastNonIdleTime();
+	crl::on_main(&session(), [=] { Core::App().checkAutoLock(idleSince); });
+	// Paused MTP refuses the request, so keep the change for the resume.
+	if (!session().mtp().isServerEnrollmentNetworkAllowed()) {
 		_pendingOnlineUpdate = lastNonIdleTime;
 		return;
 	}
-	if (!lastNonIdleTime) {
-		lastNonIdleTime = Core::App().lastNonIdleTime();
-	}
-	crl::on_main(&session(), [=] {
-		Core::App().checkAutoLock(lastNonIdleTime);
-	});
+	lastNonIdleTime = idleSince;
 
 	const auto &config = _session->serverConfig();
 	bool isOnline = Core::App().hasActiveWindow(&session());
@@ -1400,7 +1399,8 @@ Updates::deferredOnlineUpdateDispatchCountsForRegressionTest() const {
 #endif
 
 bool Updates::isQuitPrevent() {
-	if (!_lastWasOnline) {
+	if (!_lastWasOnline
+		|| !session().mtp().isServerEnrollmentNetworkAllowed()) {
 		return false;
 	}
 	LOG(("Api::Updates prevents quit, sending offline status..."));
