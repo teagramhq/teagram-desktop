@@ -2262,6 +2262,43 @@ TEST_CASE(RedundantSlotPruningReadsTheAcceptedServerKeyFromMemory) {
 	CHECK(!account->hasAcceptedServerKey());
 }
 
+TEST_CASE(EarlierKeyRecordsThatCannotBeRemovedKeepTheSlotBlocked) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+	if (!directory.isValid()) {
+		return;
+	}
+	const auto previousWorkingDir = QDir::currentPath();
+	if (!QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+	const auto tdataPath = QDir::currentPath() + u"/tdata/"_q;
+	const auto dataNameKey = quint64(61);
+	const auto record = tdataPath + u"server_accepted_key_"_q
+						+ Storage::details::ToFilePart(dataNameKey) + u"0"_q;
+	const auto marker = tdataPath + u"server_reenrollment_"_q
+						+ Storage::details::ToFilePart(dataNameKey) + u"0"_q;
+	auto account = std::make_unique<Storage::Account>(
+		tdataPath + u"account/"_q, MakeEnrollmentStorageKey(),
+		MakeEnrollmentConfig(), false, nullptr, nullptr, nullptr,
+		tdataPath + u"temp/"_q, tdataPath + u"database/"_q, dataNameKey);
+	// Directories in place of record files cannot be removed.
+	CHECK(QDir().mkpath(record));
+	CHECK(QDir().mkpath(marker));
+	CHECK(!account->hasAcceptedServerKey());
+	CHECK(!account->serverReenrollmentPending());
+
+	account->clearServerRecordsOfEarlierKey();
+
+	CHECK(account->hasAcceptedServerKey());
+	CHECK(account->serverReenrollmentPending());
+	CHECK(QDir(record).exists());
+	CHECK(QDir(marker).exists());
+}
+
 TEST_CASE(UnwritableAcceptedServerKeyStopsTheReenrollmentMarker) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

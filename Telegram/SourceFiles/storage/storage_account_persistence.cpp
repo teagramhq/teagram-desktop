@@ -1007,7 +1007,9 @@ bool Account::clearAcceptedServerFingerprint() {
 }
 
 void Account::clearServerRecordsOfEarlierKey() {
-	static_cast<void>(clearAcceptedServerFingerprint());
+	if (!clearAcceptedServerFingerprint()) {
+		LOG(("Storage Error: could not remove a stale accepted server key."));
+	}
 	if (!RemoveFileVariants(BaseGlobalPath(),
 							ServerReenrollmentTombstoneName(_dataNameKey))) {
 		LOG(("Storage Error: could not remove a stale server re-enrollment "
