@@ -369,6 +369,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 		for (auto &[index, account] : accounts()) {
 			if (details::CanReuseAccountForAdding(
 					account->sessionExists(), account->sessionPending(),
+					account->serverReenrollmentQueued(),
 					account->mtp().environment() == environment,
 					account->mtp().dcOptions().blocked())) {
 				added(account.get());
@@ -386,6 +387,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			slots.push_back({
 				.hasSession = account->sessionExists(),
 				.sessionPending = account->sessionPending(),
+				.wipeQueued = account->serverReenrollmentQueued(),
 				.sameEnvironment = account->mtp().environment() == environment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
 				.blocked = config.blocked(),

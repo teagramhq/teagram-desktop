@@ -4451,6 +4451,20 @@ RestartDomain(Main::Domain &domain,
 	return domain.accounts().size() == 1;
 }
 
+// reset() keeps the failure marker, and a marked slot stays in the domain.
+[[nodiscard]] bool
+ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
+	account->local().reset();
+	const auto cleared = std::make_shared<std::optional<bool>>();
+	account->local().clearMtpAuthorizationFailureAsync(
+		[=](bool result) { *cleared = result; });
+	return WaitForRegressionCondition([&] {
+			   Storage::details::SettleWritesForTest();
+			   return cleared->has_value();
+		   })
+		   && **cleared;
+}
+
 // A restore that fails before its write starts must close its slot, or the
 // next launch keeps it and drops the login that waited for it. If the slot
 // can't be marked closed, that login must fail instead.
@@ -4629,11 +4643,14 @@ RestartDomain(Main::Domain &domain,
 			window->hideLayer(anim::type::instant);
 		}
 		restoring->setSessionUserId(UserId());
-		restoring->local().reset();
+		if (!ResetClosedSlotForCleanup(restoring)) {
+			return failed("could not reopen the unmarked slot.");
+		}
 		const auto clean = domain.add(environment);
 		domain.activate(clean);
 		QCoreApplication::processEvents();
 		domain.removeRedundantAccounts();
+		Storage::details::SettleWritesForTest();
 		QDir(closedPath).removeRecursively();
 		QDir(addedPath).removeRecursively();
 		Storage::details::SettleWritesForTest();
@@ -4671,7 +4688,9 @@ RestartDomain(Main::Domain &domain,
 		window->hideLayer(anim::type::instant);
 	}
 
-	closed->local().reset();
+	if (!ResetClosedSlotForCleanup(closed)) {
+		return failed("could not reopen the closed slot.");
+	}
 	const auto weakKept = base::make_weak(kept);
 	kept->forcedLogOut();
 	if (!WaitForRegressionCondition([&] {
@@ -4686,9 +4705,232 @@ RestartDomain(Main::Domain &domain,
 	domain.activate(clean);
 	QCoreApplication::processEvents();
 	domain.removeRedundantAccounts();
+	Storage::details::SettleWritesForTest();
 	QDir(closedPath).removeRecursively();
 	QDir(addedPath).removeRecursively();
+	return domain.accounts().size() == 1;
+}
+
+// A restore refused inside start() leaves its user stored and unmarked, so
+// signing that user in elsewhere must fail, on this run and the next.
+[[nodiscard]] bool MismatchedRestoreRefusesLaterLogin() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto environment = MTP::Environment::Production;
+	const auto userId = UserId(54569);
+	const auto failed = [](const char *step) {
+		std::fprintf(stderr, "Mismatched restore regression: %s\n", step);
+		return false;
+	};
+
+	const auto stored = domain.add(environment);
+	stored->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(stored, RegressionServerKey())) {
+		return failed("could not pin the stored account.");
+	}
+	stored->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x51));
+	stored->setSessionUserId(userId);
+	if (!stored->createSession(RegressionUser(userId, true, QString()),
+							   std::make_unique<Main::SessionSettings>())) {
+		return failed("could not sign in the stored account.");
+	}
+	domain.activate(stored);
+	QCoreApplication::processEvents();
+	for (const auto &name :
+		 stored->local().serverCacheBindingFilesForRegressionTest()) {
+		QFile::remove(name);
+	}
+	if (!stored->local().ensureServerCacheBinding(Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = RegressionServerKey()->fingerprint() + 1,
+			.userIdKnown = true,
+			.userId = userId.bare,
+		})) {
+		return failed("could not mismatch the cache binding.");
+	}
+
+	auto paths = QStringList();
+	for (auto launch = 0; launch != 2; ++launch) {
+		if (!RestartDomain(domain) || domain.accounts().size() != 1) {
+			return failed("could not restart into the mismatch.");
+		}
+		const auto mismatched = &domain.active();
+		if (mismatched->sessionExists() || mismatched->sessionPending()
+			|| !mismatched->serverCacheBindingMismatchPending()) {
+			return failed("the restore was not refused at start.");
+		}
+		if (const auto window = app.activePrimaryWindow()) {
+			window->hideLayer(anim::type::instant);
+		}
+		if (!domain.addActivated(environment)
+			|| &domain.active() == mismatched) {
+			return failed("could not switch to a new slot.");
+		}
+		QCoreApplication::processEvents();
+		const auto added = not_null<Main::Account *>(&domain.active());
+		paths.push_back(added->local().basePath());
+		added->mtp().stopForServerEnrollment();
+		if (!ConfigurePinnedServer(added, RegressionServerKey())) {
+			return failed("could not pin the new slot.");
+		}
+		added->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x52));
+		ChannelSaveRequestCapture capture{
+			.instance = &added->mtp(),
+			.usernameSessionOnly = true,
+		};
+		const auto restoreRequestCapture = gsl::finally(
+			[previous = std::exchange(gChannelSaveRequestCapture, &capture)] {
+				gChannelSaveRequestCapture = previous;
+			});
+		const auto primary = app.activePrimaryWindow();
+		if (!primary) {
+			return failed("the restart left no primary window.");
+		}
+		{
+			auto introData = Intro::details::Data{
+				.controller = not_null<Window::Controller *>(primary),
+			};
+			auto step = Intro::details::UsernameWidget(
+				nullptr, added, not_null<Intro::details::Data *>(&introData));
+			step.finishAuthenticationForRegressionTest(
+				RegressionUser(userId, true, QString()));
+			QCoreApplication::processEvents();
+			if (!capture.requests.empty() || added->sessionExists()
+				|| added->sessionPending()
+				|| step.errorTextForRegressionTest()
+					   != Lang::Hard::ServerError()) {
+				return failed("the sign-in continued over the stored user.");
+			}
+		}
+		domain.activate(mismatched);
+		QCoreApplication::processEvents();
+		domain.removeRedundantAccounts();
+	}
+
+	if (domain.accounts().size() != 1) {
+		return failed("the refused slots were not dropped.");
+	}
+	const auto mismatched = &domain.active();
+	paths.push_back(mismatched->local().basePath());
+	if (const auto window = app.activePrimaryWindow()) {
+		window->hideLayer(anim::type::instant);
+	}
+	mismatched->setSessionUserId(UserId());
+	mismatched->local().reset();
+	const auto clean = domain.add(environment);
+	domain.activate(clean);
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
 	Storage::details::SettleWritesForTest();
+	for (const auto &path : paths) {
+		QDir(path).removeRecursively();
+	}
+	return domain.accounts().size() == 1;
+}
+
+// At the account limit a slot waiting for its server wipe is not free.
+[[nodiscard]] bool AddingAccountSkipsQueuedServerWipe() {
+	auto &domain = Core::App().domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto environment = MTP::Environment::Production;
+	const auto origin = MTP::DefaultTeagramServerDiscoveryOrigin();
+	const auto invite = QString::fromLatin1(QByteArray(32, 'w').toHex());
+	const auto failed = [](const char *step) {
+		std::fprintf(stderr, "Queued wipe slot regression: %s\n", step);
+		return false;
+	};
+	const auto pinDefaultServer = [&](not_null<Main::Account *> account) {
+		account->mtp().stopForServerEnrollment();
+		return account->mtp().dcOptions().setCustomServer(MTP::CustomServer{
+				   .dcId = 2,
+				   .hostname = "server.teagram.io",
+				   .port = 8443,
+				   .key = RegressionServerKey(),
+				   .serverSelection = "server.teagram.io",
+				   .discoveryPolicy = MTP::ServerDiscoveryPolicy::PublicHttps,
+				   .discoveryOrigin = origin.toStdString(),
+			   })
+			   && account->local().writeMtpConfig(true);
+	};
+
+	const auto first = &domain.active();
+	first->mtp().dcOptions().constructBlocked();
+	const auto wiping = domain.add(environment);
+	const auto other = domain.add(environment);
+	if (int(domain.accounts().size()) != domain.maxAccounts()) {
+		return failed("could not reach the account limit.");
+	}
+	if (!pinDefaultServer(wiping) || !pinDefaultServer(other)
+		|| !wiping->mtp().dcOptions().markAuthorized(2)) {
+		return failed("could not prepare the slots.");
+	}
+	const auto paths = QStringList{
+		first->local().basePath(),
+		wiping->local().basePath(),
+		other->local().basePath(),
+	};
+	Storage::details::SettleWritesForTest();
+
+	Storage::details::PauseWriteSchedulingForTest();
+	auto writesPaused = true;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	const auto wiped = std::make_shared<std::optional<bool>>();
+	if (!wiping->beginServerReenrollment(
+			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
+			true, [=](bool written) { *wiped = written; })) {
+		return failed("could not queue the server wipe.");
+	}
+
+	if (!domain.addActivated(environment) || &domain.active() != other.get()) {
+		return failed("adding an account picked the slot being wiped.");
+	}
+	domain.activate(first);
+	if (!domain.addActivated(environment, false, invite, origin)
+		|| &domain.active() != other.get()
+		|| !wiping->takePendingSignupInvite().secret.isEmpty()) {
+		return failed("the invite reached the slot being wiped.");
+	}
+	domain.activate(first);
+	other->mtp().dcOptions().constructBlocked();
+	if (domain.addActivated(environment) || &domain.active() != first) {
+		return failed("the account limit was not reported.");
+	}
+	if (domain.addActivated(environment, false, invite, origin)
+		|| &domain.active() != first
+		|| !wiping->takePendingSignupInvite().secret.isEmpty()) {
+		return failed("the invite was accepted without a free slot.");
+	}
+
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	if (!WaitForRegressionCondition([&] { return wiped->has_value(); })
+		|| !**wiped) {
+		return failed("the server wipe was not recorded.");
+	}
+	if (!RestartDomain(domain)) {
+		return failed("could not restart after the server wipe.");
+	}
+	const auto clean = domain.add(environment);
+	domain.activate(clean);
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	Storage::details::SettleWritesForTest();
+	for (const auto &path : paths) {
+		if (path != clean->local().basePath()) {
+			QDir(path).removeRecursively();
+		}
+	}
 	return domain.accounts().size() == 1;
 }
 
@@ -23312,6 +23554,8 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		  && LaterLoginSurvivesFailedRestore(false)
 		  && LaterLoginSurvivesFailedRestore(true)
 		  && LaterLoginSurvivesFailedRestore(false, true)
+		  && MismatchedRestoreRefusesLaterLogin()
+		  && AddingAccountSkipsQueuedServerWipe()
 		  && !shouldInjectFailure("signup-invite-pending-restore");
 	nativeLifecycleResults->Report("signup-invite-pending-restore",
 								   signupInviteRestorePassed);

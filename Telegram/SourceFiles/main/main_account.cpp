@@ -2212,6 +2212,8 @@ bool Account::startMtp(
 			LOG(("MTP Error: stored authorization for account '%1' "
 				 "could not be restored; keeping the account blocked.")
 					.arg(local().dataName()));
+			// Nothing marked the slot, so it still holds this user on disk.
+			_unclosedUserId = _sessionUserId;
 			_storedSessionRestorePending = false;
 			// The intro set up by this signal follows mtpValue().
 			_mtpValue = _mtp.get();

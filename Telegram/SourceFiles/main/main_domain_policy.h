@@ -16,6 +16,7 @@ namespace Main::details {
 struct SignupInviteSlot {
 	bool hasSession = false;
 	bool sessionPending = false;
+	bool wipeQueued = false;
 	bool sameEnvironment = false;
 	bool defaultServer = false;
 	bool blocked = false;
@@ -55,11 +56,13 @@ SelectSignupInviteAccount(Account *controllerAccount,
 	return (primary && primary->sessionPending()) ? primary : nullptr;
 }
 
-[[nodiscard]] constexpr bool CanReuseAccountForAdding(bool hasSession,
-													  bool sessionPending,
-													  bool sameEnvironment,
-													  bool blocked) {
-	return !hasSession && !sessionPending && sameEnvironment && !blocked;
+// A slot with a queued server wipe is erased by the next restart, together
+// with anything handed to it.
+[[nodiscard]] constexpr bool
+CanReuseAccountForAdding(bool hasSession, bool sessionPending, bool wipeQueued,
+						 bool sameEnvironment, bool blocked) {
+	return !hasSession && !sessionPending && !wipeQueued && sameEnvironment
+		   && !blocked;
 }
 
 [[nodiscard]] constexpr bool
@@ -72,8 +75,10 @@ CanReceiveDefaultServerSignupInvite(bool hasCustomServer, bool defaultServer,
 SelectSignupInviteSlot(const std::vector<SignupInviteSlot> &slots) {
 	for (auto i = std::size_t(0); i != slots.size(); ++i) {
 		const auto &slot = slots[i];
-		if (!slot.hasSession && !slot.sessionPending && slot.sameEnvironment
-			&& slot.defaultServer && !slot.blocked) {
+		if (CanReuseAccountForAdding(slot.hasSession, slot.sessionPending,
+									 slot.wipeQueued, slot.sameEnvironment,
+									 slot.blocked)
+			&& slot.defaultServer) {
 			return i;
 		}
 	}
