@@ -78,6 +78,7 @@ void DrainWritesForShutdownForTest();
 #endif
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetWriteBeforeCommitForTest(Fn<void()> callback);
+void SetWriteSyncFailsForTest(bool fails);
 #endif
 
 [[nodiscard]] QString ToFilePart(FileKey val);

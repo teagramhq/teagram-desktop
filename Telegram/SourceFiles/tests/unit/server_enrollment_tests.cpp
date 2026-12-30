@@ -4053,6 +4053,68 @@ TEST_CASE(PostAuthAuthorizationCommitFailureKeepsSessionClosed) {
 	CHECK(restarted->mtpAuthorizationWriteFailed());
 }
 
+TEST_CASE(PostAuthAuthorizationSyncFailureKeepsSessionClosed) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto basePath = directory.filePath(u"account/"_q);
+	const auto key = MakeEnrollmentStorageKey();
+	const auto previous = QByteArray("previous-authorization");
+	auto account
+		= MakeEnrollmentStorageAccount(basePath, key, [=] { return previous; });
+	CHECK(account->writeMtpConfig(true));
+	CHECK(account->writeMtpData(true));
+
+	const auto resetFailures = gsl::finally([] {
+		Storage::details::SetWriteSyncFailsForTest(false);
+		Storage::details::ClearWriteFailuresForTest();
+	});
+	auto published = false;
+	auto completed = false;
+	auto failure = std::optional<Storage::MtpAuthorizationWriteFailure>();
+	auto loop = QEventLoop();
+	auto timeout = QTimer();
+	timeout.setSingleShot(true);
+	QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+	account->writeMtpAuthorizationAsync(
+		std::make_shared<Storage::details::WriteCancellation>(),
+		[]() -> std::optional<QByteArray> {
+			// The intent is durable by now, the disk fills up after it.
+			Storage::details::SetWriteSyncFailsForTest(true);
+			return QByteArray("unsynced-authorization");
+		},
+		[&](bool written) {
+			published = written;
+			completed = true;
+			loop.quit();
+		},
+		[&](Storage::MtpAuthorizationWriteFailure stage) { failure = stage; });
+	timeout.start(10'000);
+	loop.exec();
+	Storage::details::SettleWritesForTest();
+	Storage::details::SetWriteSyncFailsForTest(false);
+
+	CHECK(completed);
+	CHECK(!published);
+	CHECK(failure == Storage::MtpAuthorizationWriteFailure::Snapshot);
+	CHECK(account->mtpAuthorizationWriteFailed());
+	account.reset();
+
+	auto restored = QByteArray();
+	auto restarted = MakeEnrollmentStorageAccount(
+		basePath, key, [] { return QByteArray(); },
+		[&](const QByteArray &value) { restored = value; });
+	restarted->readMtpAuthorizationFailureMarkerForTest();
+	CHECK(restarted->mtpAuthorizationWriteFailed());
+	restarted->readMtpDataForTest();
+	CHECK_EQ(restored, previous);
+}
+
 TEST_CASE(CleanTeardownAuthorizationCommitFailureKeepsLastState) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());

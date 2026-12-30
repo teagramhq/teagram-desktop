@@ -22,9 +22,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QFileInfo>
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <utility>
 #include <vector>
+
+#ifdef Q_OS_WIN
+#include <io.h>
+#else // Q_OS_WIN
+#include <unistd.h>
+#endif // Q_OS_WIN
 
 namespace Storage {
 namespace details {
@@ -50,7 +57,27 @@ void RunWriteBeforeCommitHookForTest() {
 		(*hook)();
 	}
 }
+
+std::atomic_bool WriteSyncFailsForTest = false;
 #endif
+
+// base::Platform::FlushFileData drops both errors, and on a full disk a
+// truncated file would then be renamed over the last good one.
+[[nodiscard]] bool FlushAndSync(QFileDevice &file) {
+#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+	if (WriteSyncFailsForTest) {
+		return false;
+	}
+#endif
+	if (!file.flush()) {
+		return false;
+	}
+#ifdef Q_OS_WIN
+	return _commit(file.handle()) == 0;
+#else  // Q_OS_WIN
+	return fsync(file.handle()) == 0;
+#endif // Q_OS_WIN
+}
 
 [[nodiscard]] bool CheckPath(Operation operation, const QString &path) {
 	return Core::MacProtectedPath::CheckPath(operation, path,
@@ -306,7 +333,7 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 	const auto backup = path('1');
 	QSaveFile save;
 	if (open(save, 's')) {
-		if (write(save)) {
+		if (write(save) && FlushAndSync(save)) {
 			if (CheckPath(Operation::Rename, safe)) {
 				const auto commit = [&] {
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
@@ -345,12 +372,15 @@ bool WriteManager::writeNow(WriteEntry &&entry) {
 		if (!open(plain, '0')) {
 			return false;
 		}
-		if (!write(plain)) {
+		if (!write(plain) || !FlushAndSync(plain)) {
 			LOG(("Storage Error: Could not write '%1' for base '%2': %3.")
 					.arg(simple, entry.basePath, plain.errorString()));
+			plain.close();
+			if (CheckPath(Operation::Unlink, simple)) {
+				QFile::remove(simple);
+			}
 			return false;
 		}
-		base::Platform::FlushFileData(plain);
 		plain.close();
 
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
@@ -778,6 +808,8 @@ void ClearWriteFailuresForTest() { Manager.clearWriteFailuresForTest(); }
 #endif
 
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
+void SetWriteSyncFailsForTest(bool fails) { WriteSyncFailsForTest = fails; }
+
 void SetWriteBeforeCommitForTest(Fn<void()> callback) {
 	const auto lock = std::lock_guard(WriteBeforeCommitHookMutex);
 	WriteBeforeCommitHook
