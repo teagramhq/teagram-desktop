@@ -105,6 +105,15 @@ void Domain::accountAddedInStorage(AccountWithIndex accountWithIndex) {
 				}
 			},
 			_lifetime);
+	// Queued links wait for pending restores. A restore that succeeds checks
+	// them again itself.
+	account->sessionRestoreFailed()
+		| rpl::on_next(
+			[] {
+				crl::on_main(&Core::App(),
+							 [] { Core::App().checkStartUrls(); });
+			},
+			_lifetime);
 }
 
 void Domain::activateFromStorage(int index) {

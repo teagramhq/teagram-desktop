@@ -135,6 +135,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Core {
 namespace {
 
+[[nodiscard]] bool HasAccountIndex(const QString &localUrl) {
+	const auto query = localUrl.indexOf(u'?');
+	return (query >= 0)
+		   && qthelp::url_parse_params(localUrl.mid(query + 1),
+									   qthelp::UrlParamNameTransform::ToLower)
+				  .contains(u"acc"_q);
+}
+
 constexpr auto kQuitPreventTimeoutMs = crl::time(1500);
 constexpr auto kAutoLockTimeoutLateMs = crl::time(3000);
 constexpr auto kClearEmojiImageSourceTimeout = 10 * crl::time(1000);
@@ -1431,8 +1439,17 @@ void Application::checkStartUrls() {
 		return;
 	}
 	if (!Core::App().passcodeLocked()) {
-		cRefStartUrls()
-			= ranges::views::all(cRefStartUrls())
+		// Accounts move in the `acc=` order while their sessions restore.
+		const auto orderPending = ranges::any_of(
+			_domain->accounts(),
+			[](const Main::Domain::AccountWithIndex &entry) {
+				return entry.account->storedSessionRestorePending();
+			});
+		// Taken out first: a link can switch accounts, and showing the new
+		// one checks this queue again.
+		auto urls = base::take(cRefStartUrls());
+		urls
+			= ranges::views::all(urls)
 			  | ranges::views::filter([&](const QUrl &url) {
 					if (url.scheme() == u"file"_q && !url.isLocalFile()
 						&& MacProtectedPath::IsActive()) {
@@ -1449,11 +1466,13 @@ void Application::checkStartUrls() {
 						return false;
 					} else if (_lastActivePrimaryWindow) {
 						const auto local = TryConvertUrlToLocal(url.toString());
-						return !openLocalUrl(local, {});
+						return (orderPending && HasAccountIndex(local))
+							   || !openLocalUrl(local, {});
 					}
 					return true;
 				})
 			  | ranges::to<QList<QUrl>>;
+		cRefStartUrls() = urls + cRefStartUrls();
 	}
 	if (!cRefStartUrls().isEmpty()
 		&& _lastActivePrimaryWindow

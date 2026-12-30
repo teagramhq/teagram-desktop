@@ -4062,6 +4062,150 @@ RestartDomain(Main::Domain &domain,
 	return passed && domain.accounts().size() == 1;
 }
 
+[[nodiscard]] bool IndexedStartLinkWaitsForEveryRestore() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto failed = [](const char *step) {
+		std::fprintf(stderr, "Indexed start link regression: %s\n", step);
+		return false;
+	};
+	const auto accountAt = [&](int index) -> Main::Account * {
+		for (const auto &entry : domain.accounts()) {
+			if (entry.index == index) {
+				return entry.account.get();
+			}
+		}
+		return nullptr;
+	};
+
+	auto indices = std::array<int, 2>();
+	for (auto i = 0; i != 2; ++i) {
+		const auto account = domain.add(MTP::Environment::Production);
+		indices[i] = domain.accounts().back().index;
+		account->mtp().stopForServerEnrollment();
+		if (!ConfigurePinnedServer(account, RegressionServerKey())) {
+			return failed("could not pin a server.");
+		}
+		account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5A + i));
+		const auto userId = UserId(54571 + i);
+		account->setSessionUserId(userId);
+		if (!account->createSession(
+				RegressionUser(userId, true, QString()),
+				std::make_unique<Main::SessionSettings>())) {
+			return failed("could not create a session.");
+		}
+	}
+	domain.activate(accountAt(indices[0]));
+	QCoreApplication::processEvents();
+
+	const auto previousStartUrls = cRefStartUrls();
+	const auto restoreStartUrls
+		= gsl::finally([&] { cRefStartUrls() = previousStartUrls; });
+	cRefStartUrls().clear();
+	auto capture = Tests::StartupUrlResolveRequestCaptureForRegressionTest();
+	const auto restoreCapture = gsl::finally(
+		[previous = Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+			 &capture)] {
+			Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+				previous);
+		});
+	auto writesPaused = false;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &writesPaused)) {
+		return failed("could not restart.");
+	}
+	const auto first = accountAt(indices[0]);
+	const auto second = accountAt(indices[1]);
+	if (!first || !second || domain.accounts().size() != 2
+		|| &domain.active() != first || !first->storedSessionRestorePending()
+		|| !second->storedSessionRestorePending()) {
+		return failed("both restores should be pending.");
+	}
+	const auto link = [](int number) {
+		return QUrl(
+			u"tg://resolve?domain=lifecycle_indexed_lookup&acc=%1"_q.arg(
+				number));
+	};
+	cRefStartUrls() << link(2);
+	auto releaseSecond = Fn<void()>();
+	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+		*second, [&](Fn<void()> resume) { releaseSecond = std::move(resume); });
+	const auto weakSecond = base::make_weak(second);
+	const auto resetHold = gsl::finally([&] {
+		if (const auto strong = weakSecond.get()) {
+			AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+				*strong, nullptr);
+		}
+	});
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			return first->sessionExists() && releaseSecond;
+		})) {
+		return failed("the restores were not staggered.");
+	}
+	app.checkStartUrls();
+	if (&domain.active() != first || capture.requests != 0
+		|| !cRefStartUrls().contains(link(2))) {
+		return failed("the link ran before the account order settled.");
+	}
+	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(*second,
+																   nullptr);
+	base::take(releaseSecond)();
+	if (!WaitForRegressionCondition(
+			[&] { return second->sessionExists() && capture.requests > 0; })) {
+		return failed("the link did not run after the last restore.");
+	}
+	QCoreApplication::processEvents();
+	app.checkStartUrls();
+	if (&domain.active() != second || capture.requests != 1
+		|| !cRefStartUrls().isEmpty()) {
+		return failed("the link did not run exactly once.");
+	}
+
+	const auto signedOut = domain.add(MTP::Environment::Production);
+	signedOut->mtp().stopForServerEnrollment();
+	cRefStartUrls() << link(3);
+	app.checkStartUrls();
+	if (&domain.active() != second || capture.requests != 1) {
+		return failed("a signed out account was activated by index.");
+	}
+	cRefStartUrls().clear();
+
+	auto paths = QStringList();
+	for (const auto index : indices) {
+		const auto account = accountAt(index);
+		paths.push_back(account->local().basePath());
+		const auto weak = base::make_weak(account);
+		account->forcedLogOut();
+		if (!WaitForRegressionCondition([&] {
+				const auto strong = weak.get();
+				return !strong || !strong->authorizationResetPending();
+			})) {
+			return failed("could not log out.");
+		}
+	}
+	Storage::details::SettleWritesForTest();
+	QCoreApplication::processEvents();
+	const auto clean = domain.add(MTP::Environment::Production);
+	domain.activate(clean);
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	for (const auto &path : paths) {
+		QDir(path).removeRecursively();
+	}
+	return domain.accounts().size() == 1;
+}
+
 [[nodiscard]] bool SignupInviteSkipsRestoringAccount() {
 	auto &app = Core::App();
 	auto &domain = app.domain();
@@ -24006,7 +24150,8 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 								   savedWindowsRestorePassed);
 	nativeLifecycleResults->StartCase("signup-invite-pending-restore");
 	const auto signupInviteRestorePassed
-		= SignupInviteSkipsRestoringAccount()
+		= IndexedStartLinkWaitsForEveryRestore()
+		  && SignupInviteSkipsRestoringAccount()
 		  && NewSlotSignInDuringSessionRestore()
 		  && LaterLoginSurvivesFailedRestore(false)
 		  && LaterLoginSurvivesFailedRestore(true)

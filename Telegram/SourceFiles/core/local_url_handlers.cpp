@@ -212,6 +212,10 @@ Window::SessionController *ApplyAccountIndex(
 		return nullptr;
 	}
 	const auto account = list[accountIndex - 1];
+	if (!account->sessionExists()) {
+		// Showing it would destroy the caller's controller and give none back.
+		return nullptr;
+	}
 	if (account == &controller->session().account()) {
 		return controller;
 	} else if (const auto window = Core::App().windowFor({ account })) {
