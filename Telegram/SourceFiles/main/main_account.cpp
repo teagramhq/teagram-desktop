@@ -1688,7 +1688,7 @@ void Account::destroySession(DestroyReason reason) {
 	_sessionUserId = 0;
 	_unclosedUserId = 0;
 	_sessionUserSerialized = {};
-	_storedSessionRestorePending = false;
+	endStoredSessionRestore();
 	if (!sessionExists()) {
 		return;
 	}
@@ -1704,6 +1704,13 @@ void Account::destroySession(DestroyReason reason) {
 	}
 	_session = nullptr;
 	_destroyingSession = false;
+}
+
+void Account::endStoredSessionRestore() {
+	if (std::exchange(_storedSessionRestorePending, false)
+		&& !sessionExists()) {
+		Core::DiscardIndexedStartLinks();
+	}
 }
 
 bool Account::destroyingSession() const {
@@ -2179,7 +2186,7 @@ bool Account::startMtp(
 					}
 					if (!committed) {
 						if (strong->_storedSessionRestoreCancelled) {
-							strong->_storedSessionRestorePending = false;
+							strong->endStoredSessionRestore();
 							LOG(("MTP Info: stored authorization restore for "
 								 "account '%1' "
 								 "was cancelled.")
@@ -2193,7 +2200,7 @@ bool Account::startMtp(
 							 "could not be restored; keeping the account "
 							 "blocked.")
 								.arg(strong->local().dataName()));
-						strong->_storedSessionRestorePending = false;
+						strong->endStoredSessionRestore();
 						strong->_sessionRestoreFailed.fire({});
 						Ui::show(Ui::MakeInformBox(Lang::Hard::ServerError()));
 						return;
@@ -2233,7 +2240,7 @@ bool Account::startMtp(
 					.arg(local().dataName()));
 			// Nothing marked the slot, so it still holds this user on disk.
 			_unclosedUserId = _sessionUserId;
-			_storedSessionRestorePending = false;
+			endStoredSessionRestore();
 			// The intro set up by this signal follows mtpValue().
 			_mtpValue = _mtp.get();
 			_sessionRestoreFailed.fire({});

@@ -24,6 +24,8 @@ public:
 	explicit PeerColors(not_null<ApiWrap*> api);
 	~PeerColors();
 
+	void refresh();
+
 	[[nodiscard]] std::vector<uint8> suggested() const;
 	[[nodiscard]] rpl::producer<std::vector<uint8>> suggestedValue() const;
 	[[nodiscard]] Ui::ColorIndicesCompressed indicesCurrent() const;

@@ -1430,6 +1430,16 @@ bool Application::canApplyLangPackWithoutRestart() const {
 	return true;
 }
 
+void DiscardIndexedStartLinks() {
+	auto kept = QList<QUrl>();
+	for (const auto &url : std::as_const(cRefStartUrls())) {
+		if (!HasAccountIndex(TryConvertUrlToLocal(url.toString()))) {
+			kept.push_back(url);
+		}
+	}
+	cRefStartUrls() = kept;
+}
+
 void Application::checkStartUrls() {
 	if (_setupEmailLock.current()) {
 		return;
@@ -1438,6 +1448,8 @@ void Application::checkStartUrls() {
 		&& _lastActivePrimaryWindow->account().storedSessionRestorePending()) {
 		return;
 	}
+	// The `acc=` link that waits for its account and all that follows it.
+	auto held = QList<QUrl>();
 	if (!Core::App().passcodeLocked()) {
 		// Accounts move in the `acc=` order while their sessions restore.
 		const auto orderPending = ranges::any_of(
@@ -1476,16 +1488,18 @@ void Application::checkStartUrls() {
 		auto kept = QList<QUrl>();
 		for (const auto &url : base::take(cRefStartUrls())) {
 			if (keep(url)) {
-				kept.push_back(url);
+				(waiting ? held : kept).push_back(url);
 			}
+		}
+		if (waiting) {
+			// Queued while the earlier links ran, so after the waiting one.
+			held += base::take(cRefStartUrls());
 		}
 		cRefStartUrls() = kept + cRefStartUrls();
 	}
-	if (!cRefStartUrls().isEmpty()
-		&& _lastActivePrimaryWindow
-		&& !_lastActivePrimaryWindow->locked()) {
-		auto interprets = QStringList();
-		auto paths = QStringList();
+	auto interprets = QStringList();
+	auto paths = QStringList();
+	if (_lastActivePrimaryWindow && !_lastActivePrimaryWindow->locked()) {
 		cRefStartUrls() = ranges::views::all(
 			cRefStartUrls()
 		) | ranges::views::filter([&](const QUrl &url) {
@@ -1504,10 +1518,11 @@ void Application::checkStartUrls() {
 			}
 			return true;
 		}) | ranges::to<QList<QUrl>>;
-		if (!interprets.isEmpty() || !paths.isEmpty()) {
-			_lastActivePrimaryWindow->widget()->handleStartFiles(
-				std::move(interprets), std::move(paths));
-		}
+	}
+	cRefStartUrls() += held;
+	if (!interprets.isEmpty() || !paths.isEmpty()) {
+		_lastActivePrimaryWindow->widget()->handleStartFiles(
+			std::move(interprets), std::move(paths));
 	}
 }
 

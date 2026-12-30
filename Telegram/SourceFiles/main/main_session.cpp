@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "apiwrap.h"
 #include "api/api_peer_colors.h"
+#include "api/api_reactions_notify_settings.h"
+#include "api/api_premium.h"
 #include "api/api_updates.h"
 #include "api/api_user_privacy.h"
 #include "main/main_account.h"
@@ -50,6 +52,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_emoji_statuses.h"
 #include "data/data_message_reactions.h"
 #include "data/data_changes.h"
+#include "data/data_stories.h"
+#include "data/data_chat_filters.h"
 #include "data/data_user.h"
 #include "data/stickers/data_stickers.h"
 #include "window/window_session_controller.h"
@@ -284,12 +288,23 @@ Session::Session(
 		data().emojiStatuses().refreshDefault();
 		data().emojiStatuses().refreshColored();
 		_promoSuggestions->refreshTopPromotion();
+		_api->peerColors().refresh();
+		_emojiStickersPack->refresh();
 	};
 	if (mtp().isServerEnrollmentNetworkAllowed()) {
 		requestInitialData();
 	} else {
 		mtp().resumed() | rpl::take(1)
-			| rpl::on_next(requestInitialData, _lifetime);
+			| rpl::on_next(
+				[this, requestInitialData] {
+					requestInitialData();
+					// Their owners already asked and paused MTP refused.
+					data().chatsFilters().loadAfterResume();
+					data().stories().loadAfterResume();
+					_api->reactionsNotifySettings().reloadAfterResume();
+					_api->premium().reloadAfterResume();
+				},
+				_lifetime);
 	}
 
 	appConfig().value(

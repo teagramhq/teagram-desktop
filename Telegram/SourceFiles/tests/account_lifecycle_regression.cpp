@@ -914,6 +914,16 @@ void RecordStartupUrlResolveRequestForRegressionTest(
 	}
 }
 
+void RecordStartFilesForRegressionTest(not_null<const Main::Session *> session,
+									   const QStringList &paths) {
+	if (const auto capture
+		= gStartupUrlResolveRequestCaptureForRegressionTest) {
+		for (const auto &path : paths) {
+			capture->files.emplace_back(session.get(), path);
+		}
+	}
+}
+
 void RecordLifecycleWriteForRegressionTest(
 		LifecycleWriteForRegressionTest operation) {
 	gLifecycleWriteOrder.push_back(operation);
@@ -1095,7 +1105,13 @@ bool CaptureChannelSaveRequestForRegressionTest(
 			|| constructor == mtpc_messages_getAvailableReactions
 			|| constructor == mtpc_account_getDefaultEmojiStatuses
 			|| constructor == mtpc_messages_getStickerSet
-			|| constructor == mtpc_help_getPromoData) {
+			|| constructor == mtpc_help_getPromoData
+			|| constructor == mtpc_help_getPeerColors
+			|| constructor == mtpc_help_getPeerProfileColors
+			|| constructor == mtpc_messages_getDialogFilters
+			|| constructor == mtpc_account_getReactionsNotifySettings
+			|| constructor == mtpc_help_getPremiumPromo
+			|| constructor == mtpc_stories_getAllStories) {
 			capture->requests.push_back({
 				.id = requestId,
 				.body = std::move(body),
@@ -4147,7 +4163,16 @@ RestartDomain(Main::Domain &domain,
 	};
 	const auto unindexed
 		= QUrl(u"tg://resolve?domain=lifecycle_unindexed_lookup"_q);
-	cRefStartUrls() << link(2) << unindexed;
+	auto directory = QTemporaryDir();
+	const auto startFilePath
+		= directory.filePath(u"lifecycle_start_file.txt"_q);
+	auto written = QFile(startFilePath);
+	if (!written.open(QIODevice::WriteOnly) || written.write("x") != 1) {
+		return failed("could not create the start file.");
+	}
+	written.close();
+	const auto file = QUrl::fromLocalFile(startFilePath);
+	cRefStartUrls() << link(2) << unindexed << file;
 	auto releaseSecond = Fn<void()>();
 	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
 		*second, [&](Fn<void()> resume) { releaseSecond = std::move(resume); });
@@ -4168,7 +4193,8 @@ RestartDomain(Main::Domain &domain,
 	}
 	app.checkStartUrls();
 	if (&domain.active() != first || capture.requests != 0
-		|| cRefStartUrls() != QList<QUrl>{link(2), unindexed}) {
+		|| !capture.files.empty()
+		|| cRefStartUrls() != QList<QUrl>{link(2), unindexed, file}) {
 		return failed("a link ran before the account order settled.");
 	}
 	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(*second,
@@ -4186,6 +4212,14 @@ RestartDomain(Main::Domain &domain,
 			   != std::vector<MTP::Instance *>{secondInstance, secondInstance}
 		|| !capture.allRequestsAdmitted || !cRefStartUrls().isEmpty()) {
 		return failed("the links did not each reach the second account once.");
+	}
+	if (capture.files
+		!= std::vector<std::pair<const Main::Session *, QString>>{
+			{&second->session(), file.toLocalFile()}}) {
+		return failed("the later file did not reach the second account once.");
+	}
+	if (const auto window = app.activePrimaryWindow()) {
+		window->hideSettingsAndLayer(anim::type::instant);
 	}
 
 	const auto signedOut = domain.add(MTP::Environment::Production);
@@ -4236,6 +4270,139 @@ RestartDomain(Main::Domain &domain,
 	for (const auto &path : paths) {
 		QDir(path).removeRecursively();
 	}
+	return domain.accounts().size() == 1;
+}
+
+[[nodiscard]] bool ResetDuringRestoreDropsIndexedStartLink() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto failed = [](const char *step) {
+		std::fprintf(stderr, "Reset during restore regression: %s\n", step);
+		return false;
+	};
+	auto account = domain.accounts().front().account.get();
+	account->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(account, RegressionServerKey())) {
+		return failed("could not pin a server.");
+	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5D));
+	const auto firstUserId = UserId(54574);
+	account->setSessionUserId(firstUserId);
+	if (!account->createSession(RegressionUser(firstUserId, true, QString()),
+								std::make_unique<Main::SessionSettings>())
+		|| !WaitForRegressionCondition([&] {
+			   Storage::details::SettleWritesForTest();
+			   return account->sessionExists();
+		   })) {
+		return failed("could not create a session.");
+	}
+
+	const auto previousStartUrls = cRefStartUrls();
+	const auto restoreStartUrls
+		= gsl::finally([&] { cRefStartUrls() = previousStartUrls; });
+	cRefStartUrls().clear();
+	auto capture = Tests::StartupUrlResolveRequestCaptureForRegressionTest();
+	const auto restoreCapture = gsl::finally(
+		[&capture,
+		 previous = Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+			 &capture)] {
+			const auto replaced
+				= Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+					previous);
+			Ensures(replaced == &capture);
+		});
+	auto writesPaused = false;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &writesPaused)) {
+		return failed("could not restart.");
+	}
+	account = domain.accounts().front().account.get();
+	if (!account->storedSessionRestorePending()) {
+		return failed("the restore should be pending.");
+	}
+	auto release = Fn<void()>();
+	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+		*account, [&](Fn<void()> resume) { release = std::move(resume); });
+	const auto weak = base::make_weak(account);
+	const auto resetHold = gsl::finally([&] {
+		if (const auto strong = weak.get()) {
+			AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+				*strong, nullptr);
+		}
+	});
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			return bool(release);
+		})) {
+		return failed("the restore was not held.");
+	}
+	const auto indexed
+		= QUrl(u"tg://resolve?domain=lifecycle_reset_lookup&acc=1"_q);
+	const auto unindexed
+		= QUrl(u"tg://resolve?domain=lifecycle_next_user_lookup"_q);
+	cRefStartUrls() << indexed << unindexed;
+	app.checkStartUrls();
+	if (cRefStartUrls() != QList<QUrl>{indexed, unindexed}) {
+		return failed("the links did not wait for the restore.");
+	}
+	account->forcedLogOut();
+	if (cRefStartUrls().contains(indexed)) {
+		return failed("the reset kept a link to the cancelled restore.");
+	}
+	base::take(release)();
+	const auto fingerprint = RegressionServerKey()->fingerprint();
+	const auto nextUserId = UserId(54575);
+	if (!WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			return !account->authorizationResetPending()
+				   && account->local().checkServerCacheBinding(fingerprint,
+															   nextUserId.bare)
+						  == Storage::ServerCacheBindingStatus::None;
+		})) {
+		return failed("could not reset the authorization.");
+	}
+	if (!ConfigurePinnedServer(account, RegressionServerKey())) {
+		return failed("could not pin a server for the next user.");
+	}
+	account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5F));
+	account->setSessionUserId(nextUserId);
+	if (!account->createSession(RegressionUser(nextUserId, true, QString()),
+								std::make_unique<Main::SessionSettings>())
+		|| !WaitForRegressionCondition([&] {
+			   Storage::details::SettleWritesForTest();
+			   return account->sessionExists();
+		   })) {
+		return failed("could not sign in as another user.");
+	}
+	QCoreApplication::processEvents();
+	app.checkStartUrls();
+	if (capture.requests != 1 || !cRefStartUrls().isEmpty()) {
+		return failed("the next user did not get only the unindexed link.");
+	}
+
+	const auto path = account->local().basePath();
+	account->forcedLogOut();
+	if (!WaitForRegressionCondition(
+			[&] { return !account->authorizationResetPending(); })) {
+		return failed("could not log out.");
+	}
+	Storage::details::SettleWritesForTest();
+	QCoreApplication::processEvents();
+	const auto clean = domain.add(MTP::Environment::Production);
+	domain.activate(clean);
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	QDir(path).removeRecursively();
 	return domain.accounts().size() == 1;
 }
 
@@ -24228,6 +24395,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	nativeLifecycleResults->StartCase("signup-invite-pending-restore");
 	const auto signupInviteRestorePassed
 		= IndexedStartLinkWaitsForEveryRestore()
+		  && ResetDuringRestoreDropsIndexedStartLink()
 		  && SignupInviteSkipsRestoringAccount()
 		  && NewSlotSignInDuringSessionRestore()
 		  && LaterLoginSurvivesFailedRestore(false)
@@ -26160,14 +26328,30 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 					   && account->mtp().hasCallback(request.id);
 			});
 		};
-		const auto coloredStatuses = ranges::any_of(
-			capture.requests, [&](const auto &request) {
+		const auto admittedSet = [&](uint32 set) {
+			return ranges::any_of(capture.requests, [&](const auto &request) {
 				return request.body.size() > 1
 					   && uint32(request.body[0]) == mtpc_messages_getStickerSet
-					   && uint32(request.body[1])
-							  == mtpc_inputStickerSetEmojiDefaultStatuses
+					   && uint32(request.body[1]) == set
 					   && account->mtp().hasCallback(request.id);
 			});
+		};
+		const auto coloredStatuses
+			= admittedSet(mtpc_inputStickerSetEmojiDefaultStatuses);
+		if (!admittedMethod(mtpc_help_getPeerColors)
+			|| !admittedMethod(mtpc_help_getPeerProfileColors)
+			|| !admittedSet(mtpc_inputStickerSetAnimatedEmoji)) {
+			return failAccountLifecycle("restored MTP did not admit the peer "
+										"color and animated emoji requests");
+		}
+		if (!admittedMethod(mtpc_messages_getDialogFilters)
+			|| !admittedMethod(mtpc_account_getReactionsNotifySettings)
+			|| !admittedMethod(mtpc_help_getPremiumPromo)
+			|| !admittedMethod(mtpc_stories_getAllStories)) {
+			return failAccountLifecycle("restored MTP did not admit the chat "
+										"folder, reaction settings, premium "
+										"and story requests");
+		}
 		if (!admittedMethod(mtpc_messages_getAvailableReactions)
 			|| !admittedMethod(mtpc_account_getDefaultEmojiStatuses)
 			|| !coloredStatuses || !admittedMethod(mtpc_help_getPromoData)) {

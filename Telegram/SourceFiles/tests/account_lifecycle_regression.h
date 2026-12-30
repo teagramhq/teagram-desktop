@@ -9,9 +9,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/basic_types.h"
 
+#include <QtCore/QStringList>
 #include <array>
 #include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace Main {
@@ -114,6 +116,7 @@ struct StartupUrlResolveRequestCaptureForRegressionTest {
 	int requests = 0;
 	std::vector<MTP::Instance *> instances;
 	bool allRequestsAdmitted = true;
+	std::vector<std::pair<const Main::Session *, QString>> files;
 };
 
 enum class SettingsDeepLinkRouteForRegressionTest {
@@ -144,6 +147,8 @@ SetStartupUrlResolveRequestCaptureForRegressionTest(
 void RecordStartupUrlResolveRequestForRegressionTest(
 	not_null<MTP::Instance *> instance,
 	const MTP::details::SerializedRequest &request);
+void RecordStartFilesForRegressionTest(not_null<const Main::Session *> session,
+									   const QStringList &paths);
 
 enum class LifecycleWriteForRegressionTest {
 	AuthorizationSnapshot,

@@ -717,6 +717,13 @@ void Stories::savedStateChanged(not_null<Story*> story) {
 	}
 }
 
+void Stories::loadAfterResume() {
+	const auto list = StorySourcesList::NotHidden;
+	auto &requestId = _loadMoreRequestId[static_cast<int>(list)];
+	_owner->session().api().request(base::take(requestId)).cancel();
+	loadMore(list);
+}
+
 void Stories::loadMore(StorySourcesList list) {
 	const auto index = static_cast<int>(list);
 	if (_loadMoreRequestId[index] || _sourcesLoaded[index]) {

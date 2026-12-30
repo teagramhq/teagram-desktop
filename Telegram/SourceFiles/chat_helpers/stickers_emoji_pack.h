@@ -75,6 +75,7 @@ public:
 	explicit EmojiPack(not_null<Main::Session*> session);
 	~EmojiPack();
 
+	void refresh();
 	bool add(not_null<ViewElement*> view);
 	void remove(not_null<const ViewElement*> view);
 
@@ -118,7 +119,6 @@ private:
 			const ProviderKey &) = default;
 	};
 
-	void refresh();
 	void refreshDelayed();
 	void refreshAnimations();
 	void applySet(const MTPDmessages_stickerSet &data);

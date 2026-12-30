@@ -130,6 +130,10 @@ enum class QuitReason {
 
 extern const char kOptionSkipUrlSchemeRegister[];
 
+// Drops queued `acc=` links. A restore that ends without a session moves the
+// accounts, so none of them can be trusted to name the same user.
+void DiscardIndexedStartLinks();
+
 class Application final : public QObject {
 public:
 	struct ProxyChange {

@@ -289,6 +289,7 @@ private:
 	[[nodiscard]] UserId loggedOutUserId();
 	void loggedOut(UserId sessionUserId, bool storedSessionRestoreWasPending);
 	void destroySession(DestroyReason reason);
+	void endStoredSessionRestore();
 	void finishPendingSessionCreation(
 		const std::shared_ptr<details::PendingSessionCreation> &pending,
 		bool committed, bool cacheBindingFailed = false);

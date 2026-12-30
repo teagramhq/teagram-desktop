@@ -439,6 +439,8 @@ void ChatFilters::reload() {
 	load();
 }
 
+void ChatFilters::loadAfterResume() { load(true); }
+
 void ChatFilters::load(bool force) {
 	if (_loadRequestId && !force) {
 		return;
