@@ -4111,10 +4111,13 @@ RestartDomain(Main::Domain &domain,
 	cRefStartUrls().clear();
 	auto capture = Tests::StartupUrlResolveRequestCaptureForRegressionTest();
 	const auto restoreCapture = gsl::finally(
-		[previous = Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+		[&capture,
+		 previous = Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
 			 &capture)] {
-			Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
-				previous);
+			const auto replaced
+				= Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+					previous);
+			Ensures(replaced == &capture);
 		});
 	auto writesPaused = false;
 	const auto resumeWrites = gsl::finally([&] {
