@@ -111,8 +111,7 @@ public:
 	[[nodiscard]] bool serverReenrollmentQueued() const {
 		return _serverReenrollmentsQueued != 0;
 	}
-	// A server wipe, queued or still awaiting confirmation, ends in a
-	// restart that drops whatever was handed to this slot.
+	// A queued or unconfirmed wipe ends in a restart that drops the slot.
 	[[nodiscard]] bool serverWipeExpected() const {
 		return serverReenrollmentQueued() || _serverCacheBindingMismatchPending;
 	}

@@ -273,7 +273,6 @@ namespace Tests {
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 class AccountLifecycleRegressionAccess {
   public:
-	// Leaves the slot as a completed logout would, without one.
 	static void forgetStoredUser(Main::Account &account) {
 		account._sessionUserId = 0;
 		account._unclosedUserId = 0;
@@ -4939,8 +4938,6 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	return domain.accounts().size() == 1;
 }
 
-// A signup link opened with nobody signed in must not stay in a primary whose
-// queued server wipe restarts the app.
 [[nodiscard]] bool SignupLinkSkipsAccountAwaitingServerWipe() {
 	auto &domain = Core::App().domain();
 	if (!domain.started() || domain.accounts().size() != 1
@@ -5022,7 +5019,6 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	return domain.accounts().size() == 1;
 }
 
-// At the account limit a slot with a cache-binding mismatch is not free.
 [[nodiscard]] bool AddingAccountSkipsServerCacheMismatch() {
 	auto &domain = Core::App().domain();
 	if (!domain.started() || domain.accounts().size() != 1
@@ -5117,9 +5113,6 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	return domain.accounts().size() == 1;
 }
 
-// A start blocked by an unreadable cache binding leaves its user stored and
-// unmarked: the passcode stays, the slot is kept and the user can't be signed
-// in elsewhere until the binding is repaired.
 [[nodiscard]] bool BlockedStartKeepsStoredUserAndPasscode() {
 	auto &app = Core::App();
 	auto &domain = app.domain();
@@ -5285,6 +5278,112 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	domain.removeRedundantAccounts();
 	Storage::details::SettleWritesForTest();
 	for (const auto &path : {storedPath, otherPath, addedPath}) {
+		if (path != clean->local().basePath()) {
+			QDir(path).removeRecursively();
+		}
+	}
+	return domain.accounts().size() == 1;
+}
+
+[[nodiscard]] bool MarkedStartAllowsLoginOnAnotherSlot() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto environment = MTP::Environment::Production;
+	const auto userId = UserId(54572);
+	const auto failed = [](const char *step) {
+		std::fprintf(stderr, "Marked start regression: %s\n", step);
+		return false;
+	};
+
+	const auto stored = domain.add(environment);
+	stored->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(stored, RegressionServerKey())) {
+		return failed("could not pin the stored account.");
+	}
+	stored->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x55));
+	stored->setSessionUserId(userId);
+	if (!stored->createSession(RegressionUser(userId, true, QString()),
+							   std::make_unique<Main::SessionSettings>())) {
+		return failed("could not sign in the stored account.");
+	}
+	domain.activate(stored);
+	QCoreApplication::processEvents();
+	const auto closedPath = stored->local().basePath();
+	if (!stored->local().writeMtpAuthorizationFailure()) {
+		return failed("could not mark the stored account.");
+	}
+	if (!RestartDomain(domain) || domain.accounts().size() != 1) {
+		return failed("could not restart into the marked slot.");
+	}
+	QCoreApplication::processEvents();
+	if (const auto window = app.activePrimaryWindow()) {
+		window->hideLayer(anim::type::instant);
+	}
+	const auto closed = &domain.active();
+	if (closed->sessionExists() || !closed->mtp().dcOptions().blocked()
+		|| !closed->local().mtpAuthorizationWriteFailed()
+		|| closed->unclosedUserId()) {
+		return failed("the marked slot did not stay closed.");
+	}
+
+	const auto added = domain.add(environment);
+	const auto addedPath = added->local().basePath();
+	added->mtp().stopForServerEnrollment();
+	if (!ConfigurePinnedServer(added, RegressionServerKey())) {
+		return failed("could not pin the new slot.");
+	}
+	added->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x56));
+	{
+		ChannelSaveRequestCapture capture{
+			.instance = &added->mtp(),
+			.usernameSessionOnly = true,
+		};
+		const auto restoreRequestCapture = gsl::finally(
+			[previous = std::exchange(gChannelSaveRequestCapture, &capture)] {
+				gChannelSaveRequestCapture = previous;
+			});
+		const auto primary = app.activePrimaryWindow();
+		if (!primary) {
+			return failed("the restart left no primary window.");
+		}
+		auto introData = Intro::details::Data{
+			.controller = not_null<Window::Controller *>(primary),
+		};
+		auto step = Intro::details::UsernameWidget(
+			nullptr, added, not_null<Intro::details::Data *>(&introData));
+		step.finishAuthenticationForRegressionTest(
+			RegressionUser(userId, true, QString()));
+		if (!FailUsernameSessionRequestForRegressionTest(capture, 0)
+			|| !WaitForRegressionCondition([&] {
+				   Storage::details::SettleWritesForTest();
+				   return added->sessionExists() && !added->sessionPending();
+			   })
+			|| added->session().userId() != userId) {
+			return failed("the sign-in did not publish a session.");
+		}
+	}
+
+	if (!ResetClosedSlotForCleanup(closed)) {
+		return failed("could not reopen the closed slot.");
+	}
+	const auto weakAdded = base::make_weak(added);
+	added->forcedLogOut();
+	if (!WaitForRegressionCondition([&] {
+			const auto strong = weakAdded.get();
+			return !strong || !strong->authorizationResetPending();
+		})) {
+		return failed("the cleanup logout did not finish.");
+	}
+	const auto clean = domain.add(environment);
+	domain.activate(clean);
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	Storage::details::SettleWritesForTest();
+	for (const auto &path : {closedPath, addedPath}) {
 		if (path != clean->local().basePath()) {
 			QDir(path).removeRecursively();
 		}
@@ -23917,6 +24016,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		  && SignupLinkSkipsAccountAwaitingServerWipe()
 		  && AddingAccountSkipsServerCacheMismatch()
 		  && BlockedStartKeepsStoredUserAndPasscode()
+		  && MarkedStartAllowsLoginOnAnotherSlot()
 		  && !shouldInjectFailure("signup-invite-pending-restore");
 	nativeLifecycleResults->Report("signup-invite-pending-restore",
 								   signupInviteRestorePassed);

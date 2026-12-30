@@ -660,8 +660,7 @@ void Account::start(std::unique_ptr<MTP::Config> config) {
 			).arg(QString::fromUtf8(PinFailureLog(failure))));
 		// A blocked account must not construct a Session from a restored
 		// identity or carry its old keys into a later server enrollment.
-		// Without a durable failure marker the user stays stored here, and
-		// the next launch would drop a later login of that user.
+		// An unmarked slot keeps this user and would beat a later login of it.
 		if (!_local->mtpAuthorizationWriteFailed()) {
 			_unclosedUserId = _sessionUserId;
 		}
