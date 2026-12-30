@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-<!-- Palette: https://github.com/teagramhq/.github/blob/main/assets/brand/svg/mug-tea.svg; signal art: teagram-icon.svg. -->
+<!-- Palette: https://github.com/teagramhq/.github/blob/main/assets/brand/svg/mug-tea.svg; signal art: teagram-app-icon-mug-signal.svg. -->
 <g transform="translate(100 100) scale(0.8046875)">
 <defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3FD49A"/><stop offset="1" stop-color="#0E8A63"/></linearGradient></defs>
 <rect width="1024" height="1024" rx="228" fill="url(#bg)"/>
