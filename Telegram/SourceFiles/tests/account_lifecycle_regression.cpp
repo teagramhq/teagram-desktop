@@ -26144,6 +26144,17 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 										"initial reaction, status and promo "
 										"requests");
 		}
+		// Answer the promo request, so that a proxy change asks again.
+		const auto promo
+			= ranges::find_if(capture.requests, [](const auto &request) {
+				  return uint32(request.body.front()) == mtpc_help_getPromoData;
+			  });
+		auto expiredPromo = mtpBuffer();
+		MTP_help_promoDataEmpty(MTP_int(0)).write(expiredPromo);
+		account->mtp().processCallback(MTP::Response{
+			.reply = std::move(expiredPromo),
+			.requestId = promo->id,
+		});
 		// Pause again, as endpoint verification does, and pause once more
 		// before the first replay runs.
 		const auto mtp = &account->mtp();
@@ -26157,6 +26168,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 						   pausedAgain);
 		account->session().api().requestDialogs(archive);
 		account->session().api().requestPinnedDialogs(archive);
+		Core::App().settings().proxy().connectionTypeChangesNotify();
 		mtp->resume();
 		if (mtp->isServerEnrollmentNetworkAllowed()) {
 			return failAccountLifecycle("could not pause MTP during the "
@@ -26173,9 +26185,10 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		};
 		if (sent(mtpc_messages_getDialogs) != 0
 			|| sent(mtpc_messages_getPinnedDialogs) != 0
-			|| sent(mtpc_account_updateStatus) != 0) {
-			return failAccountLifecycle("paused MTP was given dialog or "
-										"online status requests");
+			|| sent(mtpc_account_updateStatus) != 0
+			|| sent(mtpc_help_getPromoData) != 0) {
+			return failAccountLifecycle("paused MTP was given dialog, online "
+										"status or promo requests");
 		}
 		mtp->resume();
 		const auto admittedWith = [&](uint32 method, int index, uint32 value) {
@@ -26189,6 +26202,8 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		if (sent(mtpc_messages_getDialogs) != 1
 			|| sent(mtpc_messages_getPinnedDialogs) != 1
 			|| sent(mtpc_account_updateStatus) != 1
+			|| sent(mtpc_help_getPromoData) != 1
+			|| !admittedMethod(mtpc_help_getPromoData)
 			|| !admittedWith(mtpc_messages_getPinnedDialogs, 1,
 							 Data::Folder::kId)
 			|| !admittedWith(mtpc_messages_getDialogs, 2, Data::Folder::kId)

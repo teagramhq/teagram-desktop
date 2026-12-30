@@ -200,6 +200,7 @@ public:
 	void requestContacts();
 	void requestDialogs(Data::Folder *folder = nullptr);
 	void requestPinnedDialogs(Data::Folder *folder = nullptr);
+	[[nodiscard]] bool pausedMtpRefusesRequests() const;
 	void reloadPinnedDialogs(Data::Folder *folder = nullptr);
 	void requestMoreBlockedByDateDialogs();
 	void requestMoreDialogsIfNeeded();
@@ -521,7 +522,6 @@ private:
 	};
 
 	void setupSupportMode();
-	[[nodiscard]] bool pausedMtpRefusesRequests() const;
 	void onMtpResumed(Fn<void()> retry);
 	void refreshDialogsLoadBlocked();
 	void updateDialogsOffset(
