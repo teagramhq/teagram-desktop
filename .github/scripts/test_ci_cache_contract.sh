@@ -38,7 +38,7 @@ done <<'JOB_NAMES'
 .github/workflows/mac_packaged.yml	publish-release	publish: release
 .github/workflows/mac_pr_approval.yml	ops-clear-macos-approval	ops: clear-macos-approval
 .github/workflows/macos_unit_feedback.yml	test-macos-unit	test: macos-unit (arm64)
-.github/workflows/macos_updater_fixtures.yml	test-updater-fixtures	test: updater-fixtures (macos-arm64)
+.github/workflows/macos_updater_fixtures.yml	test-updater-fixtures	${{ github.event.label.name == 'macos-build' && 'test: updater-fixtures (macos-arm64)' || 'ops: skip-updater-fixtures' }}
 .github/workflows/pr_cache_cleanup.yml	ops-prune-pr-caches	ops: prune-pr-caches
 .github/workflows/pr_cache_cleanup.yml	ops-prune-dev-macos-ccache	ops: prune-dev-macos-ccache
 .github/workflows/pr_cache_cleanup.yml	ops-prune-dev-linux-ccache	ops: prune-dev-linux-ccache
