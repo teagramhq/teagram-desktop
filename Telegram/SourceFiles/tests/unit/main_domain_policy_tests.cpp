@@ -77,7 +77,9 @@ TEST_CASE(SignupInviteAccountFallsBackToPendingPrimary) {
 	using Main::details::SelectSignupInviteAccount;
 	struct AccountStub {
 		bool pending = false;
+		bool wipe = false;
 		bool sessionPending() const { return pending; }
+		bool serverWipeExpected() const { return wipe; }
 	};
 	auto controller = AccountStub();
 	auto authed = AccountStub();
@@ -107,6 +109,8 @@ TEST_CASE(SignupInviteAccountFallsBackToPendingPrimary) {
 	CHECK(select(nullptr, nullptr, nullptr) == nullptr);
 	primary.pending = false;
 	CHECK(select(nullptr, nullptr, &primary) == nullptr);
+	primary.wipe = true;
+	CHECK(select(nullptr, nullptr, &primary) == &primary);
 }
 
 TEST_CASE(AddingAccountDoesNotReusePendingSession) {
@@ -119,7 +123,7 @@ TEST_CASE(AddingAccountDoesNotReusePendingSession) {
 	CHECK(!CanReuseAccountForAdding(false, false, false, true, true));
 }
 
-TEST_CASE(NeitherSelectorPicksSlotWithQueuedServerWipe) {
+TEST_CASE(NeitherSelectorPicksSlotWithExpectedServerWipe) {
 	using Main::details::CanReuseAccountForAdding;
 	using Main::details::SelectSignupInviteSlot;
 	using Main::details::SignupInviteSlot;
@@ -127,7 +131,7 @@ TEST_CASE(NeitherSelectorPicksSlotWithQueuedServerWipe) {
 	CHECK(!CanReuseAccountForAdding(false, false, true, true, false));
 
 	auto slots = std::vector<SignupInviteSlot>{
-		{.wipeQueued = true, .sameEnvironment = true, .defaultServer = true},
+		{.wipeExpected = true, .sameEnvironment = true, .defaultServer = true},
 		{.sameEnvironment = true, .defaultServer = true},
 	};
 	const auto selected = SelectSignupInviteSlot(slots);

@@ -369,7 +369,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 		for (auto &[index, account] : accounts()) {
 			if (details::CanReuseAccountForAdding(
 					account->sessionExists(), account->sessionPending(),
-					account->serverReenrollmentQueued(),
+					account->serverWipeExpected(),
 					account->mtp().environment() == environment,
 					account->mtp().dcOptions().blocked())) {
 				added(account.get());
@@ -387,7 +387,7 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			slots.push_back({
 				.hasSession = account->sessionExists(),
 				.sessionPending = account->sessionPending(),
-				.wipeQueued = account->serverReenrollmentQueued(),
+				.wipeExpected = account->serverWipeExpected(),
 				.sameEnvironment = account->mtp().environment() == environment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
 				.blocked = config.blocked(),
@@ -466,6 +466,7 @@ bool Domain::removePasscodeIfEmpty() {
 		|| account->authorizationResetPending()
 		|| account->serverReenrollmentQueued()
 		|| account->willHaveSessionUniqueId(nullptr) != 0
+		|| account->unclosedUserId()
 		|| account->local().mtpAuthorizationWriteFailed()) {
 		return false;
 	}
@@ -508,6 +509,7 @@ void Domain::removeRedundantAccounts() {
 			|| Core::App().separateWindowFor(not_null(i->account.get()))
 			|| i->account->sessionExists()
 			|| i->account->willHaveSessionUniqueId(nullptr) != 0
+			|| i->account->unclosedUserId()
 			|| i->account->local().mtpAuthorizationWriteFailed()
 			|| i->account->sessionCreationPending()
 			|| i->account->storedSessionRestorePending()

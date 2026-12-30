@@ -1104,7 +1104,7 @@ not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupAdd() {
 			const auto raw = account.get();
 			if (Main::details::CanReuseAccountForAdding(
 					raw->sessionExists(), raw->sessionPending(),
-					raw->serverReenrollmentQueued(),
+					raw->serverWipeExpected(),
 					raw->mtp().environment() == environment,
 					raw->mtp().dcOptions().blocked())) {
 				found = true;
