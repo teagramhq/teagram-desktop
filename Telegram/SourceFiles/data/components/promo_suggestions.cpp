@@ -49,10 +49,8 @@ PromoSuggestions::PromoSuggestions(
 : _session(session)
 , _topPromotionTimer([=] { refreshTopPromotion(); })
 , _firstPromoLoaded(std::move(firstPromoLoaded)) {
-	Core::App().settings().proxy().connectionTypeValue(
-	) | rpl::on_next([=] {
-		refreshTopPromotion();
-	}, _lifetime);
+	Core::App().settings().proxy().connectionTypeChanges()
+		| rpl::on_next([=] { refreshTopPromotion(); }, _lifetime);
 }
 
 PromoSuggestions::~PromoSuggestions() = default;

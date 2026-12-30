@@ -630,7 +630,8 @@ bool ResolveUsernameOrPhone(
 		} else {
 			controller->showToast(u"Could not activate account %1."_q.arg(
 				params.value(u"acc"_q)));
-			return false;
+			// Consumed, or it would run for whoever signs into that slot next.
+			return true;
 		}
 	}
 

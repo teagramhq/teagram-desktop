@@ -112,6 +112,7 @@ struct SettingsDeepLinkRequestCaptureForRegressionTest {
 
 struct StartupUrlResolveRequestCaptureForRegressionTest {
 	int requests = 0;
+	std::vector<MTP::Instance *> instances;
 	bool allRequestsAdmitted = true;
 };
 

@@ -1445,34 +1445,41 @@ void Application::checkStartUrls() {
 			[](const Main::Domain::AccountWithIndex &entry) {
 				return entry.account->storedSessionRestorePending();
 			});
+		// Nothing overtakes an `acc=` link that waits for its account.
+		auto waiting = false;
+		const auto keep = [&](const QUrl &url) {
+			if (url.scheme() == u"file"_q && !url.isLocalFile()
+				&& MacProtectedPath::IsActive()) {
+				return false;
+			}
+			if (url.isLocalFile()
+				&& !MacProtectedPath::CheckExternalPath(
+					MacProtectedPath::Operation::Open, url.toLocalFile(),
+					"application.start-url")) {
+				return false;
+			}
+			if (waiting) {
+				return true;
+			}
+			if (url.scheme() == u"tonsite"_q) {
+				iv().showTonSite(url.toString(), {});
+				return false;
+			} else if (_lastActivePrimaryWindow) {
+				const auto local = TryConvertUrlToLocal(url.toString());
+				waiting = orderPending && HasAccountIndex(local);
+				return waiting || !openLocalUrl(local, {});
+			}
+			return true;
+		};
 		// Taken out first: a link can switch accounts, and showing the new
 		// one checks this queue again.
-		auto urls = base::take(cRefStartUrls());
-		urls
-			= ranges::views::all(urls)
-			  | ranges::views::filter([&](const QUrl &url) {
-					if (url.scheme() == u"file"_q && !url.isLocalFile()
-						&& MacProtectedPath::IsActive()) {
-						return false;
-					}
-					if (url.isLocalFile()
-						&& !MacProtectedPath::CheckExternalPath(
-							MacProtectedPath::Operation::Open,
-							url.toLocalFile(), "application.start-url")) {
-						return false;
-					}
-					if (url.scheme() == u"tonsite"_q) {
-						iv().showTonSite(url.toString(), {});
-						return false;
-					} else if (_lastActivePrimaryWindow) {
-						const auto local = TryConvertUrlToLocal(url.toString());
-						return (orderPending && HasAccountIndex(local))
-							   || !openLocalUrl(local, {});
-					}
-					return true;
-				})
-			  | ranges::to<QList<QUrl>>;
-		cRefStartUrls() = urls + cRefStartUrls();
+		auto kept = QList<QUrl>();
+		for (const auto &url : base::take(cRefStartUrls())) {
+			if (keep(url)) {
+				kept.push_back(url);
+			}
+		}
+		cRefStartUrls() = kept + cRefStartUrls();
 	}
 	if (!cRefStartUrls().isEmpty()
 		&& _lastActivePrimaryWindow

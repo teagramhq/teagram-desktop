@@ -45,12 +45,8 @@ constexpr auto kMaxTimeout = 6 * 60 * 60 * crl::time(1000);
 
 } // namespace
 
-EmojiStatuses::EmojiStatuses(not_null<Session*> owner)
-: _owner(owner)
-, _clearingTimer([=] { processClearing(); }) {
-	refreshDefault();
-	refreshColored();
-
+EmojiStatuses::EmojiStatuses(not_null<Session *> owner)
+	: _owner(owner), _clearingTimer([=] { processClearing(); }) {
 	base::timer_each(
 		kRefreshDefaultListEach
 	) | rpl::on_next([=] {

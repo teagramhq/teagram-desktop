@@ -907,6 +907,7 @@ void RecordStartupUrlResolveRequestForRegressionTest(
 	if (!body.isEmpty()
 		&& static_cast<uint32>(body.front()) == mtpc_contacts_resolveUsername) {
 		++capture->requests;
+		capture->instances.push_back(instance);
 		capture->allRequestsAdmitted
 			= capture->allRequestsAdmitted
 			  && instance->isServerEnrollmentNetworkAllowed();
@@ -1090,7 +1091,11 @@ bool CaptureChannelSaveRequestForRegressionTest(
 			|| constructor == mtpc_account_updateStatus
 			|| constructor == mtpc_messages_getDialogs
 			|| constructor == mtpc_messages_getPinnedDialogs
-			|| constructor == mtpc_account_getNotifySettings) {
+			|| constructor == mtpc_account_getNotifySettings
+			|| constructor == mtpc_messages_getAvailableReactions
+			|| constructor == mtpc_account_getDefaultEmojiStatuses
+			|| constructor == mtpc_messages_getStickerSet
+			|| constructor == mtpc_help_getPromoData) {
 			capture->requests.push_back({
 				.id = requestId,
 				.body = std::move(body),
@@ -4140,7 +4145,9 @@ RestartDomain(Main::Domain &domain,
 			u"tg://resolve?domain=lifecycle_indexed_lookup&acc=%1"_q.arg(
 				number));
 	};
-	cRefStartUrls() << link(2);
+	const auto unindexed
+		= QUrl(u"tg://resolve?domain=lifecycle_unindexed_lookup"_q);
+	cRefStartUrls() << link(2) << unindexed;
 	auto releaseSecond = Fn<void()>();
 	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
 		*second, [&](Fn<void()> resume) { releaseSecond = std::move(resume); });
@@ -4161,34 +4168,54 @@ RestartDomain(Main::Domain &domain,
 	}
 	app.checkStartUrls();
 	if (&domain.active() != first || capture.requests != 0
-		|| !cRefStartUrls().contains(link(2))) {
-		return failed("the link ran before the account order settled.");
+		|| cRefStartUrls() != QList<QUrl>{link(2), unindexed}) {
+		return failed("a link ran before the account order settled.");
 	}
 	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(*second,
 																   nullptr);
 	base::take(releaseSecond)();
 	if (!WaitForRegressionCondition(
-			[&] { return second->sessionExists() && capture.requests > 0; })) {
-		return failed("the link did not run after the last restore.");
+			[&] { return second->sessionExists() && capture.requests > 1; })) {
+		return failed("the links did not run after the last restore.");
 	}
 	QCoreApplication::processEvents();
 	app.checkStartUrls();
-	if (&domain.active() != second || capture.requests != 1
-		|| !cRefStartUrls().isEmpty()) {
-		return failed("the link did not run exactly once.");
+	const auto secondInstance = &second->mtp();
+	if (&domain.active() != second
+		|| capture.instances
+			   != std::vector<MTP::Instance *>{secondInstance, secondInstance}
+		|| !capture.allRequestsAdmitted || !cRefStartUrls().isEmpty()) {
+		return failed("the links did not each reach the second account once.");
 	}
 
 	const auto signedOut = domain.add(MTP::Environment::Production);
+	const auto signedOutIndex = domain.accounts().back().index;
 	signedOut->mtp().stopForServerEnrollment();
 	cRefStartUrls() << link(3);
 	app.checkStartUrls();
-	if (&domain.active() != second || capture.requests != 1) {
-		return failed("a signed out account was activated by index.");
+	if (&domain.active() != second || capture.requests != 2
+		|| !cRefStartUrls().isEmpty()) {
+		return failed("a link to a signed out account was not rejected.");
 	}
-	cRefStartUrls().clear();
+	if (!ConfigurePinnedServer(signedOut, RegressionServerKey())) {
+		return failed("could not pin a server for the later login.");
+	}
+	signedOut->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x5C));
+	const auto laterUserId = UserId(54573);
+	signedOut->setSessionUserId(laterUserId);
+	if (!signedOut->createSession(RegressionUser(laterUserId, true, QString()),
+								  std::make_unique<Main::SessionSettings>())) {
+		return failed("could not sign in to the rejected slot.");
+	}
+	domain.activate(signedOut);
+	QCoreApplication::processEvents();
+	app.checkStartUrls();
+	if (capture.requests != 2) {
+		return failed("a later login replayed the rejected link.");
+	}
 
 	auto paths = QStringList();
-	for (const auto index : indices) {
+	for (const auto index : {indices[0], indices[1], signedOutIndex}) {
 		const auto account = accountAt(index);
 		paths.push_back(account->local().basePath());
 		const auto weak = base::make_weak(account);
@@ -26095,6 +26122,27 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 						 mtpc_inputNotifyBroadcasts)) {
 			return failAccountLifecycle("restored MTP did not admit the self "
 										"and notification requests");
+		}
+		const auto admittedMethod = [&](uint32 method) {
+			return ranges::any_of(capture.requests, [&](const auto &request) {
+				return uint32(request.body.front()) == method
+					   && account->mtp().hasCallback(request.id);
+			});
+		};
+		const auto coloredStatuses = ranges::any_of(
+			capture.requests, [&](const auto &request) {
+				return request.body.size() > 1
+					   && uint32(request.body[0]) == mtpc_messages_getStickerSet
+					   && uint32(request.body[1])
+							  == mtpc_inputStickerSetEmojiDefaultStatuses
+					   && account->mtp().hasCallback(request.id);
+			});
+		if (!admittedMethod(mtpc_messages_getAvailableReactions)
+			|| !admittedMethod(mtpc_account_getDefaultEmojiStatuses)
+			|| !coloredStatuses || !admittedMethod(mtpc_help_getPromoData)) {
+			return failAccountLifecycle("restored MTP did not admit the "
+										"initial reaction, status and promo "
+										"requests");
 		}
 		// Pause again, as endpoint verification does, and pause once more
 		// before the first replay runs.

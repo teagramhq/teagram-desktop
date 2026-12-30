@@ -47,6 +47,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_faq_suggestions.h"
 #include "settings/settings_recent_searches.h"
 #include "data/data_session.h"
+#include "data/data_emoji_statuses.h"
+#include "data/data_message_reactions.h"
 #include "data/data_changes.h"
 #include "data/data_user.h"
 #include "data/stickers/data_stickers.h"
@@ -278,6 +280,10 @@ Session::Session(
 		_api->requestNotifySettings(MTP_inputNotifyUsers());
 		_api->requestNotifySettings(MTP_inputNotifyChats());
 		_api->requestNotifySettings(MTP_inputNotifyBroadcasts());
+		data().reactions().refreshDefault();
+		data().emojiStatuses().refreshDefault();
+		data().emojiStatuses().refreshColored();
+		_promoSuggestions->refreshTopPromotion();
 	};
 	if (mtp().isServerEnrollmentNetworkAllowed()) {
 		requestInitialData();
