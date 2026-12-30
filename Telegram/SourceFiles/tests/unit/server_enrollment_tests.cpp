@@ -2357,8 +2357,9 @@ TEST_CASE(EarlierReenrollmentMarkerDoesNotCoverAnUnstoredAcceptedKey) {
 // Confirming a copied pin's identity change runs the account-local operations
 // the confirm box runs: the destructive gate, the durable tombstone and the
 // in-place completion. The presented key is then enrolled on the new account
-// only. Both accounts are read back from disk, so the source account's pin,
-// authorization and trust must survive the replacement on storage.
+// only. Nothing is signed in under it yet, so a second key change has to reach
+// the same confirmation. Both accounts are read back from disk, so the source
+// account's pin, authorization and trust must survive the replacements.
 TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 	QTemporaryDir directory;
 	CHECK(directory.isValid());
@@ -2377,7 +2378,7 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 	const auto linkedDatabasePath = tdataPath + u"user_linked/"_q;
 	const auto key = MakeEnrollmentStorageKey();
 	const auto sourcePin = MakeEndpointRefreshPin("100.124.236.66");
-	auto replacementPin = MakeEndpointRefreshPin("100.112.103.90");
+	auto replacementPin = sourcePin;
 	replacementPin.key = std::make_shared<details::RSAPublicKey>(
 		bytes::make_span(kDifferentEnrollmentServerKey,
 						 sizeof(kDifferentEnrollmentServerKey) - 1));
@@ -2405,29 +2406,46 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 		linkedTempPath, linkedDatabasePath, quint64(2));
 	CHECK(linked->writeMtpConfig(true));
 
-	CHECK(Main::details::CanReenrollServerPin(true, false, true));
-	auto tombstoneCalls = 0;
-	CHECK(Main::details::CommitServerReenrollment(
-		Main::details::ServerReenrollmentPrompt::DestructiveConfirmation, true,
-		[&] {
-			++tombstoneCalls;
-			return linked->writeServerReenrollmentTombstone();
-		}));
-	CHECK_EQ(tombstoneCalls, 1);
-	CHECK(linked->serverReenrollmentPending());
-	CHECK(linked->completeServerReenrollment());
-	CHECK(!linked->serverReenrollmentPending());
-	linked.reset();
+	const auto destination = CustomServerDestination(sourcePin);
+	const auto confirmAndCommit = [&](const MTP::CustomServer &pin) {
+		const auto fingerprint = pin.key->fingerprint();
+		const auto stored = ReadEnrollmentConfig(linkedPath, key);
+		CHECK(stored != nullptr);
+		if (!stored) {
+			return;
+		}
+		const auto trusted = stored->dcOptions().hasInheritedPinTrust();
+		CHECK(MTP::ShouldShowPinnedServerIdentityChange(
+			{2, MTP::PinnedServerFailure::KeyMismatch}, true, false, trusted));
+		CHECK(Main::details::CanReenrollServerPin(true, false, trusted));
+		CHECK(Main::details::CommitServerReenrollment(
+			Main::details::ServerReenrollmentPrompt::DestructiveConfirmation,
+			true, [&] {
+				return linked->writeServerReenrollmentTombstone(
+					{destination, fingerprint});
+			}));
+		CHECK(linked->serverReenrollmentPending());
+		CHECK(linked->completeServerReenrollment());
+		CHECK(!linked->serverReenrollmentPending());
+		linked.reset();
 
-	auto replacementConfig
-		= std::make_shared<MTP::Config>(MTP::Environment::Production);
-	replacementConfig->dcOptions().constructUnenrolled();
-	CHECK(replacementConfig->dcOptions().setCustomServer(replacementPin));
-	auto restarted = std::make_unique<Storage::Account>(
-		linkedPath, key, std::move(replacementConfig), false,
-		[] { return QByteArray("linked-server-auth-key"); }, nullptr, nullptr,
-		linkedTempPath, linkedDatabasePath, quint64(2));
-	CHECK(restarted->writeMtpConfig(true));
+		auto config
+			= std::make_shared<MTP::Config>(MTP::Environment::Production);
+		config->dcOptions().constructUnenrolled();
+		const auto options = &config->dcOptions();
+		linked = std::make_unique<Storage::Account>(
+			linkedPath, key, std::move(config), false,
+			[] { return QByteArray("linked-server-auth-key"); }, nullptr,
+			nullptr, linkedTempPath, linkedDatabasePath, quint64(2));
+		const auto recorded = AcceptedFingerprint(*linked, destination);
+		CHECK(recorded == std::optional<uint64>(fingerprint));
+		CHECK(Intro::details::CommitSelectedServer(*options, pin, nullptr,
+												   recorded));
+		CHECK(linked->writeMtpConfig(true));
+	};
+	confirmAndCommit(replacementPin);
+	confirmAndCommit(sourcePin);
+	confirmAndCommit(replacementPin);
 
 	const auto storedSource = ReadEnrollmentConfig(sourcePath, key);
 	const auto storedLinked = ReadEnrollmentConfig(linkedPath, key);
@@ -2448,8 +2466,26 @@ TEST_CASE(ConfirmedCopiedPinReplacementStoresOnlyTheNewAccountPin) {
 			CHECK(storedKey->fingerprint()
 				  == replacementPin.key->fingerprint());
 		}
-		CHECK(!storedLinked->dcOptions().hasInheritedPinTrust());
+		CHECK(storedLinked->dcOptions().hasInheritedPinTrust());
 	}
+}
+
+// A key confirmed on the server step is as unproven as a recorded one. A server
+// enrolled on first use keeps the plain mismatch error.
+TEST_CASE(OnlyAConfirmedServerKeyCommitKeepsMismatchesConfirmable) {
+	const auto pin = MakeEndpointRefreshPin("100.124.236.66");
+
+	auto firstUse = MTP::DcOptions(MTP::Environment::Production);
+	firstUse.constructUnenrolled();
+	CHECK(Intro::details::CommitSelectedServer(firstUse, pin, nullptr,
+											   uint64(0)));
+	CHECK(!firstUse.hasInheritedPinTrust());
+
+	auto confirmed = MTP::DcOptions(MTP::Environment::Production);
+	confirmed.constructUnenrolled();
+	CHECK(Intro::details::CommitSelectedServer(confirmed, pin, pin.key.get(),
+											   uint64(0)));
+	CHECK(confirmed.hasInheritedPinTrust());
 }
 
 TEST_CASE(AccountReuseRequiresMatchingEnvironmentUserAndServerPin) {

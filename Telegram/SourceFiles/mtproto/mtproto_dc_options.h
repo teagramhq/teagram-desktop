@@ -245,6 +245,10 @@ public:
 	// without copying auth keys or session authorization.
 	[[nodiscard]] bool
 	setCustomServerFromExistingAccount(const CustomServer &server);
+	// Commit a server whose changed key the user confirmed. Records the same
+	// trust as a copied pin, so another change before sign-in can be confirmed.
+	[[nodiscard]] bool
+	setCustomServerAfterKeyConfirmation(const CustomServer &server);
 	[[nodiscard]] bool hasInheritedPinTrust() const;
 	[[nodiscard]] bool
 	refreshCustomServerEndpoint(const CustomServer &original,
@@ -285,6 +289,7 @@ private:
 	enum class CustomServerAdoption {
 		Normal,
 		FromExistingAccount,
+		AfterKeyConfirmation,
 	};
 	[[nodiscard]] bool setCustomServer(const CustomServer &server,
 									   CustomServerAdoption adoption);

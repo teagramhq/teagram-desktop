@@ -1280,7 +1280,9 @@ void ServerWidget::finishBinding(const MTP::ServerDiscoveryResult &result,
 	const auto previousWasUnenrolled = account().mtp().dcOptions().unenrolled();
 	if (!MTP::CommitServerEnrollment(
 			[&] {
-				if (!account().mtp().dcOptions().setCustomServer(server)) {
+				if (!details::CommitSelectedServer(account().mtp().dcOptions(),
+												   server, confirmedKey,
+												   reaccepted)) {
 					return false;
 				}
 				MTP::ReinitializeMainDcAfterServerReplacement(

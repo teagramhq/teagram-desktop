@@ -1653,6 +1653,11 @@ bool DcOptions::setCustomServerFromExistingAccount(const CustomServer &server) {
 	return setCustomServer(server, CustomServerAdoption::FromExistingAccount);
 }
 
+bool DcOptions::setCustomServerAfterKeyConfirmation(
+	const CustomServer &server) {
+	return setCustomServer(server, CustomServerAdoption::AfterKeyConfirmation);
+}
+
 bool DcOptions::setCustomServer(const CustomServer &server,
 								CustomServerAdoption adoption) {
 	const auto inheritsExistingPin
@@ -1716,7 +1721,9 @@ bool DcOptions::setCustomServer(const CustomServer &server,
 									   && (CustomServerIdentity(_customServer)
 										   == CustomServerIdentity(server));
 		applyCustomServerUnlocked(server, inheritsExistingPin);
-		_inheritedPinTrust = inheritsExistingPin || keepsInheritedPin;
+		_inheritedPinTrust
+			= inheritsExistingPin || keepsInheritedPin
+			  || (adoption == CustomServerAdoption::AfterKeyConfirmation);
 	}
 	// Main::Account::startMtp() writes the config to tdata on this, and
 	// that write is what puts the pinned key in the serialized blob.

@@ -188,6 +188,17 @@ struct SelectedServerKeyCheck {
 	};
 }
 
+// A confirmed or recorded key means the user accepted a server identity that
+// nothing has signed in under yet, so a later change must be confirmable too.
+[[nodiscard]] inline bool
+CommitSelectedServer(MTP::DcOptions &options, const MTP::CustomServer &selected,
+					 const MTP::details::RSAPublicKey *confirmed,
+					 std::optional<uint64> recorded) {
+	return (confirmed || recorded.value_or(0))
+			   ? options.setCustomServerAfterKeyConfirmation(selected)
+			   : options.setCustomServer(selected);
+}
+
 class ServerWidget final : public Step {
 public:
 	ServerWidget(
