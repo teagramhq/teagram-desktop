@@ -937,13 +937,17 @@ void Account::clearMtpAuthorizationFailureAsync(
 	if (_mapWriteSerial != mapSerialBefore) {
 		mapSerial = _mapWriteSerial;
 	}
-	auto removed = crl::guard(this, [=](bool cleared) mutable {
-		cleared = cleared && !cancellation->cancelled();
+	auto removed = crl::guard(this, [=](bool removedOnDisk) mutable {
+		const auto cleared = removedOnDisk && !cancellation->cancelled();
 		if (cleared) {
 			_mtpAuthorizationWriteFailed = false;
 		} else if (!cancellation->cancelled()) {
 			LOG(("Storage Error: could not clear the MTP authorization "
 				 "failure marker at %1.")
+					.arg(markerPaths));
+		} else if (removedOnDisk) {
+			LOG(("Storage Info: removed the MTP authorization failure marker "
+				 "at %1, but the clear was canceled.")
 					.arg(markerPaths));
 		}
 		done(cleared);

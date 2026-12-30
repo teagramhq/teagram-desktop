@@ -336,6 +336,15 @@ struct details::PendingSessionCreation final {
 			   || current == State::ClearingIntent
 			   || current == State::Published;
 	}
+	[[nodiscard]] QString skippedCompletionWriteReason() const {
+		return (state() == State::ResumingAfterRollback)
+				   ? u"session creation is resuming after a rollback, and its "
+					 "authorization snapshot persists this data if written"_q
+			   : (state() == State::RestoringIntent)
+				   ? u"session creation is ending and restoring the failure "
+					 "marker"_q
+				   : u"session creation has completed"_q;
+	}
 	[[nodiscard]] bool setWriteMtpDataOnCompletion(bool value) {
 		if (!canRecordCompletionWrite()) {
 			return false;
@@ -2018,8 +2027,9 @@ bool Account::startMtp(
 				local().writeMtpData();
 			} else if (!_pendingSessionCreation->setWriteMtpDataOnCompletion(
 						   true)) {
-				LOG(("MTP Info: skipped an MTP data write, the pending "
-					 "session creation is ending."));
+				LOG(("MTP Info: skipped an MTP data write, %1.")
+						.arg(_pendingSessionCreation
+								 ->skippedCompletionWriteReason()));
 			}
 			*writingKeys = false;
 		});
@@ -2038,8 +2048,9 @@ bool Account::startMtp(
 				local().writeMtpConfig();
 			} else if (!_pendingSessionCreation->setWriteMtpConfigOnCompletion(
 						   true)) {
-				LOG(("MTP Info: skipped an MTP config write, the pending "
-					 "session creation is ending."));
+				LOG(("MTP Info: skipped an MTP config write, %1.")
+						.arg(_pendingSessionCreation
+								 ->skippedCompletionWriteReason()));
 			}
 			*writingConfig = false;
 		});
@@ -2160,6 +2171,10 @@ bool Account::startMtp(
 					const auto strong = weak.get();
 					if (!strong || strong->_mtp.get() != instance
 						|| strong->_mtpGeneration != generation) {
+						LOG(("MTP Info: ignored a stored authorization restore "
+							 "result (committed: %1) for a replaced account or "
+							 "MTP instance.")
+								.arg(Logs::b(committed)));
 						return;
 					}
 					if (!committed) {

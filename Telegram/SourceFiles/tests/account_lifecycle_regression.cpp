@@ -23184,11 +23184,42 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 		|| account->sessionExists() || relogin->completed) {
 		return false;
 	}
-	Storage::details::ResumeWriteSchedulingForTest();
-	reloginWritesPaused = false;
-	if (!WaitForRegressionCondition(
-			[&] { return relogin->completed && bindingCleanup->completed; })
-		|| !relogin->succeeded || !bindingCleanup->succeeded
+	{
+		// A refused sign-in must not report the live attempt as failed.
+		ChannelSaveRequestCapture capture{
+			.instance = &account->mtp(),
+			.usernameSessionOnly = true,
+		};
+		const auto restoreRequestCapture = gsl::finally(
+			[previous = std::exchange(gChannelSaveRequestCapture, &capture)] {
+				gChannelSaveRequestCapture = previous;
+			});
+		auto introData = Intro::details::Data{
+			.controller = not_null<Window::Controller *>(primary),
+		};
+		auto step = Intro::details::UsernameWidget(
+			nullptr, account, not_null<Intro::details::Data *>(&introData));
+		step.startPendingForRegressionTest();
+		step.finishAuthenticationForRegressionTest(
+			RegressionUser(userId, true, QString()));
+		if (!FailUsernameSessionRequestForRegressionTest(capture, 0)
+			|| !step.pendingForRegressionTest()
+			|| !step.errorTextForRegressionTest().isEmpty()) {
+			return false;
+		}
+		Storage::details::ResumeWriteSchedulingForTest();
+		reloginWritesPaused = false;
+		if (!WaitForRegressionCondition([&] {
+				return relogin->completed && bindingCleanup->completed;
+			})) {
+			return false;
+		}
+		QCoreApplication::processEvents();
+		if (!step.errorTextForRegressionTest().isEmpty()) {
+			return false;
+		}
+	}
+	if (!relogin->succeeded || !bindingCleanup->succeeded
 		|| !account->sessionExists() || account->session().userId() != userId
 		|| account->local().checkServerCacheBinding(
 			   RegressionServerKey()->fingerprint(), userId.bare)

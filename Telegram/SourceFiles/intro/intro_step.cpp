@@ -359,6 +359,24 @@ void Step::createSession(
 			showError(rpl::single(Lang::Hard::ServerError()));
 		}
 	});
+	if (account->pendingSessionUserId()) {
+		LOG(("MTP Info: refused a sign-in while another session creation "
+			 "is pending."));
+		// The step that started that attempt may be gone, so report its
+		// failure here too.
+		account->pendingSessionCleared() | rpl::take(1)
+			| rpl::on_next(
+				[=] {
+					crl::on_main(this, [=] {
+						const auto strong = weakAccount.get();
+						if (!strong || !strong->sessionExists()) {
+							showSessionError();
+						}
+					});
+				},
+				lifetime());
+		return;
+	}
 	account->createSessionAsync(
 		user, std::move(settings),
 		[=, photo = std::move(photo)](bool created) mutable {
