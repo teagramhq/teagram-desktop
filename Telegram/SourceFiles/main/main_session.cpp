@@ -183,6 +183,18 @@ Session::Session(
 , _saveSettingsTimer([=] { saveSettings(); }) {
 	Expects(_settings != nullptr);
 
+	_usesCustomServerForPeerBadge.store(
+		_account->mtp().dcOptions().hasCustomServer(),
+		std::memory_order_relaxed);
+	_account->mtp().dcOptions().changed()
+		| rpl::on_next(
+			[=] {
+				_usesCustomServerForPeerBadge.store(
+					_account->mtp().dcOptions().hasCustomServer(),
+					std::memory_order_relaxed);
+			},
+			_lifetime);
+
 	_api->instance().setUserPhone(_user->phone());
 
 	// Load current userpic and keep it loaded.

@@ -50,6 +50,28 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number || '' }}
         run: |
           set -euo pipefail
+          # Cancels each run ID, one per line. A run that finished after it was
+          # listed answers 409; nothing is left to cancel.
+          cancel_runs() {
+            local workflow="$1" run_ids="$2" run_id cancel_output
+            while IFS= read -r run_id; do
+              [[ -n "$run_id" ]] || continue
+              if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+                echo "::error::Unexpected run ID from GitHub: $run_id"
+                exit 1
+              fi
+              echo "Cancelling $workflow run $run_id"
+              if ! cancel_output="$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" 2>&1)"; then
+                if [[ "$cancel_output" != *"(HTTP 409)"* ]]; then
+                  printf '%s\n' "$cancel_output" >&2
+                  echo "::error::$workflow run $run_id could not be cancelled."
+                  exit 1
+                fi
+                echo "$workflow run $run_id already finished."
+              fi
+            done <<< "$run_ids"
+          }
+
           if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
             pull_request_mergeable() {
               jq -r 'if .mergeable == true then "true" elif .mergeable == false then "false" else "unknown" end' <<< "$1"
@@ -98,10 +120,14 @@ jobs:
                   break
                 fi
 
-                runs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
+                run_ids="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
                   -f event=pull_request -f branch="$head_ref" -F per_page=100 \
-                  | jq -c --arg repo "$GITHUB_REPOSITORY" \
-                    '[.workflow_runs[] | select(.head_repository.full_name == $repo and .status != "completed")]')"
+                  | jq -r --arg repo "$GITHUB_REPOSITORY" \
+                    '.workflow_runs[] | select(.head_repository.full_name == $repo and .status != "completed") | .id')"
+                fixture_run_ids="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/macos_updater_fixtures.yml/runs" \
+                  -f event=pull_request -f branch="$head_ref" -F per_page=100 \
+                  | jq -r --arg repo "$GITHUB_REPOSITORY" \
+                    '.workflow_runs[] | select(.head_repository.full_name == $repo and .status != "completed") | .id')"
                 if ! latest_pull_request="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number")"; then
                   echo "::error::Could not re-read PR $pr_number after listing its MacOS. runs."
                   exit 1
@@ -123,24 +149,9 @@ jobs:
                   break
                 fi
 
-                active_runs="$(jq -c '.[]' <<< "$runs")"
-                while IFS= read -r run; do
-                  [[ -n "$run" ]] || continue
-                  run_id="$(jq -r '.id // ""' <<< "$run")"
-                  if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
-                    echo "::error::Unexpected run ID from GitHub: $run_id"
-                    exit 1
-                  fi
-                  echo "Cancelling MacOS. run $run_id for conflicted PR $pr_number."
-                  if ! cancel_output="$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" 2>&1)"; then
-                    if [[ "$cancel_output" != *"(HTTP 409)"* ]]; then
-                      printf '%s\n' "$cancel_output" >&2
-                      echo "::error::MacOS. run $run_id could not be cancelled."
-                      exit 1
-                    fi
-                    echo "MacOS. run $run_id already finished."
-                  fi
-                done <<< "$active_runs"
+                echo "PR $pr_number is conflicted; cancelling its unfinished macOS runs."
+                cancel_runs 'MacOS.' "$run_ids"
+                cancel_runs 'MacOS updater fixtures.' "$fixture_run_ids"
 
                 if ! latest_pull_request="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number")"; then
                   echo "::error::Could not re-read PR $pr_number before removing its approval."
@@ -217,25 +228,15 @@ jobs:
           runs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/mac.yml/runs" \
             -f event=pull_request -f branch="$HEAD_REF" -F per_page=100 \
             | jq -c --arg repo "$HEAD_REPOSITORY" '[.workflow_runs[] | select(.head_repository.full_name == $repo)]')"
+          fixture_runs="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/macos_updater_fixtures.yml/runs" \
+            -f event=pull_request -f branch="$HEAD_REF" -F per_page=100 \
+            | jq -c --arg repo "$HEAD_REPOSITORY" '[.workflow_runs[] | select(.head_repository.full_name == $repo)]')"
           stale_run_ids="$(jq -r --arg sha "$HEAD_SHA" \
             '.[] | select(.status != "completed" and .head_sha != $sha) | .id' <<< "$runs")"
-          while IFS= read -r run_id; do
-            [[ -n "$run_id" ]] || continue
-            if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
-              echo "::error::Unexpected run ID from GitHub: $run_id"
-              exit 1
-            fi
-            echo "Cancelling MacOS. run $run_id"
-            if ! cancel_output="$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/cancel" 2>&1)"; then
-              # A run that finished after the listing answers 409; nothing is left to cancel.
-              if [[ "$cancel_output" != *"(HTTP 409)"* ]]; then
-                printf '%s\n' "$cancel_output" >&2
-                echo "::error::MacOS. run $run_id could not be cancelled."
-                exit 1
-              fi
-              echo "MacOS. run $run_id already finished."
-            fi
-          done <<< "$stale_run_ids"
+          stale_fixture_run_ids="$(jq -r --arg sha "$HEAD_SHA" \
+            '.[] | select(.status != "completed" and .head_sha != $sha) | .id' <<< "$fixture_runs")"
+          cancel_runs 'MacOS.' "$stale_run_ids"
+          cancel_runs 'MacOS updater fixtures.' "$stale_fixture_run_ids"
 
           # Keep macos-build only when its MacOS job runs at the current head; a run
           # started by any other label skips that job.
