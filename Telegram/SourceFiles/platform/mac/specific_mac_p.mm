@@ -42,6 +42,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <IOKit/IOKitLib.h>
 #include <IOKit/hidsystem/ev_keymap.h>
 
+// Needs QImage, so it goes after the Qt headers.
+#include "base/platform/base_platform_custom_app_icon.h"
+
 using Platform::Q2NSString;
 using Platform::NS2QString;
 
@@ -271,55 +274,114 @@ bool SetApplicationIcon(const QImage &image) {
 }
 
 #ifndef OS_MAC_STORE
-std::optional<bool> UpdateApplicationBundleIcon(
-		Core::TeagramIconChoice choice,
-		bool fileIconOwned,
-		bool roundIconActive) {
+namespace {
+
+[[nodiscard]] NSString *BundleCustomIconPath() {
+	return [[[NSBundle mainBundle] bundlePath]
+		stringByAppendingPathComponent:@"Icon\r"];
+}
+
+[[nodiscard]] Core::TeagramIconDigest BundleCustomIconDigest() {
+	NSString *icon = BundleCustomIconPath();
+	if (![[NSFileManager defaultManager] fileExistsAtPath:icon]) {
+		return Core::TeagramIconDigest::Absent();
+	}
+	const auto digest = base::Platform::CurrentCustomAppIconDigest();
+	return Core::TeagramIconDigest::Present(digest.value_or(0));
+}
+
+} // namespace
+
+QString ApplicationBundleIconPath() {
+	@autoreleasepool {
+		return NS2QString(BundleCustomIconPath());
+	}
+}
+
+Core::TeagramIconDigest ApplicationBundleIconDigest() {
+	@autoreleasepool {
+		return BundleCustomIconDigest();
+	}
+}
+
+bool ApplicationBundleIconAccessAllowed() {
+	return Core::MacProtectedPath::DispatchCustomAppIconIfAllowed(
+		QString(), "platform.teagram-icon.state", [] {});
+}
+
+Core::TeagramIconBundleUpdate
+UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
+							Core::TeagramIconFileState written,
+							bool roundIconActive, bool picked,
+							Core::TeagramIconDigest current,
+							std::optional<Core::TeagramIconFileStamp> read) {
 	const auto bundlePath = [[NSBundle mainBundle] bundlePath];
 	const auto writable = [[NSFileManager defaultManager]
 		isWritableFileAtPath:bundlePath];
+	const auto choice = stored.value_or(Core::kDefaultTeagramIconChoice);
+	const auto wrote = (written.verification()
+						!= Core::TeagramIconFileVerification::NothingWritten);
+	// Nothing to check without a choice or an earlier write.
+	const auto check = !picked && !roundIconActive && (stored || wrote);
+	auto ownership = check ? Core::TeagramFileIconOwnership(current, written)
+						   : Core::FileIconOwnership::Teagram;
+	const auto upToDate
+		= check && stored
+		  && Core::IsTeagramFileIconUpToDate(current, written, *stored);
 	const auto action = Core::TeagramIconFileActionForChoice(
-		choice,
-		writable,
-		fileIconOwned,
-		roundIconActive);
+		stored, writable, wrote, roundIconActive, ownership, picked, upToDate);
 	auto result = QString();
-	auto ownershipChange = std::optional<bool>();
+	auto outcome = Core::TeagramIconWriteOutcome::NotApplied;
 	if (roundIconActive) {
 		result = u"skipped-round-icon"_q;
 	} else if (!writable) {
 		result = u"skipped-unwritable"_q;
 	} else if (action == Core::TeagramIconFileAction::Skip) {
-		result = u"skipped-unowned"_q;
+		using Ownership = Core::FileIconOwnership;
+		result = upToDate							 ? u"skipped-current"_q
+				 : (ownership == Ownership::Unknown) ? u"skipped-unverified"_q
+				 : (ownership == Ownership::Foreign) ? u"skipped-foreign"_q
+													 : u"skipped-unowned"_q;
 	} else {
+		const auto write = [&] {
+			if (action == Core::TeagramIconFileAction::Set) {
+				const auto image = Core::RenderTeagramIconImage(choice);
+				auto *native = Q2NSImage(image);
+				if (!native) {
+					result = u"image-conversion-failed"_q;
+					return;
+				}
+				[native setSize:NSMakeSize(512, 512)];
+				const auto applied =
+					[[NSWorkspace sharedWorkspace] setIcon:native
+												   forFile:bundlePath
+												   options:0];
+				result = applied ? u"set"_q : u"set-failed"_q;
+				if (applied) {
+					outcome = Core::TeagramIconWriteOutcome::Applied;
+				}
+			} else {
+				const auto applied =
+					[[NSWorkspace sharedWorkspace] setIcon:nil
+												   forFile:bundlePath
+												   options:0];
+				result = applied ? u"cleared"_q : u"clear-failed"_q;
+				if (applied) {
+					outcome = Core::TeagramIconWriteOutcome::Applied;
+				}
+			}
+		};
 		const auto dispatched
 			= Core::MacProtectedPath::DispatchCustomAppIconIfAllowed(
 				QString(), "platform.teagram-icon", [&] {
-					if (action == Core::TeagramIconFileAction::Set) {
-						const auto image = Core::RenderTeagramIconImage(choice);
-						auto *native = Q2NSImage(image);
-						if (!native) {
-							result = u"image-conversion-failed"_q;
-							return;
-						}
-						[native setSize:NSMakeSize(512, 512)];
-						const auto applied = [[NSWorkspace sharedWorkspace]
-							setIcon:native
-							forFile:bundlePath
-							options:0];
-						result = applied ? u"set"_q : u"set-failed"_q;
-						if (applied) {
-							ownershipChange = true;
-						}
-					} else {
-						const auto applied = [[NSWorkspace sharedWorkspace]
-							setIcon:nil
-							forFile:bundlePath
-							options:0];
-						result = applied ? u"cleared"_q : u"clear-failed"_q;
-						if (applied) {
-							ownershipChange = false;
-						}
+					const auto stamp = [] {
+						return Core::ReadTeagramIconFileStamp(
+							NS2QString(BundleCustomIconPath()));
+					};
+					if (!Core::WriteTeagramFileIconIfUnchanged(read, stamp,
+															   write)) {
+						result = u"skipped-changed"_q;
+						outcome = Core::TeagramIconWriteOutcome::Changed;
 					}
 				});
 		if (!dispatched) {
@@ -329,7 +391,7 @@ std::optional<bool> UpdateApplicationBundleIcon(
 	LOG(("Teagram icon file: choice=%1 result=%2")
 		.arg(static_cast<int>(choice))
 		.arg(result));
-	return ownershipChange;
+	return Core::TeagramIconBundleUpdateAfter(action, outcome, ownership);
 }
 #endif // OS_MAC_STORE
 
