@@ -1707,8 +1707,9 @@ void Account::destroySession(DestroyReason reason) {
 }
 
 void Account::endStoredSessionRestore() {
-	if (std::exchange(_storedSessionRestorePending, false)
-		&& !sessionExists()) {
+	// WHY: teardown during publication gets here with the session still set.
+	// A successful restore clears the flag without this.
+	if (std::exchange(_storedSessionRestorePending, false)) {
 		Core::DiscardIndexedStartLinks();
 	}
 }

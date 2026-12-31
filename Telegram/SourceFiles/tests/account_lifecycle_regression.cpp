@@ -4273,7 +4273,8 @@ RestartDomain(Main::Domain &domain,
 	return domain.accounts().size() == 1;
 }
 
-[[nodiscard]] bool ResetDuringRestoreDropsIndexedStartLink() {
+[[nodiscard]] bool
+ResetDuringRestoreDropsIndexedStartLink(bool duringPublication) {
 	auto &app = Core::App();
 	auto &domain = app.domain();
 	if (!domain.started() || domain.accounts().size() != 1
@@ -4355,12 +4356,52 @@ RestartDomain(Main::Domain &domain,
 	if (cRefStartUrls() != QList<QUrl>{indexed, unindexed}) {
 		return failed("the links did not wait for the restore.");
 	}
+	const auto fingerprint = RegressionServerKey()->fingerprint();
+	if (duringPublication) {
+		auto reset = false;
+		auto kept = false;
+		auto publication = rpl::lifetime();
+		account->sessionValue() | rpl::filter([](Main::Session *session) {
+			return session != nullptr;
+		}) | rpl::take(1)
+			| rpl::on_next(
+				[&](Main::Session *) {
+					AccountLifecycleRegressionAccess::resetAuthorizationKeys(
+						*account);
+					kept = cRefStartUrls().contains(indexed);
+					reset = true;
+				},
+				publication);
+		base::take(release)();
+		if (!WaitForRegressionCondition([&] {
+				Storage::details::SettleWritesForTest();
+				return reset && !account->sessionCreationPending()
+					   && !account->authorizationResetPending();
+			})) {
+			return failed("the publication was not reset.");
+		}
+		if (kept) {
+			return failed("the reset kept a link to the published restore.");
+		}
+		const auto binding = Storage::ServerCacheBinding{
+			.fingerprintKnown = true,
+			.fingerprint = fingerprint,
+			.userIdKnown = true,
+			.userId = firstUserId.bare,
+		};
+		if (!Main::details::CommitServerForget(&account->local(), binding,
+											   [] {})
+			|| !RestartDomain(domain)) {
+			return failed("could not clear the publication fixture.");
+		}
+		return domain.accounts().size() == 1
+			   && !domain.accounts().front().account->sessionExists();
+	}
 	account->forcedLogOut();
 	if (cRefStartUrls().contains(indexed)) {
 		return failed("the reset kept a link to the cancelled restore.");
 	}
 	base::take(release)();
-	const auto fingerprint = RegressionServerKey()->fingerprint();
 	const auto nextUserId = UserId(54575);
 	if (!WaitForRegressionCondition([&] {
 			Storage::details::SettleWritesForTest();
@@ -24395,7 +24436,8 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	nativeLifecycleResults->StartCase("signup-invite-pending-restore");
 	const auto signupInviteRestorePassed
 		= IndexedStartLinkWaitsForEveryRestore()
-		  && ResetDuringRestoreDropsIndexedStartLink()
+		  && ResetDuringRestoreDropsIndexedStartLink(true)
+		  && ResetDuringRestoreDropsIndexedStartLink(false)
 		  && SignupInviteSkipsRestoringAccount()
 		  && NewSlotSignInDuringSessionRestore()
 		  && LaterLoginSurvivesFailedRestore(false)
