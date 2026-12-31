@@ -2595,9 +2595,8 @@ TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto dataName = u"reenrollment"_q;
 	const auto tdataPath = directory.path() + u"/tdata/"_q;
@@ -2609,14 +2608,8 @@ TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 	auto config = MakeEnrollmentConfig();
 	CHECK(config->dcOptions().markAuthorized(2));
 	auto account = std::make_unique<Storage::Account>(
-		basePath,
-		key,
-		std::move(config),
-		false,
-		[serialized] { return serialized; },
-		nullptr,
-		nullptr,
-		tempPath,
+		basePath, key, std::move(config), false,
+		[serialized] { return serialized; }, nullptr, nullptr, tempPath,
 		databasePath);
 	CHECK(account->writeMtpConfig(true));
 	CHECK(account->writeMtpData(true));
@@ -2640,12 +2633,8 @@ TEST_CASE(ServerReenrollmentWipeRemovesFutureStores) {
 
 	auto restored = QByteArray();
 	auto restarted = MakeEnrollmentStorageAccount(
-		basePath,
-		key,
-		[] { return QByteArray(); },
-		[&](const QByteArray &value) { restored = value; },
-		nullptr,
-		tempPath,
+		basePath, key, [] { return QByteArray(); },
+		[&](const QByteArray &value) { restored = value; }, nullptr, tempPath,
 		databasePath);
 	restarted->readMtpDataForTest();
 	CHECK(restored.isEmpty());
@@ -3023,9 +3012,8 @@ TEST_CASE(ServerReenrollmentWipePreservesOtherAccountsLegacyStore) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto tdataPath = directory.path() + u"/tdata/"_q;
 	const auto accountAPath = tdataPath + u"account_a/"_q;
@@ -3034,8 +3022,8 @@ TEST_CASE(ServerReenrollmentWipePreservesOtherAccountsLegacyStore) {
 	const auto accountBPath = tdataPath + u"account_b/"_q;
 	const auto tempBPath = tdataPath + u"temp_account_b/"_q;
 	const auto databaseBPath = tdataPath + u"user_account_b/"_q;
-	const auto legacyStorePath = tdataPath
-		+ u"tdld/account_b/future/messages"_q;
+	const auto legacyStorePath
+		= tdataPath + u"tdld/account_b/future/messages"_q;
 	CHECK(QDir().mkpath(tdataPath + u"tdld/account_b/future"_q));
 	QFile legacyStore(legacyStorePath);
 	CHECK(legacyStore.open(QIODevice::WriteOnly));
@@ -3044,28 +3032,16 @@ TEST_CASE(ServerReenrollmentWipePreservesOtherAccountsLegacyStore) {
 
 	const auto key = MakeEnrollmentStorageKey();
 	auto accountB = MakeEnrollmentStorageAccount(
-		accountBPath,
-		key,
-		nullptr,
-		nullptr,
-		nullptr,
-		tempBPath,
-		databaseBPath);
+		accountBPath, key, nullptr, nullptr, nullptr, tempBPath, databaseBPath);
 	CHECK(accountB != nullptr);
 	CHECK(QDir().mkpath(databaseBPath + u"future"_q));
 
 	auto config = MakeEnrollmentConfig();
 	CHECK(config->dcOptions().markAuthorized(2));
 	auto accountA = std::make_unique<Storage::Account>(
-		accountAPath,
-		key,
-		std::move(config),
-		false,
-		[] { return QByteArray("account-a-server-auth-key"); },
-		nullptr,
-		nullptr,
-		tempAPath,
-		databaseAPath);
+		accountAPath, key, std::move(config), false,
+		[] { return QByteArray("account-a-server-auth-key"); }, nullptr,
+		nullptr, tempAPath, databaseAPath);
 	CHECK(accountA->writeMtpConfig(true));
 	CHECK(accountA->writeMtpData(true));
 	CHECK(accountA->writeServerReenrollmentTombstone());
@@ -3074,9 +3050,8 @@ TEST_CASE(ServerReenrollmentWipePreservesOtherAccountsLegacyStore) {
 	CHECK(QFile::exists(legacyStorePath));
 	QFile preservedLegacyStore(legacyStorePath);
 	CHECK(preservedLegacyStore.open(QIODevice::ReadOnly));
-	CHECK_EQ(
-		preservedLegacyStore.readAll(),
-		QByteArray("account-b-server-scoped"));
+	CHECK_EQ(preservedLegacyStore.readAll(),
+			 QByteArray("account-b-server-scoped"));
 	CHECK(QDir(databaseBPath).exists());
 }
 
@@ -3086,9 +3061,8 @@ TEST_CASE(ServerReenrollmentStartupEntersEnrollment) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto basePath = directory.path() + u"/account/"_q;
 	const auto key = MakeEnrollmentStorageKey();
@@ -3096,10 +3070,7 @@ TEST_CASE(ServerReenrollmentStartupEntersEnrollment) {
 	CHECK(config->dcOptions().markAuthorized(2));
 	{
 		auto account = std::make_unique<Storage::Account>(
-			basePath,
-			key,
-			std::move(config),
-			false,
+			basePath, key, std::move(config), false,
 			[] { return QByteArray("old-server-auth-key"); });
 		CHECK(account->writeMtpConfig(true));
 		CHECK(account->writeMtpData(true));
@@ -3250,21 +3221,17 @@ TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 
 	const auto previousWorkingDir = QDir::currentPath();
 	QDir::setCurrent(directory.path());
-	const auto restoreWorkingDir = gsl::finally([&] {
-		QDir::setCurrent(previousWorkingDir);
-	});
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	const auto dataName = u"reenrollment"_q;
 	const auto tdataPath = directory.path() + u"/tdata/"_q;
-	const auto activeDatabasePath = Main::Account::storageDatabasePathForTest(
-		dataName,
-		0);
-	const auto pendingBasePath = Main::Account::storageBasePathForTest(
-		dataName,
-		1);
-	const auto pendingTempPath = Main::Account::storageTempPathForTest(
-		dataName,
-		1);
+	const auto activeDatabasePath
+		= Main::Account::storageDatabasePathForTest(dataName, 0);
+	const auto pendingBasePath
+		= Main::Account::storageBasePathForTest(dataName, 1);
+	const auto pendingTempPath
+		= Main::Account::storageTempPathForTest(dataName, 1);
 	const auto pendingDatabasePath
 		= Main::Account::storageDatabasePathForTest(dataName, 1);
 	const auto key = MakeEnrollmentStorageKey();
@@ -3274,16 +3241,9 @@ TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 	auto config = MakeEnrollmentConfig();
 	CHECK(config->dcOptions().markAuthorized(2));
 	auto pending = std::make_unique<Storage::Account>(
-		pendingBasePath,
-		key,
-		std::move(config),
-		false,
-		[] { return QByteArray("pending-server-auth-key"); },
-		nullptr,
-		nullptr,
-		pendingTempPath,
-		pendingDatabasePath,
-		Storage::FileKey(2));
+		pendingBasePath, key, std::move(config), false,
+		[] { return QByteArray("pending-server-auth-key"); }, nullptr, nullptr,
+		pendingTempPath, pendingDatabasePath, Storage::FileKey(2));
 	CHECK(pending->writeMtpConfig(true));
 	CHECK(pending->writeMtpData(true));
 	CHECK(pending->writeServerReenrollmentTombstone());
