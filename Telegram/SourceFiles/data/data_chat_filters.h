@@ -157,7 +157,6 @@ public:
 
 	void load();
 	void reload();
-	// Drops a request that paused MTP refused and asks again.
 	void loadAfterResume();
 	void apply(const MTPUpdate &update);
 	void set(ChatFilter filter);

@@ -1448,7 +1448,6 @@ void Application::checkStartUrls() {
 		&& _lastActivePrimaryWindow->account().storedSessionRestorePending()) {
 		return;
 	}
-	// The `acc=` link that waits for its account and all that follows it.
 	auto held = QList<QUrl>();
 	if (!Core::App().passcodeLocked()) {
 		// Accounts move in the `acc=` order while their sessions restore.
@@ -1492,7 +1491,6 @@ void Application::checkStartUrls() {
 			}
 		}
 		if (waiting) {
-			// Queued while the earlier links ran, so after the waiting one.
 			held += base::take(cRefStartUrls());
 		}
 		cRefStartUrls() = kept + cRefStartUrls();

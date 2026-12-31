@@ -298,7 +298,6 @@ Session::Session(
 			| rpl::on_next(
 				[this, requestInitialData] {
 					requestInitialData();
-					// Their owners already asked and paused MTP refused.
 					data().chatsFilters().loadAfterResume();
 					data().stories().loadAfterResume();
 					_api->reactionsNotifySettings().reloadAfterResume();
