@@ -146,6 +146,8 @@ public:
 	Application &operator=(const Application &other) = delete;
 	~Application();
 
+	friend void DiscardIndexedStartLinks();
+
 	void run();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void createPrimaryWindowForLifecycleRegression();

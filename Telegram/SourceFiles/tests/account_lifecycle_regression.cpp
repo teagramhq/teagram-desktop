@@ -229,6 +229,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QAction>
 #include <QtGui/QClipboard>
 #include <QtGui/QCursor>
+#include <QtGui/QFileOpenEvent>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QKeySequence>
@@ -4351,13 +4352,13 @@ ResetDuringRestoreDropsIndexedStartLink(bool duringPublication) {
 		= QUrl(u"tg://resolve?domain=lifecycle_reset_lookup&acc=1"_q);
 	const auto unindexed
 		= QUrl(u"tg://resolve?domain=lifecycle_next_user_lookup"_q);
-	cRefStartUrls() << indexed << unindexed;
-	app.checkStartUrls();
-	if (cRefStartUrls() != QList<QUrl>{indexed, unindexed}) {
-		return failed("the links did not wait for the restore.");
-	}
 	const auto fingerprint = RegressionServerKey()->fingerprint();
 	if (duringPublication) {
+		cRefStartUrls() << indexed << unindexed;
+		app.checkStartUrls();
+		if (cRefStartUrls() != QList<QUrl>{indexed, unindexed}) {
+			return failed("the links did not wait for the restore.");
+		}
 		auto reset = false;
 		auto kept = false;
 		auto publication = rpl::lifetime();
@@ -4397,8 +4398,13 @@ ResetDuringRestoreDropsIndexedStartLink(bool duringPublication) {
 		return domain.accounts().size() == 1
 			   && !domain.accounts().front().account->sessionExists();
 	}
+	for (const auto &url : {indexed, unindexed}) {
+		auto event = QFileOpenEvent(url);
+		QCoreApplication::sendEvent(QCoreApplication::instance(), &event);
+	}
 	account->forcedLogOut();
-	if (cRefStartUrls().contains(indexed)) {
+	QCoreApplication::processEvents();
+	if (cRefStartUrls() != QList<QUrl>{unindexed}) {
 		return failed("the reset kept a link to the cancelled restore.");
 	}
 	base::take(release)();

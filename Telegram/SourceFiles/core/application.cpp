@@ -1431,13 +1431,20 @@ bool Application::canApplyLangPackWithoutRestart() const {
 }
 
 void DiscardIndexedStartLinks() {
-	auto kept = QList<QUrl>();
-	for (const auto &url : std::as_const(cRefStartUrls())) {
-		if (!HasAccountIndex(TryConvertUrlToLocal(url.toString()))) {
-			kept.push_back(url);
-		}
+	const auto discard = [](QList<QUrl> &urls) {
+		urls.erase(
+			ranges::remove_if(urls,
+							  [](const QUrl &url) {
+								  return HasAccountIndex(
+									  TryConvertUrlToLocal(url.toString()));
+							  }),
+			urls.end());
+	};
+	discard(cRefStartUrls());
+	if (IsAppLaunched()) {
+		// File-open links wait here until the queued transfer.
+		discard(App()._urlsToOpen);
 	}
-	cRefStartUrls() = kept;
 }
 
 void Application::checkStartUrls() {
