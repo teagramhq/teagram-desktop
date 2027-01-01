@@ -151,6 +151,8 @@ private:
   static void showPasscodeSaveFailure();
   // The body of scheduleWriteAccounts(), in a header for the unit target.
   template <typename RunAsync> void scheduleWriteAccountsOn(RunAsync runAsync);
+  // The shutdown save in finish(), also in that header.
+  void flushUnsavedAccounts();
   static void showAccountsSaveFailure();
   void watchSession(not_null<Account *> account);
   void checkForLastProductionConfig(not_null<Main::Account *> account);
@@ -172,6 +174,8 @@ private:
   std::shared_ptr<std::optional<bool>> _linkedMarkerExisted;
   bool _writeAccountsScheduled = false;
   bool _writeAccountsAgain = false;
+  // Only a write that reached the disk clears this.
+  bool _accountsUnsaved = false;
 
   rpl::event_stream<Session *> _activeSessions;
 

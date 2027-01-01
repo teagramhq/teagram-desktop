@@ -1001,6 +1001,9 @@ struct DomainTestAccess {
 	static void scheduleWriteAccounts(Domain &domain, RunAsync runAsync) {
 		domain.scheduleWriteAccountsOn(std::move(runAsync));
 	}
+	static void flushUnsavedAccounts(Domain &domain) {
+		domain.flushUnsavedAccounts();
+	}
 	template <typename App>
 	static void removePasscodeIfEmptyAfterStarting(Domain &domain, App &app) {
 		domain._active = domain.accounts().front().account.get();
@@ -2187,6 +2190,97 @@ TEST_CASE(ShutdownAccountsFlushFailurePersistsAMarker) {
 		CHECK(!QFile::exists(markerPath));
 	}
 	Storage::details::Sync();
+}
+
+TEST_CASE(ShutdownSavesTheAccountAfterAFailedAsyncWrite) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-write-failed-then-quit"_q;
+	const auto keyPath
+		= QDir(directory.path()).filePath(u"tdata/key_"_q + dataName);
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+			QFile::remove(keyPath + suffix);
+			CHECK(QDir().mkpath(keyPath + suffix));
+		}
+		domain.accountAddedInStorage({
+			.index = 1,
+			.account = std::make_unique<Main::Account>(&domain, dataName, 1),
+		});
+		auto workers = std::vector<Fn<void()>>();
+		Main::DomainTestAccess::scheduleWriteAccounts(
+			domain,
+			[&](Fn<void()> task) { workers.push_back(std::move(task)); });
+		CHECK(ProcessEventsUntil([&] { return workers.size() == 1; }));
+		if (workers.size() != 1) {
+			return;
+		}
+		std::thread(base::take(workers[0])).join();
+		auto completed = false;
+		crl::on_main([&] { completed = true; });
+		CHECK(ProcessEventsUntil([&] { return completed; }));
+
+		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
+			CHECK(QDir(keyPath + suffix).removeRecursively());
+		}
+		Main::DomainTestAccess::flushUnsavedAccounts(domain);
+	}
+	Storage::details::Sync();
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start(QByteArray())
+		  == Storage::StartResult::Success);
+	CHECK_EQ(int(restarted.accounts().size()), 2);
+}
+
+// A superseded write reports no failure, but it has not saved anything.
+TEST_CASE(ShutdownSavesTheAccountAfterASupersededAsyncWrite) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"accounts-write-superseded-then-quit"_q;
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		domain.accountAddedInStorage({
+			.index = 1,
+			.account = std::make_unique<Main::Account>(&domain, dataName, 1),
+		});
+		auto workers = std::vector<Fn<void()>>();
+		Main::DomainTestAccess::scheduleWriteAccounts(
+			domain,
+			[&](Fn<void()> task) { workers.push_back(std::move(task)); });
+		CHECK(ProcessEventsUntil([&] { return workers.size() == 1; }));
+		if (workers.size() != 1) {
+			return;
+		}
+		// Stands in for a newer save that has not committed before the quit.
+		[[maybe_unused]] const auto newer
+			= domain.local().prepareAccountsWrite();
+		std::thread(base::take(workers[0])).join();
+		auto completed = false;
+		crl::on_main([&] { completed = true; });
+		CHECK(ProcessEventsUntil([&] { return completed; }));
+
+		Main::DomainTestAccess::flushUnsavedAccounts(domain);
+	}
+	Storage::details::Sync();
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start(QByteArray())
+		  == Storage::StartResult::Success);
+	CHECK_EQ(int(restarted.accounts().size()), 2);
 }
 
 TEST_CASE(FailedPasscodeRemovalAtLastLogoutKeepsTheLockAndLogsWhy) {

@@ -14,6 +14,7 @@ namespace Main {
 
 template <typename RunAsync>
 void Domain::scheduleWriteAccountsOn(RunAsync runAsync) {
+	_accountsUnsaved = true;
 	if (_writeAccountsScheduled) {
 		_writeAccountsAgain = true;
 		return;
@@ -25,10 +26,10 @@ void Domain::scheduleWriteAccountsOn(RunAsync runAsync) {
 			_writeAccountsAgain = false;
 			return;
 		}
+		const auto snapshot = _local->prepareAccountsWrite();
 		details::ScheduleDomainAccountsWrite(
 			this, runAsync,
-			details::MakeAsyncAccountsWriteSnapshotAdapter(
-				*_local, _local->prepareAccountsWrite()),
+			details::MakeAsyncAccountsWriteSnapshotAdapter(*_local, snapshot),
 			[=](int attempt) {
 				LOG(("App Error: could not write accounts list (attempt "
 					 "%1).")
@@ -46,10 +47,42 @@ void Domain::scheduleWriteAccountsOn(RunAsync runAsync) {
 				if (_writeAccountsAgain) {
 					_writeAccountsAgain = false;
 					scheduleWriteAccountsOn(runAsync);
+				} else if (succeeded && snapshot.isLatest()) {
+					// A superseded write also succeeds without saving.
+					_accountsUnsaved = false;
 				}
 			});
 	};
 	crl::on_main(this, [=] { _local->runAfterPasscodeChange(write); });
+}
+
+inline void Domain::flushUnsavedAccounts() {
+	if (_accounts.empty() || !_accountsUnsaved) {
+		return;
+	}
+	const auto flushed = details::FlushPendingAccountsWriteBeforeFinish(
+		true, *_local,
+		[](int attempt) {
+			LOG(("App Error: could not write accounts list before shutdown "
+				 "(attempt %1).")
+					.arg(attempt));
+		},
+		[] {
+			LOG(("App Error: could not persist accounts save failure "
+				 "marker."));
+		});
+	if (!flushed) {
+		auto indexes = QString();
+		for (const auto &entry : _accounts) {
+			if (!indexes.isEmpty()) {
+				indexes += u", "_q;
+			}
+			indexes += QString::number(entry.index);
+		}
+		LOG(("App Error: could not flush accounts list before shutdown; "
+			 "account indexes in the failed snapshot: %1.")
+				.arg(indexes));
+	}
 }
 
 } // namespace Main

@@ -87,35 +87,10 @@ void Domain::finish() {
 	if (started()) {
 		_local->finishPasscodeRemoval();
 	}
-	if (started() && (_writeAccountsScheduled || _writeAccountsAgain)) {
-		const auto flushed
-			= Main::details::FlushPendingAccountsWriteBeforeFinish(
-				true, *_local,
-				[&](int attempt) {
-					LOG(("App Error: could not write accounts list before "
-						 "shutdown "
-						 "(attempt %1).")
-							.arg(attempt));
-				},
-				[&] {
-					LOG(("App Error: could not persist accounts save failure "
-						 "marker."));
-				});
-		if (!flushed) {
-			auto indexes = QString();
-			for (const auto &entry : _accounts) {
-				if (!indexes.isEmpty()) {
-					indexes += u", "_q;
-				}
-				indexes += QString::number(entry.index);
-			}
-			LOG(("App Error: could not flush accounts list before "
-				 "shutdown; account indexes in the failed snapshot: %1.")
-					.arg(indexes));
-		}
-	}
+	flushUnsavedAccounts();
 	_writeAccountsScheduled = false;
 	_writeAccountsAgain = false;
+	_accountsUnsaved = false;
 	_accountToActivate = -1;
 	_active.reset(nullptr);
 	base::take(_accounts);
