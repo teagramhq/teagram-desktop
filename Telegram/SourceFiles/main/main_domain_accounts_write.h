@@ -59,13 +59,12 @@ void Domain::scheduleWriteAccountsOn(RunAsync runAsync) {
 inline void Domain::saveUnsavedStateBeforeFinish() {
 	// The passcode goes first: while a change is pending, the account flush
 	// takes its snapshot with a key the worker can still reject.
-	if (started()) {
-		_local->finishPasscodeChange();
+	if (_accounts.empty()) {
+		return;
 	}
+	_local->finishPasscodeChange();
 	flushUnsavedAccounts();
-	if (started()) {
-		_local->recordUnsavedPasscodeChange();
-	}
+	_local->recordUnsavedPasscodeChange();
 }
 
 inline void Domain::flushUnsavedAccounts() {
