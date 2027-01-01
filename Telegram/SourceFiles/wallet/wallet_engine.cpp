@@ -1220,6 +1220,12 @@ Engine::Engine(not_null<Main::Session*> session, not_null<Api*> api)
 	base::make_weak(this),
 	session,
 	_vault)) {
+	// A Teagram session may share its id with a Telegram one, and it has no
+	// wallet, so it stays out of the vault.
+	_registered = session->walletSupported();
+	if (!_registered) {
+		return;
+	}
 	_vault->registerAccount(*session);
 	session->account().sessionChanges(
 	) | rpl::filter([](Main::Session *current) {
@@ -1237,7 +1243,9 @@ Engine::~Engine() {
 	_statuslessHost->close();
 	_platformHost->close();
 	_lifetime.destroy();
-	_vault->unregisterAccount(_accountId);
+	if (_registered) {
+		_vault->unregisterAccount(_accountId);
+	}
 	if (_localWorker) {
 		{
 			auto lock = std::lock_guard(_localWorker->mutex);

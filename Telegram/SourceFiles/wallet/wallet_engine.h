@@ -428,6 +428,7 @@ private:
 	const uint64 _accountId;
 	std::shared_ptr<StatuslessHost> _statuslessHost;
 	const std::shared_ptr<VaultRuntime> _vault;
+	bool _registered = false;
 	std::shared_ptr<PlatformHost> _platformHost;
 	std::shared_ptr<wallet_engine::WalletLifecycle> _lifecycle;
 	std::shared_ptr<wallet_engine::WalletClient> _client;
