@@ -56,6 +56,18 @@ void Domain::scheduleWriteAccountsOn(RunAsync runAsync) {
 	crl::on_main(this, [=] { _local->runAfterPasscodeChange(write); });
 }
 
+inline void Domain::saveUnsavedStateBeforeFinish() {
+	// The passcode goes first: while a change is pending, the account flush
+	// takes its snapshot with a key the worker can still reject.
+	if (started()) {
+		_local->finishPasscodeChange();
+	}
+	flushUnsavedAccounts();
+	if (started()) {
+		_local->recordUnsavedPasscodeChange();
+	}
+}
+
 inline void Domain::flushUnsavedAccounts() {
 	if (_accounts.empty() || !_accountsUnsaved) {
 		return;

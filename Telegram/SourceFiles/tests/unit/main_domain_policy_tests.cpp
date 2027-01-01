@@ -52,6 +52,7 @@ namespace Local {
 
 int resetCallCountForTest();
 void clearResetCallCountForTest();
+void setAppQuittingForTest(bool quitting);
 
 } // namespace Local
 
@@ -1004,6 +1005,9 @@ struct DomainTestAccess {
 	static void flushUnsavedAccounts(Domain &domain) {
 		domain.flushUnsavedAccounts();
 	}
+	static void saveUnsavedStateBeforeFinish(Domain &domain) {
+		domain.saveUnsavedStateBeforeFinish();
+	}
 	template <typename App>
 	static void removePasscodeIfEmptyAfterStarting(Domain &domain, App &app) {
 		domain._active = domain.accounts().front().account.get();
@@ -1383,7 +1387,7 @@ TEST_CASE(QuitAfterLastLogoutDuringAPasscodeSaveLeavesNoPasscode) {
 			if (committedBeforeQuit) {
 				std::thread(base::take(worker)).join();
 			}
-			domain.local().finishPasscodeRemoval();
+			domain.local().finishPasscodeChange();
 			if (!committedBeforeQuit) {
 				std::thread(base::take(worker)).join();
 			}
@@ -1444,7 +1448,7 @@ TEST_CASE(QuitDuringARunningPasscodeRemovalLeavesNoPasscode) {
 				return domain.writeAccountsSaveFailureMarker();
 			}
 		};
-		domain.local().finishPasscodeRemoval();
+		domain.local().finishPasscodeChange();
 		auto storage = ShutdownStorage{domain.local(), worker};
 		CHECK(Main::details::FlushPendingAccountsWriteBeforeFinish(
 			true, storage, [](int) {}, [] {}));
@@ -1457,6 +1461,214 @@ TEST_CASE(QuitDuringARunningPasscodeRemovalLeavesNoPasscode) {
 	CHECK(restarted.local().start(QByteArray())
 		  == Storage::StartResult::Success);
 	CHECK(!restarted.local().hasLocalPasscode());
+}
+
+// The account list is unsaved, and the passcode worker runs between the
+// shutdown flush's snapshot and its commit.
+TEST_CASE(QuitDuringAPasscodeSaveKeepsThePasscodeAndUnsavedAccounts) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"passcode-quit-with-unsaved-accounts"_q;
+	{
+		auto domain = Main::Domain(dataName);
+		domain.local().startFromScratch();
+		CHECK(domain.local().setPasscode("old passcode")
+			  == Storage::PasscodeChangeResult::Saved);
+		auto worker = Fn<void()>();
+		domain.local().setAccountsWriteAsyncRunnerForTest(
+			[&](Fn<void()> task) { worker = std::move(task); });
+		domain.local().setPasscodeAsync("new passcode",
+										[](Storage::PasscodeChangeResult) {});
+		CHECK(static_cast<bool>(worker));
+		if (!worker) {
+			return;
+		}
+		domain.accountAddedInStorage({
+			.index = 1,
+			.account = std::make_unique<Main::Account>(&domain, dataName, 1),
+		});
+
+		struct ShutdownStorage {
+			Storage::Domain &domain;
+			Fn<void()> &worker;
+			auto beginWriteOperation() {
+				return Storage::Domain::beginWriteOperation();
+			}
+			bool writeAccounts(bool sync) {
+				auto snapshot = domain.prepareAccountsWrite();
+				if (worker) {
+					std::thread(base::take(worker)).join();
+				}
+				return domain.writeAccounts(snapshot, sync);
+			}
+			bool writeAccountsSaveFailureMarker() {
+				return domain.writeAccountsSaveFailureMarker();
+			}
+		};
+		domain.local().finishPasscodeChange();
+		auto storage = ShutdownStorage{domain.local(), worker};
+		CHECK(Main::details::FlushPendingAccountsWriteBeforeFinish(
+			true, storage, [](int) {}, [] {}));
+		CHECK(!worker);
+		domain.local().recordUnsavedPasscodeChange();
+		CHECK(!domain.local().consumePasscodeSaveFailureMarker());
+	}
+	Storage::details::Sync();
+	auto restarted = Main::Domain(dataName);
+	CHECK(restarted.local().start("new passcode")
+		  == Storage::StartResult::Success);
+	CHECK_EQ(int(restarted.accounts().size()), 2);
+}
+
+TEST_CASE(QuitBeforeTheFirstPasscodeCallbackKeepsTheSecondPasscode) {
+	for (const auto committedBeforeQuit : {false, true}) {
+		const auto originalPath = QDir::currentPath();
+		auto directory = QTemporaryDir();
+		if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+			CHECK(false);
+			return;
+		}
+		const auto restoreWorkingDir
+			= gsl::finally([&] { QDir::setCurrent(originalPath); });
+		const auto dataName = u"passcode-quit-with-queued-change"_q;
+		{
+			auto domain = Main::Domain(dataName);
+			domain.local().startFromScratch();
+			auto workers = std::vector<Fn<void()>>();
+			domain.local().setAccountsWriteAsyncRunnerForTest(
+				[&](Fn<void()> task) { workers.push_back(std::move(task)); });
+			domain.local().setPasscodeAsync(
+				"first passcode", [](Storage::PasscodeChangeResult) {});
+			domain.local().setPasscodeAsync(
+				"second passcode", [](Storage::PasscodeChangeResult) {});
+			CHECK_EQ(int(workers.size()), 1);
+			if (workers.size() != 1) {
+				return;
+			}
+			if (committedBeforeQuit) {
+				std::thread(base::take(workers[0])).join();
+			}
+			Main::DomainTestAccess::saveUnsavedStateBeforeFinish(domain);
+			if (!committedBeforeQuit) {
+				std::thread(base::take(workers[0])).join();
+			}
+			QCoreApplication::processEvents();
+			CHECK(!domain.local().passcodeChangePending());
+			CHECK(domain.local().checkPasscode("second passcode"));
+			CHECK_EQ(int(workers.size()), 1);
+			CHECK(!domain.local().consumePasscodeSaveFailureMarker());
+		}
+		Storage::details::Sync();
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start("second passcode")
+			  == Storage::StartResult::Success);
+	}
+}
+
+// The key file stops accepting writes, and the worker's completion is never
+// delivered before the quit.
+TEST_CASE(PasscodeLostAtQuitIsReportedOnTheNextLaunch) {
+	for (const auto savedBeforeQuit : {false, true}) {
+		const auto originalPath = QDir::currentPath();
+		auto directory = QTemporaryDir();
+		if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+			CHECK(false);
+			return;
+		}
+		const auto restoreWorkingDir
+			= gsl::finally([&] { QDir::setCurrent(originalPath); });
+		const auto dataName = u"passcode-write-failed-at-quit"_q;
+		const auto keyPath
+			= QDir(directory.path()).filePath(u"tdata/key_"_q + dataName);
+		const auto block = [&] {
+			CHECK(QFile::rename(keyPath + u"s"_q, keyPath + u"1"_q));
+			for (const auto &suffix : {u"s"_q, u"0"_q}) {
+				CHECK(QDir().mkpath(keyPath + suffix));
+			}
+		};
+		{
+			auto domain = Main::Domain(dataName);
+			domain.local().startFromScratch();
+			CHECK(domain.local().setPasscode("old passcode")
+				  == Storage::PasscodeChangeResult::Saved);
+			auto worker = Fn<void()>();
+			domain.local().setAccountsWriteAsyncRunnerForTest(
+				[&](Fn<void()> task) { worker = std::move(task); });
+			domain.local().setPasscodeAsync(
+				"new passcode", [](Storage::PasscodeChangeResult) {});
+			CHECK(static_cast<bool>(worker));
+			if (!worker) {
+				return;
+			}
+			if (savedBeforeQuit) {
+				std::thread(base::take(worker)).join();
+				block();
+			} else {
+				block();
+				std::thread(base::take(worker)).join();
+			}
+			Main::DomainTestAccess::saveUnsavedStateBeforeFinish(domain);
+		}
+		Storage::details::Sync();
+		for (const auto &suffix : {u"s"_q, u"0"_q}) {
+			CHECK(QDir(keyPath + suffix).removeRecursively());
+		}
+		auto restarted = Main::Domain(dataName);
+		CHECK(restarted.local().start(savedBeforeQuit ? "new passcode"
+													  : "old passcode")
+			  == Storage::StartResult::Success);
+		CHECK_EQ(restarted.local().consumePasscodeSaveFailureMarker(),
+				 !savedBeforeQuit);
+		CHECK(!restarted.local().consumePasscodeSaveFailureMarker());
+	}
+}
+
+// The completion arrives once the quit has begun, so no window can show it.
+TEST_CASE(PasscodeFailureDeliveredWhileQuittingIsReported) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	const auto dataName = u"passcode-failed-while-quitting"_q;
+	const auto keyPath
+		= QDir(directory.path()).filePath(u"tdata/key_"_q + dataName);
+	auto domain = Main::Domain(dataName);
+	domain.local().startFromScratch();
+	CHECK(domain.local().setPasscode("old passcode")
+		  == Storage::PasscodeChangeResult::Saved);
+	CHECK(QFile::rename(keyPath + u"s"_q, keyPath + u"1"_q));
+	for (const auto &suffix : {u"s"_q, u"0"_q}) {
+		CHECK(QDir().mkpath(keyPath + suffix));
+	}
+	auto worker = Fn<void()>();
+	domain.local().setAccountsWriteAsyncRunnerForTest(
+		[&](Fn<void()> task) { worker = std::move(task); });
+	auto result = std::optional<Storage::PasscodeChangeResult>();
+	domain.local().setPasscodeAsync(
+		"new passcode",
+		[&](Storage::PasscodeChangeResult value) { result = value; });
+	CHECK(static_cast<bool>(worker));
+	if (!worker) {
+		return;
+	}
+	std::thread(base::take(worker)).join();
+	Local::setAppQuittingForTest(true);
+	const auto restoreRunning
+		= gsl::finally([] { Local::setAppQuittingForTest(false); });
+	CHECK(ProcessEventsUntil([&] { return result.has_value(); }));
+	CHECK(result == Storage::PasscodeChangeResult::WriteFailed);
+	Main::DomainTestAccess::saveUnsavedStateBeforeFinish(domain);
+	CHECK(domain.local().consumePasscodeSaveFailureMarker());
 }
 
 TEST_CASE(LinkedServerEnrollmentPreservesPreferencesWithOneSignedOutAccount) {

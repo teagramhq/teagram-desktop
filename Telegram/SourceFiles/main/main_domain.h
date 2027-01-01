@@ -149,9 +149,11 @@ private:
   template <typename Application>
   void removePasscodeIfEmptyAfterStarting(Application &app);
   static void showPasscodeSaveFailure();
+  [[nodiscard]] static bool quitting();
   // The body of scheduleWriteAccounts(), in a header for the unit target.
   template <typename RunAsync> void scheduleWriteAccountsOn(RunAsync runAsync);
-  // The shutdown save in finish(), also in that header.
+  // The shutdown saves in finish(), also in that header.
+  void saveUnsavedStateBeforeFinish();
   void flushUnsavedAccounts();
   static void showAccountsSaveFailure();
   void watchSession(not_null<Account *> account);

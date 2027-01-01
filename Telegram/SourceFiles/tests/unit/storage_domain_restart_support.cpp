@@ -21,6 +21,7 @@ namespace Local {
 namespace {
 
 auto resetCallCount = 0;
+auto appQuitting = false;
 
 } // namespace
 
@@ -29,6 +30,8 @@ void reset() { ++resetCallCount; }
 int resetCallCountForTest() { return resetCallCount; }
 
 void clearResetCallCountForTest() { resetCallCount = 0; }
+
+void setAppQuittingForTest(bool quitting) { appQuitting = quitting; }
 
 } // namespace Local
 
@@ -153,6 +156,8 @@ Domain::Domain(const QString &dataName)
 Domain::~Domain() = default;
 
 void Domain::showPasscodeSaveFailure() {}
+
+bool Domain::quitting() { return Local::appQuitting; }
 
 void Domain::showAccountsSaveFailure() {}
 

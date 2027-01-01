@@ -76,6 +76,9 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 		if (_local->consumeAccountsSaveFailureMarker()) {
 			Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
 		}
+		if (_local->consumePasscodeSaveFailureMarker()) {
+			showPasscodeSaveFailure();
+		}
 		crl::on_main(&Core::App(), [=] { suggestExportIfNeeded(); });
 	} else {
 		Assert(!started());
@@ -84,10 +87,7 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 }
 
 void Domain::finish() {
-	if (started()) {
-		_local->finishPasscodeRemoval();
-	}
-	flushUnsavedAccounts();
+	saveUnsavedStateBeforeFinish();
 	_writeAccountsScheduled = false;
 	_writeAccountsAgain = false;
 	_accountsUnsaved = false;
@@ -588,6 +588,8 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 void Domain::showPasscodeSaveFailure() {
 	Ui::Toast::Show(tr::lng_passcode_save_failed(tr::now));
 }
+
+bool Domain::quitting() { return Core::Quitting(); }
 
 void Domain::removeRedundantAccounts() {
 	removeRedundantAccounts([&](details::AccountCleanupReason reason) {

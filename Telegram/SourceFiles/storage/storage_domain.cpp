@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "mtproto/mtproto_config.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "main/main_account.h"
 #include "core/mac_protected_path_access.h"
 #include "base/random.h"
@@ -45,6 +46,10 @@ using Core::MacProtectedPath::Operation;
 
 [[nodiscard]] QString AccountsSaveFailureMarkerPath() {
 	return BaseGlobalPath() + u"accounts_save_failed"_q;
+}
+
+[[nodiscard]] QString PasscodeSaveFailureMarkerPath() {
+	return BaseGlobalPath() + u"passcode_save_failed"_q;
 }
 
 [[nodiscard]] QString LinkedEnrollmentMarkerPath() {
@@ -105,6 +110,17 @@ using Core::MacProtectedPath::Operation;
 	return true;
 }
 
+[[nodiscard]] bool ConsumeGlobalMarker(const QString &path,
+									   const QString &name) {
+	if (!GlobalMarkerMayExist(path)) {
+		return false;
+	} else if (!RemoveGlobalMarker(path, name)) {
+		// Repeating the warning on the next launch beats losing it.
+		LOG(("Storage Error: reporting the %1 whose marker stays.").arg(name));
+	}
+	return true;
+}
+
 [[nodiscard]] QString ComputeKeyName(const QString &dataName) {
 	// We dropped old test authorizations when migrated to multi auth.
 	// return "key_" + dataName + (cTestMode() ? "[test]" : "");
@@ -125,15 +141,13 @@ bool Domain::writeAccountsSaveFailureMarker() {
 }
 
 bool Domain::consumeAccountsSaveFailureMarker() {
-	const auto path = AccountsSaveFailureMarkerPath();
-	if (!GlobalMarkerMayExist(path)) {
-		return false;
-	} else if (!RemoveGlobalMarker(path, u"accounts save failure"_q)) {
-		// Repeating the warning on the next launch beats losing it.
-		LOG(("Storage Error: reporting an accounts save failure whose marker "
-			 "stays."));
-	}
-	return true;
+	return ConsumeGlobalMarker(AccountsSaveFailureMarkerPath(),
+							   u"accounts save failure"_q);
+}
+
+bool Domain::consumePasscodeSaveFailureMarker() {
+	return ConsumeGlobalMarker(PasscodeSaveFailureMarkerPath(),
+							   u"passcode save failure"_q);
 }
 
 void Domain::writeLinkedEnrollmentMarkerAsync(
@@ -794,7 +808,7 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 	_pendingPasscodeKeySalt = passcodeKeySalt;
 	_pendingPasscodeKeyEncrypted = passcodeKeyEncrypted;
 	_pendingPasscodeVersion = ++_passcodeAttemptVersion;
-	_pendingPasscodeRemoval = passcode.isEmpty();
+	_pendingPasscode = passcode;
 	_passcodeWriteInProgress = true;
 	const auto passcodeVersion = _pendingPasscodeVersion;
 	const auto snapshot = prepareAccountsWrite();
@@ -803,7 +817,7 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 	writePasscodeAccountsAsync(
 		snapshot, passcodeVersion,
 		[=, done = std::move(done)](bool saved) mutable {
-			// finishPasscodeRemoval() may have written a newer one.
+			// finishPasscodeChange() may have written a newer one.
 			if (!weak || _passcodeVersion > passcodeVersion) {
 				return;
 			}
@@ -817,6 +831,7 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 			_pendingPasscodeKeySalt.clear();
 			_pendingPasscodeKeyEncrypted.clear();
 			_pendingPasscodeVersion = 0;
+			_pendingPasscode.clear();
 			_passcodeWriteInProgress = false;
 			if (saved) {
 				_passcodeKeyChanged.fire({});
@@ -829,6 +844,10 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 			} else {
 				LOG(("App Error: could not write accounts list after passcode "
 					 "change."));
+				// The windows may be gone, so nothing would show this.
+				if (_owner->quitting()) {
+					_unsavedPasscodeVersion = passcodeVersion;
+				}
 				_owner->scheduleWriteAccounts();
 			}
 			startQueuedPasscodeChange();
@@ -859,27 +878,59 @@ bool Domain::passcodeChangePending() const {
 	return _passcodeWriteInProgress || !_queuedPasscodeChanges.empty();
 }
 
-void Domain::finishPasscodeRemoval() {
-	// The newest requested change decides what the passcode should be.
-	const auto removal
-		= _queuedPasscodeChanges.empty()
-			  ? (_passcodeWriteInProgress && _pendingPasscodeRemoval)
-			  : _queuedPasscodeChanges.back().passcode.isEmpty();
-	if (!removal) {
+void Domain::finishPasscodeChange() {
+	if (!passcodeChangePending()) {
 		return;
 	}
+	// The newest requested change decides what the passcode should be.
+	const auto passcode = _queuedPasscodeChanges.empty()
+							  ? _pendingPasscode
+							  : _queuedPasscodeChanges.back().passcode;
+	// Supersede the worker first: once the lock is free, what it has written
+	// is final.
+	_accountsWriteCoordinator->latestVersion.fetch_add(
+		1, std::memory_order_relaxed);
+	auto workerSaved = false;
+	{
+		QMutexLocker lock(&_accountsWriteCoordinator->mutex);
+		workerSaved = (_accountsWriteCoordinator->persistedPasscodeVersion.load(
+						   std::memory_order_acquire)
+					   == _pendingPasscodeVersion);
+	}
+	// A save may only be missing its main-thread step, or the newest request
+	// may go back to the passcode the disk still holds.
+	const auto onDisk = workerSaved ? (passcode == _pendingPasscode)
+									: checkPasscode(passcode);
 	_queuedPasscodeChanges.clear();
+	_pendingPasscode.clear();
 	_pendingPasscodeKeySalt.clear();
 	_pendingPasscodeKeyEncrypted.clear();
 	_pendingPasscodeVersion = 0;
 	_passcodeWriteInProgress = false;
-	// Committed in memory first, so a later retry of a failed write keeps the
-	// removal. The newer version supersedes the write still in flight.
-	encryptLocalKey(QByteArray());
+	// Committed in memory first, so the shutdown account flush keeps it.
+	encryptLocalKey(passcode);
 	_passcodeVersion = ++_passcodeAttemptVersion;
-	if (!writeAccounts(true)) {
-		LOG(("App Error: could not remove the passcode before shutdown."));
-		_owner->scheduleWriteAccounts();
+	_unsavedPasscodeVersion = onDisk ? 0 : _passcodeVersion;
+	static_cast<void>(Main::details::WriteAccountsWithRetries(
+		*this,
+		[](int attempt) {
+			LOG(("App Error: could not save the passcode before shutdown "
+				 "(attempt %1).")
+					.arg(attempt));
+		},
+		[] {}));
+}
+
+void Domain::recordUnsavedPasscodeChange() {
+	const auto version = base::take(_unsavedPasscodeVersion);
+	if (!version
+		|| _accountsWriteCoordinator->persistedPasscodeVersion.load(
+			   std::memory_order_acquire)
+			   >= version) {
+		return;
+	}
+	if (!WriteGlobalMarker(PasscodeSaveFailureMarkerPath())) {
+		LOG(("App Error: could not persist passcode save failure marker."));
 	}
 }
 

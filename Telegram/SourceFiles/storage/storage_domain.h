@@ -195,6 +195,7 @@ public:
 	void runAfterPasscodeChange(Fn<void()> write);
 	[[nodiscard]] bool writeAccountsSaveFailureMarker();
 	[[nodiscard]] bool consumeAccountsSaveFailureMarker();
+	[[nodiscard]] bool consumePasscodeSaveFailureMarker();
 	// done() runs on the main thread. An unset |existed| first gets whether
 	// a marker was there before this write.
 	void writeLinkedEnrollmentMarkerAsync(
@@ -215,8 +216,11 @@ public:
 
 	// True until every started or queued change has finished.
 	[[nodiscard]] bool passcodeChangePending() const;
-	// Shutdown cannot wait for a removal that is queued or still on its worker.
-	void finishPasscodeRemoval();
+	// Shutdown cannot wait for a change that is queued or still on its worker.
+	void finishPasscodeChange();
+	// Call after the last shutdown write. Leaves a warning for the next launch
+	// if a passcode change that nothing reported never reached the disk.
+	void recordUnsavedPasscodeChange();
 
 	[[nodiscard]] int oldVersion() const;
 	void clearOldVersion();
@@ -289,7 +293,8 @@ public:
 	quint64 _passcodeVersion = 0;
 	quint64 _pendingPasscodeVersion = 0;
 	quint64 _passcodeAttemptVersion = 0;
-	bool _pendingPasscodeRemoval = false;
+	quint64 _unsavedPasscodeVersion = 0;
+	QByteArray _pendingPasscode;
 
 	bool _hasLocalPasscode = false;
 	rpl::event_stream<> _passcodeKeyChanged;
