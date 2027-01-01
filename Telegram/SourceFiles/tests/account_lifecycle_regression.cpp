@@ -23128,11 +23128,10 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 		if (fixtureCleanupDone) {
 			return fixtureCleanupSucceeded;
 		}
-		if (const auto current = accountRef.get()) {
-			current->forcedLogOut();
-		}
 		Storage::details::SettleWritesForTest();
 		QCoreApplication::processEvents();
+		// A signed-out, inactive account is dropped by the domain on any event
+		// loop pass after its key reset, so clean its storage before logout.
 		if (const auto current = accountRef.get()) {
 			const auto binding = Storage::ServerCacheBinding{
 				.fingerprintKnown = true,
@@ -23169,9 +23168,20 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 						 == Storage::ServerCacheBindingStatus::None
 				  && clearSucceeded
 				  && !current->local().mtpAuthorizationWriteFailed();
-			current->setSessionUserId(UserId());
+			current->forcedLogOut();
 		} else {
 			fixtureCleanupSucceeded = true;
+		}
+		Storage::details::SettleWritesForTest();
+		if (!WaitForRegressionCondition([&] {
+				const auto current = accountRef.get();
+				return !current || !current->authorizationResetPending();
+			})) {
+			fixtureCleanupDone = true;
+			return fixtureCleanupSucceeded = false;
+		}
+		if (const auto current = accountRef.get()) {
+			current->setSessionUserId(UserId());
 		}
 		domain.removeRedundantAccounts();
 		QCoreApplication::processEvents();
