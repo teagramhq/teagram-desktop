@@ -2267,7 +2267,6 @@ TEST_CASE(ClearCanceledBeforeRemovalKeepsMarker) {
 	Storage::details::SetWriteBeforeCommitForTest([&] { ++commits; });
 	const auto resetHook = gsl::finally(
 		[] { Storage::details::SetWriteBeforeCommitForTest({}); });
-	// The whole cancel: stop the clear and queue the marker restore.
 	cancellation->cancel();
 	const auto markerObserved = account->mtpAuthorizationFailureMarkerPresent();
 	account->writeMtpAuthorizationFailureAsync([](bool) {});
@@ -3042,7 +3041,6 @@ TEST_CASE(HeldServerCacheBindingRemovalKeepsLoginInReusedSlot) {
 	};
 	auto original = MakeEnrollmentStorageAccount(basePath, key);
 	CHECK(original->ensureServerCacheBinding(binding));
-	// Logout holds the removal until the caches are cleared.
 	const auto removal = original->serverCacheBindingRemoval();
 	original = nullptr;
 	auto reused = MakeEnrollmentStorageAccount(basePath, key);
@@ -3193,7 +3191,6 @@ TEST_CASE(LoginDuringRunningServerCacheBindingRemovalKeepsBinding) {
 	});
 	const auto held = (entered.get_future().wait_for(std::chrono::seconds(5))
 					   == std::future_status::ready);
-	// The synchronous write waits for the writer, so release from outside.
 	auto releaser = std::thread([&] {
 		std::this_thread::sleep_for(std::chrono::milliseconds(200));
 		release.set_value();
@@ -4084,7 +4081,6 @@ TEST_CASE(PostAuthAuthorizationSyncFailureKeepsSessionClosed) {
 	account->writeMtpAuthorizationAsync(
 		std::make_shared<Storage::details::WriteCancellation>(),
 		[]() -> std::optional<QByteArray> {
-			// The intent is durable by now, the disk fills up after it.
 			Storage::details::SetWriteSyncFailsForTest(true);
 			return QByteArray("unsynced-authorization");
 		},

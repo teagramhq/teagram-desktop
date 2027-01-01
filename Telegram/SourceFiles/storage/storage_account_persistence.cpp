@@ -110,8 +110,6 @@ std::mutex PendingServerCacheBindingRollbacksMutex;
 std::vector<ServerCacheBindingRollbackEntry> PendingServerCacheBindingRollbacks;
 std::vector<ServerCacheBindingRollbackEntry> FailedServerCacheBindingRollbacks;
 
-// Binding writes and removals by path, shared by every account created in
-// the same slot. Never held across file operations: the GUI thread takes it.
 struct ServerCacheBindingSlot final {
 	uint64 writes = 0;
 	bool removing = false;
@@ -119,7 +117,6 @@ struct ServerCacheBindingSlot final {
 std::mutex ServerCacheBindingSlotsMutex;
 std::map<QString, ServerCacheBindingSlot> ServerCacheBindingSlots;
 
-// Returns whether the writer is removing the binding right now.
 bool NoteServerCacheBindingWrite(const QString &path) {
 	const auto lock = std::lock_guard(ServerCacheBindingSlotsMutex);
 	auto &slot = ServerCacheBindingSlots[path];
@@ -132,7 +129,6 @@ bool NoteServerCacheBindingWrite(const QString &path) {
 	return ServerCacheBindingSlots[path].writes;
 }
 
-// Refused if the binding was written since 'writes' was counted.
 [[nodiscard]] bool BeginServerCacheBindingRemoval(const QString &path,
 												  uint64 writes) {
 	const auto lock = std::lock_guard(ServerCacheBindingSlotsMutex);
@@ -1201,7 +1197,6 @@ bool Account::ensureServerCacheBinding(ServerCacheBinding binding) {
 		return false;
 	}
 	auto unreadable = false;
-	// A marker under removal can't be reused: write it again behind that.
 	const auto current
 		= removing ? std::nullopt
 				   : ReadServerCacheBinding(_basePath, _localKey, &unreadable);
@@ -1358,8 +1353,6 @@ Fn<void(Fn<void(bool)>)> Account::serverCacheBindingRemoval() const {
 	const auto writes = ServerCacheBindingWriteCount(bindingPath);
 	const auto snapshot = std::make_shared<Snapshot>();
 	{
-		// The writer reads the binding, before any write queued after this.
-		// A separate name, so that a read never clears a failed removal.
 		auto batch = std::make_shared<details::WriteBatch>();
 		{
 			details::WriteBatchScope scope(batch, nullptr);
@@ -1380,7 +1373,6 @@ Fn<void(Fn<void(bool)>)> Account::serverCacheBindingRemoval() const {
 		{
 			details::WriteBatchScope scope(batch, nullptr);
 			details::QueueFileOperation(kServerCacheBindingFile, basePath, [=] {
-				// A login since then uses the binding again.
 				if (!BeginServerCacheBindingRemoval(bindingPath, writes)) {
 					return true;
 				}
@@ -2169,7 +2161,6 @@ bool Account::writeMtpConfig(bool sync) {
 	}
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	if (beforeConfigCommit) {
-		// The hook's caller owns a batch, so there is no pin condition here.
 		Expects(!pinBatch);
 		const auto markerBase = _basePath + kMtpAuthorizationWriteFailedFile;
 		file.setCondition(

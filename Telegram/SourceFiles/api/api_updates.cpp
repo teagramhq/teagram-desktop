@@ -1296,7 +1296,6 @@ void Updates::updateOnlineImpl(crl::time lastNonIdleTime,
 	const auto idleSince
 		= lastNonIdleTime ? lastNonIdleTime : Core::App().lastNonIdleTime();
 	crl::on_main(&session(), [=] { Core::App().checkAutoLock(idleSince); });
-	// Paused MTP refuses the request, so keep the change for the resume.
 	if (!session().mtp().isServerEnrollmentNetworkAllowed()) {
 		_pendingOnlineUpdate = lastNonIdleTime;
 		_pendingOtherOffline = _pendingOtherOffline

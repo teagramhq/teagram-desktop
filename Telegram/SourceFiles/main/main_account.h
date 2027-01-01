@@ -99,19 +99,14 @@ public:
 	[[nodiscard]] bool sessionPending() const {
 		return sessionCreationPending() || storedSessionRestorePending();
 	}
-	// The user a session is being created or restored for, if any.
 	[[nodiscard]] UserId pendingSessionUserId() const;
-	// The user of a failed attempt or a blocked start that may still be
-	// stored in this slot without a durable failure marker.
 	[[nodiscard]] UserId unclosedUserId() const { return _unclosedUserId; }
-	// Fires while the attempt is still unwinding, so react on_main.
 	[[nodiscard]] rpl::producer<> pendingSessionCleared() const {
 		return _pendingSessionCleared.events();
 	}
 	[[nodiscard]] bool serverReenrollmentQueued() const {
 		return _serverReenrollmentsQueued != 0;
 	}
-	// A queued or unconfirmed wipe ends in a restart that drops the slot.
 	[[nodiscard]] bool serverWipeExpected() const {
 		return serverReenrollmentQueued() || _serverCacheBindingMismatchPending;
 	}

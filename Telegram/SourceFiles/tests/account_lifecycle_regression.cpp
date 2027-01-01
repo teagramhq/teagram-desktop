@@ -4031,7 +4031,6 @@ RestartDomain(Main::Domain &domain,
 		|| !second->storedSessionRestorePending()) {
 		return false;
 	}
-	// The restart drops the signed-out account listed before the stored ones.
 	const auto fresh = domain.add(MTP::Environment::Production);
 	domain.activate(fresh);
 	const auto primary = app.activePrimaryWindow();
@@ -4039,7 +4038,6 @@ RestartDomain(Main::Domain &domain,
 		|| !primary->widget()->hasIntro() || !primary->floatPlayerDelegate()) {
 		return false;
 	}
-	// The same window must drop the delegate of the intro the switch destroys.
 	domain.activate(second);
 	if (app.activePrimaryWindow() != primary || &primary->account() != second
 		|| primary->widget()->hasIntro() || primary->floatPlayerDelegate()) {
@@ -4663,8 +4661,6 @@ ResetDuringRestoreDropsIndexedStartLink(bool duringPublication) {
 		   && !clean->local().mtpAuthorizationDataExistsForRegressionTest();
 }
 
-// A slot added while a stored session restores takes new logins: another user
-// has to survive a restart, the restoring user has to wait for that restore.
 [[nodiscard]] bool NewSlotSignInDuringSessionRestore() {
 	auto &app = Core::App();
 	auto &domain = app.domain();
@@ -4770,7 +4766,6 @@ ResetDuringRestoreDropsIndexedStartLink(bool duringPublication) {
 		})) {
 		return failed("the held restore did not finish.");
 	}
-	// Nothing but the slot switch may have stored the account list.
 	if (!RestartDomain(domain, nullptr, false, nullptr, QByteArray(), false,
 					   false)
 		|| !WaitForRegressionCondition([&] {
@@ -4800,12 +4795,10 @@ ResetDuringRestoreDropsIndexedStartLink(bool duringPublication) {
 		[previous = std::exchange(gChannelSaveRequestCapture, &capture)] {
 			gChannelSaveRequestCapture = previous;
 		});
-	// Each restart recreated the window.
 	const auto primary = app.activePrimaryWindow();
 	if (!primary) {
 		return failed("the restart left no primary window.");
 	}
-	// Switching to the restored account logs this slot out and may erase it.
 	const auto weakThird = base::make_weak(third);
 	auto thirdPublished = false;
 	auto thirdSessions = rpl::lifetime();
@@ -4870,7 +4863,6 @@ ResetDuringRestoreDropsIndexedStartLink(bool duringPublication) {
 	return domain.accounts().size() == 1;
 }
 
-// reset() keeps the failure marker, and a marked slot stays in the domain.
 [[nodiscard]] bool
 ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	account->local().reset();
@@ -4884,9 +4876,6 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 		   && **cleared;
 }
 
-// A restore that fails before its write starts must close its slot, or the
-// next launch keeps it and drops the login that waited for it. If the slot
-// can't be marked closed, that login must fail instead.
 [[nodiscard]] bool LaterLoginSurvivesFailedRestore(bool failCacheBinding,
 												   bool failMarker = false) {
 	auto &app = Core::App();
@@ -5057,7 +5046,6 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	const auto closedPath = restoring->local().basePath();
 	const auto addedPath = added->local().basePath();
 	if (failMarker) {
-		// Cleared by hand: the slot kept its user, unmarked.
 		if (const auto window = app.activePrimaryWindow()) {
 			window->hideLayer(anim::type::instant);
 		}
@@ -5130,8 +5118,6 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	return domain.accounts().size() == 1;
 }
 
-// A restore refused inside start() leaves its user stored and unmarked, so
-// signing that user in elsewhere must fail, on this run and the next.
 [[nodiscard]] bool MismatchedRestoreRefusesLaterLogin() {
 	auto &app = Core::App();
 	auto &domain = app.domain();
@@ -5251,7 +5237,6 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	return domain.accounts().size() == 1;
 }
 
-// At the account limit a slot waiting for its server wipe is not free.
 [[nodiscard]] bool AddingAccountSkipsQueuedServerWipe() {
 	auto &domain = Core::App().domain();
 	if (!domain.started() || domain.accounts().size() != 1
@@ -6838,8 +6823,6 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 	auto &data = guarded->session().data();
 	const auto initializationPending
 		= !data.cacheInitializationFinishedForTesting(mediaCache);
-	// The logged out account may be dropped once events run, so nothing
-	// reads it after that.
 	const auto bindingFiles
 		= guarded->local().serverCacheBindingFilesForRegressionTest();
 	const auto bindingExists = [&] {
@@ -6851,7 +6834,6 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 									  : guarded->local().cacheKey();
 	guarded->forcedLogOut();
 	const auto sessionDestroyed = !guarded->sessionExists();
-	// The gate holds one cache clear back, so the binding has to stay.
 	Storage::details::SettleWritesForTest();
 	const auto bindingKept = bindingExists();
 	auto cacheDatabase = Core::App().databases().get(
@@ -23130,8 +23112,6 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 		}
 		Storage::details::SettleWritesForTest();
 		QCoreApplication::processEvents();
-		// A signed-out, inactive account is dropped by the domain on any event
-		// loop pass after its key reset, so clean its storage before logout.
 		if (const auto current = accountRef.get()) {
 			const auto binding = Storage::ServerCacheBinding{
 				.fingerprintKnown = true,
@@ -23337,7 +23317,6 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 		}
 		account->session().saveSettingsNowIfNeeded();
 		if (failOnlyMapAfterLogin) {
-			// The map is retried on its own delayed timer.
 			if (!WaitForRegressionCondition([&] {
 					const auto path = account->local().basePath();
 					return Storage::details::Sync(path)
@@ -23369,7 +23348,6 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 		primary->hideLayer(anim::type::instant);
 	}
 	if (failOnlyMapAfterLogin) {
-		// The rest of this case doesn't depend on which write failed.
 		return cleanFixture();
 	}
 	if (!Storage::details::Sync()) {
@@ -23433,7 +23411,6 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 		return false;
 	}
 	{
-		// A refused sign-in must not report the live attempt as failed.
 		ChannelSaveRequestCapture capture{
 			.instance = &account->mtp(),
 			.usernameSessionOnly = true,
@@ -23916,8 +23893,6 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 	return senderPassed && cleanFixture();
 }
 
-// A forced logout during login leaves a paused MTP instance, so the retry has
-// to confirm the saved server before the username request is admitted.
 [[nodiscard]] bool UsernameRetryAfterForcedLogoutConfirmsSavedServer() {
 	auto &domain = Core::App().domain();
 	const auto primary = Core::App().activePrimaryWindow();
@@ -24009,8 +23984,6 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 	return admitted;
 }
 
-// A forced logout recorded while a pending-session callback is already queued
-// is handled after that callback has retired the attempt.
 [[nodiscard]] bool
 ForcedLogoutBehindQueuedCallbackDropsKeys(bool cacheBindingRollback) {
 	auto &domain = Core::App().domain();
@@ -24023,7 +23996,6 @@ ForcedLogoutBehindQueuedCallbackDropsKeys(bool cacheBindingRollback) {
 	account->start(std::make_unique<MTP::Config>(MTP::Environment::Production));
 	account->mtp().stopForServerEnrollment();
 	if (cacheBindingRollback) {
-		// A failed earlier rollback makes the next attempt retry it first.
 		const auto binding = Storage::ServerCacheBinding{
 			.fingerprintKnown = true,
 			.fingerprint = 0,
@@ -24071,7 +24043,6 @@ ForcedLogoutBehindQueuedCallbackDropsKeys(bool cacheBindingRollback) {
 	}
 	Storage::details::ResumeWriteSchedulingForTest();
 	writesPaused = false;
-	// Queues the callback on the main thread without running it.
 	Storage::details::SettleWritesForTest();
 	if (!results->empty()) {
 		return false;
@@ -24088,8 +24059,6 @@ ForcedLogoutBehindQueuedCallbackDropsKeys(bool cacheBindingRollback) {
 		   && HasNoAuthorizationState(not_null<Main::Account *>(account.get()));
 }
 
-// A forced logout before publication replaces MTP without rebuilding the intro
-// or the window, so their server warnings have to follow the replacement.
 [[nodiscard]] bool ServerWarningsFollowForcedLogoutReplacement() {
 	auto &domain = Core::App().domain();
 	const auto primary = Core::App().activePrimaryWindow();
@@ -24115,7 +24084,6 @@ ForcedLogoutBehindQueuedCallbackDropsKeys(bool cacheBindingRollback) {
 		domain.removeRedundantAccounts();
 		QCoreApplication::processEvents();
 	});
-	// Keeps the harness account from being dropped as redundant.
 	original->setSessionUserId(UserId(54549));
 	domain.activate(account);
 	account->mtp().stopForServerEnrollment();
@@ -24338,7 +24306,6 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	Tests::AccountLifecycleRegressionAccess::completeInterceptedLogout(
 		*account);
 	if (withoutPrimaryWindow) {
-		// The cleanup has not completed yet: it runs through the main loop.
 		Core::App().dropActivePrimaryWindowForRegressionTest();
 		if (!WaitForRegressionCondition(
 				[] {
@@ -26441,7 +26408,6 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 										"initial reaction, status and promo "
 										"requests");
 		}
-		// Answer the promo request, so that a proxy change asks again.
 		const auto promo
 			= ranges::find_if(capture.requests, [](const auto &request) {
 				  return uint32(request.body.front()) == mtpc_help_getPromoData;
@@ -26452,8 +26418,6 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			.reply = std::move(expiredPromo),
 			.requestId = promo->id,
 		});
-		// Pause again, as endpoint verification does, and pause once more
-		// before the first replay runs.
 		const auto mtp = &account->mtp();
 		const auto archive
 			= account->session().data().folder(Data::Folder::kId);
@@ -26471,7 +26435,6 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			return failAccountLifecycle("could not pause MTP during the "
 										"dialog replay");
 		}
-		// Idle long enough to go offline.
 		account->session().updates().updateOnline(
 			crl::now() - account->session().serverConfig().offlineIdleTimeout
 			- 1000);
@@ -26508,7 +26471,6 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			return failAccountLifecycle("resumed MTP did not send the "
 										"deferred requests once each");
 		}
-		// Come online, then learn about going offline elsewhere while paused.
 		account->session().updates().updateOnline(crl::now());
 		capture.requests.clear();
 		mtp->pauseForServerEndpointRefresh();
@@ -29406,8 +29368,6 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	reentrantUserLogoutAccount.reset();
 
-	// A logout during a stored restore has no session to clear the caches, and
-	// the next user of the slot must not read them.
 	for (const auto forced : {false, true}) {
 		const auto name = forced ? u"lifecycle-restore-forced-logout-cache"_q
 								 : u"lifecycle-restore-logout-cache"_q;

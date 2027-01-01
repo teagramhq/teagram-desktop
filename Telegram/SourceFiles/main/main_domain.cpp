@@ -105,8 +105,6 @@ void Domain::accountAddedInStorage(AccountWithIndex accountWithIndex) {
 				}
 			},
 			_lifetime);
-	// Queued links wait for pending restores. A restore that succeeds checks
-	// them again itself.
 	account->sessionRestoreFailed()
 		| rpl::on_next(
 			[] {
@@ -620,9 +618,6 @@ void Domain::activate(not_null<Main::Account*> account) {
 		} else {
 			crl::on_main(&Core::App(), [=] {
 				removeRedundantAccounts();
-				// The account left behind is kept while its restore is
-				// pending or failed. Removing nothing writes nothing, so
-				// an added slot would never reach the stored list.
 				scheduleWriteAccounts();
 			});
 		}

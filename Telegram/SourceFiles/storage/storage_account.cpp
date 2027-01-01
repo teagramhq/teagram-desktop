@@ -79,15 +79,12 @@ void ClearCacheDatabase(const QString &path,
 						const Cache::Database::Settings &settings,
 						Fn<void(bool)> done) {
 	const auto callsite = "Storage::Account::clearCache";
-	// Databases::get() allows one holder, so the pointer is released at once.
 	Core::App()
 		.databases()
 		.get(path, settings)
 		->clearWithChecks(
 			true,
 			[=] {
-				// Walks the whole cache, so it runs on the database thread,
-				// after any clear the logged out session queued.
 				auto identity = Core::MacProtectedPath::CachePathIdentity();
 				return Core::MacProtectedPath::CheckCachePathAndCaptureIdentity(
 						   path, callsite, &identity)
@@ -960,11 +957,9 @@ void Account::reset(Fn<void(bool)> done, ResetCaches caches) {
 			= qEnvironmentVariable("TDESKTOP_FAIL_ACCOUNT_RESET_CLEANUP_PATH");
 #endif
 		for (const auto &name : names) {
-			// Logout does not repair a failed authorization write, so it stays.
 			if (name.startsWith(kMtpAuthorizationWriteFailedFilePrefix)) {
 				continue;
 			}
-			// Kept until the caches it protects are cleared.
 			if (keepBinding && name.startsWith(u"server_cache_binding"_q)) {
 				continue;
 			}
@@ -1063,7 +1058,6 @@ void Account::reset(Fn<void(bool)> done, ResetCaches caches) {
 		return success;
 	};
 	if (caches == ResetCaches::Clear) {
-		// done waits for both the reset writes and the cache cleanup.
 		const auto left = std::make_shared<std::pair<int, bool>>(2, true);
 		done = [left, done = std::move(done)](bool success) {
 			left->second = left->second && success;

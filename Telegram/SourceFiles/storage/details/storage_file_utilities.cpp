@@ -61,8 +61,6 @@ void RunWriteBeforeCommitHookForTest() {
 std::atomic_bool WriteSyncFailsForTest = false;
 #endif
 
-// base::Platform::FlushFileData drops both errors, and on a full disk a
-// truncated file would then be renamed over the last good one.
 [[nodiscard]] bool FlushAndSync(QFileDevice &file) {
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 	if (WriteSyncFailsForTest) {
@@ -670,7 +668,6 @@ AsyncWriteManager Manager;
 } // namespace
 
 WriteBatch::~WriteBatch() {
-	// Writes can still be queued at shutdown, so this reports and no more.
 	if (!_sealed || _pending) {
 		LOG(("Storage Error: write batch destroyed without reporting its "
 			 "result (sealed: %1, pending writes: %2).")
@@ -776,7 +773,6 @@ void QueueFileOperation(const QString &name, const QString &basePath,
 void QueueWorkerOperation(const QString &name, const QString &basePath,
 						  Fn<bool()> operation) {
 	Expects(ActiveWriteBatch != nullptr);
-	// A canceled launch would never complete the worker's share of the batch.
 	Expects(!ActiveWriteCancellation);
 	Expects(bool(operation));
 	const auto batch = ActiveWriteBatch;

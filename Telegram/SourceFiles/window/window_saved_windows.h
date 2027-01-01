@@ -163,7 +163,6 @@ template <typename Host> struct SavedWindowsRestore {
 		if (host->quitting()) {
 			return;
 		} else if (host->passcodeLocked()) {
-			// A shell shows names before finishStep() looks at the lock.
 			StartWhenUnlocked(host);
 			return;
 		}

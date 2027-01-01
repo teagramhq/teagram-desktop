@@ -1442,7 +1442,6 @@ void DiscardIndexedStartLinks() {
 	};
 	discard(cRefStartUrls());
 	if (IsAppLaunched()) {
-		// File-open links wait here until the queued transfer.
 		discard(App()._urlsToOpen);
 	}
 }
@@ -1457,13 +1456,11 @@ void Application::checkStartUrls() {
 	}
 	auto held = QList<QUrl>();
 	if (!Core::App().passcodeLocked()) {
-		// Accounts move in the `acc=` order while their sessions restore.
 		const auto orderPending = ranges::any_of(
 			_domain->accounts(),
 			[](const Main::Domain::AccountWithIndex &entry) {
 				return entry.account->storedSessionRestorePending();
 			});
-		// Nothing overtakes an `acc=` link that waits for its account.
 		auto waiting = false;
 		const auto keep = [&](const QUrl &url) {
 			if (url.scheme() == u"file"_q && !url.isLocalFile()
@@ -1489,8 +1486,6 @@ void Application::checkStartUrls() {
 			}
 			return true;
 		};
-		// Taken out first: a link can switch accounts, and showing the new
-		// one checks this queue again.
 		auto kept = QList<QUrl>();
 		for (const auto &url : base::take(cRefStartUrls())) {
 			if (keep(url)) {

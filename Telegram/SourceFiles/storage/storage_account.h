@@ -93,7 +93,6 @@ enum class MtpAuthorizationWriteFailure {
 
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 void SetServerCacheBindingRollbackFailuresForTest(int failures);
-// Runs on the writer thread, between the decision to remove and the removal.
 void SetServerCacheBindingRemovalHookForTest(Fn<void()> hook);
 void SetMtpConfigWriteFailuresForTest(int failures);
 void SetMtpDataCommitFailuresForTest(int failures);
@@ -145,11 +144,10 @@ class Account final : public base::has_weak_ptr {
 	[[nodiscard]] const QString &dataName() const { return _dataName; }
 	[[nodiscard]] const QString &basePath() const { return _basePath; }
 
-	// What reset() does with the caches and the binding that protects them.
 	enum class ResetCaches {
-		Ignore, // Remove the binding with the other files.
-		Clear,	// Clear the caches, then remove the binding.
-		Held,	// A session still holds the caches: keep the binding.
+		Ignore,
+		Clear,
+		Held,
 	};
 	void reset(Fn<void(bool)> done = nullptr,
 			   ResetCaches caches = ResetCaches::Ignore);
@@ -200,7 +198,6 @@ class Account final : public base::has_weak_ptr {
 		uint64 fingerprint,
 		uint64 userId) const;
 	[[nodiscard]] bool serverCacheBindingRollbackBlocked() const;
-	// Removes the binding present now, and may outlive this account.
 	[[nodiscard]] Fn<void(Fn<void(bool)>)> serverCacheBindingRemoval() const;
 	[[nodiscard]] std::optional<ServerCacheBindingRollback>
 	serverCacheBindingRollbackBinding() const;

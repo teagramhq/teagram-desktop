@@ -59,8 +59,6 @@ SelectSignupInviteAccount(Account *controllerAccount,
 			   : nullptr;
 }
 
-// A slot with an expected server wipe is erased by the next restart, together
-// with anything handed to it.
 [[nodiscard]] constexpr bool CanReuseAccountForAdding(bool hasSession,
 													  bool sessionPending,
 													  bool wipeExpected,

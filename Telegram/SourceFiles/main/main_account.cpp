@@ -204,7 +204,6 @@ struct details::PendingSessionCreation final {
 		QByteArray previousOptions;
 		bool markedAuthorized = false;
 		UserId userId;
-		// Set when this attempt records the binding and must undo it.
 		std::optional<Storage::ServerCacheBinding> provisionalCacheBinding;
 		std::shared_ptr<std::atomic_bool> cacheBindingCreated
 			= std::make_shared<std::atomic_bool>(false);
@@ -319,7 +318,6 @@ struct details::PendingSessionCreation final {
 		return current == State::Published
 			   || current == State::CompletedSuccessfully;
 	}
-	// True once, for the caller that has to act on an observed failure.
 	[[nodiscard]] bool claimAuthorizationFailure() {
 		if (!authorizationFailureObserved() || _authorizationFailureHandled) {
 			return false;
@@ -669,7 +667,6 @@ void Account::start(std::unique_ptr<MTP::Config> config) {
 			).arg(QString::fromUtf8(PinFailureLog(failure))));
 		// A blocked account must not construct a Session from a restored
 		// identity or carry its old keys into a later server enrollment.
-		// An unmarked slot keeps this user and would beat a later login of it.
 		if (!_local->mtpAuthorizationWriteFailed()) {
 			_unclosedUserId = _sessionUserId;
 		}
@@ -1480,7 +1477,6 @@ void Account::finishPendingSessionCreation(
 					if (afterObservers->_sessionValue.current()
 						== attemptSession) {
 						if (afterObservers->_loggingOut) {
-							// The logout callback finds no session left.
 							afterObservers->destroySession(
 								DestroyReason::LoggedOut);
 							return;
@@ -1520,8 +1516,6 @@ void Account::finishPendingSessionCreation(
 		  || pending->state() == PendingSessionCreation::State::Published;
 	const auto authorizationClearFailed
 		= pending->state() == PendingSessionCreation::State::ClearingIntent;
-	// WHY: a restoring slot already holds its user on disk. Left unmarked,
-	// the next launch keeps it and drops a later login of that user.
 	const auto shouldRestoreFailureMarker
 		= authorizationWriteStarted
 		  || (_storedSessionRestorePending
@@ -1601,8 +1595,6 @@ void Account::finishPendingSessionCreationAfterFailureMarker(
 	if (written) {
 		_unclosedUserId = 0;
 	}
-	// A forced logout recorded behind this callback has its handler still
-	// queued, and that handler only acts on the current attempt.
 	applyPendingAuthorizationFailure(pending);
 	clearPendingSessionCreation(pending);
 	pending->finishAfterFailureMarker(written);
@@ -1707,8 +1699,6 @@ void Account::destroySession(DestroyReason reason) {
 }
 
 void Account::endStoredSessionRestore() {
-	// WHY: teardown during publication gets here with the session still set.
-	// A successful restore clears the flag without this.
 	if (std::exchange(_storedSessionRestorePending, false)) {
 		Core::DiscardIndexedStartLinks();
 	}
@@ -2239,10 +2229,8 @@ bool Account::startMtp(
 			LOG(("MTP Error: stored authorization for account '%1' "
 				 "could not be restored; keeping the account blocked.")
 					.arg(local().dataName()));
-			// Nothing marked the slot, so it still holds this user on disk.
 			_unclosedUserId = _sessionUserId;
 			endStoredSessionRestore();
-			// The intro set up by this signal follows mtpValue().
 			_mtpValue = _mtp.get();
 			_sessionRestoreFailed.fire({});
 			if (!_serverCacheBindingMismatchPending) {
@@ -2376,8 +2364,6 @@ void Account::loggedOut(UserId sessionUserId,
 		discardStaleAuthorizationState();
 		_mtpFields.keys.clear();
 	}
-	// A session still being destroyed up the stack holds the caches, and
-	// opening them a second time aborts.
 	using ResetCaches = Storage::Account::ResetCaches;
 	local().reset(crl::guard(&Core::App(),
 							 [](bool cleaned) {

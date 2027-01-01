@@ -252,8 +252,6 @@ void MainWindow::clearSetupEmailLock() {
 }
 
 void MainWindow::clearPasscodeLock() {
-	// Only the restore placeholder has neither, and it outlives the pending
-	// flag while a logout is in flight.
 	if (!_intro && !_main) {
 		_passcodeLock.destroy();
 		return;

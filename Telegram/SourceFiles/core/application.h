@@ -135,8 +135,6 @@ enum class QuitReason {
 
 extern const char kOptionSkipUrlSchemeRegister[];
 
-// WHY: a restore that ends without a session moves the accounts, so no
-// queued `acc=` link can be trusted to name the same user.
 void DiscardIndexedStartLinks();
 
 class Application final : public QObject {
@@ -190,8 +188,7 @@ public:
 		not_null<QWidget*> widget) const;
 	[[nodiscard]] Window::Controller *activeWindow() const;
 	[[nodiscard]] Window::Controller *activePrimaryWindow() const;
-	void setActivePrimaryWindow(not_null<Window::Controller*> window);
-	// Without a primary window the error waits for the next one to activate.
+	void setActivePrimaryWindow(not_null<Window::Controller *> window);
 	void showSecureSaveError();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	void dropActivePrimaryWindowForRegressionTest() {

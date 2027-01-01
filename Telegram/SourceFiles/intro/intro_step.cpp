@@ -209,7 +209,6 @@ bool Step::returnToSavedServerIfPaused() {
 	if (!_mtpReplaced || _account->mtp().isServerEnrollmentNetworkAllowed()) {
 		return false;
 	}
-	// Deferred, because this deletes the step while it handles a submit.
 	crl::on_main(this, [=] {
 		if (dynamic_cast<ServerWidget *>(stepBelow())) {
 			goBack();
@@ -308,12 +307,10 @@ bool Step::yieldToAccountOfUser(UserId userId, Fn<void()> retry) {
 				return true;
 			}
 		} else if (raw->pendingSessionUserId() == userId) {
-			// Publishing both would make the next launch drop one.
 			raw->pendingSessionCleared() | rpl::take(1)
 				| rpl::on_next([=] { crl::on_main(this, retry); }, lifetime());
 			return true;
 		} else if (raw->unclosedUserId() == userId) {
-			// The next launch could keep that slot and drop this login.
 			sessionCreationFailed();
 			showError(rpl::single(Lang::Hard::ServerError()));
 			return true;
@@ -322,12 +319,9 @@ bool Step::yieldToAccountOfUser(UserId userId, Fn<void()> retry) {
 	return false;
 }
 
-void Step::createSession(
-		const MTPUser &user,
-		QImage photo,
-		const QVector<MTPDialogFilter> &filters,
-		bool tagsEnabled) {
-	// Another account may have started on this user during the request.
+void Step::createSession(const MTPUser &user, QImage photo,
+						 const QVector<MTPDialogFilter> &filters,
+						 bool tagsEnabled) {
 	if (yieldToAccountOfUser(UserId(user.c_user().vid()), [=] {
 			createSession(user, photo, filters, tagsEnabled);
 		})) {
@@ -362,8 +356,6 @@ void Step::createSession(
 	if (account->pendingSessionUserId()) {
 		LOG(("MTP Info: refused a sign-in while another session creation "
 			 "is pending."));
-		// The step that started that attempt may be gone, so report its
-		// failure here too.
 		account->pendingSessionCleared() | rpl::take(1)
 			| rpl::on_next(
 				[=] {
@@ -403,7 +395,6 @@ void Step::createSession(
 				if (session.supportMode()) {
 					PrepareSupportMode(&session);
 				}
-				// Written now, not on the timer, so the batch sees it fail.
 				session.saveSettingsDelayed();
 				session.saveSettingsNowIfNeeded();
 			}
@@ -416,7 +407,6 @@ void Step::createSession(
 							.arg(dataName));
 					if (const auto session = weak.get()) {
 						session->saveSettingsDelayed();
-						// The settings save doesn't rewrite a failed map.
 						session->local().writeSelf();
 						Ui::show(
 							Ui::MakeInformBox(Lang::Hard::SecureSaveError()));

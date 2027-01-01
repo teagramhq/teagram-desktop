@@ -1099,10 +1099,8 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 }
 
 bool ApiWrap::pausedMtpRefusesRequests() const {
-	// Paused MTP refuses the request, and the failure counts as received.
 	auto refused = !_session->mtp().isServerEnrollmentNetworkAllowed();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	// A test capture takes the request before MTP can refuse it.
 	refused = refused
 			  && !Tests::CapturesRequestsForRegressionTest(&_session->mtp());
 #endif

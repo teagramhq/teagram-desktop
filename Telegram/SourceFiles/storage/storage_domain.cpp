@@ -193,10 +193,7 @@ Domain::StartModernResult Domain::startModern(
 		const auto pendingServerReenrollment
 			= account->local().serverReenrollmentPending();
 		auto config = account->prepareToStart(_localKey);
-		const auto sessionId = account->willHaveSessionUniqueId(
-			config.get());
-		// WHY: a slot closed by a failed authorization write stays for
-		// recovery, but its user may have signed in again in another slot.
+		const auto sessionId = account->willHaveSessionUniqueId(config.get());
 		const auto closed
 			= sessionId && account->local().mtpAuthorizationWriteFailed();
 		// A pending wipe deliberately has no session id. Keep it even if
