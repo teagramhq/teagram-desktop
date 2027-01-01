@@ -3605,6 +3605,7 @@ TEST_CASE(TeagramUpdateManagerRefusesMainThatCannotReadTheProfile) {
 
 	manager->start();
 	CHECK(WaitForState(*manager, TeagramUpdateUiState::Ready));
+	CHECK_EQ(manager->state().candidateBuild, quint64(101));
 
 	manager->setChannel(TeagramUpdateChannel::Main);
 	CHECK(WaitForState(*manager, TeagramUpdateUiState::Refused));
@@ -3614,6 +3615,7 @@ TEST_CASE(TeagramUpdateManagerRefusesMainThatCannotReadTheProfile) {
 
 	manager->setChannel(TeagramUpdateChannel::Dev);
 	CHECK(WaitForState(*manager, TeagramUpdateUiState::Ready));
+	CHECK_EQ(manager->state().candidateBuild, quint64(101));
 }
 
 TEST_CASE(TeagramUpdateManagerDefersOlderMainUntilStorageShutdown) {
