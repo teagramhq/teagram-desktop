@@ -214,6 +214,7 @@ class Account final : public base::has_weak_ptr {
 	void releaseServerReenrollmentSlot();
 	bool completeServerReenrollment();
 	void completeServerReenrollmentAsync(Fn<void(bool)> done);
+	void refreshServerReenrollmentPending();
 	[[nodiscard]] bool readServerReenrollmentPending();
 	void setServerReenrollmentPendingCache(bool pending);
 	[[nodiscard]] bool serverReenrollmentPending() const;

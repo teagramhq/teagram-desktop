@@ -212,10 +212,7 @@ public:
 
 	// True until every started or queued change has finished.
 	[[nodiscard]] bool passcodeChangePending() const;
-	// Shutdown cannot wait for a change that is queued or still on its worker.
 	void finishPasscodeChange();
-	// Call after the last shutdown write. Leaves a warning for the next launch
-	// if a passcode change that nothing reported never reached the disk.
 	void recordUnsavedPasscodeChange();
 
 	[[nodiscard]] int oldVersion() const;

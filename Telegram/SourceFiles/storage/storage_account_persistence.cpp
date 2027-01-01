@@ -367,7 +367,7 @@ Account::Account(const QString &basePath, MTP::AuthKeyPtr localKey,
 	  _serializeSelf(nullptr), _queueMapWrite(nullptr),
 	  _writeMapTimer([this] { writeMap(); }),
 	  _writePrefsTimer([this] { writePrefs(); }) {
-	static_cast<void>(readServerReenrollmentPending());
+	refreshServerReenrollmentPending();
 	readHasAcceptedServerKey();
 }
 
@@ -872,7 +872,7 @@ bool Account::writeServerReenrollmentTombstone(
 	if (written) {
 		setServerReenrollmentPendingCache(true);
 	} else {
-		static_cast<void>(readServerReenrollmentPending());
+		refreshServerReenrollmentPending();
 	}
 	_serverReenrollmentWritePending = false;
 	return written;
@@ -1083,11 +1083,14 @@ void Account::writeServerReenrollmentTombstoneAsync(AcceptedServerKey accepted,
 	AcceptedServerKeysQueue().async(std::move(task));
 }
 
+void Account::refreshServerReenrollmentPending() {
+	setServerReenrollmentPendingCache(
+		ServerReenrollmentMarkerExists(_dataNameKey, BaseGlobalPath()));
+}
+
 bool Account::readServerReenrollmentPending() {
-	const auto pending
-		= ServerReenrollmentMarkerExists(_dataNameKey, BaseGlobalPath());
-	setServerReenrollmentPendingCache(pending);
-	return pending;
+	refreshServerReenrollmentPending();
+	return _serverReenrollmentPending;
 }
 
 void Account::setServerReenrollmentPendingCache(bool pending) {

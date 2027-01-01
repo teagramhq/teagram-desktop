@@ -152,7 +152,6 @@ private:
   [[nodiscard]] static bool quitting();
   // The body of scheduleWriteAccounts(), in a header for the unit target.
   template <typename RunAsync> void scheduleWriteAccountsOn(RunAsync runAsync);
-  // The shutdown saves in finish(), also in that header.
   void saveUnsavedStateBeforeFinish();
   void flushUnsavedAccounts();
   static void showAccountsSaveFailure();

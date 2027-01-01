@@ -3483,7 +3483,9 @@ RestartDomain(Main::Domain &domain,
 	if (!applicationWindows().empty()) {
 		return false;
 	}
-	static_cast<void>(domain.local().writeAccounts());
+	if (!domain.local().writeAccounts()) {
+		return false;
+	}
 	domain.finish();
 	if (teardownWriteCounts) {
 		*teardownWriteCounts = GetLifecycleWriteCountsForRegressionTest();

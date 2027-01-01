@@ -1002,9 +1002,6 @@ struct DomainTestAccess {
 	static void scheduleWriteAccounts(Domain &domain, RunAsync runAsync) {
 		domain.scheduleWriteAccountsOn(std::move(runAsync));
 	}
-	static void flushUnsavedAccounts(Domain &domain) {
-		domain.flushUnsavedAccounts();
-	}
 	static void saveUnsavedStateBeforeFinish(Domain &domain) {
 		domain.saveUnsavedStateBeforeFinish();
 	}
@@ -1667,7 +1664,16 @@ TEST_CASE(PasscodeFailureDeliveredWhileQuittingIsReported) {
 		= gsl::finally([] { Local::setAppQuittingForTest(false); });
 	CHECK(ProcessEventsUntil([&] { return result.has_value(); }));
 	CHECK(result == Storage::PasscodeChangeResult::WriteFailed);
+	using Core::MacProtectedPath::Operation;
+	auto markerWrites = 0;
+	const auto checker = Core::MacProtectedPath::ScopedPathCheckerForTesting(
+		[&](Operation operation, const QString &path, const char *) {
+			return operation != Operation::Write
+				   || !path.endsWith(u"passcode_save_failed"_q)
+				   || ++markerWrites > 1;
+		});
 	Main::DomainTestAccess::saveUnsavedStateBeforeFinish(domain);
+	CHECK_EQ(markerWrites, 2);
 	CHECK(domain.local().consumePasscodeSaveFailureMarker());
 }
 
@@ -2443,7 +2449,7 @@ TEST_CASE(ShutdownSavesTheAccountAfterAFailedAsyncWrite) {
 		for (const auto &suffix : {u"s"_q, u"0"_q, u"1"_q}) {
 			CHECK(QDir(keyPath + suffix).removeRecursively());
 		}
-		Main::DomainTestAccess::flushUnsavedAccounts(domain);
+		Main::DomainTestAccess::saveUnsavedStateBeforeFinish(domain);
 	}
 	Storage::details::Sync();
 	auto restarted = Main::Domain(dataName);
@@ -2463,9 +2469,19 @@ TEST_CASE(ShutdownSavesTheAccountAfterASupersededAsyncWrite) {
 	const auto restoreWorkingDir
 		= gsl::finally([&] { QDir::setCurrent(originalPath); });
 	const auto dataName = u"accounts-write-superseded-then-quit"_q;
+	const auto listPath
+		= QDir(directory.path()).filePath(u"tdata/key_"_q + dataName + u"s"_q);
+	const auto readList = [&] {
+		auto file = QFile(listPath);
+		CHECK(file.open(QIODevice::ReadOnly));
+		return file.readAll();
+	};
 	{
 		auto domain = Main::Domain(dataName);
 		domain.local().startFromScratch();
+		CHECK(domain.local().writeAccounts(true));
+		const auto before = readList();
+		CHECK(!before.isEmpty());
 		domain.accountAddedInStorage({
 			.index = 1,
 			.account = std::make_unique<Main::Account>(&domain, dataName, 1),
@@ -2485,8 +2501,9 @@ TEST_CASE(ShutdownSavesTheAccountAfterASupersededAsyncWrite) {
 		auto completed = false;
 		crl::on_main([&] { completed = true; });
 		CHECK(ProcessEventsUntil([&] { return completed; }));
+		CHECK_EQ(readList(), before);
 
-		Main::DomainTestAccess::flushUnsavedAccounts(domain);
+		Main::DomainTestAccess::saveUnsavedStateBeforeFinish(domain);
 	}
 	Storage::details::Sync();
 	auto restarted = Main::Domain(dataName);
@@ -2717,7 +2734,8 @@ TEST_CASE(ShutdownFlushAfterRejectedPasscodeWriteKeepsNewAccount) {
 					= std::make_unique<Main::Account>(&domain, dataName, 2);
 				domain.accountAddedInStorage(
 					{.index = 2, .account = std::move(added)});
-				static_cast<void>(domain.local().prepareAccountsWrite());
+				[[maybe_unused]] const auto newer
+					= domain.local().prepareAccountsWrite();
 			}
 		});
 		auto failedAttempts = 0;

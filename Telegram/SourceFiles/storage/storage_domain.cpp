@@ -217,7 +217,10 @@ void Domain::queueLinkedEnrollmentMarkerRemoval(
 	queueLinkedEnrollmentTask([path = LinkedEnrollmentMarkerPath(),
 							   operation = std::move(operation),
 							   pending = std::move(pending)] {
-		static_cast<void>(RemoveGlobalMarker(path, u"linked enrollment"_q));
+		if (!RemoveGlobalMarker(path, u"linked enrollment"_q)
+			&& GlobalMarkerMayExist(path)) {
+			LOG(("Storage Error: linked enrollment marker stays."));
+		}
 		if (pending) {
 			--*pending;
 		}
@@ -817,7 +820,6 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 	writePasscodeAccountsAsync(
 		snapshot, passcodeVersion,
 		[=, done = std::move(done)](bool saved) mutable {
-			// finishPasscodeChange() may have written a newer one.
 			if (!weak || _passcodeVersion > passcodeVersion) {
 				return;
 			}
@@ -844,7 +846,6 @@ void Domain::setPasscodeAsync(const QByteArray &passcode,
 			} else {
 				LOG(("App Error: could not write accounts list after passcode "
 					 "change."));
-				// The windows may be gone, so nothing would show this.
 				if (_owner->quitting()) {
 					_unsavedPasscodeVersion = passcodeVersion;
 				}
@@ -886,8 +887,6 @@ void Domain::finishPasscodeChange() {
 	const auto passcode = _queuedPasscodeChanges.empty()
 							  ? _pendingPasscode
 							  : _queuedPasscodeChanges.back().passcode;
-	// Supersede the worker first: once the lock is free, what it has written
-	// is final.
 	_accountsWriteCoordinator->latestVersion.fetch_add(
 		1, std::memory_order_relaxed);
 	auto workerSaved = false;
@@ -897,8 +896,6 @@ void Domain::finishPasscodeChange() {
 						   std::memory_order_acquire)
 					   == _pendingPasscodeVersion);
 	}
-	// A save may only be missing its main-thread step, or the newest request
-	// may go back to the passcode the disk still holds.
 	const auto onDisk = workerSaved ? (passcode == _pendingPasscode)
 									: checkPasscode(passcode);
 	_queuedPasscodeChanges.clear();
@@ -911,14 +908,16 @@ void Domain::finishPasscodeChange() {
 	encryptLocalKey(passcode);
 	_passcodeVersion = ++_passcodeAttemptVersion;
 	_unsavedPasscodeVersion = onDisk ? 0 : _passcodeVersion;
-	static_cast<void>(Main::details::WriteAccountsWithRetries(
-		*this,
-		[](int attempt) {
-			LOG(("App Error: could not save the passcode before shutdown "
-				 "(attempt %1).")
-					.arg(attempt));
-		},
-		[] {}));
+	if (Main::details::WriteAccountsWithRetries(
+			*this,
+			[](int attempt) {
+				LOG(("App Error: could not save the passcode before shutdown "
+					 "(attempt %1).")
+						.arg(attempt));
+			},
+			[] {})) {
+		_unsavedPasscodeVersion = 0;
+	}
 }
 
 void Domain::recordUnsavedPasscodeChange() {
@@ -929,7 +928,8 @@ void Domain::recordUnsavedPasscodeChange() {
 			   >= version) {
 		return;
 	}
-	if (!WriteGlobalMarker(PasscodeSaveFailureMarkerPath())) {
+	const auto path = PasscodeSaveFailureMarkerPath();
+	if (!WriteGlobalMarker(path) && !WriteGlobalMarker(path)) {
 		LOG(("App Error: could not persist passcode save failure marker."));
 	}
 }
