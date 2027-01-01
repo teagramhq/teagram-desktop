@@ -27,9 +27,9 @@ inline constexpr auto kTeagramUpdatePendingMainSwitchPreference
 inline constexpr auto kTeagramUpdateToastPreference
 	= std::string_view("teagram-update-pending-toast");
 
-// With a local passcode this build stores key_data in a form that older builds
-// cannot open. Set to true once the main branch reads that form too: until
-// then a dev build takes no update from the main channel.
+// This build stamps every profile file with its version, which older builds
+// reject. Set to true once the main branch reads them: until then a dev build
+// takes no update from the main channel.
 inline constexpr auto kTeagramUpdateMainReadsProfile = false;
 
 enum class TeagramUpdateUiState {

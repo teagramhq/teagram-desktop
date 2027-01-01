@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/mac_protected_path_access.h"
 #include "core/teagram_update_replacement.h"
 #include "core/teagram_update_verification.h"
+#include "core/version.h"
 #include "logs.h"
 #include "settings.h"
 
@@ -28,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QProcess>
 #include <QtCore/QTimer>
 #include <QtCore/QThread>
+#include <QtCore/QVersionNumber>
 
 #include <Cocoa/Cocoa.h>
 #include <copyfile.h>
@@ -71,6 +73,7 @@ struct BundleInfo {
 	QString executable;
 	QString channel;
 	quint64 build = 0;
+	QString version;
 };
 
 struct ShutdownInstall {
@@ -128,8 +131,21 @@ std::optional<ShutdownInstall> PendingShutdownInstall;
 		|| QString::number(build) != buildText) {
 		return false;
 	}
-	*result = {identifier, executable, channel, build};
+	const auto version
+		= FromProperty(properties, @"CFBundleShortVersionString");
+	*result = {identifier, executable, channel, build, version};
 	return true;
+}
+
+// Every profile file carries the version of the build which wrote it, and a
+// build rejects files newer than itself.
+[[nodiscard]] bool BundleReadsProfile(const QString &bundlePath) {
+	auto info = BundleInfo();
+	return ReadBundleInfo(bundlePath, &info)
+		   && QVersionNumber::compare(QVersionNumber::fromString(info.version),
+									  QVersionNumber::fromString(
+										  QString::fromLatin1(AppVersionStr)))
+				  >= 0;
 }
 
 [[nodiscard]] bool IsCanonicalPath(const QString &path) {
@@ -890,6 +906,46 @@ enum class StartupWaitResult {
 	return true;
 }
 
+// The relauncher starts the previous bundle again if this one does not
+// acknowledge in time. When that bundle cannot read what this build writes,
+// nothing in the profile may be written until the relauncher has accepted the
+// acknowledgment or is gone. False means it can still roll this build back.
+[[nodiscard]] bool
+ConfirmTeagramUpdateForBundle(const QString &bundlePath,
+							  const std::function<bool()> &otherInstanceRunning
+							  = {},
+							  int timeoutMs = kStartupWaitMs) {
+	const auto running = CanonicalRunningBundlePath(bundlePath);
+	if (running.isEmpty()) {
+		return true;
+	}
+	const auto parent = QFileInfo(running).absolutePath();
+	const auto installed = QDir(parent).filePath(u"Teagram.app"_q);
+	const auto previous
+		= QDir(parent).filePath(QString::fromLatin1(kPreviousBundle));
+	const auto pending = ReadMarker(parent, kCommitMarker);
+	auto info = BundleInfo();
+	if (running != QDir::cleanPath(installed) || !pending
+		|| !ReadBundleInfo(running, &info) || info.build != *pending
+		|| BundleReadsProfile(previous)) {
+		return true;
+	}
+	const auto written = WriteMarker(parent, kStartedMarker, info.build);
+	auto timer = QElapsedTimer();
+	timer.start();
+	do {
+		const auto stillPending = MarkerExists(parent, kCommitMarker);
+		const auto relauncherRunning = otherInstanceRunning
+										   ? otherInstanceRunning()
+										   : OtherInstanceRunning();
+		if ((stillPending && !*stillPending) || !relauncherRunning) {
+			return true;
+		}
+		QThread::msleep(100);
+	} while (written && timer.elapsed() < timeoutMs);
+	return false;
+}
+
 [[nodiscard]] std::optional<bool> PathTaken(const QString &path) {
 	struct stat info = {};
 	if (::lstat(QFile::encodeName(path).constData(), &info) == 0) {
@@ -943,7 +999,8 @@ enum class StartupWaitResult {
 [[nodiscard]] bool HasPreviousBundleBeside(const QString &installed) {
 	const auto previous = QDir(QFileInfo(installed).absolutePath())
 							  .filePath(QString::fromLatin1(kPreviousBundle));
-	return CanonicalRunningBundlePath(previous) == QDir::cleanPath(previous);
+	return CanonicalRunningBundlePath(previous) == QDir::cleanPath(previous)
+		   && BundleReadsProfile(previous);
 }
 
 } // namespace
@@ -1167,6 +1224,15 @@ bool CompleteTeagramUpdateStartupForTesting(
 	@autoreleasepool {
 		return CompleteTeagramUpdateStartupForBundle(runningBundlePath,
 													 otherInstanceRunning);
+	}
+}
+
+bool ConfirmTeagramUpdateForTesting(
+	const QString &runningBundlePath,
+	const std::function<bool()> &otherInstanceRunning, int timeoutMs) {
+	@autoreleasepool {
+		return ConfirmTeagramUpdateForBundle(runningBundlePath,
+											 otherInstanceRunning, timeoutMs);
 	}
 }
 
@@ -1488,6 +1554,18 @@ TeagramUpdateInstaller::install(const TeagramUpdateCandidate &candidate,
 		emit(TeagramUpdateInstallStage::Relaunching, 100);
 		return InstallResult(TeagramUpdateInstallReason::RelaunchRequested,
 							 replacement.previousBundlePath, true);
+	}
+}
+
+bool ConfirmTeagramUpdateBeforeProfileWrite() {
+	@autoreleasepool {
+		const auto mainBundle = [NSBundle mainBundle];
+		if (FromNative([mainBundle bundleIdentifier])
+			!= u"io.teagram.desktop"_q) {
+			return true;
+		}
+		return ConfirmTeagramUpdateForBundle(
+			FromNative([mainBundle bundlePath]));
 	}
 }
 

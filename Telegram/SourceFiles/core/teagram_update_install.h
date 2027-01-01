@@ -87,6 +87,9 @@ RecoverTeagramUpdateInstallerAtStartupForTesting(
 	const QString &previousBundlePath, const QString &runningBundlePath,
 	const std::function<bool()> &otherInstanceRunning = {});
 
+[[nodiscard]] bool ConfirmTeagramUpdateForTesting(
+	const QString &runningBundlePath,
+	const std::function<bool()> &otherInstanceRunning, int timeoutMs);
 [[nodiscard]] bool CompleteTeagramUpdateStartupForTesting(
 	const QString &runningBundlePath,
 	const std::function<bool()> &otherInstanceRunning = {});
@@ -128,6 +131,10 @@ class TeagramUpdateInstaller final {
 #endif // TDESKTOP_UNIT_TESTS
 };
 
+// Call before anything in the profile is written. False means an update can
+// still be rolled back to a build which would not read it: exit without
+// writing.
+[[nodiscard]] bool ConfirmTeagramUpdateBeforeProfileWrite();
 void CompleteTeagramUpdateStartup();
 
 [[nodiscard]] TeagramUpdateInstallLocation CheckTeagramUpdateInstallLocation();

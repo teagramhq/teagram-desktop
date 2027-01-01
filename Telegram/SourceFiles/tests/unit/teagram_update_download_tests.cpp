@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #if defined(Q_OS_MAC)
 #include "core/teagram_update_install.h"
 #include "core/teagram_update_worker.h"
+#include "core/version.h"
 #endif // Q_OS_MAC
 
 #include <QtCore/QCoreApplication>
@@ -2079,7 +2080,10 @@ void CheckStartupKeepsPreviousBundle(const QString &temporaryRoot,
 				   "<key>CFBundleIdentifier</key><string>io.teagram.desktop</"
 				   "string>"
 				   "<key>CFBundleExecutable</key><string>Teagram</string>"
-				   "<key>TeagramUpdateBuild</key><string>")
+				   "<key>CFBundleShortVersionString</key><string>")
+			   + AppVersionStr
+			   + QByteArrayLiteral(
+				   "</string><key>TeagramUpdateBuild</key><string>")
 			   + QByteArray::number(build)
 			   + QByteArrayLiteral("</string></dict></plist>");
 	};
@@ -2208,6 +2212,95 @@ TEST_CASE(TeagramUpdateDowngradeKeepsNewerPreviousAndRelaunchesIt) {
 		[](const QString &root) {
 			CheckStartupKeepsPreviousBundle(root, true);
 		});
+}
+
+void CheckStartupWritesNoProfileWhileRollbackIsPossible(
+	const QString &temporaryRoot) {
+	auto root = CreateUpdaterFixtureDirectory(temporaryRoot);
+	CHECK(root.isValid());
+	if (!root.isValid()) {
+		return;
+	}
+	const auto installed = root.filePath(u"Teagram.app"_q);
+	const auto previous = root.filePath(u".Teagram.app.previous"_q);
+	const auto pending = root.filePath(u".teagram-update-pending"_q);
+	const auto started = root.filePath(u".teagram-update-started"_q);
+	const auto keyData = root.filePath(u"key_datas"_q);
+	const auto session = root.filePath(u"session"_q);
+	const auto writeBundle = [&](const QString &bundle, quint64 build,
+								 const QByteArray &version) {
+		const auto executable
+			= QDir(bundle).filePath(u"Contents/MacOS/Teagram"_q);
+		CHECK(QDir().mkpath(QFileInfo(executable).absolutePath()));
+		CHECK(WriteFile(
+			QDir(bundle).filePath(u"Contents/Info.plist"_q),
+			"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>"
+			"<key>CFBundleIdentifier</key><string>io.teagram.desktop</string>"
+			"<key>CFBundleExecutable</key><string>Teagram</string>"
+			"<key>CFBundleShortVersionString</key><string>"
+				+ version + "</string><key>TeagramUpdateBuild</key><string>"
+				+ QByteArray::number(build) + "</string></dict></plist>"));
+		CHECK(WriteFile(executable, "build " + QByteArray::number(build)));
+		CHECK(QFile::setPermissions(executable, QFileDevice::ReadOwner
+													| QFileDevice::WriteOwner
+													| QFileDevice::ExeOwner));
+	};
+	writeBundle(installed, 101, AppVersionStr);
+	writeBundle(previous, 100, "7.2.9");
+	CHECK(WriteFile(keyData, QByteArrayLiteral("old server pin")));
+	CHECK(WriteFile(session, QByteArrayLiteral("old session")));
+	CHECK(
+		WriteTeagramUpdateMarker(root.path(), ".teagram-update-pending", 101));
+	CHECK(!HasPreviousTeagramUpdateBundleForTesting(installed));
+
+	auto launched = QStringList();
+	const auto relaunched = RelaunchTeagramUpdateAfterShutdownForTesting(
+		installed, u"data"_q,
+		[&](const QString &bundle, const QStringList &, qint64 *processId) {
+			*processId = 0;
+			launched.push_back(bundle);
+			if (bundle == installed
+				&& ConfirmTeagramUpdateForTesting(
+					bundle, [] { return true; }, 300)) {
+				CHECK(WriteFile(keyData, QByteArrayLiteral("new server pin")));
+				CHECK(WriteFile(session, QByteArrayLiteral("new session")));
+			}
+			return true;
+		},
+		[] { return false; }, {}, [] { return false; },
+		[](qint64) { return true; });
+	CHECK(relaunched == TeagramUpdateRelaunchResult::PreviousStarted);
+	CHECK(launched == QStringList({installed, previous}));
+	CHECK_EQ(ReadFile(keyData), QByteArrayLiteral("old server pin"));
+	CHECK_EQ(ReadFile(session), QByteArrayLiteral("old session"));
+
+	CHECK(QFile::remove(started));
+	auto checks = 0;
+	CHECK(ConfirmTeagramUpdateForTesting(
+		installed,
+		[&] {
+			CHECK_EQ(ReadFile(started), QByteArrayLiteral("101\n"));
+			if (++checks == 2) {
+				CHECK(QFile::remove(pending));
+			}
+			return true;
+		},
+		5'000));
+	CHECK_EQ(checks, 3);
+
+	writeBundle(previous, 100, AppVersionStr);
+	CHECK(QFile::remove(started));
+	CHECK(
+		WriteTeagramUpdateMarker(root.path(), ".teagram-update-pending", 101));
+	CHECK(ConfirmTeagramUpdateForTesting(installed, [] { return true; }, 300));
+	CHECK(!QFileInfo(started).exists());
+	CHECK(HasPreviousTeagramUpdateBundleForTesting(installed));
+}
+
+TEST_CASE(TeagramUpdateStartupWritesNoProfileWhileRollbackIsPossible) {
+	RunUpdaterFixtureWithTemporaryRoots(
+		"TeagramUpdateStartupWritesNoProfileWhileRollbackIsPossible",
+		CheckStartupWritesNoProfileWhileRollbackIsPossible);
 }
 
 [[nodiscard]] QByteArray ReadAttribute(const QString &path, const char *name) {

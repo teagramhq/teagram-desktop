@@ -29,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #if defined(Q_OS_MAC) && defined(TDESKTOP_TEAGRAM)
 #include "core/teagram_update_install.h"
 #include "core/teagram_update_manager.h"
+#include <cstdlib>
 #endif // Q_OS_MAC && TDESKTOP_TEAGRAM
 #include "core/shortcuts.h"
 #include "core/sandbox.h"
@@ -376,6 +377,15 @@ void Application::run() {
 	// Depends on notifications settings.
 	_notifications = std::make_unique<Window::Notifications::System>();
 
+#if defined(Q_OS_MAC) && defined(TDESKTOP_TEAGRAM)
+	if (!ConfirmTeagramUpdateBeforeProfileWrite()) {
+		LOG((
+			"Teagram update was not acknowledged, leaving the profile as is."));
+		Logs::closeMain();
+		CrashReports::Finish();
+		std::_Exit(EXIT_FAILURE);
+	}
+#endif // Q_OS_MAC && TDESKTOP_TEAGRAM
 	startLocalStorage();
 
 	style::SetCustomFont(settings().customFontFamily());
