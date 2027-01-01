@@ -193,7 +193,8 @@ Domain::StartModernResult Domain::startModern(
 		const auto pendingServerReenrollment
 			= account->local().serverReenrollmentPending();
 		auto config = account->prepareToStart(_localKey);
-		const auto sessionId = account->willHaveSessionUniqueId(config.get());
+		const auto sessionId = account->willHaveSessionUniqueId(
+			config.get());
 		const auto closed
 			= sessionId && account->local().mtpAuthorizationWriteFailed();
 		// A pending wipe deliberately has no session id. Keep it even if

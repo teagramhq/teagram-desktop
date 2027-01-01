@@ -319,9 +319,11 @@ bool Step::yieldToAccountOfUser(UserId userId, Fn<void()> retry) {
 	return false;
 }
 
-void Step::createSession(const MTPUser &user, QImage photo,
-						 const QVector<MTPDialogFilter> &filters,
-						 bool tagsEnabled) {
+void Step::createSession(
+		const MTPUser &user,
+		QImage photo,
+		const QVector<MTPDialogFilter> &filters,
+		bool tagsEnabled) {
 	if (yieldToAccountOfUser(UserId(user.c_user().vid()), [=] {
 			createSession(user, photo, filters, tagsEnabled);
 		})) {
