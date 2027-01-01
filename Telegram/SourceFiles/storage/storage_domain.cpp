@@ -52,8 +52,17 @@ namespace {
 using namespace details;
 using Core::MacProtectedPath::Operation;
 
+#ifdef TDESKTOP_UNIT_TESTS
+std::function<bool(const QString &)> DomainPathCheckForTests;
+#endif // TDESKTOP_UNIT_TESTS
+
 [[nodiscard]] bool CheckDomainPath(Operation operation, const QString &path,
 								   const char *callsite) {
+#ifdef TDESKTOP_UNIT_TESTS
+	if (DomainPathCheckForTests && !DomainPathCheckForTests(path)) {
+		return false;
+	}
+#endif // TDESKTOP_UNIT_TESTS
 	return Core::MacProtectedPath::CheckPath(operation, path, callsite);
 }
 
@@ -263,6 +272,16 @@ void WriteKeyData(
 
 } // namespace
 
+#ifdef TDESKTOP_UNIT_TESTS
+void SetDomainPathCheckForTests(std::function<bool(const QString &)> check) {
+	DomainPathCheckForTests = std::move(check);
+}
+
+bool PasscodeDerivation::migrationDerivedForTests() const {
+	return _migration && _migration->_key;
+}
+#endif // TDESKTOP_UNIT_TESTS
+
 PasscodeVerification::PasscodeVerification(quint64 nonce)
 : _nonce(nonce) {
 }
@@ -275,11 +294,9 @@ PasscodeDerivation::PasscodeDerivation(
 }
 
 PasscodeDerivation::PasscodeDerivation(PasscodeDerivation &&other) noexcept
-: _wrap(base::take(other._wrap))
-, _passcode(base::take(other._passcode))
-, _key(base::take(other._key))
-, _cleansed(base::take(other._cleansed)) {
-}
+	: _wrap(base::take(other._wrap)), _passcode(base::take(other._passcode)),
+	  _key(base::take(other._key)), _cleansed(base::take(other._cleansed)),
+	  _migration(base::take(other._migration)) {}
 
 PasscodeDerivation &PasscodeDerivation::operator=(
 		PasscodeDerivation &&other) noexcept {
@@ -288,6 +305,7 @@ PasscodeDerivation &PasscodeDerivation::operator=(
 	_passcode = base::take(other._passcode);
 	_key = base::take(other._key);
 	_cleansed = base::take(other._cleansed);
+	_migration = base::take(other._migration);
 	return *this;
 }
 
@@ -300,6 +318,9 @@ void PasscodeDerivation::run() {
 		return;
 	} else if (_wrap->kdf.kind == 0) {
 		_key = CreateLocalKey(_passcode, _wrap->salt);
+		if (_migration) {
+			_migration->run();
+		}
 		return;
 	}
 	_key = CreatePasscodeKey(_passcode, _wrap->salt, _wrap->kdf);
@@ -480,7 +501,8 @@ MTP::AuthKeyPtr Domain::installPasscodeWrap(
 // the passcode-derived legacy blob, which legacyPasscode records, so the
 // predicates keep reporting a passcode with the app lock armed and every
 // mutator refuses instead of relabelling that blob as an open wrap.
-void Domain::migrateFromLegacy(const QByteArray &passcode) {
+void Domain::migrateFromLegacy(const QByteArray &passcode,
+							   std::unique_ptr<PasscodeDerivation> prepared) {
 	Expects(_keyData->legacy);
 	Expects(_localKey != nullptr);
 
@@ -489,8 +511,11 @@ void Domain::migrateFromLegacy(const QByteArray &passcode) {
 		_keyData->passcodeWraps.clear();
 		_keyData->committed = 0;
 	} else {
-		auto fresh = prepareNewWrap(passcode);
-		if (!installPasscodeWrap(*_keyData, fresh, 1)) {
+		if (!prepared) {
+			prepared = std::make_unique<PasscodeDerivation>(
+				prepareNewWrap(passcode));
+		}
+		if (!installPasscodeWrap(*_keyData, *prepared, 1)) {
 			return;
 		}
 		dropOpenWrap(*_keyData);
@@ -616,7 +641,7 @@ Domain::StartModernResult Domain::startModern(
 
 	if (_keyData->legacy) {
 		_keyData->legacyPasscode = !derived.empty();
-		migrateFromLegacy(derived._passcode);
+		migrateFromLegacy(derived._passcode, base::take(derived._migration));
 	}
 
 	// The empty start cannot tell an open wrap that holds another key from a
@@ -795,9 +820,17 @@ WalletEngineValue Domain::readWalletKeyring() const {
 	const auto name = ComputeWalletKeyringName(_dataName);
 	const auto path = BaseGlobalPath();
 	const auto base = path + name;
-	if (!QFileInfo::exists(base + 's')
-		&& !QFileInfo::exists(base + '0')
-		&& !QFileInfo::exists(base + '1')) {
+	auto found = false;
+	for (const auto suffix : {'s', '0', '1'}) {
+		const auto candidate = base + suffix;
+		if (!CheckDomainPath(Operation::Stat, candidate, Q_FUNC_INFO)) {
+			return {.state = State::Broken};
+		} else if (QFileInfo::exists(candidate)) {
+			found = true;
+			break;
+		}
+	}
+	if (!found) {
 		return { .state = State::Absent };
 	} else if (!_localKey) {
 		return { .state = State::Broken };
@@ -818,8 +851,14 @@ bool Domain::writeWalletKeyring(const QByteArray &bytes) const {
 	Expects(_localKey != nullptr);
 
 	const auto path = BaseGlobalPath();
-	if (!QDir().exists(path) && !QDir().mkpath(path)) {
+	if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)) {
 		return false;
+	}
+	if (!QDir().exists(path)) {
+		if (!CheckDomainPath(Operation::Mkdir, path, Q_FUNC_INFO)
+			|| !QDir().mkpath(path)) {
+			return false;
+		}
 	}
 	EncryptedDescriptor data(Serialize::bytearraySize(bytes));
 	data.stream << bytes;
@@ -837,7 +876,11 @@ bool Domain::removeWalletKeyring() {
 	auto result = true;
 	for (const auto suffix : { 's', '0', '1' }) {
 		const auto path = base + suffix;
-		if (QFileInfo::exists(path) && !QFile::remove(path)) {
+		if (!CheckDomainPath(Operation::Stat, path, Q_FUNC_INFO)) {
+			result = false;
+		} else if (QFileInfo::exists(path)
+				   && (!CheckDomainPath(Operation::Unlink, path, Q_FUNC_INFO)
+					   || !QFile::remove(path))) {
 			result = false;
 		}
 	}
@@ -870,7 +913,14 @@ std::unique_ptr<PasscodeWrap> Domain::wrapToOpen() const {
 }
 
 PasscodeDerivation Domain::prepareOpen(const QByteArray &passcode) const {
-	return PasscodeDerivation(wrapToOpen(), passcode);
+	auto result = PasscodeDerivation(wrapToOpen(), passcode);
+	// A legacy file that is not open yet is migrated by the start this job
+	// feeds, so the worker derives the replacement wrap's key as well.
+	if (_keyData->legacy && !_localKey && !passcode.isEmpty()) {
+		result._migration
+			= std::make_unique<PasscodeDerivation>(prepareNewWrap(passcode));
+	}
+	return result;
 }
 
 PasscodeDerivation Domain::prepareNewWrap(const QByteArray &passcode) const {

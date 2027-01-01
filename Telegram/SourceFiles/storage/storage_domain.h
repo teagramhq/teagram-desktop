@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <QtCore/QDataStream>
 
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -58,7 +59,11 @@ public:
 	void run();
 	[[nodiscard]] bool empty() const;
 
-private:
+#ifdef TDESKTOP_UNIT_TESTS
+	[[nodiscard]] bool migrationDerivedForTests() const;
+#endif // TDESKTOP_UNIT_TESTS
+
+  private:
 	friend class Domain;
 
 	PasscodeDerivation(
@@ -72,7 +77,8 @@ private:
 	QByteArray _passcode;
 	MTP::AuthKeyPtr _key;
 	bool _cleansed = false;
-
+	// The wrap a legacy profile migrates to, derived by the same run().
+	std::unique_ptr<PasscodeDerivation> _migration;
 };
 
 // Runs job.run() on a worker and hands the job back to done on the main
@@ -88,6 +94,12 @@ void DeriveOnWorker(Job job, Done done) {
 		});
 	});
 }
+
+#ifdef TDESKTOP_UNIT_TESTS
+// The protected path policy allows everything in unit tests, so a test that
+// needs a refusal supplies one here.
+void SetDomainPathCheckForTests(std::function<bool(const QString &)> check);
+#endif // TDESKTOP_UNIT_TESTS
 
 enum class StartResult : uchar {
 	Success,
@@ -298,7 +310,9 @@ private:
 		KeyData &data,
 		PasscodeDerivation &derived,
 		quint32 generation) const;
-	void migrateFromLegacy(const QByteArray &passcode);
+	void migrateFromLegacy(const QByteArray &passcode,
+						   std::unique_ptr<PasscodeDerivation> prepared
+						   = nullptr);
 	[[nodiscard]] QByteArray prepareAccountsInfo() const;
 	bool writeKeyData(const KeyData &data, bool sync) const;
 	[[nodiscard]] bool writeKeyDataChecked(const KeyData &data) const;
