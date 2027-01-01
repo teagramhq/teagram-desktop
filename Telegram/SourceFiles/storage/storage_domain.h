@@ -156,13 +156,9 @@ public:
 									  _sessions.empty(), isLastAccount)) {
 		  return false;
 	  }
-	  const auto key = std::make_pair(sessionId, serverIdentity);
-	  if (pendingServerReenrollment) {
-		  _sessions.emplace(key);
-	  } else if (!_sessions.emplace(key).second) {
-		  return false;
-	  }
-	  return true;
+	  const auto added = _sessions.emplace(sessionId, serverIdentity).second;
+	  // Unknown servers cannot be told apart; Account::start() blocks them.
+	  return added || pendingServerReenrollment || serverIdentity.empty();
   }
 
 	[[nodiscard]] bool empty() const {

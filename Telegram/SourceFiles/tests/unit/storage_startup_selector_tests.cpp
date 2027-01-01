@@ -22,6 +22,14 @@ TEST_CASE(StartupKeepsSameUserAcrossServers) {
 	CHECK(!selector.empty());
 }
 
+TEST_CASE(StartupKeepsEveryAccountWhoseServerIsUnknown) {
+	using Storage::details::AccountStartupSelector;
+
+	auto selector = AccountStartupSelector();
+	CHECK(selector.keep(7, std::string(), false, false));
+	CHECK(selector.keep(7, std::string(), false, true));
+}
+
 TEST_CASE(StartupKeepsPendingReenrollmentWhateverItsServer) {
 	using Storage::details::AccountStartupSelector;
 
