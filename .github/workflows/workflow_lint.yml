@@ -55,6 +55,10 @@ on:
       - '.github/scripts/ensure_release_tag.sh'
       - '.github/scripts/test_ensure_release_tag.sh'
       - '.github/scripts/test_unit_feedback.py'
+      - '.github/scripts/macos_runner_retry.py'
+      - '.github/scripts/test_macos_runner_retry.py'
+      - '.github/scripts/macos_runner_retry.sh'
+      - '.github/scripts/test_macos_runner_retry.sh'
       - '.github/scripts/unit_feedback_metadata.py'
       - '.github/scripts/desktop_scale_check.py'
       - '.github/scripts/test_desktop_scale_check.py'
@@ -110,6 +114,10 @@ on:
       - '.github/scripts/ensure_release_tag.sh'
       - '.github/scripts/test_ensure_release_tag.sh'
       - '.github/scripts/test_unit_feedback.py'
+      - '.github/scripts/macos_runner_retry.py'
+      - '.github/scripts/test_macos_runner_retry.py'
+      - '.github/scripts/macos_runner_retry.sh'
+      - '.github/scripts/test_macos_runner_retry.sh'
       - '.github/scripts/unit_feedback_metadata.py'
       - '.github/scripts/desktop_scale_check.py'
       - '.github/scripts/test_desktop_scale_check.py'
@@ -211,3 +219,9 @@ jobs:
 
       - name: Test desktop scale thresholds.
         run: python3 .github/scripts/test_desktop_scale_check.py
+
+      - name: Test macOS runner retry decisions.
+        run: python3 .github/scripts/test_macos_runner_retry.py
+
+      - name: Test macOS runner retry script.
+        run: bash .github/scripts/test_macos_runner_retry.sh
