@@ -7313,6 +7313,133 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 	return passed && accountCleanup.cleanup();
 }
 
+[[nodiscard]] bool RunLogoutKeepsReplacedCacheRegression(Main::Domain &domain,
+														 UserId selfId,
+														 bool mediaCache) {
+	const auto fallback = not_null<Main::Account *>(&domain.active());
+	const auto guarded = domain.add(MTP::Environment::Production);
+	auto accountCleanup = RegressionAccountCleanup(domain, guarded, fallback);
+	guarded->mtp().stopForServerEnrollment();
+	guarded->setSessionUserId(selfId);
+	const auto path = mediaCache ? guarded->local().cacheBigFilePath()
+								 : guarded->local().cachePath();
+	const auto settings = mediaCache ? guarded->local().cacheBigFileSettings()
+									 : guarded->local().cacheSettings();
+	const auto key = mediaCache ? guarded->local().cacheBigFileKey()
+								: guarded->local().cacheKey();
+	const auto binding = Storage::ServerCacheBinding{
+		.fingerprintKnown = true,
+		.fingerprint = 0,
+		.userIdKnown = true,
+		.userId = selfId.bare,
+	};
+	if (!guarded->local().ensureServerCacheBinding(binding)
+		|| !guarded->createSession(RegressionUser(selfId, true, QString()),
+								   std::make_unique<Main::SessionSettings>())) {
+		return false;
+	}
+	auto &data = guarded->session().data();
+	if (!WaitForRegressionCondition([&] {
+			return data.cacheInitializationFinishedForTesting(false)
+				   && data.cacheInitializationFinishedForTesting(true);
+		})
+		|| !data.cacheInitializationAllowedForTesting(false)
+		|| !data.cacheInitializationAllowedForTesting(true)) {
+		return false;
+	}
+	const auto replacement = path + ".replacement";
+	const auto original = path + ".replaced-original";
+	const auto seedKey = Storage::Cache::Key{
+		0x5245504c41434544ULL,
+		mediaCache ? 0x4348454d45444941ULL : 0x4348454341434845ULL,
+	};
+	const auto payload = QByteArray("replacement cache must survive logout");
+	{
+		auto seeded = Storage::Cache::Database(replacement, settings);
+		auto openKey = key;
+		const auto opened = CacheOperationSucceeded(
+			AwaitCacheCallback<Storage::Cache::Error>([&](auto done) {
+				seeded.open(std::move(openKey), std::move(done));
+			}));
+		const auto written
+			= opened
+			  && CacheOperationSucceeded(
+				  AwaitCacheCallback<Storage::Cache::Error>([&](auto done) {
+					  seeded.put(seedKey, QByteArray(payload), std::move(done));
+				  }));
+		const auto closed = AwaitCacheCallback<int>([&](auto done) {
+			seeded.close([done = std::move(done)]() mutable { done(1); });
+		});
+		seeded.sync();
+		if (!written || !closed) {
+			return false;
+		}
+	}
+	auto moved = false;
+	auto replaced = false;
+	auto bindingFiles = QStringList();
+	const auto restore = gsl::finally([&] {
+		if (replaced) {
+			QDir(path).removeRecursively();
+		}
+		if (moved) {
+			QDir().rename(original, path);
+		}
+		Storage::details::SettleWritesForTest();
+		for (const auto &file : bindingFiles) {
+			QFile::remove(file);
+		}
+	});
+	moved = QDir().rename(path, original);
+	replaced = moved && QDir().rename(replacement, path);
+	const auto window = Core::App().activePrimaryWindow();
+	if (!replaced || !window) {
+		return false;
+	}
+	bindingFiles = guarded->local().serverCacheBindingFilesForRegressionTest();
+	const auto oldErrors
+		= LabelsWithText(window, Lang::Hard::SecureSaveError());
+	guarded->forcedLogOut();
+	const auto reported = WaitForRegressionCondition(
+		[&] {
+			const auto current = Core::App().activePrimaryWindow();
+			return current
+				   && ranges::any_of(
+					   LabelsWithText(current, Lang::Hard::SecureSaveError()),
+					   [&](QWidget *label) {
+						   return !ranges::contains(oldErrors, label);
+					   });
+		},
+		10'000);
+	Storage::details::SettleWritesForTest();
+	const auto bindingKept
+		= ranges::any_of(bindingFiles, [](const QString &file) {
+			  return QFileInfo::exists(file);
+		  });
+	auto cache = Storage::Cache::Database(path, settings);
+	auto reopenKey = key;
+	const auto reopened = CacheOperationSucceeded(
+		AwaitCacheCallback<Storage::Cache::Error>([&](auto done) {
+			cache.open(std::move(reopenKey), std::move(done));
+		}));
+	const auto untouched
+		= reopened && CachePayloadMatches(cache, seedKey, payload);
+	const auto closed = AwaitCacheCallback<int>([&](auto done) {
+		cache.close([done = std::move(done)]() mutable { done(1); });
+	});
+	cache.sync();
+	const auto passed = reported && bindingKept && untouched && closed;
+	if (!passed) {
+		std::fprintf(stderr,
+					 "Replaced cache logout regression failed: media=%d "
+					 "reported=%d binding_kept=%d untouched=%d path=%s.\n",
+					 mediaCache, reported, bindingKept, untouched,
+					 qPrintable(path));
+	}
+	window->hideSettingsAndLayer(anim::type::instant);
+	return passed && accountCleanup.cleanup();
+}
+
 [[nodiscard]] bool RunFailedCacheInitializationAccessRegression(
 	Main::Domain &domain, UserId selfId, const ProtectedCacheFixtures &fixtures,
 	bool mediaCache) {
@@ -20469,7 +20596,9 @@ void RunAuthenticatedCacheSymlinkCases(
 							 : "logout-before-cache-initialization";
 			nativeLifecycleResults->StartCase(caseName);
 			const auto passed = RunLogoutBeforeCacheInitializationRegression(
-				domain, selfId, mediaCache);
+									domain, selfId, mediaCache)
+								&& RunLogoutKeepsReplacedCacheRegression(
+									domain, selfId, mediaCache);
 			nativeLifecycleResults->Report(caseName, passed);
 		}
 		for (const auto mediaCache : {false, true}) {

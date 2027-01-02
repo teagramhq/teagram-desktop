@@ -6715,18 +6715,44 @@ rpl::producer<RecentJoinChat> Session::recentJoinChat() const {
 	return _recentJoinChat.events();
 }
 
-void Session::clearLocalStorage() {
-#ifdef Q_OS_MAC
-	clearCacheDatabase(false, true);
-	clearCacheDatabase(true, true);
-#else
-	if (cacheIfAllowed()) {
-		clearCacheDatabase(false, true);
-	}
-	if (cacheBigFileIfAllowed()) {
-		clearCacheDatabase(true, true);
-	}
+Fn<void(Fn<void(bool)>)> Session::clearLocalStorage() {
+	struct State {
+		int left = 2;
+		bool cleared = true;
+		std::vector<Fn<void(bool)>> waiting;
+	};
+	const auto state = std::make_shared<State>();
+	const auto finish = [=](bool success) {
+		state->cleared = state->cleared && success;
+		if (!--state->left) {
+			for (const auto &done : base::take(state->waiting)) {
+				done(state->cleared);
+			}
+		}
+	};
+	const auto clearOne = [&](bool bigFileCache) {
+#ifndef Q_OS_MAC
+		if (!(bigFileCache ? cacheBigFileIfAllowed() : cacheIfAllowed())) {
+			finish(false);
+			return;
+		}
 #endif
+		clearCacheDatabase(
+			bigFileCache, true, [=](Storage::Cache::Error error) {
+				const auto success
+					= (error.type == Storage::Cache::Error::Type::None);
+				crl::on_main([=] { finish(success); });
+			});
+	};
+	clearOne(false);
+	clearOne(true);
+	return [=](Fn<void(bool)> done) {
+		if (state->left) {
+			state->waiting.push_back(std::move(done));
+		} else {
+			done(state->cleared);
+		}
+	};
 }
 
 void Session::fillMessagePeer(FullMsgId fullId, PeerId peerId) {

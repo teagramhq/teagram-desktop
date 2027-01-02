@@ -347,10 +347,10 @@ QByteArray Session::validTmpPassword() const {
 }
 
 // Can be called only right before ~Session.
-void Session::finishLogout() {
+Fn<void(Fn<void(bool)>)> Session::finishLogout() {
 	unlockTerms();
 	data().clear();
-	data().clearLocalStorage();
+	return data().clearLocalStorage();
 }
 
 Session::~Session() {

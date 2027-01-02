@@ -144,8 +144,10 @@ class Account final : public base::has_weak_ptr {
 		Clear,
 		Held,
 	};
+	// Clear waits for sessionCachesCleared, when set, and clears nothing.
 	void reset(Fn<void(bool)> done = nullptr,
-			   ResetCaches caches = ResetCaches::Ignore);
+			   ResetCaches caches = ResetCaches::Ignore,
+			   Fn<void(Fn<void(bool)>)> sessionCachesCleared = nullptr);
 
 	[[nodiscard]] QString tempDirectory() const;
 	[[nodiscard]] QString supportModePath() const;
@@ -462,7 +464,9 @@ private:
 		details::FileReadDescriptor &draft,
 		quint64 draftPeerSerialized);
 
-	void clearCachesThenRemoveBinding(Fn<void(bool)> done);
+	void
+	clearCachesThenRemoveBinding(Fn<void(Fn<void(bool)>)> sessionCachesCleared,
+								 Fn<void(bool)> done);
 	void writeStickerSet(
 		QDataStream &stream,
 		const Data::StickersSet &set);

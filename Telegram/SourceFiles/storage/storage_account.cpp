@@ -880,7 +880,8 @@ Account::ReadMapResult Account::readMapWith(
 	return ReadMapResult::Success;
 }
 
-void Account::reset(Fn<void(bool)> done, ResetCaches caches) {
+void Account::reset(Fn<void(bool)> done, ResetCaches caches,
+					Fn<void(Fn<void(bool)>)> sessionCachesCleared) {
 	_writeSearchSuggestionsTimer.cancel();
 
 	auto names = collectGoodNames();
@@ -1065,7 +1066,7 @@ void Account::reset(Fn<void(bool)> done, ResetCaches caches) {
 				done(left->second);
 			}
 		};
-		clearCachesThenRemoveBinding(done);
+		clearCachesThenRemoveBinding(std::move(sessionCachesCleared), done);
 	}
 	details::QueueAccountResetWrites(
 		_basePath, [this] { return writeMap(); },
@@ -1073,16 +1074,12 @@ void Account::reset(Fn<void(bool)> done, ResetCaches caches) {
 		std::move(cleanupDirectories), std::move(done));
 }
 
-void Account::clearCachesThenRemoveBinding(Fn<void(bool)> done) {
-	const auto left = std::make_shared<std::pair<int, bool>>(2, true);
-	const auto cleared = [left, basePath = _basePath,
-						  removeBinding = serverCacheBindingRemoval(),
-						  done = std::move(done)](bool success) {
-		left->second = left->second && success;
-		if (--left->first) {
-			return;
-		}
-		if (left->second) {
+void Account::clearCachesThenRemoveBinding(
+	Fn<void(Fn<void(bool)>)> sessionCachesCleared, Fn<void(bool)> done) {
+	const auto removeIfCleared = [basePath = _basePath,
+								  removeBinding = serverCacheBindingRemoval(),
+								  done = std::move(done)](bool success) {
+		if (success) {
 			removeBinding(done);
 			return;
 		}
@@ -1090,6 +1087,17 @@ void Account::clearCachesThenRemoveBinding(Fn<void(bool)> done) {
 			 "server cache binding for '%1'.")
 				.arg(basePath));
 		done(false);
+	};
+	if (sessionCachesCleared) {
+		sessionCachesCleared(removeIfCleared);
+		return;
+	}
+	const auto left = std::make_shared<std::pair<int, bool>>(2, true);
+	const auto cleared = [left, removeIfCleared](bool success) {
+		left->second = left->second && success;
+		if (!--left->first) {
+			removeIfCleared(left->second);
+		}
 	};
 	ClearCacheDatabase(cachePath(), cacheSettings(), cleared);
 	ClearCacheDatabase(cacheBigFilePath(), cacheBigFileSettings(), cleared);

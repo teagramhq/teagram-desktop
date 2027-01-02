@@ -1700,7 +1700,7 @@ void Account::destroySession(DestroyReason reason) {
 	_sessionValue = nullptr;
 
 	if (reason == DestroyReason::LoggedOut) {
-		_session->finishLogout();
+		_sessionCachesCleared = _session->finishLogout();
 	}
 	_session = nullptr;
 	_destroyingSession = false;
@@ -2376,6 +2376,8 @@ void Account::loggedOut(UserId sessionUserId,
 		discardStaleAuthorizationState();
 		_mtpFields.keys.clear();
 	}
+	// WHY: clearing again would take a new identity and wipe a cache that
+	// the logged out session refused to touch.
 	using ResetCaches = Storage::Account::ResetCaches;
 	local().reset(crl::guard(&Core::App(),
 							 [](bool cleaned) {
@@ -2383,7 +2385,8 @@ void Account::loggedOut(UserId sessionUserId,
 									 Core::App().showSecureSaveError();
 								 }
 							 }),
-				  _session ? ResetCaches::Held : ResetCaches::Clear);
+				  _session ? ResetCaches::Held : ResetCaches::Clear,
+				  _sessionCachesCleared);
 	cSetOtherOnline(0);
 }
 

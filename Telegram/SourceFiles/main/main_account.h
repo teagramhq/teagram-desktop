@@ -351,6 +351,7 @@ private:
 	rpl::event_stream<> _sessionRestoreFailed;
 	rpl::event_stream<> _pendingSessionCleared;
 	bool _destroyingSession = false;
+	Fn<void(Fn<void(bool)>)> _sessionCachesCleared;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
 	PendingSignupInvite _pendingSignupInvite;
