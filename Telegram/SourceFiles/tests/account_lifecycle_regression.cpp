@@ -3484,6 +3484,8 @@ RestartDomain(Main::Domain &domain,
 		return false;
 	}
 	if (!domain.local().writeAccounts()) {
+		std::fprintf(stderr, "Account lifecycle regression failed: "
+							 "could not write accounts before restart\n");
 		return false;
 	}
 	domain.finish();

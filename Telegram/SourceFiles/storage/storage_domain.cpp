@@ -442,6 +442,11 @@ AccountsWriteSnapshot Domain::prepareAccountsWrite() const {
 	return result;
 }
 
+void Domain::supersedeAccountsWrite() {
+	_accountsWriteCoordinator->latestVersion.fetch_add(
+		1, std::memory_order_relaxed);
+}
+
 details::WriteOperation Domain::beginWriteOperation() {
 	return details::BeginWriteOperation();
 }
@@ -887,8 +892,7 @@ void Domain::finishPasscodeChange() {
 	const auto passcode = _queuedPasscodeChanges.empty()
 							  ? _pendingPasscode
 							  : _queuedPasscodeChanges.back().passcode;
-	_accountsWriteCoordinator->latestVersion.fetch_add(
-		1, std::memory_order_relaxed);
+	supersedeAccountsWrite();
 	auto workerSaved = false;
 	{
 		QMutexLocker lock(&_accountsWriteCoordinator->mutex);

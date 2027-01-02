@@ -182,6 +182,8 @@ public:
 		std::unique_ptr<MTP::Config> config);
 	[[nodiscard]] static details::WriteOperation beginWriteOperation();
 	[[nodiscard]] AccountsWriteSnapshot prepareAccountsWrite() const;
+	// Keeps any write prepared before this call from being committed.
+	void supersedeAccountsWrite();
 	[[nodiscard]] bool writeAccounts(bool sync = false);
 	[[nodiscard]] bool writeAccounts(AccountsWriteSnapshot &snapshot,
 									 bool sync);

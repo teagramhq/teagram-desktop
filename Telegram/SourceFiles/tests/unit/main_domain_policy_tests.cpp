@@ -1331,8 +1331,7 @@ TEST_CASE(ScheduledAccountsWriteRunsAfterAFailedPasscodeChange) {
 			.account = std::make_unique<Main::Account>(&domain, dataName, 1),
 		});
 		// A newer snapshot supersedes the passcode write, which then fails.
-		[[maybe_unused]] const auto newer
-			= domain.local().prepareAccountsWrite();
+		domain.local().supersedeAccountsWrite();
 
 		std::thread(base::take(passcodeWorker)).join();
 		CHECK(ProcessEventsUntil([&] { return changed.has_value(); }));
@@ -2495,8 +2494,7 @@ TEST_CASE(ShutdownSavesTheAccountAfterASupersededAsyncWrite) {
 			return;
 		}
 		// Stands in for a newer save that has not committed before the quit.
-		[[maybe_unused]] const auto newer
-			= domain.local().prepareAccountsWrite();
+		domain.local().supersedeAccountsWrite();
 		std::thread(base::take(workers[0])).join();
 		auto completed = false;
 		crl::on_main([&] { completed = true; });
@@ -2734,8 +2732,7 @@ TEST_CASE(ShutdownFlushAfterRejectedPasscodeWriteKeepsNewAccount) {
 					= std::make_unique<Main::Account>(&domain, dataName, 2);
 				domain.accountAddedInStorage(
 					{.index = 2, .account = std::move(added)});
-				[[maybe_unused]] const auto newer
-					= domain.local().prepareAccountsWrite();
+				domain.local().supersedeAccountsWrite();
 			}
 		});
 		auto failedAttempts = 0;
