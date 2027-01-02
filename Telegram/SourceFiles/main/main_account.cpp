@@ -1679,7 +1679,11 @@ void Account::destroySession(DestroyReason reason) {
 	// While the stored user id is still known. Not from the destructor,
 	// where the account list is being torn down.
 	if (reason != DestroyReason::Quitting) {
-		endStoredSessionRestore();
+		if (_storedSessionRestorePending) {
+			endStoredSessionRestore();
+		} else if (sessionExists()) {
+			_domain->accountSessionEnded(this, session().uniqueId());
+		}
 	}
 	_storedSessionSettings.reset();
 	_sessionUserId = 0;
@@ -1706,7 +1710,7 @@ void Account::endStoredSessionRestore() {
 	if (!std::exchange(_storedSessionRestorePending, false)) {
 		return;
 	}
-	_domain->storedSessionRestoreEnded(
+	_domain->accountSessionEnded(
 		this, sessionExists()
 				  ? session().uniqueId()
 				  : willHaveSessionUniqueId(_mtp ? &_mtp->config() : nullptr));

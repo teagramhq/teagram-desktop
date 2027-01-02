@@ -29,6 +29,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Main {
 
+namespace {
+
+// WHY: accounts without a session, `uniqueId` zero, sort last, so that
+// removing a signed out one moves no acc=N position of the others.
+[[nodiscard]] int OrderPosition(const std::vector<uint64> &order,
+								uint64 uniqueId) {
+	return uniqueId ? int(ranges::find(order, uniqueId) - begin(order))
+					: int(order.size()) + 1;
+}
+
+} // namespace
+
 Domain::Domain(const QString &dataName)
 : _dataName(dataName)
 , _local(std::make_unique<Storage::Domain>(this, dataName)) {
@@ -79,7 +91,7 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 void Domain::finish() {
 	_accountToActivate = -1;
 	_active.reset(nullptr);
-	_endedRestores.clear();
+	_endedSessions.clear();
 	base::take(_accounts);
 }
 
@@ -160,47 +172,42 @@ std::vector<not_null<Account*>> Domain::orderedAccounts() const {
 	) | ranges::views::transform([](const Domain::AccountWithIndex &a) {
 		return not_null{ a.account.get() };
 	}) | ranges::to_vector;
-	ranges::stable_sort(accounts, [&](
-			not_null<Account*> a,
-			not_null<Account*> b) {
-		const auto aIt = a->sessionExists()
-			? ranges::find(order, a->session().uniqueId())
-			: end(order);
-		const auto bIt = b->sessionExists()
-			? ranges::find(order, b->session().uniqueId())
-			: end(order);
-		return aIt < bIt;
-	});
+	ranges::stable_sort(
+		accounts, std::less<>(), [&](not_null<Account *> account) {
+			return OrderPosition(order, account->sessionExists()
+											? account->session().uniqueId()
+											: uint64());
+		});
 	return accounts;
 }
 
-void Domain::storedSessionRestoreEnded(not_null<const Account *> account,
-									   uint64 uniqueId) {
-	_endedRestores.push_back({account.get(), uniqueId});
-	// A restore can end inside start(), before every account is listed.
+void Domain::accountSessionEnded(not_null<const Account *> account,
+								 uint64 uniqueId) {
+	_endedSessions.push_back({account.get(), uniqueId});
+	// A session can end inside start(), before every account is listed.
 	const auto listed = ranges::contains(
 		_accounts, account.get(),
 		[](const AccountWithIndex &entry) { return entry.account.get(); });
 	if (listed) {
-		moveEndedRestoreStartLinks();
+		moveEndedSessionStartLinks();
 	} else {
-		crl::on_main(this, [=] { moveEndedRestoreStartLinks(); });
+		crl::on_main(this, [=] { moveEndedSessionStartLinks(); });
 	}
 }
 
-void Domain::moveEndedRestoreStartLinks() {
-	if (_endedRestores.empty()) {
+void Domain::moveEndedSessionStartLinks() {
+	if (_endedSessions.empty()) {
 		return;
 	}
-	const auto positions = positionsWithoutEndedRestores();
-	_endedRestores.clear();
+	const auto positions = positionsWithoutEndedSessions();
+	_endedSessions.clear();
 	Core::MoveStartLinkAccounts(positions);
 }
 
-std::vector<int> Domain::positionsWithoutEndedRestores() const {
+std::vector<int> Domain::positionsWithoutEndedSessions() const {
 	const auto order = Core::App().settings().accountsOrder();
 	const auto findEnded = [&](const Account *account) {
-		return ranges::find(_endedRestores, account, &EndedRestore::account);
+		return ranges::find(_endedSessions, account, &EndedSession::account);
 	};
 	// orderedAccounts() as it is once every pending restore publishes.
 	const auto sorted = [&](bool withEnded) {
@@ -212,7 +219,7 @@ std::vector<int> Domain::positionsWithoutEndedRestores() const {
 			  | ranges::to_vector;
 		ranges::stable_sort(accounts, std::less<>(), [&](Account *account) {
 			const auto ended = findEnded(account);
-			const auto uniqueId = (ended != end(_endedRestores))
+			const auto uniqueId = (ended != end(_endedSessions))
 									  ? (withEnded ? ended->uniqueId : uint64())
 								  : account->sessionExists()
 									  ? account->session().uniqueId()
@@ -220,7 +227,7 @@ std::vector<int> Domain::positionsWithoutEndedRestores() const {
 									  ? account->willHaveSessionUniqueId(
 											&account->mtp().config())
 									  : uint64();
-			return ranges::find(order, uniqueId) - begin(order);
+			return OrderPosition(order, uniqueId);
 		});
 		return accounts;
 	};
@@ -228,7 +235,7 @@ std::vector<int> Domain::positionsWithoutEndedRestores() const {
 	const auto after = sorted(false);
 	return ranges::views::all(before)
 		   | ranges::views::transform([&](Account *account) {
-				 return (findEnded(account) != end(_endedRestores))
+				 return (findEnded(account) != end(_endedSessions))
 							? 0
 							: int(ranges::find(after, account) - begin(after))
 								  + 1;

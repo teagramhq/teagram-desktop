@@ -52,10 +52,9 @@ public:
 	[[nodiscard]] auto accounts() const
 		-> const std::vector<AccountWithIndex> &;
 	[[nodiscard]] std::vector<not_null<Account*>> orderedAccounts() const;
-	// The stored restore of `account` is over without a session, moves the
-	// start links. `uniqueId` is the id its session would have had.
-	void storedSessionRestoreEnded(not_null<const Account *> account,
-								   uint64 uniqueId);
+	// Moves the start links. `uniqueId` is the session's, or would have been.
+	void accountSessionEnded(not_null<const Account *> account,
+							 uint64 uniqueId);
 	[[nodiscard]] rpl::producer<Account*> activeValue() const;
 	[[nodiscard]] rpl::producer<> accountsChanges() const;
 	[[nodiscard]] Account *maybeLastOrSomeAuthedAccount();
@@ -91,15 +90,15 @@ public:
 	[[nodiscard]] int activeForStorage() const;
 
 private:
-  struct EndedRestore {
+  struct EndedSession {
 	  const Account *account = nullptr;
 	  uint64 uniqueId = 0;
   };
 
 	void activateAfterStarting();
-	void moveEndedRestoreStartLinks();
+	void moveEndedSessionStartLinks();
 	// For MoveAccountIndex(), one position for each account.
-	[[nodiscard]] std::vector<int> positionsWithoutEndedRestores() const;
+	[[nodiscard]] std::vector<int> positionsWithoutEndedSessions() const;
 	void closeAccountWindows(not_null<Main::Account*> account);
 	bool removePasscodeIfEmpty();
 	void watchSession(not_null<Account*> account);
@@ -112,7 +111,7 @@ private:
 	const std::unique_ptr<Storage::Domain> _local;
 
 	std::vector<AccountWithIndex> _accounts;
-	std::vector<EndedRestore> _endedRestores;
+	std::vector<EndedSession> _endedSessions;
 	rpl::event_stream<> _accountsChanges;
 	rpl::variable<Account*> _active = nullptr;
 	int _accountToActivate = -1;

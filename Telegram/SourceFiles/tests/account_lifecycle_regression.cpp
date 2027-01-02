@@ -4390,7 +4390,8 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 		   && **cleared;
 }
 
-[[nodiscard]] bool EndedRestoreKeepsOtherAccountsStartLinks() {
+[[nodiscard]] bool EndedSessionKeepsOtherAccountsStartLinks(bool firstRestored,
+															bool savedOrder) {
 	auto &app = Core::App();
 	auto &domain = app.domain();
 	if (!domain.started() || domain.accounts().size() != 1
@@ -4398,7 +4399,7 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 		return false;
 	}
 	const auto failed = [](const char *step) {
-		std::fprintf(stderr, "Ended restore start link regression: %s\n", step);
+		std::fprintf(stderr, "Ended session start link regression: %s\n", step);
 		return false;
 	};
 	const auto accountAt = [&](int index) -> Main::Account * {
@@ -4410,8 +4411,9 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 		return nullptr;
 	};
 
-	auto indices = std::array<int, 2>();
-	for (auto i = 0; i != 2; ++i) {
+	const auto count = firstRestored ? 3 : 2;
+	auto indices = std::vector<int>(count);
+	for (auto i = 0; i != count; ++i) {
 		const auto account = domain.add(MTP::Environment::Production);
 		indices[i] = domain.accounts().back().index;
 		account->mtp().stopForServerEnrollment();
@@ -4453,23 +4455,28 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	if (!RestartDomain(domain, nullptr, true, &writesPaused)) {
 		return failed("could not restart.");
 	}
-	const auto first = accountAt(indices[0]);
-	const auto second = accountAt(indices[1]);
-	if (!first || !second || !first->storedSessionRestorePending()
-		|| !second->storedSessionRestorePending()) {
-		return failed("both restores should be pending.");
+	auto accounts = std::vector<Main::Account *>();
+	for (const auto index : indices) {
+		const auto account = accountAt(index);
+		if (!account || !account->storedSessionRestorePending()) {
+			return failed("every restore should be pending.");
+		}
+		accounts.push_back(account);
 	}
-	auto releaseFirst = Fn<void()>();
-	auto releaseSecond = Fn<void()>();
-	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
-		*first, [&](Fn<void()> resume) { releaseFirst = std::move(resume); });
-	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
-		*second, [&](Fn<void()> resume) { releaseSecond = std::move(resume); });
-	const auto weakFirst = base::make_weak(first);
-	const auto weakSecond = base::make_weak(second);
+	const auto first = accounts[0];
+	const auto second = accounts[1];
+	auto releases = std::vector<Fn<void()>>(count);
+	auto weak = std::vector<base::weak_ptr<Main::Account>>();
+	for (auto i = 0; i != count; ++i) {
+		AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+			*accounts[i],
+			[&, i](Fn<void()> resume) { releases[i] = std::move(resume); });
+		weak.push_back(base::make_weak(accounts[i]));
+	}
+	const auto weakFirst = weak.front();
 	const auto resetHold = gsl::finally([&] {
-		for (const auto &weak : {weakFirst, weakSecond}) {
-			if (const auto strong = weak.get()) {
+		for (const auto &held : weak) {
+			if (const auto strong = held.get()) {
 				AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
 					*strong, nullptr);
 			}
@@ -4479,38 +4486,65 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	writesPaused = false;
 	if (!WaitForRegressionCondition([&] {
 			Storage::details::SettleWritesForTest();
-			return releaseFirst && releaseSecond;
+			return ranges::all_of(releases, [](const Fn<void()> &release) {
+				return release != nullptr;
+			});
 		})) {
 		return failed("the restores were not held.");
 	}
 
-	// A custom order, so ending the first restore moves the second account.
+	const auto release = [&](int index) {
+		if (const auto resume = base::take(releases[index])) {
+			resume();
+		}
+	};
+	if (firstRestored) {
+		release(0);
+		release(1);
+		if (!WaitForRegressionCondition([&] {
+				Storage::details::SettleWritesForTest();
+				return first->sessionExists() && second->sessionExists();
+			})) {
+			return failed("the first two restores did not finish.");
+		}
+		domain.activate(second);
+		QCoreApplication::processEvents();
+	}
+
 	const auto previousOrder = app.settings().accountsOrder();
 	const auto restoreOrder
 		= gsl::finally([&] { app.settings().setAccountsOrder(previousOrder); });
-	app.settings().setAccountsOrder({54576, 54577});
+	app.settings().setAccountsOrder(
+		savedOrder ? std::vector<uint64>{54576, 54577, 54578}
+				   : std::vector<uint64>());
 	const auto link = [](int number) {
 		return QUrl(
 			u"tg://resolve?domain=lifecycle_moved_lookup&acc=%1"_q.arg(number));
 	};
-	const auto paths = QStringList{
-		first->local().basePath(),
-		second->local().basePath(),
-	};
+	auto paths = QStringList();
+	for (const auto account : accounts) {
+		paths.push_back(account->local().basePath());
+	}
 	cRefStartUrls() << link(1) << link(2);
+	app.checkStartUrls();
+	if (cRefStartUrls() != QList<QUrl>{link(1), link(2)}) {
+		return failed("the links did not wait for the held restore.");
+	}
 	first->forcedLogOut();
 	if (cRefStartUrls() != QList<QUrl>{link(1)}) {
 		return failed("only the other account's link should have stayed.");
 	}
-	base::take(releaseFirst)();
-	base::take(releaseSecond)();
+	for (auto i = 0; i != count; ++i) {
+		release(i);
+	}
 	if (!WaitForRegressionCondition([&] {
 			Storage::details::SettleWritesForTest();
 			const auto strong = weakFirst.get();
-			return second->sessionExists()
+			return ranges::all_of(accounts | ranges::views::drop(1),
+								  &Main::Account::sessionExists)
 				   && (!strong || !strong->authorizationResetPending());
 		})) {
-		return failed("the other restore did not finish.");
+		return failed("the other restores did not finish.");
 	}
 	domain.activate(second);
 	QCoreApplication::processEvents();
@@ -4528,14 +4562,14 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 		return failed("could not reopen the cancelled slot.");
 	}
 	// Leaving the signed out account may already have removed it.
-	for (const auto &weak : {weakFirst, weakSecond}) {
-		const auto account = weak.get();
+	for (const auto &held : weak) {
+		const auto account = held.get();
 		if (!account) {
 			continue;
 		}
 		account->forcedLogOut();
 		if (!WaitForRegressionCondition([&] {
-				const auto strong = weak.get();
+				const auto strong = held.get();
 				return !strong || !strong->authorizationResetPending();
 			})) {
 			return failed("could not log out.");
@@ -24820,7 +24854,9 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	nativeLifecycleResults->StartCase("signup-invite-pending-restore");
 	const auto signupInviteRestorePassed
 		= IndexedStartLinkWaitsForEveryRestore()
-		  && EndedRestoreKeepsOtherAccountsStartLinks()
+		  && EndedSessionKeepsOtherAccountsStartLinks(false, true)
+		  && EndedSessionKeepsOtherAccountsStartLinks(true, true)
+		  && EndedSessionKeepsOtherAccountsStartLinks(true, false)
 		  && FailedRestoresAtStartKeepOtherAccountsStartLinks()
 		  && ResetDuringRestoreDropsIndexedStartLink(true)
 		  && ResetDuringRestoreDropsIndexedStartLink(false)
