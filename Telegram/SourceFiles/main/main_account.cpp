@@ -2874,7 +2874,12 @@ void Account::resetAuthorizationKeys(UserId sessionUserId) {
 			LOG(("MTP Info: resetting authorization keys is cancelling the "
 				 "stored-session restore."));
 		}
+		const auto hadSession = sessionExists();
 		destroySession(DestroyReason::LoggedOut);
+		// A logout that calls this reset keeps the result it already holds.
+		if (hadSession) {
+			_sessionCachesCleared = nullptr;
+		}
 	}
 	cancelServerEndpointRefresh();
 

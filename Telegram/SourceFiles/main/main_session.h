@@ -301,8 +301,7 @@ public:
 	void setTmpPassword(const QByteArray &password, TimeId validUntil);
 	[[nodiscard]] QByteArray validTmpPassword() const;
 
-	// Can be called only right before ~Session.
-	// The result reports once both caches are cleared, false on a failure.
+	// Call only right before ~Session, the result reports both cache clears.
 	Fn<void(Fn<void(bool)>)> finishLogout();
 
 	// Uploads cancel with confirmation.

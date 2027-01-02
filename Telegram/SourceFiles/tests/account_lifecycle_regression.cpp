@@ -7327,9 +7327,9 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 	return passed && accountCleanup.cleanup();
 }
 
-[[nodiscard]] bool RunLogoutKeepsReplacedCacheRegression(Main::Domain &domain,
-														 UserId selfId,
-														 bool mediaCache) {
+[[nodiscard]] bool RunReplacedCacheRegression(Main::Domain &domain,
+											  UserId selfId, bool mediaCache,
+											  bool resetKeys) {
 	const auto fallback = not_null<Main::Account *>(&domain.active());
 	const auto guarded = domain.add(MTP::Environment::Production);
 	auto accountCleanup = RegressionAccountCleanup(domain, guarded, fallback);
@@ -7413,20 +7413,31 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 	bindingFiles = guarded->local().serverCacheBindingFilesForRegressionTest();
 	const auto oldErrors
 		= LabelsWithText(window, Lang::Hard::SecureSaveError());
-	guarded->forcedLogOut();
+	if (resetKeys) {
+		AccountLifecycleRegressionAccess::resetAuthorizationKeys(*guarded);
+	} else {
+		guarded->forcedLogOut();
+	}
 	// An inactive signed out account is removed once its reset finishes.
 	domain.activate(guarded);
-	const auto reported = WaitForRegressionCondition(
-		[&] {
-			const auto current = Core::App().activePrimaryWindow();
-			return current
-				   && ranges::any_of(
-					   LabelsWithText(current, Lang::Hard::SecureSaveError()),
-					   [&](QWidget *label) {
-						   return !ranges::contains(oldErrors, label);
-					   });
-		},
-		10'000);
+	// A key reset has no one waiting for the clear, so drain it instead.
+	if (resetKeys) {
+		Core::App().databases().get(path, settings)->sync();
+	}
+	const auto reported
+		= resetKeys
+		  || WaitForRegressionCondition(
+			  [&] {
+				  const auto current = Core::App().activePrimaryWindow();
+				  return current
+						 && ranges::any_of(
+							 LabelsWithText(current,
+											Lang::Hard::SecureSaveError()),
+							 [&](QWidget *label) {
+								 return !ranges::contains(oldErrors, label);
+							 });
+			  },
+			  10'000);
 	Storage::details::SettleWritesForTest();
 	const auto bindingKept
 		= ranges::any_of(bindingFiles, [](const QString &file) {
@@ -7487,11 +7498,11 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 						&& clearedClosed;
 	if (!passed) {
 		std::fprintf(stderr,
-					 "Replaced cache logout regression failed: media=%d "
+					 "Replaced cache regression failed: media=%d reset=%d "
 					 "reported=%d binding_kept=%d untouched=%d pending=%d "
 					 "binding_removed=%d seed_removed=%d path=%s.\n",
-					 mediaCache, reported, bindingKept, untouched, pending,
-					 bindingRemoved, seedRemoved, qPrintable(path));
+					 mediaCache, resetKeys, reported, bindingKept, untouched,
+					 pending, bindingRemoved, seedRemoved, qPrintable(path));
 	}
 	window->hideSettingsAndLayer(anim::type::instant);
 	return passed && accountCleanup.cleanup();
@@ -14611,6 +14622,10 @@ struct NativeLifecycleResults {
 			"clear-marker-rewrite-media-cache",
 			"logout-before-cache-initialization",
 			"logout-before-media-cache-initialization",
+			"logout-keeps-replaced-cache",
+			"logout-keeps-replaced-media-cache",
+			"key-reset-replaced-cache",
+			"key-reset-replaced-media-cache",
 			"failed-init-cache-access",
 			"failed-init-media-cache-access",
 			"cold-post-open-cache",
@@ -20653,9 +20668,24 @@ void RunAuthenticatedCacheSymlinkCases(
 							 : "logout-before-cache-initialization";
 			nativeLifecycleResults->StartCase(caseName);
 			const auto passed = RunLogoutBeforeCacheInitializationRegression(
-									domain, selfId, mediaCache)
-								&& RunLogoutKeepsReplacedCacheRegression(
-									domain, selfId, mediaCache);
+				domain, selfId, mediaCache);
+			nativeLifecycleResults->Report(caseName, passed);
+		}
+		for (const auto mediaCache : {false, true}) {
+			const auto caseName = mediaCache
+									  ? "logout-keeps-replaced-media-cache"
+									  : "logout-keeps-replaced-cache";
+			nativeLifecycleResults->StartCase(caseName);
+			const auto passed
+				= RunReplacedCacheRegression(domain, selfId, mediaCache, false);
+			nativeLifecycleResults->Report(caseName, passed);
+		}
+		for (const auto mediaCache : {false, true}) {
+			const auto caseName = mediaCache ? "key-reset-replaced-media-cache"
+											 : "key-reset-replaced-cache";
+			nativeLifecycleResults->StartCase(caseName);
+			const auto passed
+				= RunReplacedCacheRegression(domain, selfId, mediaCache, true);
 			nativeLifecycleResults->Report(caseName, passed);
 		}
 		for (const auto mediaCache : {false, true}) {
@@ -20757,6 +20787,14 @@ void RunAuthenticatedCacheSymlinkCases(
 									 "protected-path-integration-disabled");
 		nativeLifecycleResults->Skip("logout-before-media-cache-initialization",
 									 "protected-path-integration-disabled");
+		nativeLifecycleResults->Skip("logout-keeps-replaced-cache",
+									 "protected-path-integration-disabled");
+		nativeLifecycleResults->Skip("logout-keeps-replaced-media-cache",
+									 "protected-path-integration-disabled");
+		nativeLifecycleResults->Skip("key-reset-replaced-cache",
+									 "protected-path-integration-disabled");
+		nativeLifecycleResults->Skip("key-reset-replaced-media-cache",
+									 "protected-path-integration-disabled");
 		nativeLifecycleResults->Skip("failed-init-cache-access",
 									 "protected-path-integration-disabled");
 		nativeLifecycleResults->Skip("failed-init-media-cache-access",
@@ -20790,6 +20828,14 @@ void RunAuthenticatedCacheSymlinkCases(
 		nativeLifecycleResults->Skip("logout-before-cache-initialization",
 									 "protected-path-integration-disabled");
 		nativeLifecycleResults->Skip("logout-before-media-cache-initialization",
+									 "protected-path-integration-disabled");
+		nativeLifecycleResults->Skip("logout-keeps-replaced-cache",
+									 "protected-path-integration-disabled");
+		nativeLifecycleResults->Skip("logout-keeps-replaced-media-cache",
+									 "protected-path-integration-disabled");
+		nativeLifecycleResults->Skip("key-reset-replaced-cache",
+									 "protected-path-integration-disabled");
+		nativeLifecycleResults->Skip("key-reset-replaced-media-cache",
 									 "protected-path-integration-disabled");
 		nativeLifecycleResults->Skip("failed-init-cache-access",
 									 "protected-path-integration-disabled");
