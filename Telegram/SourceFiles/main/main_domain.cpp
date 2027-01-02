@@ -79,6 +79,7 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 void Domain::finish() {
 	_accountToActivate = -1;
 	_active.reset(nullptr);
+	_endedRestores.clear();
 	base::take(_accounts);
 }
 
@@ -173,12 +174,36 @@ std::vector<not_null<Account*>> Domain::orderedAccounts() const {
 	return accounts;
 }
 
-std::vector<int>
-Domain::positionsWithoutRestore(not_null<const Account *> ended,
-								uint64 endedId) const {
+void Domain::storedSessionRestoreEnded(not_null<const Account *> account,
+									   uint64 uniqueId) {
+	_endedRestores.push_back({account.get(), uniqueId});
+	// A restore can end inside start(), before every account is listed.
+	const auto listed = ranges::contains(
+		_accounts, account.get(),
+		[](const AccountWithIndex &entry) { return entry.account.get(); });
+	if (listed) {
+		moveEndedRestoreStartLinks();
+	} else {
+		crl::on_main(this, [=] { moveEndedRestoreStartLinks(); });
+	}
+}
+
+void Domain::moveEndedRestoreStartLinks() {
+	if (_endedRestores.empty()) {
+		return;
+	}
+	const auto positions = positionsWithoutEndedRestores();
+	_endedRestores.clear();
+	Core::MoveStartLinkAccounts(positions);
+}
+
+std::vector<int> Domain::positionsWithoutEndedRestores() const {
 	const auto order = Core::App().settings().accountsOrder();
+	const auto findEnded = [&](const Account *account) {
+		return ranges::find(_endedRestores, account, &EndedRestore::account);
+	};
 	// orderedAccounts() as it is once every pending restore publishes.
-	const auto sorted = [&](uint64 id) {
+	const auto sorted = [&](bool withEnded) {
 		auto accounts
 			= ranges::views::all(_accounts)
 			  | ranges::views::transform([](const Domain::AccountWithIndex &a) {
@@ -186,7 +211,9 @@ Domain::positionsWithoutRestore(not_null<const Account *> ended,
 				})
 			  | ranges::to_vector;
 		ranges::stable_sort(accounts, std::less<>(), [&](Account *account) {
-			const auto uniqueId = (account == ended.get()) ? id
+			const auto ended = findEnded(account);
+			const auto uniqueId = (ended != end(_endedRestores))
+									  ? (withEnded ? ended->uniqueId : uint64())
 								  : account->sessionExists()
 									  ? account->session().uniqueId()
 								  : account->storedSessionRestorePending()
@@ -197,11 +224,11 @@ Domain::positionsWithoutRestore(not_null<const Account *> ended,
 		});
 		return accounts;
 	};
-	const auto before = sorted(endedId);
-	const auto after = sorted(0);
+	const auto before = sorted(true);
+	const auto after = sorted(false);
 	return ranges::views::all(before)
 		   | ranges::views::transform([&](Account *account) {
-				 return (account == ended.get())
+				 return (findEnded(account) != end(_endedRestores))
 							? 0
 							: int(ranges::find(after, account) - begin(after))
 								  + 1;

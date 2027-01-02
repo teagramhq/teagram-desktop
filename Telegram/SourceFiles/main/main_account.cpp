@@ -1706,24 +1706,10 @@ void Account::endStoredSessionRestore() {
 	if (!std::exchange(_storedSessionRestorePending, false)) {
 		return;
 	}
-	const auto uniqueId
-		= sessionExists()
-			  ? session().uniqueId()
-			  : willHaveSessionUniqueId(_mtp ? &_mtp->config() : nullptr);
-	const auto moveStartLinks = crl::guard(this, [=] {
-		Core::MoveStartLinkAccounts(
-			_domain->positionsWithoutRestore(this, uniqueId));
-	});
-	// A restore can end inside start(), before every account is listed.
-	const auto listed = ranges::contains(
-		_domain->accounts(), this, [](const Domain::AccountWithIndex &entry) {
-			return entry.account.get();
-		});
-	if (listed) {
-		moveStartLinks();
-	} else {
-		crl::on_main(&Core::App(), moveStartLinks);
-	}
+	_domain->storedSessionRestoreEnded(
+		this, sessionExists()
+				  ? session().uniqueId()
+				  : willHaveSessionUniqueId(_mtp ? &_mtp->config() : nullptr));
 }
 
 bool Account::destroyingSession() const {
