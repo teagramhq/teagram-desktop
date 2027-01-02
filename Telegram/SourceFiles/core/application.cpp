@@ -97,6 +97,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/localstorage.h"
 #include "payments/payments_checkout_process.h"
 #include "export/export_manager.h"
+#include "wallet/wallet_panel.h"
 #include "webrtc/webrtc_environment.h"
 #include "window/window_saved_windows.h"
 #include "window/window_separate_id.h"
@@ -268,7 +269,7 @@ Application::Application()
 			},
 			.confirmText = tr::lng_proxy_web_open(tr::now),
 			.cancelText = tr::lng_cancel(tr::now),
-		}));
+		}), Ui::LayerOption::KeepOther);
 	}, _lifetime);
 }
 
@@ -284,6 +285,7 @@ void Application::closeAdditionalWindows() {
 	for (const auto &[index, account] : _domain->accounts()) {
 		if (account->sessionExists()) {
 			account->session().attachWebView().closeAll();
+			Wallet::CloseWallet(&account->session());
 		}
 	}
 	_iv->closeAll();
@@ -1200,7 +1202,19 @@ void Application::setScreenIsLocked(bool locked) {
 }
 
 bool Application::screenIsLocked() const {
-	return _screenIsLocked;
+	return _screenIsLocked.current();
+}
+
+rpl::producer<bool> Application::screenIsLockedValue() const {
+	return _screenIsLocked.value();
+}
+
+void Application::notifySystemSleep() {
+	_systemSleep.fire({});
+}
+
+rpl::producer<> Application::systemSleepEvents() const {
+	return _systemSleep.events();
 }
 
 void Application::floatPlayerToggleGifsPaused(bool paused) {
@@ -1429,8 +1443,12 @@ void Application::checkStartUrls() {
 		return;
 	}
 	if (!Core::App().passcodeLocked()) {
-		cRefStartUrls()
-			= ranges::views::all(cRefStartUrls())
+		// WHY: tg://resolve?acc= switches the account, which shows the
+		// new main widget and re-enters here while we still iterate,
+		// so take the list out and merge whatever was added meanwhile.
+		const auto urls = base::take(cRefStartUrls());
+		auto left
+			= ranges::views::all(urls)
 			  | ranges::views::filter([&](const QUrl &url) {
 					if (url.scheme() == u"file"_q && !url.isLocalFile()
 						&& MacProtectedPath::IsActive()) {
@@ -1445,6 +1463,18 @@ void Application::checkStartUrls() {
 					if (url.scheme() == u"tonsite"_q) {
 						iv().showTonSite(url.toString(), {});
 						return false;
+					} else if (url.scheme() == u"ton"_q) {
+						const auto window = _lastActivePrimaryWindow;
+						const auto controller
+							= (window && !window->locked())
+								  ? window->sessionController()
+								  : nullptr;
+						if (!controller) {
+							return true;
+						}
+						Wallet::OpenTransferLink(
+							controller, url.toString(QUrl::FullyEncoded));
+						return false;
 					} else if (_lastActivePrimaryWindow) {
 						const auto local = TryConvertUrlToLocal(url.toString());
 						return !openLocalUrl(local, {});
@@ -1452,6 +1482,8 @@ void Application::checkStartUrls() {
 					return true;
 				})
 			  | ranges::to<QList<QUrl>>;
+		left.append(base::take(cRefStartUrls()));
+		cRefStartUrls() = std::move(left);
 	}
 	if (!cRefStartUrls().isEmpty()
 		&& _lastActivePrimaryWindow
@@ -1653,6 +1685,7 @@ bool Application::someSessionExists() const {
 }
 
 void Application::checkAutoLock(crl::time lastNonIdleTime) {
+	// Cached verification stops planted bytes from disarming idle locking.
 	if (!_domain->local().hasLocalPasscode()
 		|| passcodeLocked()
 		|| !someSessionExists()) {
@@ -2038,7 +2071,8 @@ bool Application::closeActiveWindow() {
 	} else if (_iv->closeActive()
 		|| Iv::Editor::CloseActiveWindow()
 		|| calls().closeCurrentActiveCall()
-		|| (_savedWindows && _savedWindows->closeActiveShell())) {
+		|| (_savedWindows && _savedWindows->closeActiveShell())
+		|| Wallet::CloseActiveWindow()) {
 		return true;
 	} else if (const auto window = activeWindow()) {
 		if (window->widget()->isActive()) {
@@ -2055,7 +2089,8 @@ bool Application::minimizeActiveWindow() {
 		return true;
 	} else if (_iv->minimizeActive()
 		|| Iv::Editor::MinimizeActiveWindow()
-		|| calls().minimizeCurrentActiveCall()) {
+		|| calls().minimizeCurrentActiveCall()
+		|| Wallet::MinimizeActiveWindow()) {
 		return true;
 	} else if (const auto window = activeWindow()) {
 		if (window->widget()->isActive()) {
@@ -2384,6 +2419,7 @@ void Application::startShortcuts() {
 			return true;
 		});
 		request->check(Command::Lock) && request->handle([=] {
+			// Keep manual locking available for a verified app lock.
 			if (!passcodeLocked() && _domain->local().hasLocalPasscode()) {
 				maybeLockByPasscode();
 				return true;
@@ -2429,6 +2465,17 @@ void Application::RegisterUrlScheme() {
 		.arguments = arguments,
 		.protocol = u"tonsite"_q,
 		.protocolName = u"TonSite Link"_q,
+		.shortAppName = u"tdesktop"_q,
+		.longAppName = QCoreApplication::applicationName(),
+		.displayAppName = AppName.utf16(),
+		.displayAppDescription = AppName.utf16(),
+	});
+
+	base::Platform::RegisterUrlScheme(base::Platform::UrlSchemeDescriptor{
+		.executable = Platform::ExecutablePathForShortcuts(),
+		.arguments = arguments,
+		.protocol = u"ton"_q,
+		.protocolName = u"Ton Link"_q,
 		.shortAppName = u"tdesktop"_q,
 		.longAppName = QCoreApplication::applicationName(),
 		.displayAppName = AppName.utf16(),

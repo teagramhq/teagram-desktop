@@ -27,6 +27,11 @@ inline constexpr auto kTeagramUpdatePendingMainSwitchPreference
 inline constexpr auto kTeagramUpdateToastPreference
 	= std::string_view("teagram-update-pending-toast");
 
+// This build stamps every profile file with its version, which older builds
+// reject. Set to true once the main branch reads them: until then a dev build
+// takes no update from the main channel.
+inline constexpr auto kTeagramUpdateMainReadsProfile = false;
+
 enum class TeagramUpdateUiState {
 	Idle,
 	Checking,
@@ -57,6 +62,7 @@ enum class TeagramUpdateRefusal {
 	Unwritable,
 	OtherOwner,
 	UnsupportedDisk,
+	MainCannotReadProfile,
 };
 
 struct TeagramUpdateActiveWork {

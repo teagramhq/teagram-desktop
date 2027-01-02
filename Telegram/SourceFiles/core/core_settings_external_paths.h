@@ -110,6 +110,9 @@ class SettingsExternalPaths final {
 			auto key = QString();
 			auto path = QString();
 			stream >> key >> path;
+			if (stream.status() != QDataStream::Ok) {
+				break;
+			}
 			result.emplace(std::move(key), std::move(path));
 		}
 		return result;

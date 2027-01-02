@@ -228,15 +228,15 @@ FrameGenerator::Frame FrameGenerator::Impl::renderCurrent(
 		return {};
 	}
 
+	if (rotationSwapWidthHeight()) {
+		size.transpose();
+	}
 	const auto srcSize = QSize(width, height);
 	// Qt narrows the expanding side to int, so check it wide before scaling.
 	const auto expanding = (mode == Qt::KeepAspectRatioByExpanding)
 		&& ((int64_t(size.height()) * width / height > size.width())
 			|| (int64_t(size.width()) * height / width > size.height()));
-	auto scaled = expanding ? QSize() : srcSize.scaled(size, mode);
-	if (!scaled.isEmpty() && rotationSwapWidthHeight()) {
-		scaled.transpose();
-	}
+	const auto scaled = expanding ? QSize() : srcSize.scaled(size, mode);
 	if (scaled.isEmpty()
 		|| scaled.width() > size.width()
 		|| scaled.height() > size.height()) {

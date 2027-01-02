@@ -35,6 +35,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/main_window.h"
 #include "core/core_settings.h"
 #include "core/mac_protected_path_runtime.h"
+#if defined(TDESKTOP_TEAGRAM)
+#include "core/teagram_update_install.h"
+#include <cstdlib>
+#endif // TDESKTOP_TEAGRAM
 #if defined(TDESKTOP_MAC_PROTECTED_PATH_INTEGRATION_TEST)
 #include "tests/font_shutdown_probe.h"
 #endif
@@ -48,7 +52,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/qthelp_regex.h"
 #include "ui/ui_utility.h"
 #include "ui/emoji_config.h"
+#include "ui/window_palette.h"
 #include "ui/effects/animations.h"
+#include "ui/style/style_core_palette.h"
 
 #ifdef Q_OS_MAC
 #include "platform/mac/global_menu_mac.h"
@@ -1078,6 +1084,28 @@ void Sandbox::launchApplication() {
 			fprintf(stderr, "Font database warmup regression: ready=%d\n",
 					_fontDatabaseWarmupSucceeded ? 1 : 0);
 		}
+#if defined(TDESKTOP_TEAGRAM)
+		// Application opens the profile, so it waits until an update can no
+		// longer be rolled back to a build which would not read it.
+		if (!_profileWritable) {
+			if (!_profileWriteRequested) {
+				_profileWriteRequested = true;
+				ConfirmTeagramUpdateBeforeProfileWrite(
+					this, [=](bool writable) {
+						if (!writable) {
+							LOG(("Teagram update was not acknowledged, "
+								 "leaving the profile as is."));
+							Logs::closeMain();
+							CrashReports::Finish();
+							std::_Exit(EXIT_FAILURE);
+						}
+						_profileWritable = true;
+						launchApplication();
+					});
+			}
+			return;
+		}
+#endif // TDESKTOP_TEAGRAM
 		Platform::CreateGlobalMenu();
 #endif // Q_OS_MAC
 		setupScreenScale();
@@ -2075,11 +2103,28 @@ void Sandbox::readClients() {
 		return;
 	}
 	// This method can be called before Application is constructed.
+
+	// execExternal() may run a nested event loop (X11 window activation),
+	// where _localClients is changed, so iterate a copy of the sockets.
+	const auto sockets = _localClients
+		| ranges::views::transform(&LocalClient::socket)
+		| ranges::to_vector;
+	const auto findClient = [&](QLocalSocket *socket) -> LocalClient* {
+		const auto i = ranges::find(
+			_localClients,
+			socket,
+			&LocalClient::socket);
+		return (i != _localClients.end()) ? &*i : nullptr;
+	};
 	QList<QUrl> startUrls;
-	for (auto i = _localClients.begin(), e = _localClients.end(); i != e; ++i) {
-		i->buffer.append(i->socket->readAll());
-		if (i->buffer.size()) {
-			QString cmds(QString::fromLatin1(i->buffer));
+	for (const auto socket : sockets) {
+		const auto client = findClient(socket);
+		if (!client) {
+			continue;
+		}
+		client->buffer.append(socket->readAll());
+		if (client->buffer.size()) {
+			QString cmds(QString::fromLatin1(client->buffer));
 			int32 from = 0, l = cmds.length();
 			auto records = QStringList();
 			for (int32 to = cmds.indexOf(QChar(';'), from); to >= from; to = (from < l) ? cmds.indexOf(QChar(';'), from) : -1) {
@@ -2087,8 +2132,9 @@ void Sandbox::readClients() {
 				from = to + 1;
 			}
 			if (from > 0) {
-				i->buffer = i->buffer.mid(from);
+				client->buffer = client->buffer.mid(from);
 			}
+			const auto externalUrlWas = client->externalUrlReceived;
 			auto hasOpen = false;
 			for (const auto &cmd : records) {
 				if (cmd.startsWith(u"OPEN:"_q)) {
@@ -2112,7 +2158,7 @@ void Sandbox::readClients() {
 						windowId = execExternal(command);
 					}
 					const auto response = u"RES:%1_%2;"_q.arg(processId).arg(windowId).toLatin1();
-					i->socket->write(response.data(), response.size());
+					socket->write(response.data(), response.size());
 				} else if (cmd.startsWith(u"XDG_ACTIVATION_TOKEN:"_q)) {
 					qputenv("XDG_ACTIVATION_TOKEN", QByteArray::fromBase64(cmd.mid(21).toLatin1()));
 				} else if (cmd.startsWith(u"OPEN:"_q)) {
@@ -2141,7 +2187,7 @@ void Sandbox::readClients() {
 					const auto response = QByteArray("DATA:")
 						+ payload.toBase64()
 						+ ';';
-					i->socket->write(response);
+					socket->write(response);
 				} else {
 					LOG(("Sandbox Error: unknown command %1 passed in local socket").arg(cmd));
 				}
@@ -2151,14 +2197,21 @@ void Sandbox::readClients() {
 			// means the sender failed to escape the record separator and a
 			// crafted url smuggled extra records. Once such a connection
 			// shows a non-file url its local paths are dropped for good.
+			// A nested readClients() could have set the flag meanwhile.
+			const auto alive = findClient(socket);
+			auto externalUrlReceived = externalUrlWas
+				|| (alive && alive->externalUrlReceived);
 			for (const auto &url : urls) {
 				if (!url.isLocalFile()) {
-					i->externalUrlReceived = true;
+					externalUrlReceived = true;
 				}
+			}
+			if (alive) {
+				alive->externalUrlReceived = externalUrlReceived;
 			}
 			auto activationRequired = false;
 			for (const auto &url : urls) {
-				if (i->externalUrlReceived && url.isLocalFile()) {
+				if (externalUrlReceived && url.isLocalFile()) {
 					LOG(("Sandbox Warning: local file dropped, "
 						"the same launch carries an external url: %1"
 						).arg(url.toString()));
@@ -2174,9 +2227,9 @@ void Sandbox::readClients() {
 				? execExternal("show")
 				: 0;
 			const auto response = u"RES:%1_%2;"_q.arg(processId).arg(windowId).toLatin1();
-			i->socket->write(response.data(), response.size());
+			socket->write(response.data(), response.size());
 			if (quitAfterResponse) {
-				const auto client = i->socket;
+				const auto client = socket;
 				const auto quitWhenFlushed = [=] {
 					if (!client->bytesToWrite()) {
 						Quit();
@@ -2305,6 +2358,16 @@ bool Sandbox::notify(QObject *receiver, QEvent *e) {
 		if (!weak) {
 			return true;
 		}
+	}
+	if (e->type() == QEvent::Paint
+		&& Ui::HasWindowPalettes()
+		&& receiver->isWidgetType()) {
+		// WHY: stock widgets read the one main palette at paint, so a window
+		// with its own palette gets it swapped into the main palette's slots
+		// for exactly the duration of each of its widgets' paint events.
+		const auto scope = style::main_palette::Override(
+			Ui::WindowPaletteFor(static_cast<QWidget*>(receiver)));
+		return QApplication::notify(receiver, e);
 	}
 	return QApplication::notify(receiver, e);
 }

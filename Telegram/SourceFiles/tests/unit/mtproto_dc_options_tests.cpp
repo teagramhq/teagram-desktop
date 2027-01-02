@@ -3117,6 +3117,19 @@ TEST_CASE(TelegramdSessionsCannotManageWelcomeMessages) {
 	CHECK(Main::details::welcomeMessagesSupported(stock));
 }
 
+TEST_CASE(TelegramdSessionsCannotUseWallet) {
+	auto pinned = DcOptions(Environment::Production);
+	CHECK(pinned.setCustomServer(MakeCustomServer()));
+	auto blocked = DcOptions(Environment::Production);
+	blocked.constructBlocked();
+	auto stock = DcOptions(Environment::Production);
+	stock.constructFromBuiltIn();
+
+	CHECK(!Main::details::walletSupported(pinned));
+	CHECK(!Main::details::walletSupported(blocked));
+	CHECK(Main::details::walletSupported(stock));
+}
+
 TEST_CASE(TelegramdSessionsCannotUploadVideoProfilePhotos) {
 	auto pinned = DcOptions(Environment::Production);
 	CHECK(pinned.setCustomServer(MakeCustomServer()));

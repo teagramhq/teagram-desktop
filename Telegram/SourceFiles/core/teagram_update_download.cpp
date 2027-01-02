@@ -154,11 +154,10 @@ class DownloadRunner final {
 				   ManifestVerifier verify,
 				   TeagramUpdateProgressHandler progress);
 
-	[[nodiscard]] InternalResult run(quint64 installedBuild,
-									 TeagramUpdateChannel installedChannel,
-									 quint64 highWaterBuild,
-									 bool downloadArchive,
-									 TeagramUpdateSelection selection);
+	[[nodiscard]] InternalResult
+	run(quint64 installedBuild, TeagramUpdateChannel installedChannel,
+		quint64 highWaterBuild, bool downloadArchive,
+		TeagramUpdateSelection selection, bool skipMain);
 	[[nodiscard]] InternalResult
 	downloadArchive(const AuthenticatedTeagramUpdate &metadata);
 
@@ -302,7 +301,8 @@ InternalResult DownloadRunner::run(quint64 installedBuild,
 								   TeagramUpdateChannel installedChannel,
 								   quint64 highWaterBuild,
 								   bool shouldDownloadArchive,
-								   TeagramUpdateSelection selection) {
+								   TeagramUpdateSelection selection,
+								   bool skipMain) {
 	const auto switchToMain
 		= (selection == TeagramUpdateSelection::SwitchToMain);
 	auto releases = std::vector<Release>();
@@ -376,6 +376,10 @@ InternalResult DownloadRunner::run(quint64 installedBuild,
 					   != TeagramUpdateVerificationReason::IneligibleChannel) {
 				rejectedManifest = true;
 			}
+			continue;
+		}
+		if (skipMain
+			&& authenticated.package->channel() == TeagramUpdateChannel::Main) {
 			continue;
 		}
 		if (authenticated.package->build() != release.taggedBuild) {
@@ -705,7 +709,7 @@ void TeagramUpdateDownloader::cancel() {
 TeagramUpdateDownloadResult TeagramUpdateDownloader::checkForUpdates(
 	quint64 installedBuild, TeagramUpdateChannel installedChannel,
 	TeagramUpdateProgressHandler progress, quint64 highWaterBuild,
-	bool downloadArchive, TeagramUpdateSelection selection) {
+	bool downloadArchive, TeagramUpdateSelection selection, bool skipMain) {
 	if (_started.exchange(true, std::memory_order_relaxed)) {
 		return {Reason::Busy, nullptr};
 	}
@@ -733,7 +737,7 @@ TeagramUpdateDownloadResult TeagramUpdateDownloader::checkForUpdates(
 	auto runner = DownloadRunner(*_transport, _cancelled, stagingDirectory,
 								 verify, std::move(progress));
 	auto result = runner.run(installedBuild, installedChannel, highWaterBuild,
-							 downloadArchive, selection);
+							 downloadArchive, selection, skipMain);
 	if (_cancelled.load(std::memory_order_relaxed)) {
 		return {Reason::Cancelled, nullptr};
 	}

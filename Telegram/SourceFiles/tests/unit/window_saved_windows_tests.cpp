@@ -40,7 +40,8 @@ TEST_CASE(SavedWindowTitlesAreRewrittenWhenLocalPasscodeIsEnabled) {
 		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
 
 	auto domain = Main::Domain(u"saved_windows"_q);
-	CHECK(domain.local().start(QByteArray()) == Storage::StartResult::Success);
+	CHECK(domain.local().start(domain.local().prepareOpen(QByteArray()))
+		  == Storage::StartResult::Success);
 
 	auto window = Window::SavedWindow();
 	window.title = u"Private chat"_q;
@@ -57,12 +58,19 @@ TEST_CASE(SavedWindowTitlesAreRewrittenWhenLocalPasscodeIsEnabled) {
 		lifetime);
 	CHECK_EQ(rewrites, 0);
 
-	domain.local().setPasscode("passcode");
+	CHECK(domain.local().setPasscode("passcode", {})
+		  == Storage::SetPasscodeResult::Success);
 
 	CHECK_EQ(rewrites, 1);
 	CHECK(saved.front().title.isEmpty());
 
-	domain.local().setPasscode(QByteArray());
+	const auto verified = domain.local().verifyPasscode("passcode");
+	CHECK(verified.has_value());
+	if (!verified) {
+		return;
+	}
+	CHECK(domain.local().setPasscode(QByteArray(), *verified)
+		  == Storage::SetPasscodeResult::Success);
 
 	CHECK_EQ(rewrites, 1);
 }
@@ -78,17 +86,20 @@ TEST_CASE(StoredSavedWindowTitlesAreRewrittenOnPasscodeLockedLaunch) {
 
 	{
 		auto domain = Main::Domain(u"saved_windows"_q);
-		CHECK(domain.local().start(QByteArray())
+		CHECK(domain.local().start(domain.local().prepareOpen(QByteArray()))
 			  == Storage::StartResult::Success);
-		domain.local().setPasscode("passcode");
+		CHECK(domain.local().setPasscode("passcode", {})
+			  == Storage::SetPasscodeResult::Success);
 		// The key file is written on a background thread.
 		Storage::details::Sync();
 	}
 	auto relaunched = Main::Domain(u"saved_windows"_q);
-	const auto locked = (relaunched.local().start(QByteArray())
+	const auto locked = (relaunched.local().start(
+							 relaunched.local().prepareOpen(QByteArray()))
 						 != Storage::StartResult::Success);
 	CHECK(locked);
-	CHECK(!relaunched.local().hasLocalPasscode());
+	// The app lock is already known before the domain starts.
+	CHECK(relaunched.local().hasLocalPasscode());
 
 	auto window = Window::SavedWindow();
 	window.title = u"Private chat"_q;

@@ -84,6 +84,7 @@ public:
   void clearPasscodeLock();
   void setupSetupEmailLock();
   void clearSetupEmailLock();
+  void showPasscodeClearFailed(Fn<bool()> retry);
 
   void showLogoutConfirmation();
 
@@ -189,6 +190,7 @@ private:
 	std::unique_ptr<SessionController> _sessionController;
 	rpl::variable<SessionController*> _sessionControllerValue;
 	base::weak_qptr<Ui::BoxContent> _termsBox;
+	base::weak_qptr<Ui::BoxContent> _passcodeClearFailedBox;
 
 	rpl::event_stream<Media::View::OpenRequest> _openInMediaViewRequests;
 
@@ -208,5 +210,7 @@ private:
 	rpl::lifetime _lifetime;
 
 };
+
+[[nodiscard]] QString LogoutConfirmationText(Main::Account *account);
 
 } // namespace Window

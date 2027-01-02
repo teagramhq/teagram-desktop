@@ -168,16 +168,13 @@ RestoreEndpointRefreshAuthKey(const QByteArray &serialized) {
 										  MTP::DcId(2), data);
 }
 
-[[nodiscard]] bool WriteEnrollmentAccountList(
-		const QString &dataName,
-		const QString &basePath,
-		const MTP::AuthKeyPtr &localKey,
-		const std::vector<int> &indices,
-		int active) {
+[[nodiscard]] bool
+WriteEnrollmentAccountList(const QString &dataName, const QString &basePath,
+						   const MTP::AuthKeyPtr &localKey,
+						   const std::vector<int> &indices, int active,
+						   const QByteArray &passcode = QByteArray()) {
 	const auto salt = QByteArray(LocalEncryptSaltSize, '\x42');
-	const auto passcodeKey = Storage::details::CreateLocalKey(
-		QByteArray(),
-		salt);
+	const auto passcodeKey = Storage::details::CreateLocalKey(passcode, salt);
 	Storage::details::EncryptedDescriptor localKeyData(MTP::AuthKey::kSize);
 	localKey->write(localKeyData.stream);
 	const auto localKeyEncrypted = Storage::details::PrepareEncrypted(
@@ -1607,8 +1604,8 @@ TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 		0));
 
 	auto restarted = Main::Domain(dataName);
-	CHECK(restarted.local().start(QByteArray())
-		== Storage::StartResult::Success);
+	CHECK(restarted.local().start(restarted.local().prepareOpen(QByteArray()))
+		  == Storage::StartResult::Success);
 	const auto &restored = restarted.accounts();
 	CHECK_EQ(int(restored.size()), 2);
 	auto restoredIndices = base::flat_set<int>();
@@ -1625,6 +1622,80 @@ TEST_CASE(ServerReenrollmentMultiAccountStartupRestoresEncryptedAccountList) {
 	CHECK(restoredIndices.contains(1));
 	CHECK_EQ(int(restoredIndices.size()), 2);
 	CHECK(QDir(activeDatabasePath).exists());
+}
+
+TEST_CASE(LegacyProfileDerivesItsNewPasscodeKeyOnTheWorker) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	const auto dataName = u"legacy_passcode"_q;
+	const auto tdataPath = directory.path() + u"/tdata/"_q;
+	CHECK(QDir().mkpath(tdataPath));
+	CHECK(WriteEnrollmentAccountList(
+		dataName, tdataPath, MakeEnrollmentStorageKey(), {0}, 0, "passcode"));
+
+	{
+		auto domain = Main::Domain(dataName);
+		auto &local = domain.local();
+		CHECK(local.start(local.prepareOpen(QByteArray()))
+			  == Storage::StartResult::IncorrectPasscode);
+		auto derived = local.prepareOpen("passcode");
+		CHECK(!derived.migrationDerivedForTests());
+		derived.run();
+		CHECK(derived.migrationDerivedForTests());
+		CHECK(local.start(std::move(derived)) == Storage::StartResult::Success);
+		Storage::details::Sync();
+	}
+
+	auto relaunched = Main::Domain(dataName);
+	auto &local = relaunched.local();
+	CHECK(local.start(local.prepareOpen(QByteArray()))
+		  == Storage::StartResult::IncorrectPasscode);
+	auto derived = local.prepareOpen("passcode");
+	derived.run();
+	CHECK(!derived.migrationDerivedForTests());
+	CHECK(local.start(std::move(derived)) == Storage::StartResult::Success);
+}
+
+TEST_CASE(RefusedProtectedPathLeavesWalletKeyringUntouched) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir = gsl::finally([&] {
+		Storage::SetDomainPathCheckForTests(nullptr);
+		QDir::setCurrent(previousWorkingDir);
+	});
+
+	auto domain = Main::Domain(u"refused_keyring"_q);
+	auto &local = domain.local();
+	CHECK(local.start(local.prepareOpen(QByteArray()))
+		  == Storage::StartResult::Success);
+	CHECK(local.writeWalletKeyring("keyring"));
+
+	auto asked = 0;
+	Storage::SetDomainPathCheckForTests([&](const QString &) {
+		++asked;
+		return false;
+	});
+	CHECK(local.readWalletKeyring().state
+		  == Storage::WalletEngineValue::State::Broken);
+	CHECK_EQ(asked, 1);
+	CHECK(!local.writeWalletKeyring("replacement"));
+	CHECK_EQ(asked, 2);
+	CHECK(!local.removeWalletKeyring());
+	CHECK_EQ(asked, 5);
+
+	Storage::SetDomainPathCheckForTests(nullptr);
+	const auto kept = local.readWalletKeyring();
+	CHECK(kept.state == Storage::WalletEngineValue::State::Read);
+	CHECK(kept.bytes == QByteArray("keyring"));
 }
 
 TEST_CASE(ServerReenrollmentTombstoneReplaysAfterInterruption) {

@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/url_scheme_policy.h"
 #include "core/mac_protected_path_access.h"
 #include "core/mac_protected_path_runtime.h"
+#include "core/click_handler_types.h"
 #include "core/version.h"
 #include "storage/localstorage.h"
 #include "storage/storage_account.h"
@@ -195,6 +196,10 @@ void ShowUnsupportedUrl() {
 }
 
 void OpenUrl(const QString &url, bool customSchemeApproved) {
+	OpenUrlWithOwnAutoLogin(UrlWithoutWebAuthTokens(url), customSchemeApproved);
+}
+
+void OpenUrlWithOwnAutoLogin(const QString &url, bool customSchemeApproved) {
 	crl::on_main([=] {
 		Ui::PreventDelayedActivation();
 		Platform::File::UnsafeOpenUrl(url, customSchemeApproved);

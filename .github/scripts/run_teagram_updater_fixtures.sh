@@ -24,6 +24,7 @@ fixtures=(
   TeagramUpdateInstallerClearsUncommittedCandidateOnRestart
   TeagramUpdateStartupKeepsOlderPreviousBundleAndRemovesLegacyLock
   TeagramUpdateDowngradeKeepsNewerPreviousAndRelaunchesIt
+  TeagramUpdateStartupWritesNoProfileWhileRollbackIsPossible
   TeagramUpdateDataCopyKeepsOriginalFolder
   TeagramUpdateShutdownInstallCopiesFinalWrites
   TeagramUpdateInstallerKeepsCustomIcon

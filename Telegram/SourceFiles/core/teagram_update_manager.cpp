@@ -369,6 +369,16 @@ void TeagramUpdateManager::beginCheck(bool automatic) {
 		setState(TeagramUpdateUiState::Refused);
 		return;
 	}
+	if (_env->compiledChannel() == TeagramUpdateChannel::Dev
+		&& _state.selectedChannel == TeagramUpdateChannel::Main
+		&& !_env->mainReadsProfile()) {
+		_candidate.reset();
+		_state.candidateBuild = 0;
+		_state.refusal = TeagramUpdateRefusal::MainCannotReadProfile;
+		_state.rejectionCode.clear();
+		setState(TeagramUpdateUiState::Refused);
+		return;
+	}
 	_automaticJob = automatic;
 	_state.checkedAt.clear();
 	_state.progressPercent = 0;
@@ -384,6 +394,9 @@ void TeagramUpdateManager::beginCheck(bool automatic) {
 	const auto highWater
 		= std::max(_state.highWaterBuild,
 				   automatic ? _suppressedAutomaticBuild : quint64(0));
+	// A Dev check takes Main builds too, and they cannot open this profile.
+	const auto skipMain = _env->compiledChannel() == TeagramUpdateChannel::Dev
+						  && !_env->mainReadsProfile();
 	const auto job = std::make_shared<Job>();
 	job->downloader = _env->createDownloader();
 	_job = job;
@@ -405,7 +418,7 @@ void TeagramUpdateManager::beginCheck(bool automatic) {
 					},
 					Qt::QueuedConnection);
 			},
-			highWater, false, selection);
+			highWater, false, selection, skipMain);
 		auto candidate = result.candidate
 							 ? std::shared_ptr<TeagramUpdateCandidate>(
 								   std::move(result.candidate))

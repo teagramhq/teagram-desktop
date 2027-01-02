@@ -14,6 +14,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "main/main_account.h"
 #include "main/main_session.h"
+#include "main/session_feature_support.h"
+#include "mtproto/mtproto_dc_options.h"
 #include "ui/chat/chat_style.h"
 
 namespace Main {
@@ -280,6 +282,15 @@ int AppConfig::ageVerifyMinAge() const {
 
 QString AppConfig::ageVerifyBotUsername() const {
 	return get<QString>(u"verify_age_bot_username"_q, QString());
+}
+
+QString AppConfig::oldWalletBotUsername() const {
+	return get<QString>(u"old_wallet_bot_username"_q, u"wallet"_q);
+}
+
+bool AppConfig::walletAvailable() const {
+	return details::walletSupported(_account->mtp().dcOptions())
+		   && get<bool>(u"wallet_available"_q, true);
 }
 
 int AppConfig::storiesAlbumsLimit() const {

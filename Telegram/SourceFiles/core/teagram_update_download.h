@@ -126,7 +126,8 @@ class TeagramUpdateDownloader final {
 		quint64 installedBuild, TeagramUpdateChannel installedChannel,
 		TeagramUpdateProgressHandler progress = {}, quint64 highWaterBuild = 0,
 		bool downloadArchive = true,
-		TeagramUpdateSelection selection = TeagramUpdateSelection::Newer);
+		TeagramUpdateSelection selection = TeagramUpdateSelection::Newer,
+		bool skipMain = false);
 	[[nodiscard]] TeagramUpdateDownloadResult
 	download(const TeagramUpdateCandidate &available,
 			 TeagramUpdateProgressHandler progress = {});

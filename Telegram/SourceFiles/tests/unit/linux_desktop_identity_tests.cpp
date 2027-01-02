@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "tests/unit/unit_test.h"
 
 #include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QSettings>
 
 TEST_CASE(LinuxTeagramDesktopIdentityUsesPrivateNames) {
@@ -76,6 +77,16 @@ TEST_CASE(LinuxTeagramDesktopIdentityUsesPrivateNames) {
 							 QSettings::IniFormat);
 	service.beginGroup(u"D-BUS Service"_q);
 	CHECK_EQ(service.value(u"Name"_q).toString(), u"org.teagram.desktop"_q);
+}
+
+TEST_CASE(TeagramWindowsPackageLeavesTonLinksUnclaimed) {
+	auto manifest = QFile(
+		QDir(QString::fromUtf8(TDESKTOP_TEST_SOURCE_DIR))
+			.filePath(u"Telegram/Resources/uwp/AppX/AppxManifest.xml"_q));
+	CHECK(manifest.open(QIODevice::ReadOnly));
+	const auto text = manifest.readAll();
+	CHECK(text.contains("<uap3:Protocol Name=\"tg\""));
+	CHECK(!text.contains("<uap3:Protocol Name=\"ton\""));
 }
 
 TEST_CASE(LinuxTeagramLauncherCommandsUseAbsoluteExecutableOutsidePath) {
