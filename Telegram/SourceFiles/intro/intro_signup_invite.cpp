@@ -110,22 +110,32 @@ void InviteWidget::submit() {
 	if (_sentRequest) {
 		return;
 	}
-	if (!getData()->signupInviteOrigin.isEmpty()
-		&& !MTP::IsDefaultTeagramServerForOrigin(
-			getData()->signupInviteOrigin,
-			account().mtp().config().customServer())) {
+	const auto pin = account().mtp().config().customServer();
+	const auto input = _invite->getLastText();
+	const auto destination = getData()->signupInviteDestination();
+	const auto inputForServer = Intro::details::SignupInviteInputForServer(
+		input, getData()->linkedServerSelection(), pin, destination,
+		getData()->signupInviteOrigin);
+	if (!inputForServer) {
+		LOG(("Intro Error: signup invite for '%1' rejected on server pin '%2'.")
+				.arg(destination.value_or(QString()),
+					 QString::fromStdString(pin.serverSelection)));
 		getData()->signupInviteSecret.clear();
+		getData()->clearLinkedSignupInviteDestination();
 		getData()->signupInviteOrigin.clear();
 		_invite->setText(QString());
-		showInviteError(tr::lng_server_feature_unavailable(tr::now), false);
+		showInviteError(!destination
+							? tr::lng_server_feature_unavailable(tr::now)
+							: tr::lng_signup_invite_other_server(
+								  tr::now, lt_server, *destination),
+						false);
 		return;
 	}
-	const auto input = _invite->getLastText();
-	if (input.trimmed().isEmpty()) {
+	if (inputForServer->trimmed().isEmpty()) {
 		showInviteError(tr::lng_teagram_invite_field_empty(tr::now), false);
 		return;
 	}
-	const auto secret = NormalizeInviteSecret(input);
+	const auto secret = NormalizeInviteSecret(*inputForServer);
 	if (secret.isEmpty()) {
 		showInviteError(tr::lng_teagram_invite_field_bad(tr::now), false);
 		return;

@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account.h"
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
 #include "boxes/abstract_box.h"
@@ -37,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_auto_download.h"
 #include "data/data_session.h"
 #include "data/data_chat_filters.h"
+#include "mtproto/mtproto_dc_options.h"
 #include "window/window_controller.h"
 #include "styles/style_intro.h"
 #include "styles/style_window.h"
@@ -234,11 +236,21 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 	for (const auto &[index, existing] : Core::App().domain().accounts()) {
 		const auto raw = existing.get();
 		if (const auto session = raw->maybeSession()) {
-			if (raw->mtp().environment() == _account->mtp().environment()
-				&& UserId(user.c_user().vid()) == session->userId()) {
+			if (Main::details::TryReuseExistingAccount(
+					_account->mtp().environment(), UserId(user.c_user().vid()),
+					MTP::CustomServerIdentity(
+						_account->mtp().dcOptions().customServer()),
+					raw->mtp().environment(), session->userId(),
+					MTP::CustomServerIdentity(
+						raw->mtp().dcOptions().customServer()),
+					*getData(), *raw)) {
 				_account->logOut();
 				crl::on_main(raw, [=] {
 					Core::App().domain().activate(raw);
+					if (const auto window
+						= Core::App().separateWindowFor(not_null(raw))) {
+						window->widget()->openPendingLinkedFragmentLink();
+					}
 					Local::sync();
 				});
 				return;

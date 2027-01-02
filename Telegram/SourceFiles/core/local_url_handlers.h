@@ -31,6 +31,10 @@ class SessionController;
 
 namespace Core {
 
+namespace FragmentLinkV1 {
+struct Link;
+} // namespace FragmentLinkV1
+
 struct LocalUrlHandler {
 	QString expression;
 	Fn<bool(
@@ -45,6 +49,9 @@ struct LocalUrlHandler {
 
 [[nodiscard]] bool TryOpenFragmentLinkV1(const QString &url,
 										 const QVariant &context);
+[[nodiscard]] bool
+OpenConfirmedFragmentLinkV1(const FragmentLinkV1::Link &link,
+							Window::SessionController *controller);
 
 [[nodiscard]] QString TryConvertUrlToLocal(
 	QString url,

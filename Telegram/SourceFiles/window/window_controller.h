@@ -122,6 +122,11 @@ public:
   }
 
   void activate();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+  [[nodiscard]] int activationRequestsForRegressionTest() const {
+	  return _activationRequestsForRegressionTest;
+  }
+#endif
   void updateIsActiveFocus();
   void updateIsActiveBlur();
   void updateIsActive();
@@ -200,6 +205,7 @@ private:
 	QString _highlightControlId;
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	int _activationRequestsForRegressionTest = 0;
 	DeferredOnlineUpdateMutationForRegressionTest
 		_nextDeferredOnlineUpdateMutationForRegressionTest
 		= DeferredOnlineUpdateMutationForRegressionTest::None;

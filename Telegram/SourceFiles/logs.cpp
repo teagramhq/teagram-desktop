@@ -521,7 +521,8 @@ void start() {
 	LOG(("Executable dir: %1, name: %2").arg(cExeDir(), cExeName()));
 	LOG(("Initial working dir: %1").arg(launcher.initialWorkingDir()));
 	LOG(("Working dir: %1").arg(cWorkingDir()));
-	LOG(("Command line: %1").arg(launcher.arguments().join(' ')));
+	LOG(("Command line: %1")
+			.arg(Logs::RedactLaunchFragments(launcher.arguments().join(' '))));
 
 	if (!LogsData) {
 		LOG(("FATAL: Could not open '%1' for writing log!"

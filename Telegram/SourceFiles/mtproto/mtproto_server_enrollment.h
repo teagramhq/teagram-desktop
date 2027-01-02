@@ -155,9 +155,25 @@ class ServerEndpointRefreshTransaction final {
 
 struct ServerReplacementState {
 	bool browserOnlyServerRefused = false;
+	bool hasAuthenticatedSession = true;
 	DcId currentMainDcId = 0;
 	DcId replacementDcId = 0;
 };
+
+// Store a replacement DC while enrollment keeps the network paused, then
+// request persistence before the caller resumes the instance.
+template <typename MainDcStorage, typename RequestPersistence>
+[[nodiscard]] bool SetMainDcIdWhileServerEnrollmentPaused(
+	bool networkAllowed, bool &mainDcIdForced, MainDcStorage &mainDcId,
+	DcId replacementDcId, RequestPersistence &&requestPersistence) {
+	if (networkAllowed) {
+		return false;
+	}
+	mainDcIdForced = true;
+	mainDcId = replacementDcId;
+	requestPersistence();
+	return true;
+}
 
 struct ServerEnrollmentMainDcState {
 	bool hasAuthenticatedSession = false;

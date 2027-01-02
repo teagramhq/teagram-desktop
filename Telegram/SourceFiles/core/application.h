@@ -200,6 +200,7 @@ public:
 		not_null<Window::Controller*> window);
 	void closeWindow(not_null<Window::Controller*> window);
 	void windowActivated(not_null<Window::Controller*> window);
+	void showSaveFailures();
 	bool closeActiveWindow();
 	bool closeOtherWindows();
 	bool minimizeActiveWindow();

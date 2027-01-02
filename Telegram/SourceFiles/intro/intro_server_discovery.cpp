@@ -406,6 +406,8 @@ bool ServerDiscoveryFlow::start(
 		return false;
 	}
 	_active = true;
+	LOG(("Server discovery attempt started (policy %1).")
+			.arg(int(selection.policy)));
 	const auto callback = *start;
 	callback();
 	return true;

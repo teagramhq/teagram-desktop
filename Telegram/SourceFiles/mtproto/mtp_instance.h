@@ -153,13 +153,27 @@ CheckEndpointVerificationConfig(bool responseTestMode, bool expectedTestMode,
 	};
 }
 
-[[nodiscard]] inline bool ShouldShowPinnedServerIdentityChange(
-		const PinnedServerFailureReport &report,
-		bool hasPinnedKey,
-		bool pinAuthorized) {
-	return report.failure == PinnedServerFailure::KeyMismatch
-		&& hasPinnedKey
-		&& pinAuthorized;
+[[nodiscard]] inline QString
+PinnedServerDisplayHost(const PinnedServerFailureReport &report,
+						const CustomServer &pin) {
+	if (!report.pinnedHostname.isEmpty()) {
+		return report.pinnedHostname;
+	} else if (!report.dialledAddress.isEmpty()) {
+		return report.dialledAddress;
+	} else if (!pin.serverSelection.empty()) {
+		return QString::fromStdString(pin.serverSelection);
+	}
+	const auto ip = QString::fromStdString(pin.ip);
+	return (pin.ipv6 ? (u"["_q + ip + u"]"_q) : ip) + u":"_q
+		   + QString::number(pin.port);
+}
+
+[[nodiscard]] inline bool
+ShouldShowPinnedServerIdentityChange(const PinnedServerFailureReport &report,
+									 bool hasPinnedKey, bool pinAuthorized,
+									 bool inheritedPinTrust) {
+	return report.failure == PinnedServerFailure::KeyMismatch && hasPinnedKey
+		   && (pinAuthorized || inheritedPinTrust);
 }
 
 // Channel state for the pinned-server failure: holds the last report
@@ -307,15 +321,13 @@ private:
 // Keep refused failures cancelable until their queued main-thread delivery.
 // Serialized requests never enter this queue.
 class ServerEnrollmentRefusalQueue {
-public:
-	[[nodiscard]] bool reject(
-		bool networkAllowed,
-		mtpRequestId requestId,
-		ResponseHandler &callbacks);
+  public:
+	[[nodiscard]] bool reject(bool networkAllowed, mtpRequestId requestId,
+							  ResponseHandler &callbacks);
 	void cancel(mtpRequestId requestId);
 	[[nodiscard]] bool pending(mtpRequestId requestId) const;
 
-private:
+  private:
 	void deliver(mtpRequestId requestId);
 
 	mutable QMutex _mutex;

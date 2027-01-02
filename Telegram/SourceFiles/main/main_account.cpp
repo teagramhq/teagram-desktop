@@ -34,6 +34,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_account_persistence.h"
 #include "main/main_session.h"
 #include "main/main_domain.h"
+#include "main/main_domain_policy.h"
 #include "main/main_session_settings.h"
 
 #include <algorithm>
@@ -434,12 +435,13 @@ void Account::watchSessionChanges() {
 }
 
 uint64 Account::willHaveSessionUniqueId(MTP::Config *config) const {
-	// See also Session::uniqueId.
 	if (!_sessionUserId) {
 		return 0;
 	}
-	return _sessionUserId.bare
-		| (config && config->isTestMode() ? 0x0100'0000'0000'0000ULL : 0ULL);
+	return MTP::ComposeSessionUniqueId(
+		_sessionUserId.bare,
+		config ? MTP::CustomServerSessionTag(config->customServer()) : 0ULL,
+		config && config->isTestMode());
 }
 
 bool Account::createSession(
@@ -635,9 +637,8 @@ rpl::producer<Session*> Account::sessionChanges() const {
 }
 
 rpl::producer<not_null<MTP::Instance*>> Account::mtpValue() const {
-	return _mtpValue.value() | rpl::map([](MTP::Instance *instance) {
-		return not_null{ instance };
-	});
+	return _mtpValue.value()
+		   | rpl::map([](const auto &value) { return not_null{value.first}; });
 }
 
 rpl::producer<not_null<MTP::Instance*>> Account::mtpMainSessionValue() const {
@@ -830,24 +831,164 @@ void Account::setMtpAuthorization(const QByteArray &serialized) {
 		).arg(_mtpKeysToDestroy.size()));
 }
 
-bool Account::beginServerReenrollment(
-		details::ServerReenrollmentPrompt prompt,
-		bool accepted) {
-	return details::CommitServerReenrollment(prompt, accepted, [=] {
-		if (!_mtp) {
-			return false;
+void Account::beginServerReenrollment(details::ServerReenrollmentPrompt prompt,
+									  bool accepted, Fn<void(bool)> done,
+									  uint64 acceptedFingerprint) {
+	if (prompt != details::ServerReenrollmentPrompt::DestructiveConfirmation
+		|| !accepted || !_mtp) {
+		if (done) {
+			done(false);
 		}
-		const auto pin = _mtp->dcOptions().customServer();
-		if (!pin.key || !_mtp->dcOptions().isAuthorized(pin.dcId)) {
-			return false;
+		return;
+	}
+	const auto &dcOptions = _mtp->dcOptions();
+	const auto pin = dcOptions.customServer();
+	const auto pinAuthorized = dcOptions.isAuthorized(pin.dcId);
+	const auto inheritedPinTrust = dcOptions.hasInheritedPinTrust();
+	const auto canReenroll = details::CanReenrollServerPin(
+		pin.key != nullptr, pinAuthorized, inheritedPinTrust);
+	const auto slotReserved = _local->serverReenrollmentSlotReserved();
+	if (!canReenroll || slotReserved) {
+		if (!canReenroll) {
+			LOG(("MTP Warning: refusing server re-enrollment because its pin "
+				 "is not eligible (has key %1, authorized %2, inherited trust "
+				 "%3).")
+					.arg(int(pin.key != nullptr))
+					.arg(int(pinAuthorized))
+					.arg(int(inheritedPinTrust)));
 		}
-		if (!_local->writeServerReenrollmentTombstone()) {
-			return false;
+		if (slotReserved) {
+			LOG(("MTP Warning: refusing server re-enrollment because an "
+				 "account slot is already reserved."));
 		}
-		cancelServerEndpointRefresh();
-		_mtp->stopForServerEnrollment();
-		return true;
-	});
+		if (done) {
+			done(false);
+		}
+		return;
+	}
+	_local->reserveServerReenrollmentSlot();
+	// The user accepted this key in place of the pin being replaced.
+	const auto acceptedKey = Storage::AcceptedServerKey{
+		MTP::CustomServerDestination(pin), acceptedFingerprint};
+	const auto weak = base::make_weak(this);
+	_domain->local().writeAccountsAsync(
+		[weak, acceptedKey, done = std::move(done)](bool saved) mutable {
+			if (!weak) {
+				return;
+			}
+			if (!saved) {
+				weak->_local->releaseServerReenrollmentSlot();
+				LOG(("MTP Error: could not persist the account list before "
+					 "server re-enrollment."));
+				Main::details::RetryAccountsWriteAfterFailure(
+					false, [=] { weak->_domain->scheduleWriteAccounts(); });
+				if (done) {
+					done(false);
+				}
+				return;
+			}
+			// Refuse while refusing is still possible: once the marker is on
+			// disk the next launch wipes the account data.
+			if (!weak->_mtp) {
+				weak->_local->releaseServerReenrollmentSlot();
+				LOG(("MTP Error: no MTP instance for server re-enrollment."));
+				if (done) {
+					done(false);
+				}
+				return;
+			}
+			details::WriteServerReenrollmentMarker(
+				weak->_local.get(), acceptedKey,
+				[weak, done = std::move(done)](bool ready) {
+					if (!weak) {
+						return;
+					}
+					if (!ready) {
+						weak->_local->releaseServerReenrollmentSlot();
+						if (done) {
+							done(false);
+						}
+						return;
+					}
+					weak->cancelServerEndpointRefresh();
+					// The wipe is committed, so it is not reported as refused
+					// even with nothing left to stop.
+					if (weak->_mtp) {
+						weak->_mtp->stopForServerEnrollment();
+					} else {
+						LOG(("MTP Error: no MTP instance to stop after the "
+							 "server re-enrollment marker was written."));
+					}
+					if (done) {
+						done(true);
+					}
+				});
+		});
+}
+
+void Account::completeServerReenrollmentInPlace(Fn<void()> beforeMtpDestroy,
+												Fn<void(bool)> done) {
+	const auto skip = [&](const QString &reason) {
+		LOG(("MTP Error: server re-enrollment in place skipped: %1.")
+				.arg(reason));
+		if (done) {
+			done(false);
+		}
+	};
+	const auto hasMtp = bool(_mtp);
+	const auto hasSession = hasMtp && (sessionExists() || bool(_sessionUserId));
+	const auto hasInheritedPinTrust
+		= hasMtp && !hasSession && _mtp->dcOptions().hasInheritedPinTrust();
+	const auto hasPendingMarker
+		= hasInheritedPinTrust && _local->serverReenrollmentPending();
+	if (!details::CanCompleteServerReenrollmentInPlace(
+			hasMtp, hasSession, hasInheritedPinTrust, hasPendingMarker,
+			[&](bool) {
+				skip(!hasMtp				 ? u"no MTP instance"_q
+					 : hasSession			 ? u"an account session is active"_q
+					 : !hasInheritedPinTrust ? u"no inherited pin trust"_q
+											 : u"no re-enrollment pending"_q);
+			})) {
+		return;
+	}
+	const auto environment = _mtp->environment();
+	cancelServerEndpointRefresh();
+	_mtp->stopForServerEnrollment();
+	const auto weak = base::make_weak(this);
+	_local->completeServerReenrollmentAsync(
+		[=, beforeMtpDestroy = std::move(beforeMtpDestroy),
+		 done = std::move(done)](bool completed) mutable {
+			if (!weak) {
+				return;
+			}
+			if (beforeMtpDestroy) {
+				beforeMtpDestroy();
+			}
+			weak->_appConfig->beforeMtpDestroy();
+			auto previous = base::take(weak->_mtp);
+			previous = nullptr;
+			weak->_mtpForKeysDestroy = nullptr;
+			weak->_mtpForKeysDestroyPin.reset();
+			weak->_mtpFields = MTP::Instance::Fields();
+			weak->_mtpKeysToDestroy.clear();
+			weak->_mtpKeysToDestroyPin.reset();
+			weak->_sessionUserId = 0;
+			weak->_sessionUserSerialized = {};
+			weak->_sessionUserStreamVersion = 0;
+			weak->_storedSessionSettings.reset();
+			weak->_restoredSession = false;
+			weak->_serverCacheBindingMismatchPending = false;
+			auto config = std::make_unique<MTP::Config>(environment);
+			if (completed) {
+				config->dcOptions().constructUnenrolled();
+			} else {
+				config->dcOptions().constructBlocked();
+			}
+			const auto started = weak->startMtp(std::move(config), true);
+			if (done) {
+				done(completed && started);
+			}
+		});
 }
 
 bool Account::startMtp(
@@ -986,7 +1127,7 @@ bool Account::startMtp(
 		session->changes().sendNotifications();
 	}
 
-	_mtpValue = _mtp.get();
+	_mtpValue = std::make_pair(_mtp.get(), ++_mtpValueGeneration);
 	return true;
 }
 
@@ -1183,6 +1324,23 @@ void Account::setPendingSignupInvite(PendingSignupInvite invite) {
 
 PendingSignupInvite Account::takePendingSignupInvite() {
 	return base::take(_pendingSignupInvite);
+}
+
+void Account::setPendingConfirmedFragmentLink(Core::FragmentLinkV1::Link link) {
+	_pendingConfirmedFragmentLink = std::move(link);
+}
+
+std::optional<Core::FragmentLinkV1::Link>
+Account::takePendingConfirmedFragmentLink() {
+	return base::take(_pendingConfirmedFragmentLink);
+}
+
+void Account::setPendingLinkedServer(PendingLinkedServer linkedServer) {
+	_pendingLinkedServer = std::move(linkedServer);
+}
+
+std::optional<PendingLinkedServer> Account::takePendingLinkedServer() {
+	return base::take(_pendingLinkedServer);
 }
 
 MTP::ServerEndpointRefreshEligibility
