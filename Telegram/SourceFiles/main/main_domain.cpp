@@ -73,12 +73,7 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 	const auto result = _local->start(passcode);
 	if (result == Storage::StartResult::Success) {
 		activateAfterStarting();
-		if (_local->consumeAccountsSaveFailureMarker()) {
-			Ui::Toast::Show(tr::lng_accounts_save_failed(tr::now));
-		}
-		if (_local->consumePasscodeSaveFailureMarker()) {
-			showPasscodeSaveFailure();
-		}
+		Core::App().showSaveFailures();
 		crl::on_main(&Core::App(), [=] { suggestExportIfNeeded(); });
 	} else {
 		Assert(!started());

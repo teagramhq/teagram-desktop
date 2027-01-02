@@ -12,8 +12,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_domain.h"
 #include "window/window_saved_windows.h"
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QTemporaryDir>
+
+#include <thread>
 
 TEST_CASE(SavedWindowTitlesAreRedactedWhenLocalPasscodeIsSet) {
 	auto windows = std::vector<Window::SavedWindow>();
@@ -115,4 +118,56 @@ TEST_CASE(StoredSavedWindowTitlesAreRewrittenOnPasscodeLockedLaunch) {
 															 rewrite);
 
 	CHECK_EQ(rewrites, 1);
+}
+
+// A reopened window looks its saved peers up only in the session matched here.
+TEST_CASE(SavedWindowDoesNotMatchTheSameSlotAndUserOnAnotherServer) {
+	using Window::details::SavedWindowMatchesSession;
+	auto window = Window::SavedWindow();
+	window.userPeer = 7;
+	window.server = "a.example|443|1";
+
+	CHECK(SavedWindowMatchesSession(window, 7, "a.example|443|1"));
+	CHECK(!SavedWindowMatchesSession(window, 7, "b.example|443|2"));
+	CHECK(!SavedWindowMatchesSession(window, 7, "a.example|443|2"));
+	CHECK(!SavedWindowMatchesSession(window, 7, QByteArray()));
+	CHECK(!SavedWindowMatchesSession(window, 8, "a.example|443|1"));
+
+	// Saved by a version that did not record the server.
+	window.server = QByteArray();
+	CHECK(!SavedWindowMatchesSession(window, 7, "a.example|443|1"));
+}
+
+TEST_CASE(SavedWindowTitlesAreRedactedWhileTheFirstPasscodeIsBeingSaved) {
+	QTemporaryDir directory;
+	CHECK(directory.isValid());
+
+	const auto previousWorkingDir = QDir::currentPath();
+	QDir::setCurrent(directory.path());
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(previousWorkingDir); });
+
+	auto domain = Main::Domain(u"saved_windows"_q);
+	CHECK(domain.local().start(QByteArray()) == Storage::StartResult::Success);
+
+	auto window = Window::SavedWindow();
+	window.title = u"Private chat"_q;
+	auto windows = std::vector<Window::SavedWindow>{window};
+	Window::details::RedactSavedWindowTitlesForStorage(windows, domain.local());
+	CHECK(windows.front().title == u"Private chat"_q);
+
+	auto worker = Fn<void()>();
+	domain.local().setAccountsWriteAsyncRunnerForTest(
+		[&](Fn<void()> task) { worker = std::move(task); });
+	domain.local().setPasscodeAsync("passcode",
+									[](Storage::PasscodeChangeResult) {});
+	CHECK(!domain.local().hasLocalPasscode());
+	Window::details::RedactSavedWindowTitlesForStorage(windows, domain.local());
+	CHECK(windows.front().title.isEmpty());
+
+	CHECK(static_cast<bool>(worker));
+	if (worker) {
+		std::thread(base::take(worker)).join();
+		QCoreApplication::processEvents();
+	}
 }

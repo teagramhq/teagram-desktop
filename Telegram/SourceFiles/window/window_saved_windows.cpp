@@ -33,6 +33,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "mainwidget.h"
 #include "mainwindow.h"
+#include "mtproto/mtp_instance.h"
+#include "mtproto/mtproto_dc_options.h"
 #include "settings.h"
 #include "storage/storage_account.h"
 #include "storage/storage_domain.h"
@@ -54,10 +56,15 @@ constexpr auto kBatchResolveFallback = 10 * crl::time(1000);
 constexpr auto kMaxSavedWindows = 64;
 constexpr auto kMaxSavedChats = 64;
 constexpr auto kMaxClosedWindows = 16;
-constexpr auto kVersion = 4;
+constexpr auto kVersion = 5;
 constexpr auto kPrefKey = std::string_view("windows_state");
 constexpr auto kRestoreKey = std::string_view("windows_state.restore");
 constexpr auto kAskedKey = std::string_view("windows_state.asked");
+
+[[nodiscard]] QByteArray ServerOf(const Main::Account &account) {
+	return QByteArray::fromStdString(
+		MTP::CustomServerIdentity(account.mtp().dcOptions().customServer()));
+}
 
 [[nodiscard]] bool ValidType(int type) {
 	switch (SeparateType(type)) {
@@ -135,11 +142,10 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 }
 
 [[nodiscard]] bool SameWindow(const SavedWindow &a, const SavedWindow &b) {
-	return (a.accountIndex == b.accountIndex)
-		&& (a.userPeer == b.userPeer)
-		&& (a.type == b.type)
-		&& (a.sharedMediaType == b.sharedMediaType)
-		&& SameChat(a.thread, b.thread);
+	return (a.accountIndex == b.accountIndex) && (a.userPeer == b.userPeer)
+		   && (a.server == b.server) && (a.type == b.type)
+		   && (a.sharedMediaType == b.sharedMediaType)
+		   && SameChat(a.thread, b.thread);
 }
 
 [[nodiscard]] QByteArray Serialize(const std::vector<SavedWindow> &list) {
@@ -149,24 +155,19 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 		stream.setVersion(QDataStream::Qt_5_1);
 		stream << qint32(kVersion) << qint32(list.size());
 		for (const auto &window : list) {
-			stream << qint32(window.accountIndex)
-				<< quint64(window.userPeer)
-				<< qint32(window.type)
-				<< qint32(window.sharedMediaType)
-				<< quint64(window.thread.peer.value)
-				<< quint64(window.thread.accessHash)
-				<< qint64(window.thread.topicRootId.bare)
-				<< quint64(window.thread.monoforumPeer.value)
-				<< quint64(window.thread.monoforumAccessHash)
-				<< qint32(window.position.x)
-				<< qint32(window.position.y)
-				<< qint32(window.position.w)
-				<< qint32(window.position.h)
-				<< qint32(window.position.moncrc)
-				<< qint32(window.position.maximized)
-				<< qint32(window.position.scale)
-				<< window.title
-				<< qint32(window.chats.size());
+			stream << qint32(window.accountIndex) << quint64(window.userPeer)
+				   << qint32(window.type) << qint32(window.sharedMediaType)
+				   << quint64(window.thread.peer.value)
+				   << quint64(window.thread.accessHash)
+				   << qint64(window.thread.topicRootId.bare)
+				   << quint64(window.thread.monoforumPeer.value)
+				   << quint64(window.thread.monoforumAccessHash)
+				   << qint32(window.position.x) << qint32(window.position.y)
+				   << qint32(window.position.w) << qint32(window.position.h)
+				   << qint32(window.position.moncrc)
+				   << qint32(window.position.maximized)
+				   << qint32(window.position.scale) << window.title
+				   << qint32(window.chats.size()) << window.server;
 			for (const auto &chat : window.chats) {
 				stream << quint64(chat.peer.value)
 					<< quint64(chat.accessHash)
@@ -242,6 +243,10 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 			stream >> title;
 		}
 		stream >> chatsCount;
+		auto server = QByteArray();
+		if (version > 4) {
+			stream >> server;
+		}
 		if (stream.status() != QDataStream::Ok
 			|| !ValidType(type)
 			|| chatsCount < 0
@@ -251,6 +256,7 @@ constexpr auto kAskedKey = std::string_view("windows_state.asked");
 		auto window = SavedWindow();
 		window.accountIndex = accountIndex;
 		window.userPeer = userPeer;
+		window.server = server;
 		window.type = SeparateType(type);
 		window.sharedMediaType = sharedMediaType;
 		window.thread = SavedChat{
@@ -530,8 +536,7 @@ QByteArray SavedWindows::collect() const {
 	if (list.size() > kMaxSavedWindows) {
 		list.resize(kMaxSavedWindows);
 	}
-	details::RedactSavedWindowTitlesForLocalPasscode(
-		list, _app->domain().local().hasLocalPasscode());
+	details::RedactSavedWindowTitlesForStorage(list, _app->domain().local());
 	return Serialize(list);
 }
 
@@ -557,6 +562,7 @@ std::optional<SavedWindow> SavedWindows::serializeWindow(
 		return {};
 	}
 	result.userPeer = session->userPeerId().value;
+	result.server = ServerOf(session->account());
 	result.type = id.type;
 	result.sharedMediaType = static_cast<int>(id.sharedMediaType);
 	if (id.thread) {
@@ -880,8 +886,8 @@ Main::Session *SavedWindows::sessionFor(const SavedWindow &data) const {
 	}
 	const auto session = account ? account->maybeSession() : nullptr;
 	if (!session
-		|| (data.userPeer != 0
-			&& session->userPeerId().value != data.userPeer)) {
+		|| !details::SavedWindowMatchesSession(
+			data, session->userPeerId().value, ServerOf(*account))) {
 		return nullptr;
 	}
 	return session;
@@ -1664,14 +1670,13 @@ auto SavedWindows::restorePositionFor(SeparateId id)
 	const auto thread = id.thread
 		? SavedChatFromThread(id.thread)
 		: SavedChat();
+	const auto server = ServerOf(*id.account);
 	const auto matches = [&](const SavedWindow &window) {
-		return window.accountIndex == accountIndex
-			&& (!window.userPeer
-				|| !userPeer
-				|| window.userPeer == userPeer)
-			&& window.type == id.type
-			&& window.sharedMediaType == int(id.sharedMediaType)
-			&& SameChat(window.thread, thread);
+		return window.accountIndex == accountIndex && window.server == server
+			   && (!window.userPeer || !userPeer || window.userPeer == userPeer)
+			   && window.type == id.type
+			   && window.sharedMediaType == int(id.sharedMediaType)
+			   && SameChat(window.thread, thread);
 	};
 	const auto take = [](const SavedWindow &window)
 	-> std::optional<Core::WindowPosition> {

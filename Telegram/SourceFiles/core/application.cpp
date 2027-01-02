@@ -70,6 +70,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/crash_reports.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
+#include "main/main_domain_passcode.h"
 #include "main/main_domain_policy.h"
 #include "main/main_session.h"
 #include "media/view/media_view_overlay_widget.h"
@@ -2008,6 +2009,19 @@ void Application::windowActivated(not_null<Window::Controller*> window) {
 	if (_mediaView && _mediaView->takeFocusFrom(now->widget())) {
 		_mediaView->activate();
 	}
+	showSaveFailures();
+}
+
+void Application::showSaveFailures() {
+	const auto window = _lastActiveWindow;
+	if (!window) {
+		return;
+	}
+	const auto widget = window->widget();
+	_domain->showSaveFailures(
+		widget->isVisible() && !widget->isMinimized(),
+		[=] { window->showToast(tr::lng_accounts_save_failed(tr::now)); },
+		[=] { window->showToast(tr::lng_passcode_save_failed(tr::now)); });
 }
 
 bool Application::closeOtherWindows() {

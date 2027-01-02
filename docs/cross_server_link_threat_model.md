@@ -79,6 +79,12 @@ server. A non-invite link for the exact server of the originating account may
 open there after consent; it does not transfer that account to a different
 host.
 
+An account slot and a numeric user ID can both recur on another server, so
+saved and recently closed windows also record the server identity (host, port,
+and pinned key). They reopen only in a session on that server, which keeps
+their peer IDs and access hashes from being sent anywhere else. Windows saved
+without a server identity are not reopened on a pinned server.
+
 Only after the endpoint and RSA pin are committed to the destination account,
 and any changed-key prompt is accepted, does the username/password
 flow send authentication requests through that account's MTProto connection.

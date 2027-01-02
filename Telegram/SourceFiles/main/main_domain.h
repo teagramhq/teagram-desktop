@@ -83,6 +83,11 @@ public:
 					  QString signupInviteSecret = {},
 					  QString signupInviteOrigin = {});
 
+	// A warning shown in a hidden or minimized window expires unseen, so the
+	// markers stay until a window can show it.
+	void showSaveFailures(bool windowVisible, Fn<void()> accountsFailed,
+						  Fn<void()> passcodeFailed);
+
 	// Drops session-less accounts that have no window open for them,
 	// except for the active account.
 	void removeRedundantAccounts();

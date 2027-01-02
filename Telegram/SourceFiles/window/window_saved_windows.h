@@ -64,6 +64,7 @@ struct SavedChat {
 struct SavedWindow {
 	int accountIndex = -1;
 	uint64 userPeer = 0;
+	QByteArray server;
 	SeparateType type = SeparateType::Primary;
 	int sharedMediaType = 0;
 	SavedChat thread;
@@ -85,6 +86,23 @@ RedactSavedWindowTitlesForLocalPasscode(std::vector<SavedWindow> &windows,
 		}
 	}
 	return redacted;
+}
+
+// A passcode still being saved counts: quitting writes the windows first and
+// commits the passcode after.
+inline void RedactSavedWindowTitlesForStorage(std::vector<SavedWindow> &windows,
+											  const Storage::Domain &domain) {
+	RedactSavedWindowTitlesForLocalPasscode(
+		windows, domain.hasLocalPasscode() || domain.passcodeChangePending());
+}
+
+// Account slots and user ids repeat across servers, while saved peer ids and
+// access hashes mean something only to the server that issued them.
+[[nodiscard]] inline bool SavedWindowMatchesSession(const SavedWindow &window,
+													uint64 userPeer,
+													const QByteArray &server) {
+	return (window.server == server)
+		   && (!window.userPeer || window.userPeer == userPeer);
 }
 
 // A passcode set before this launch fires no change event, and the locked

@@ -14,6 +14,20 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Main {
 
+inline void Domain::showSaveFailures(bool windowVisible,
+									 Fn<void()> accountsFailed,
+									 Fn<void()> passcodeFailed) {
+	if (!windowVisible || !started()) {
+		return;
+	}
+	if (_local->consumeAccountsSaveFailureMarker()) {
+		accountsFailed();
+	}
+	if (_local->consumePasscodeSaveFailureMarker()) {
+		passcodeFailed();
+	}
+}
+
 template <typename Application>
 bool Domain::removePasscodeIfEmpty(Application &app) {
 	for (const auto &entry : _accounts) {

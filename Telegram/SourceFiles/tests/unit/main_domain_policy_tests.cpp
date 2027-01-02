@@ -1676,6 +1676,43 @@ TEST_CASE(PasscodeFailureDeliveredWhileQuittingIsReported) {
 	CHECK(domain.local().consumePasscodeSaveFailureMarker());
 }
 
+// A tray start has no window to show the warning in until it is activated.
+TEST_CASE(SaveFailuresWaitForAVisibleWindowAndWarnOnce) {
+	const auto originalPath = QDir::currentPath();
+	auto directory = QTemporaryDir();
+	if (!directory.isValid() || !QDir::setCurrent(directory.path())) {
+		CHECK(false);
+		return;
+	}
+	const auto restoreWorkingDir
+		= gsl::finally([&] { QDir::setCurrent(originalPath); });
+	auto domain = Main::Domain(u"save-failures-in-tray"_q);
+	auto accountsWarnings = 0;
+	auto passcodeWarnings = 0;
+	const auto show = [&](bool windowVisible) {
+		domain.showSaveFailures(
+			windowVisible, [&] { ++accountsWarnings; },
+			[&] { ++passcodeWarnings; });
+	};
+	domain.local().startFromScratch();
+	CHECK(domain.local().writeAccountsSaveFailureMarker());
+	auto marker = QFile(
+		QDir(directory.path()).filePath(u"tdata/passcode_save_failed"_q));
+	CHECK(marker.open(QIODevice::WriteOnly));
+	marker.close();
+
+	show(false);
+	CHECK_EQ(accountsWarnings, 0);
+	CHECK_EQ(passcodeWarnings, 0);
+	CHECK(marker.exists());
+
+	show(true);
+	show(true);
+	CHECK_EQ(accountsWarnings, 1);
+	CHECK_EQ(passcodeWarnings, 1);
+	CHECK(!marker.exists());
+}
+
 TEST_CASE(LinkedServerEnrollmentPreservesPreferencesWithOneSignedOutAccount) {
 	const auto originalPath = QDir::currentPath();
 	auto directory = QTemporaryDir();
