@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# The contract quotes GitHub expressions and workflow fragments in single quotes on purpose.
+# shellcheck disable=SC1091,SC2016
 set -euo pipefail
 
 scripts_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,7 +39,7 @@ done <<'JOB_NAMES'
 .github/workflows/mac_packaged.yml	publish-release	publish: release
 .github/workflows/mac_pr_approval.yml	ops-clear-macos-approval	ops: clear-macos-approval
 .github/workflows/macos_unit_feedback.yml	test-macos-unit	test: macos-unit (arm64)
-.github/workflows/macos_updater_fixtures.yml	test-updater-fixtures	test: updater-fixtures (macos-arm64)
+.github/workflows/macos_updater_fixtures.yml	test-updater-fixtures	${{ github.event.label.name == 'macos-build' && 'test: updater-fixtures (macos-arm64)' || 'ops: skip-updater-fixtures' }}
 .github/workflows/pr_cache_cleanup.yml	ops-prune-pr-caches	ops: prune-pr-caches
 .github/workflows/pr_cache_cleanup.yml	ops-prune-dev-macos-ccache	ops: prune-dev-macos-ccache
 .github/workflows/pr_cache_cleanup.yml	ops-prune-dev-linux-ccache	ops: prune-dev-linux-ccache
@@ -307,7 +309,7 @@ count_verified_workflow_run_jobs() {
       step_field "$workflow" "$job" "$trust_step" '.run' > "$trust_script"
       run_trust() {
         env GITHUB_REPOSITORY=teagramhq/teagram-desktop SOURCE_BRANCH="$1" SOURCE_REPOSITORY="$2" \
-          bash "$trust_script" > /dev/null 2>&1
+          SOURCE_EVENT="${3:-}" bash "$trust_script" > /dev/null 2>&1
       }
       run_trust dev teagramhq/teagram-desktop \
         || contract_fail "$workflow job $job must accept a dev run from this repository."
@@ -317,12 +319,36 @@ count_verified_workflow_run_jobs() {
       if run_trust dev steward/tdesktop; then
         contract_fail "$workflow job $job must refuse a fork source run."
       fi
+      if [[ "$(step_field "$workflow" "$job" "$trust_step" '.env.SOURCE_EVENT')" == null ]]; then
+        if run_trust feature teagramhq/teagram-desktop pull_request; then
+          contract_fail "$workflow job $job must refuse a non-dev pull request run."
+        fi
+      else
+        # A job that allows same-repository pull request runs is tested for each case.
+        require_step_field "$workflow" "$job" "$trust_step" '.env.SOURCE_EVENT' \
+          '${{ github.event.workflow_run.event }}'
+        run_trust feature teagramhq/teagram-desktop pull_request \
+          || contract_fail "$workflow job $job must accept a same-repository pull request run."
+        run_trust dev teagramhq/teagram-desktop pull_request \
+          || contract_fail "$workflow job $job must accept a dev pull request run."
+        run_trust dev teagramhq/teagram-desktop push \
+          || contract_fail "$workflow job $job must accept a dev push run."
+        if run_trust feature teagramhq/teagram-desktop push; then
+          contract_fail "$workflow job $job must refuse a non-dev push run."
+        fi
+        if run_trust feature steward/tdesktop pull_request; then
+          contract_fail "$workflow job $job must refuse a fork pull request run."
+        fi
+        if run_trust dev steward/tdesktop push; then
+          contract_fail "$workflow job $job must refuse a fork push run."
+        fi
+      fi
     done < <(yq -r '.jobs | keys | .[]' "$workflow")
   done
   printf '%s\n' "$workflow_run_jobs"
 }
 expect_equal 'Jobs started by workflow_run with a verified source' \
-  "$(count_verified_workflow_run_jobs .github/workflows)" '2'
+  "$(count_verified_workflow_run_jobs .github/workflows)" '4'
 mkdir -p "$temp_dir/yaml-workflows"
 cat > "$temp_dir/yaml-workflows/untrusted.yaml" <<'UNTRUSTED'
 on:

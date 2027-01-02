@@ -1468,6 +1468,8 @@ TeagramUpdateInstaller::install(const TeagramUpdateCandidate &candidate,
 		if (!MacProtectedPath::CheckExternalPathForUse(
 				MacProtectedPath::Operation::Read, installed,
 				"core.teagram-update.relaunch")) {
+			LOG(("Teagram update relaunch refused: external path access check "
+				 "denied the installed bundle."));
 			return InstallResult(
 				TeagramUpdateInstallReason::RelaunchFailedPreviousAvailable,
 				replacement.previousBundlePath, true);

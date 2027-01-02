@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/file_utilities.h"
 #include "core/mac_protected_path_access.h"
 #include "core/mac_protected_path_runtime.h"
+#include "core/teagram_icon_choice.h"
 #include "base/platform/base_platform_info.h"
 #include "calls/group/calls_group_common.h"
 #include "history/view/history_view_quick_action.h"
@@ -404,7 +405,8 @@ QByteArray Settings::serialize() const {
 			<< qint32(_floatPlayerCorner)
 			<< qint32(_thirdSectionInfoEnabled ? 1 : 0)
 			<< qint32(std::clamp(
-				qRound(_dialogsWithChatWidthRatio.current() * 1000000),
+				int(base::SafeRound(
+					_dialogsWithChatWidthRatio.current() * 1000000)),
 				0,
 				1000000))
 			<< qint32(_thirdColumnWidth.current())
@@ -491,7 +493,8 @@ QByteArray Settings::serialize() const {
 			<< noWarningExtensions
 			<< _customFontFamily
 			<< qint32(std::clamp(
-				qRound(_dialogsNoChatWidthRatio.current() * 1000000),
+				int(base::SafeRound(
+					_dialogsNoChatWidthRatio.current() * 1000000)),
 				0,
 				1000000))
 			<< qint32(_systemUnlockEnabled ? 1 : 0)
@@ -537,8 +540,8 @@ void Settings::addFromSerialized(const QByteArray &serialized) {
 	QByteArray themesAccentColors;
 	qint32 adaptiveForWide = _adaptiveForWide.current() ? 1 : 0;
 	qint32 moderateModeEnabled = _moderateModeEnabled ? 1 : 0;
-	qint32 songVolume = qint32(qRound(_songVolume.current() * 1e6));
-	qint32 videoVolume = qint32(qRound(_videoVolume.current() * 1e6));
+	qint32 songVolume = qint32(base::SafeRound(_songVolume.current() * 1e6));
+	qint32 videoVolume = qint32(base::SafeRound(_videoVolume.current() * 1e6));
 	qint32 askDownloadPath = _askDownloadPath ? 1 : 0;
 	QString downloadPath = _externalPaths.downloadPathStored();
 	QByteArray downloadPathBookmark = _downloadPathBookmark;
@@ -1753,7 +1756,7 @@ void Settings::resetOnLastLogout() {
 	_storiesClickTooltipHidden = false;
 	_ttlVoiceClickTooltipHidden = false;
 	const auto srDisabled = readPref<bool>(kScreenReaderModeDisabledKey);
-	_prefs.clear();
+	_prefs = TeagramIconPreferencesToKeep(_prefs);
 	if (srDisabled) {
 		writePref<bool>(kScreenReaderModeDisabledKey, true);
 	}

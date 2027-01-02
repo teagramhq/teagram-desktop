@@ -405,4 +405,142 @@ if [[ -z "$font_start_line" || -z "$profile_ipc_line" \
 	exit 1
 fi
 
+# Fake Teagram for the two profile races fixed in test_mac_profile_guard.sh.
+# The first instance listens on the IPC socket, and a "-quit" client asks it to
+# exit, as the real app does. The cache refusal and the in-tray delayed check
+# are printed 1.5 s after readiness, so a harness that quits or checks once
+# after a fixed short wait fails, and the bounded waits pass.
+PROFILE_FAKE_APP="$TEMP_ROOT/profile-fake/Contents/MacOS/Teagram"
+mkdir -p "$(dirname "$PROFILE_FAKE_APP")" "$TEMP_ROOT/profile-cases"
+cat > "$PROFILE_FAKE_APP" <<'EOF'
+#!/usr/bin/env python3
+import hashlib
+import os
+import re
+import socket
+import sys
+import time
+
+LATE_LINE_SECONDS = 1.5
+
+
+def md5_16(text):
+    return hashlib.md5(text.encode('utf-8')).hexdigest()[:16]
+
+
+def log_line(profile, text):
+    with open(os.path.join(profile, 'log.txt'), 'a', encoding='utf-8') as log:
+        log.write(text + '\n')
+
+
+def client_quit(profile, socket_path):
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(10)
+    try:
+        client.connect(socket_path)
+        client.sendall(b'CMD:quit;')
+        response = client.recv(256)
+    except OSError:
+        return 1
+    finally:
+        client.close()
+    match = re.match(rb'RES:(\d+)_(\d+);', response)
+    if not match:
+        return 1
+    log_line(profile, 'Show command response received, processId = %s, '
+             'windowId = %s, activating and quitting...'
+             % (match.group(1).decode(), match.group(2).decode()))
+    return 0
+
+
+def serve(profile, ipc, bundle, socket_path, tray):
+    os.makedirs(profile, exist_ok=True)
+    log_line(profile, 'Working dir: %s/' % profile)
+    log_line(profile, 'Connecting local socket to %s' % socket_path)
+    lock_path = os.path.join(ipc, 'Teagram-lock-' + md5_16(bundle))
+    open(lock_path, 'w').close()
+    print('Mac profile IPC selected: variant=non-store directory=%s' % ipc,
+          flush=True)
+    if os.path.exists(socket_path):
+        os.unlink(socket_path)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(socket_path)
+    server.listen(5)
+    print('Mac profile IPC ready: listening=1 full_server_name=%s'
+          % socket_path, flush=True)
+    ready_at = time.monotonic()
+    if tray:
+        print('Mac start-in-tray regression: startup=complete start_intray=1 '
+              'window_and_tray=1 hidden=1 splash_visible=1 splash_destroyed=1',
+              flush=True)
+        pending = [(ready_at + LATE_LINE_SECONDS, sys.stdout,
+                    'Mac start-in-tray regression: '
+                    'delayed_activation_check hidden=1')]
+    else:
+        pending = [(ready_at + LATE_LINE_SECONDS, sys.stderr,
+                    'Mac protected path refusal: operation=read '
+                    'class=group-container callsite=emojiCacheFolder')]
+    server.settimeout(0.02)
+    while True:
+        now = time.monotonic()
+        while pending and pending[0][0] <= now:
+            _, stream, text = pending.pop(0)
+            print(text, file=stream, flush=True)
+        try:
+            conn, _ = server.accept()
+        except socket.timeout:
+            continue
+        with conn:
+            data = conn.recv(256)
+            if b'CMD:quit' in data:
+                conn.sendall(b'RES:%d_0;' % os.getpid())
+                return 0
+
+
+def main():
+    profile = os.path.join(os.environ['HOME'], 'Library',
+                           'Application Support', 'Teagram')
+    ipc = os.environ['TDESKTOP_MAC_PROFILE_TEST_IPC']
+    bundle = os.path.realpath(os.path.join(
+        os.path.dirname(os.path.realpath(sys.argv[0])), '..', '..'))
+    socket_path = os.path.join(ipc, 'Teagram-' + md5_16(profile))
+    if '-quit' in sys.argv[1:]:
+        return client_quit(profile, socket_path)
+    return serve(profile, ipc, bundle, socket_path,
+                 'TDESKTOP_MAC_START_IN_TRAY_REGRESSION' in os.environ)
+
+
+sys.exit(main())
+EOF
+chmod +x "$PROFILE_FAKE_APP"
+
+if ! PATH="$FAKE_BIN:$PATH" \
+	TDESKTOP_MAC_PROFILE_TEST_TMP_BASE="$TEMP_ROOT/profile-cases" \
+	bash "$PROFILE_GUARD" "$PROFILE_FAKE_APP" spoiler-cache-image \
+	> "$TEMP_ROOT/cache-refusal-output.txt" 2>&1; then
+	cat "$TEMP_ROOT/cache-refusal-output.txt" >&2
+	echo "image cache refusal must still pass when the app logs it after IPC readiness." >&2
+	exit 1
+fi
+grep -Fq 'image-cache-leaf-symlink_cache_refusal=PASS' \
+	"$TEMP_ROOT/cache-refusal-output.txt" || {
+	cat "$TEMP_ROOT/cache-refusal-output.txt" >&2
+	echo "image cache refusal case did not report a passing refusal." >&2
+	exit 1
+}
+
+if ! PATH="$FAKE_BIN:$PATH" \
+	TDESKTOP_MAC_PROFILE_TEST_TMP_BASE="$TEMP_ROOT/profile-cases" \
+	bash "$PROFILE_GUARD" "$PROFILE_FAKE_APP" start-in-tray \
+	> "$TEMP_ROOT/in-tray-output.txt" 2>&1; then
+	cat "$TEMP_ROOT/in-tray-output.txt" >&2
+	echo "start-in-tray must still pass when the delayed check is logged after one second." >&2
+	exit 1
+fi
+grep -Fq 'start_in_tray_regression=PASS' "$TEMP_ROOT/in-tray-output.txt" || {
+	cat "$TEMP_ROOT/in-tray-output.txt" >&2
+	echo "start-in-tray case did not report a passing regression." >&2
+	exit 1
+}
+
 printf 'mac lifecycle case runner self-test passed.\n'

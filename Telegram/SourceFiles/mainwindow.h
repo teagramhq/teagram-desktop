@@ -62,6 +62,9 @@ public:
 		Intro::EnterPoint point,
 		Main::Account *accountBeforeIntro,
 		QPixmap oldContentCache);
+	[[nodiscard]] bool hasIntro() const;
+	[[nodiscard]] bool setSignupInviteSecret(const QString &secret,
+											 const QString &discoveryOrigin);
 	void setupMain(MsgId singlePeerShowAtMsgId, QPixmap oldContentCache);
 
 	void showSettings();
@@ -75,6 +78,7 @@ public:
 
 	bool takeThirdSectionFromLayer();
 
+	void handleStartFiles(QStringList paths);
 	void handleStartFiles(QStringList interprets, QStringList paths);
 
 	[[nodiscard]] bool contentOverlapped(const QRect &globalRect);

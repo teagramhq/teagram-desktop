@@ -555,9 +555,9 @@ int BackgroundRow::resizeGetHeight(int newWidth) {
 	auto linkLeft = st::settingsBackgroundThumb + st::settingsThumbSkip;
 	auto linkWidth = newWidth - linkLeft;
 	_chooseFromGallery->resizeToWidth(
-		qMin(linkWidth, _chooseFromGallery->naturalWidth()));
+		std::min(linkWidth, _chooseFromGallery->naturalWidth()));
 	_chooseFromFile->resizeToWidth(
-		qMin(linkWidth, _chooseFromFile->naturalWidth()));
+		std::min(linkWidth, _chooseFromFile->naturalWidth()));
 	_chooseFromGallery->moveToLeft(linkLeft, linkTop, newWidth);
 	linkTop += _chooseFromGallery->height() + st::settingsFromFileTop;
 	_chooseFromFile->moveToLeft(linkLeft, linkTop, newWidth);
@@ -966,8 +966,6 @@ void BuildTeagramIconSection(SectionBuilder &builder) {
 				break;
 			}
 		}
-		const auto group = std::make_shared<Ui::RadiobuttonGroup>(
-			selectedIndex);
 		auto wrap = object_ptr<Ui::VerticalLayout>(ctx.container.get());
 		const auto inner = wrap.data();
 		inner->add(
@@ -1004,10 +1002,12 @@ void BuildTeagramIconSection(SectionBuilder &builder) {
 			preview->setSelected(index == selectedIndex);
 			previews[index] = preview;
 			rowLayout->addWidget(preview, 0, Qt::AlignTop);
-			preview->setClickedCallback([=] {
-				group->setValue(index);
-			});
 		}
+		Core::ConnectTeagramIconPreviews(
+			previews, [](Core::TeagramIconChoice choice) {
+				Core::WriteTeagramIconChoice(Core::App().settings(), choice);
+				Core::App().applyPickedApplicationIcon();
+			});
 		rowRaw->adjustSize();
 		const auto rowSize = rowLayout->sizeHint();
 		rowRaw->setFixedSize(rowSize);
@@ -1018,26 +1018,11 @@ void BuildTeagramIconSection(SectionBuilder &builder) {
 			scrollRaw->resize(width, scrollHeight);
 		}, holderRaw->lifetime());
 		scrollRaw->setOwnedWidget(std::move(row));
-		inner->add(
-			object_ptr<Ui::FlatLabel>(
-				inner,
-				tr::lng_settings_teagram_icon_restart_hint(tr::now),
-				st::settingsExperimentalAbout),
-			st::settingsExperimentalAboutPadding);
-		group->setChangedCallback([=](int value) {
-			if (value < 0 || value >= Core::kTeagramIconPickerChoiceCount) {
-				return;
-			}
-			for (auto index = 0;
-				index != Core::kTeagramIconPickerChoiceCount;
-				++index) {
-				previews[index]->setSelected(index == value);
-			}
-			Core::WriteTeagramIconChoice(
-				Core::App().settings(),
-				choices[value]);
-			Core::App().refreshApplicationIcon();
-		});
+		inner->add(object_ptr<Ui::FlatLabel>(
+					   inner,
+					   tr::lng_settings_teagram_icon_restart_hint(tr::now),
+					   st::settingsExperimentalAbout),
+				   st::settingsExperimentalAboutPadding);
 		return SectionBuilder::WidgetToAdd{ .widget = std::move(wrap) };
 	}, [] {
 		return SearchEntry{
@@ -2498,6 +2483,8 @@ void SetupChatListQuickAction(
 					? tr::lng_settings_quick_dialog_action_pin
 					: (value == Dialogs::Ui::QuickDialogAction::Read)
 					? tr::lng_settings_quick_dialog_action_read
+					: (value == Dialogs::Ui::QuickDialogAction::Delete)
+					? tr::lng_settings_quick_dialog_action_delete
 					: (value == Dialogs::Ui::QuickDialogAction::Archive)
 					? tr::lng_settings_quick_dialog_action_archive
 					: tr::lng_settings_quick_dialog_action_disabled)();
@@ -2700,7 +2687,7 @@ void SetupDefaultThemes(
 			IsSystemAccentColorSupported() && (type != Type(-1)),
 			anim::type::instant);
 	};
-	group->setChangedCallback([=](Type type) {
+	group->setChangedCallback([=, raw = group.get()](Type type) {
 		const auto scheme = ranges::find(
 			kSchemesList,
 			type,
@@ -2708,7 +2695,7 @@ void SetupDefaultThemes(
 		if (scheme != end(kSchemesList)) {
 			apply(*scheme);
 		} else {
-			group->setValue(chosen());
+			raw->setValue(chosen());
 		}
 	});
 	for (const auto &scheme : kSchemesList) {
@@ -3019,6 +3006,9 @@ void SetupThemeSettings(
 		std::move(label),
 		st::settingsButton,
 		{ &st::menuIconFont });
+	const auto themeLifetime = container->lifetime().make_state<
+		rpl::lifetime
+	>();
 	fontButton->setClickedCallback([=] {
 		const auto save = [=](QString chosen) {
 			*family = chosen;
@@ -3027,8 +3017,11 @@ void SetupThemeSettings(
 			Core::Restart();
 		};
 
+		// Not container->lifetime(): that outlives the box, so every tap
+		// left another dead background subscription behind in it.
+		themeLifetime->destroy();
 		const auto theme = std::shared_ptr<Ui::ChatTheme>(
-			Window::Theme::DefaultChatThemeOn(container->lifetime()));
+			Window::Theme::DefaultChatThemeOn(*themeLifetime));
 		const auto generateBg = [=] {
 			const auto size = st::boxWidth;
 			const auto ratio = style::DevicePixelRatio();

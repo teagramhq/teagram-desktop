@@ -253,6 +253,15 @@ void PasswordCheckWidget::passwordDataFail(const MTP::Error &error) {
 }
 
 void PasswordCheckWidget::passwordChecked() {
+	if (!_passwordState.mtp.request) {
+		if (_passwordState.mtp.unknownAlgorithm) {
+			// Switched to an algorithm this build cannot compute.
+			return serverError();
+		}
+		// The password was removed after this step was created, which is the
+		// same situation the PASSWORD_EMPTY error reports.
+		return goBack();
+	}
 	const auto check = Core::ComputeCloudPasswordCheck(
 		_passwordState.mtp.request,
 		_passwordHash);
@@ -319,6 +328,9 @@ void PasswordCheckWidget::submit() {
 	hideError();
 	updateAccessibleDescription();
 	setAccessibleDescription(QString());
+	if (!CanComputeSigninPasswordHash(_passwordState.mtp.request.algo)) {
+		return serverError();
+	}
 	const auto passwordBytes = password.toUtf8();
 	_passwordHash = Core::ComputeCloudPasswordHash(
 		_passwordState.mtp.request.algo,

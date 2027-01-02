@@ -362,6 +362,12 @@ TEST_CASE(SigninPasswordValidationRejectsEmptyInput) {
 		== SigninPasswordValidation::Valid);
 }
 
+TEST_CASE(SigninPasswordHashNeedsKnownAlgorithm) {
+	CHECK(!CanComputeSigninPasswordHash(Core::CloudPasswordAlgo()));
+	CHECK(CanComputeSigninPasswordHash(
+		Core::CloudPasswordAlgo(Core::CloudPasswordAlgoModPow())));
+}
+
 TEST_CASE(SigninPasswordFailuresHaveExplicitFallbacks) {
 	CHECK(
 		ClassifySigninPasswordFailure(u"PASSWORD_HASH_INVALID"_q)

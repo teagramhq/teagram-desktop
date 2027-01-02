@@ -169,6 +169,12 @@ TeagramUpdateStateForNoUpdate(bool installCommittedInSession,
 	return TeagramUpdateUiState::UpToDate;
 }
 
+[[nodiscard]] constexpr TeagramUpdateUiState
+TeagramUpdateStateForRelaunchFailure(bool pendingExplicitRestart) {
+	return pendingExplicitRestart ? TeagramUpdateUiState::RestartPending
+								  : TeagramUpdateUiState::AlreadyInstalled;
+}
+
 [[nodiscard]] constexpr bool TeagramUpdateKeepPendingRestartAfterChannelChange(
 	bool pendingRestart, bool hasCandidate, bool candidateStillEligible,
 	bool installedBuildRestart) {

@@ -49,6 +49,11 @@ class Session;
 class SessionSettings;
 class AppConfig;
 
+struct PendingSignupInvite {
+	QString secret;
+	QString discoveryOrigin;
+};
+
 class Account final : public base::has_weak_ptr {
 public:
 	Account(not_null<Domain*> domain, const QString &dataName, int index);
@@ -99,6 +104,7 @@ public:
 	[[nodiscard]] bool sessionExists() const;
 	[[nodiscard]] Session &session() const;
 	[[nodiscard]] Session *maybeSession() const;
+	[[nodiscard]] bool destroyingSession() const;
 	[[nodiscard]] rpl::producer<Session*> sessionValue() const;
 	[[nodiscard]] rpl::producer<Session*> sessionChanges() const;
 
@@ -145,6 +151,8 @@ public:
 
 	void setHandleLoginCode(Fn<void(QString)> callback);
 	void handleLoginCode(const QString &code) const;
+	void setPendingSignupInvite(PendingSignupInvite invite);
+	[[nodiscard]] PendingSignupInvite takePendingSignupInvite();
 
 #ifdef TDESKTOP_UNIT_TESTS
 	[[nodiscard]] static QString storageBasePathForTest(
@@ -234,8 +242,10 @@ private:
 
 	Owned<Session> _session;
 	rpl::variable<Session*> _sessionValue;
+	bool _destroyingSession = false;
 
 	Fn<void(QString)> _handleLoginCode = nullptr;
+	PendingSignupInvite _pendingSignupInvite;
 
 	UserId _sessionUserId = 0;
 	QByteArray _sessionUserSerialized;

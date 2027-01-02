@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "data/data_session.h"
 #include "data/stickers/data_custom_emoji.h"
+#include "data/stickers/data_custom_emoji_policy.h"
 #include "main/main_session.h"
 #include "lang/lang_keys.h"
 #include "ui/painter.h"
@@ -119,6 +120,7 @@ struct PeerBadge::EmojiStatus {
 	QPoint lastPosition;
 	QColor lastColor;
 	int skip = 0;
+	bool painted = false;
 };
 
 struct PeerBadge::BotVerifiedData {
@@ -240,17 +242,21 @@ int PeerBadge::drawGetWidth(Painter &p, Descriptor &&descriptor) {
 	const auto peer = descriptor.peer;
 	if ((descriptor.scam && (peer->isScam() || peer->isFake()))
 		|| (descriptor.direct && peer->isMonoforum())) {
+		if (_emojiStatus) {
+			_emojiStatus->painted = false;
+		}
 		return drawTextBadge(p, descriptor);
 	}
 	const auto verifyCheck = descriptor.verified && peer->isVerified();
 	const auto premiumMark = descriptor.premium
 		&& peer->session().premiumBadgesShown();
-	const auto emojiStatus = premiumMark
-		&& peer->emojiStatusId()
-		&& (peer->isPremium() || peer->isChannel());
-	const auto premiumStar = premiumMark
-		&& !emojiStatus
-		&& peer->isPremium();
+	const auto emojiStatus
+		= descriptor.premium && peer->emojiStatusId()
+		  && Data::details::EmojiStatusVisibleForPeerBadge(
+			  peer->session().premiumBadgesShown(),
+			  peer->isPremium() || peer->isChannel(),
+			  peer->isUser() && peer->session().usesCustomServerForPeerBadge());
+	const auto premiumStar = premiumMark && !emojiStatus && peer->isPremium();
 
 	const auto paintVerify = verifyCheck
 		&& (descriptor.prioritizeVerification
@@ -273,6 +279,8 @@ int PeerBadge::drawGetWidth(Painter &p, Descriptor &&descriptor) {
 		}
 		rectForName.setWidth(rectForName.width() + verifyWidth);
 		descriptor.nameWidth += result;
+	} else if (_emojiStatus) {
+		_emojiStatus->painted = false;
 	}
 	if (paintVerify) {
 		result += drawVerifyCheck(p, descriptor);
@@ -303,7 +311,7 @@ int PeerBadge::drawTextBadge(Painter &p, const Descriptor &descriptor) {
 	const auto rectForName = descriptor.rectForName;
 	const auto rect = QRect(
 		(rectForName.x()
-			+ qMin(
+			+ std::min(
 				descriptor.nameWidth + st::dialogsScamSkip,
 				rectForName.width() - width)),
 		rectForName.y() + (rectForName.height() - height) / 2,
@@ -327,7 +335,7 @@ int PeerBadge::drawVerifyCheck(Painter &p, const Descriptor &descriptor) {
 	const auto nameWidth = descriptor.nameWidth;
 	descriptor.verified->paint(
 		p,
-		rectForName.x() + qMin(nameWidth, rectForName.width() - iconw),
+		rectForName.x() + std::min(nameWidth, rectForName.width() - iconw),
 		rectForName.y(),
 		descriptor.outerWidth);
 	return iconw;
@@ -341,7 +349,7 @@ int PeerBadge::drawPremiumEmojiStatus(
 	const auto rectForName = descriptor.rectForName;
 	const auto iconw = descriptor.premium->width();
 	const auto iconx = rectForName.x()
-		+ qMin(descriptor.nameWidth, rectForName.width() - iconw);
+		+ std::min(descriptor.nameWidth, rectForName.width() - iconw);
 	const auto icony = rectForName.y();
 	if (!_emojiStatus) {
 		_emojiStatus = std::make_unique<EmojiStatus>();
@@ -366,6 +374,7 @@ int PeerBadge::drawPremiumEmojiStatus(
 		iconx - 2 * _emojiStatus->skip,
 		icony + _emojiStatus->skip);
 	_emojiStatus->lastColor = (*descriptor.premiumFg)->c;
+	_emojiStatus->painted = true;
 	_emojiStatus->emoji->paint(p, {
 		.textColor = _emojiStatus->lastColor,
 		.now = descriptor.now,
@@ -379,7 +388,7 @@ int PeerBadge::drawPremiumStar(Painter &p, const Descriptor &descriptor) {
 	const auto rectForName = descriptor.rectForName;
 	const auto iconw = descriptor.premium->width();
 	const auto iconx = rectForName.x()
-		+ qMin(descriptor.nameWidth, rectForName.width() - iconw);
+		+ std::min(descriptor.nameWidth, rectForName.width() - iconw);
 	const auto icony = rectForName.y();
 	_emojiStatus = nullptr;
 	descriptor.premium->paint(p, iconx, icony, descriptor.outerWidth);
@@ -387,7 +396,7 @@ int PeerBadge::drawPremiumStar(Painter &p, const Descriptor &descriptor) {
 }
 
 QRect PeerBadge::emojiStatusRect() const {
-	if (!_emojiStatus || !_emojiStatus->emoji) {
+	if (!_emojiStatus || !_emojiStatus->emoji || !_emojiStatus->painted) {
 		return QRect();
 	}
 	return QRect(
@@ -399,7 +408,7 @@ void PeerBadge::paintEmojiStatusFrame(
 		QPainter &p,
 		crl::time now,
 		bool paused) {
-	if (!_emojiStatus || !_emojiStatus->emoji) {
+	if (!_emojiStatus || !_emojiStatus->emoji || !_emojiStatus->painted) {
 		return;
 	}
 	paintEmojiStatusFrame(p, now, paused, _emojiStatus->lastPosition);
@@ -410,7 +419,7 @@ void PeerBadge::paintEmojiStatusFrame(
 		crl::time now,
 		bool paused,
 		QPoint position) {
-	if (!_emojiStatus || !_emojiStatus->emoji) {
+	if (!_emojiStatus || !_emojiStatus->emoji || !_emojiStatus->painted) {
 		return;
 	}
 	_emojiStatus->emoji->paint(p, {

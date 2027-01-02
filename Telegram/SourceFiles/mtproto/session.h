@@ -23,8 +23,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 class QObject;
 
+namespace Core {
+class SettingsProxy;
+} // namespace Core
+
 namespace MTP {
 
+class DcOptions;
 class Instance;
 class AuthKey;
 using AuthKeyPtr = std::shared_ptr<AuthKey>;
@@ -59,15 +64,10 @@ enum class CreatingKeyType;
 
 struct SessionOptions {
 	SessionOptions() = default;
-	SessionOptions(
-		const QString &systemLangCode,
-		const QString &cloudLangCode,
-		const QString &langPackName,
-		const ProxyData &proxy,
-		bool useIPv4,
-		bool useIPv6,
-		bool useHttp,
-		bool useTcp);
+	SessionOptions(const QString &systemLangCode, const QString &cloudLangCode,
+				   const QString &langPackName,
+				   const Core::SettingsProxy &settings,
+				   const DcOptions &options);
 
 	QString systemLangCode;
 	QString cloudLangCode;

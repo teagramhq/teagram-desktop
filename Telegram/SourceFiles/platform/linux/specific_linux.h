@@ -11,6 +11,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Platform {
 
+inline bool CheckAppTranslocation() {
+	return true;
+}
+
 inline void IgnoreApplicationActivationRightNow() {
 }
 
@@ -24,7 +28,7 @@ inline bool PreventsQuit(Core::QuitReason reason) {
 	return false;
 }
 
-inline void ActivateThisProcess(not_null<QWidget *>) {}
+void ActivateThisProcess(not_null<QWidget *> window);
 inline bool IsApplicationActiveForRegression() { return true; }
 inline void LogWindowActivationStateForRegression(not_null<QWidget *>) {}
 
@@ -43,6 +47,16 @@ inline bool WaitForProcessExit(uint64 processId, crl::time timeout) {
 									   const QString &standardPath);
 [[nodiscard]] bool
 LinuxShouldMigrateLegacyDataFiles(const QString &initialWorkingDir);
+
+inline bool ScreenshotProtectionSupported() {
+	return false;
+}
+
+inline bool AmbientScreenshotProtectionSupported() {
+	return false;
+}
+
+inline void SetWindowScreenshotProtection(not_null<QWidget *>, bool) {}
 
 } // namespace Platform
 

@@ -190,7 +190,8 @@ jobs:
               : > ../out/.cmake/api/v1/query/codemodel-v2
               ./configure.sh \
                 -D CMAKE_CONFIGURATION_TYPES=Debug \
-                -D TDESKTOP_API_TEST=ON
+                -D TDESKTOP_API_TEST=ON \
+                -D DESKTOP_APP_USE_PANGO=OFF
               cmake --build ../out --config "$CONFIG" --target test_unit
               inspection_status=0
               timeout --signal=KILL 300s python3 /tmp/unit_feedback_metadata.py \

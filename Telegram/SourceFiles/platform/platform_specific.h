@@ -12,6 +12,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace Core {
 enum class QuitReason;
 enum class TeagramIconChoice : int;
+class TeagramIconFileState;
+class TeagramIconDigest;
+struct TeagramIconFileStamp;
+struct TeagramIconBundleUpdate;
 } // namespace Core
 
 namespace Data {
@@ -26,6 +30,16 @@ namespace Platform {
 
 void start();
 void finish();
+
+// Passed to the instance relaunched from its original location after an
+// App Translocation fix, so a relaunch that is still translocated stops
+// instead of trying again.
+inline constexpr auto kUntranslocatedArgument = "-untranslocated";
+
+// Returns false when startup must stop right away: the process was
+// started by macOS from a read-only translocated copy of the bundle and
+// either relaunched itself from the original location or told the user.
+[[nodiscard]] bool CheckAppTranslocation();
 
 enum class PermissionStatus {
 	Granted,
@@ -45,10 +59,19 @@ enum class SystemSettingsType {
 void SetApplicationIcon(const QIcon &icon);
 #if defined Q_OS_MAC && !defined OS_MAC_STORE
 [[nodiscard]] bool SetApplicationIcon(const QImage &image);
-[[nodiscard]] std::optional<bool> UpdateApplicationBundleIcon(
-	Core::TeagramIconChoice choice,
-	bool fileIconOwned,
-	bool roundIconActive);
+// The file that holds the bundle's custom icon, there or not.
+[[nodiscard]] QString ApplicationBundleIconPath();
+// Reads and hashes the bundle's custom icon, so call it off the main thread.
+[[nodiscard]] Core::TeagramIconDigest ApplicationBundleIconDigest();
+// False when the protected path policy keeps Teagram from the bundle's icon.
+[[nodiscard]] bool ApplicationBundleIconAccessAllowed();
+// A written icon comes back without a digest, for the caller to read later.
+[[nodiscard]] Core::TeagramIconBundleUpdate
+UpdateApplicationBundleIcon(std::optional<Core::TeagramIconChoice> stored,
+							Core::TeagramIconFileState written,
+							bool roundIconActive, bool picked,
+							Core::TeagramIconDigest current,
+							std::optional<Core::TeagramIconFileStamp> read);
 #endif
 [[nodiscard]] QString SingleInstanceLocalServerName(const QString &hash,
 													QString *errorMessage
@@ -64,6 +87,9 @@ void AutostartToggle(bool enabled, Fn<void(bool)> done = nullptr);
 [[nodiscard]] bool AutostartSkip();
 [[nodiscard]] bool TrayIconSupported();
 [[nodiscard]] bool SkipTaskbarSupported();
+[[nodiscard]] bool ScreenshotProtectionSupported();
+[[nodiscard]] bool AmbientScreenshotProtectionSupported();
+void SetWindowScreenshotProtection(not_null<QWidget*> window, bool enabled);
 void WriteCrashDumpDetails();
 void NewVersionLaunched(int oldVersion);
 [[nodiscard]] QImage DefaultApplicationIcon();

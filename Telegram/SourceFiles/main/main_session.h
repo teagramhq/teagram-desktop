@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include <atomic>
 #include <rpl/filter.h>
 #include <rpl/variable.h>
 #include "base/timer.h"
@@ -37,6 +38,7 @@ class RecentInlineBots;
 class RecentPeers;
 class RecentSharedMediaGifts;
 class ScheduledMessages;
+class WelcomeMessages;
 class EphemeralMessages;
 class SponsoredMessages;
 class TopPeers;
@@ -129,6 +131,9 @@ public:
 	[[nodiscard]] bool premiumPossible() const;
 	[[nodiscard]] rpl::producer<bool> premiumPossibleValue() const;
 	[[nodiscard]] bool premiumBadgesShown() const;
+	[[nodiscard]] bool usesCustomServerForPeerBadge() const {
+		return _usesCustomServerForPeerBadge.load(std::memory_order_relaxed);
+	}
 	[[nodiscard]] bool premiumCanBuy() const;
 	[[nodiscard]] bool callsSupported() const;
 	[[nodiscard]] bool botAppsSupported() const;
@@ -168,6 +173,9 @@ public:
 	}
 	[[nodiscard]] Data::ScheduledMessages &scheduledMessages() const {
 		return *_scheduledMessages;
+	}
+	[[nodiscard]] Data::WelcomeMessages &welcomeMessages() const {
+		return *_welcomeMessages;
 	}
 	[[nodiscard]] Data::EphemeralMessages &ephemeralMessages() const {
 		return *_ephemeralMessages;
@@ -314,6 +322,8 @@ private:
 
 	const UserId _userId;
 	const not_null<Account*> _account;
+	// Updated on DC options changes; badge painting avoids the DC options lock.
+	std::atomic_bool _usesCustomServerForPeerBadge = false;
 
 	const std::unique_ptr<SessionSettings> _settings;
 	const std::unique_ptr<Data::Changes> _changes;
@@ -338,6 +348,7 @@ private:
 	const std::unique_ptr<Data::RecentSharedMediaGifts> _recentSharedGifts;
 	const std::unique_ptr<Data::GiftAuctions> _giftAuctions;
 	const std::unique_ptr<Data::ScheduledMessages> _scheduledMessages;
+	const std::unique_ptr<Data::WelcomeMessages> _welcomeMessages;
 	const std::unique_ptr<Data::EphemeralMessages> _ephemeralMessages;
 	const std::unique_ptr<Data::SponsoredMessages> _sponsoredMessages;
 	const std::unique_ptr<Data::TopPeers> _topPeers;
