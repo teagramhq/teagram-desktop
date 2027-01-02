@@ -52,6 +52,11 @@ public:
 	[[nodiscard]] auto accounts() const
 		-> const std::vector<AccountWithIndex> &;
 	[[nodiscard]] std::vector<not_null<Account*>> orderedAccounts() const;
+	// For MoveAccountIndex(), when the restore of `ended` is over without
+	// a session. `endedId` is the id its session would have had.
+	[[nodiscard]] std::vector<int>
+	positionsWithoutRestore(not_null<const Account *> ended,
+							uint64 endedId) const;
 	[[nodiscard]] rpl::producer<Account*> activeValue() const;
 	[[nodiscard]] rpl::producer<> accountsChanges() const;
 	[[nodiscard]] Account *maybeLastOrSomeAuthedAccount();

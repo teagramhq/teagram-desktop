@@ -1895,14 +1895,22 @@ template <typename Predicate>
 											  int timeoutMs = 5000,
 											  int pollIntervalMs = 10);
 
-// Empty on timeout. The result is shared because done may still run later.
+// Empty on timeout. done may still run later, so what it writes is shared
+// and a late value is discarded.
 template <typename Start>
 [[nodiscard]] std::optional<bool>
-WaitForRegressionResult(Start start, int timeoutMs = 5000) {
-	const auto result = std::make_shared<std::optional<bool>>();
-	start([=](bool value) { *result = value; });
+WaitForRegressionResult(Start start, int timeoutMs = 5000,
+						std::shared_ptr<std::optional<bool>> result
+						= std::make_shared<std::optional<bool>>()) {
+	const auto expired = std::make_shared<bool>(false);
+	start([=](bool value) {
+		if (!*expired) {
+			*result = value;
+		}
+	});
 	(void)WaitForRegressionCondition([=] { return result->has_value(); },
 									 timeoutMs);
+	*expired = true;
 	return *result;
 }
 
@@ -4349,6 +4357,165 @@ RestartDomain(Main::Domain &domain,
 		const auto account = accountAt(index);
 		paths.push_back(account->local().basePath());
 		const auto weak = base::make_weak(account);
+		account->forcedLogOut();
+		if (!WaitForRegressionCondition([&] {
+				const auto strong = weak.get();
+				return !strong || !strong->authorizationResetPending();
+			})) {
+			return failed("could not log out.");
+		}
+	}
+	Storage::details::SettleWritesForTest();
+	QCoreApplication::processEvents();
+	const auto clean = domain.add(MTP::Environment::Production);
+	domain.activate(clean);
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	for (const auto &path : paths) {
+		QDir(path).removeRecursively();
+	}
+	return domain.accounts().size() == 1;
+}
+
+[[nodiscard]] bool EndedRestoreKeepsOtherAccountsStartLinks() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto failed = [](const char *step) {
+		std::fprintf(stderr, "Ended restore start link regression: %s\n", step);
+		return false;
+	};
+	const auto accountAt = [&](int index) -> Main::Account * {
+		for (const auto &entry : domain.accounts()) {
+			if (entry.index == index) {
+				return entry.account.get();
+			}
+		}
+		return nullptr;
+	};
+
+	auto indices = std::array<int, 2>();
+	for (auto i = 0; i != 2; ++i) {
+		const auto account = domain.add(MTP::Environment::Production);
+		indices[i] = domain.accounts().back().index;
+		account->mtp().stopForServerEnrollment();
+		if (!ConfigurePinnedServer(account, RegressionServerKey())) {
+			return failed("could not pin a server.");
+		}
+		account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x60 + i));
+		const auto userId = UserId(54576 + i);
+		account->setSessionUserId(userId);
+		if (!account->createSession(
+				RegressionUser(userId, true, QString()),
+				std::make_unique<Main::SessionSettings>())) {
+			return failed("could not create a session.");
+		}
+	}
+	domain.activate(accountAt(indices[0]));
+	QCoreApplication::processEvents();
+
+	const auto previousStartUrls = cRefStartUrls();
+	const auto restoreStartUrls
+		= gsl::finally([&] { cRefStartUrls() = previousStartUrls; });
+	cRefStartUrls().clear();
+	auto capture = Tests::StartupUrlResolveRequestCaptureForRegressionTest();
+	const auto restoreCapture = gsl::finally(
+		[&capture,
+		 previous = Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+			 &capture)] {
+			const auto replaced
+				= Tests::SetStartupUrlResolveRequestCaptureForRegressionTest(
+					previous);
+			Ensures(replaced == &capture);
+		});
+	auto writesPaused = false;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &writesPaused)) {
+		return failed("could not restart.");
+	}
+	const auto first = accountAt(indices[0]);
+	const auto second = accountAt(indices[1]);
+	if (!first || !second || !first->storedSessionRestorePending()
+		|| !second->storedSessionRestorePending()) {
+		return failed("both restores should be pending.");
+	}
+	auto releaseFirst = Fn<void()>();
+	auto releaseSecond = Fn<void()>();
+	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+		*first, [&](Fn<void()> resume) { releaseFirst = std::move(resume); });
+	AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+		*second, [&](Fn<void()> resume) { releaseSecond = std::move(resume); });
+	const auto weakFirst = base::make_weak(first);
+	const auto weakSecond = base::make_weak(second);
+	const auto resetHold = gsl::finally([&] {
+		for (const auto &weak : {weakFirst, weakSecond}) {
+			if (const auto strong = weak.get()) {
+				AccountLifecycleRegressionAccess::holdPendingSessionCompletion(
+					*strong, nullptr);
+			}
+		}
+	});
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			return releaseFirst && releaseSecond;
+		})) {
+		return failed("the restores were not held.");
+	}
+
+	// A custom order, so ending the first restore moves the second account.
+	const auto previousOrder = app.settings().accountsOrder();
+	const auto restoreOrder
+		= gsl::finally([&] { app.settings().setAccountsOrder(previousOrder); });
+	app.settings().setAccountsOrder({54576, 54577});
+	const auto link = [](int number) {
+		return QUrl(
+			u"tg://resolve?domain=lifecycle_moved_lookup&acc=%1"_q.arg(number));
+	};
+	const auto paths = QStringList{
+		first->local().basePath(),
+		second->local().basePath(),
+	};
+	cRefStartUrls() << link(1) << link(2);
+	first->forcedLogOut();
+	if (cRefStartUrls() != QList<QUrl>{link(1)}) {
+		return failed("only the other account's link should have stayed.");
+	}
+	base::take(releaseFirst)();
+	base::take(releaseSecond)();
+	if (!WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			const auto strong = weakFirst.get();
+			return second->sessionExists()
+				   && (!strong || !strong->authorizationResetPending());
+		})) {
+		return failed("the other restore did not finish.");
+	}
+	domain.activate(second);
+	QCoreApplication::processEvents();
+	app.checkStartUrls();
+	if (capture.instances != std::vector<MTP::Instance *>{&second->mtp()}
+		|| !cRefStartUrls().isEmpty()) {
+		return failed("the link did not reach its own account once.");
+	}
+	if (const auto window = app.activePrimaryWindow()) {
+		window->hideSettingsAndLayer(anim::type::instant);
+	}
+
+	// Leaving the signed out account may already have removed it.
+	for (const auto &weak : {weakFirst, weakSecond}) {
+		const auto account = weak.get();
+		if (!account) {
+			continue;
+		}
 		account->forcedLogOut();
 		if (!WaitForRegressionCondition([&] {
 				const auto strong = weak.get();
@@ -23168,14 +23335,15 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 }
 
 [[nodiscard]] bool LateRegressionResultIsDiscarded() {
+	const auto state = std::make_shared<std::optional<bool>>();
 	auto release = Fn<void(bool)>();
 	const auto result = WaitForRegressionResult(
-		[&](Fn<void(bool)> done) { release = std::move(done); }, 0);
+		[&](Fn<void(bool)> done) { release = std::move(done); }, 0, state);
 	if (result || !release) {
 		return false;
 	}
 	release(true);
-	return !result;
+	return !state->has_value();
 }
 
 [[nodiscard]] bool
@@ -24495,6 +24663,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	nativeLifecycleResults->StartCase("signup-invite-pending-restore");
 	const auto signupInviteRestorePassed
 		= IndexedStartLinkWaitsForEveryRestore()
+		  && EndedRestoreKeepsOtherAccountsStartLinks()
 		  && ResetDuringRestoreDropsIndexedStartLink(true)
 		  && ResetDuringRestoreDropsIndexedStartLink(false)
 		  && SignupInviteSkipsRestoringAccount()

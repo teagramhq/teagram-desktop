@@ -33,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/shortcuts.h"
 #include "core/sandbox.h"
 #include "core/deep_links/deep_links_router.h"
+#include "core/local_url_conversion.h"
 #include "core/local_url_handlers.h"
 #include "core/launcher.h"
 #include "core/proxy_rotation_manager.h"
@@ -1430,19 +1431,29 @@ bool Application::canApplyLangPackWithoutRestart() const {
 	return true;
 }
 
-void DiscardIndexedStartLinks() {
-	const auto discard = [](QList<QUrl> &urls) {
-		urls.erase(
-			ranges::remove_if(urls,
-							  [](const QUrl &url) {
-								  return HasAccountIndex(
-									  TryConvertUrlToLocal(url.toString()));
-							  }),
-			urls.end());
+void MoveStartLinkAccounts(const std::vector<int> &positions) {
+	const auto move = [&](QList<QUrl> &urls) {
+		auto kept = QList<QUrl>();
+		for (const auto &url : base::take(urls)) {
+			const auto text = url.toString(QUrl::FullyEncoded);
+			if (!HasAccountIndex(TryConvertUrlToLocal(text))) {
+				kept.push_back(url);
+			} else if (const auto moved = MoveAccountIndex(text, positions)) {
+				kept.push_back((*moved == text) ? url : QUrl(*moved));
+			} else {
+				LOG(("App Info: dropped a start link for an account whose "
+					 "restore ended without a session."));
+			}
+		}
+		urls = std::move(kept);
 	};
-	discard(cRefStartUrls());
+	move(cRefStartUrls());
 	if (IsAppLaunched()) {
-		discard(App()._urlsToOpen);
+		move(App()._urlsToOpen);
+		// The links that stay may have waited for this restore alone.
+		if (!cRefStartUrls().isEmpty()) {
+			crl::on_main(&App(), [] { App().checkStartUrls(); });
+		}
 	}
 }
 

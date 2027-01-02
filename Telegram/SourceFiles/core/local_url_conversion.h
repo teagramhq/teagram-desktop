@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QString>
 
 #include <optional>
+#include <vector>
 
 namespace Core {
 
@@ -26,5 +27,9 @@ struct StickerSetInstallTarget {
 										   bool hasPinnedServer);
 [[nodiscard]] std::optional<StickerSetInstallTarget>
 StickerSetInstallTargetFromLocalUrl(const QString &url);
+// positions[N - 1] is where the account of acc=N is now, or zero when
+// it left. Empty when the link named such an account.
+[[nodiscard]] std::optional<QString>
+MoveAccountIndex(const QString &url, const std::vector<int> &positions);
 
 } // namespace Core

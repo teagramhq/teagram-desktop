@@ -135,7 +135,8 @@ enum class QuitReason {
 
 extern const char kOptionSkipUrlSchemeRegister[];
 
-void DiscardIndexedStartLinks();
+// Follows MoveAccountIndex() for every start link not yet opened.
+void MoveStartLinkAccounts(const std::vector<int> &positions);
 
 class Application final : public QObject {
 public:
@@ -149,7 +150,7 @@ public:
 	Application &operator=(const Application &other) = delete;
 	~Application();
 
-	friend void DiscardIndexedStartLinks();
+	friend void MoveStartLinkAccounts(const std::vector<int> &positions);
 
 	void run();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION

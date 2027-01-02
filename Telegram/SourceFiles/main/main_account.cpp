@@ -1676,11 +1676,15 @@ void Account::clearPendingSessionCreationIntent(
 }
 
 void Account::destroySession(DestroyReason reason) {
+	// While the stored user id is still known. Not from the destructor,
+	// where the account list is being torn down.
+	if (reason != DestroyReason::Quitting) {
+		endStoredSessionRestore();
+	}
 	_storedSessionSettings.reset();
 	_sessionUserId = 0;
 	_unclosedUserId = 0;
 	_sessionUserSerialized = {};
-	endStoredSessionRestore();
 	if (!sessionExists()) {
 		return;
 	}
@@ -1699,8 +1703,26 @@ void Account::destroySession(DestroyReason reason) {
 }
 
 void Account::endStoredSessionRestore() {
-	if (std::exchange(_storedSessionRestorePending, false)) {
-		Core::DiscardIndexedStartLinks();
+	if (!std::exchange(_storedSessionRestorePending, false)) {
+		return;
+	}
+	const auto uniqueId
+		= sessionExists()
+			  ? session().uniqueId()
+			  : willHaveSessionUniqueId(_mtp ? &_mtp->config() : nullptr);
+	const auto moveStartLinks = crl::guard(this, [=] {
+		Core::MoveStartLinkAccounts(
+			_domain->positionsWithoutRestore(this, uniqueId));
+	});
+	// A restore can end inside start(), before every account is listed.
+	const auto listed = ranges::contains(
+		_domain->accounts(), this, [](const Domain::AccountWithIndex &entry) {
+			return entry.account.get();
+		});
+	if (listed) {
+		moveStartLinks();
+	} else {
+		crl::on_main(&Core::App(), moveStartLinks);
 	}
 }
 

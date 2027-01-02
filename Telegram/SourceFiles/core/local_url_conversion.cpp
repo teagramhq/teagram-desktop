@@ -159,7 +159,8 @@ struct HttpsOrigin {
 	return u"https://t.me"_q + suffix;
 }
 
-[[nodiscard]] QString WithoutAccountIndex(QString url) {
+// An empty value removes the parameter.
+[[nodiscard]] QString WithAccountIndex(QString url, const QString &value) {
 	const auto queryStart = url.indexOf(QChar(u'?'));
 	if (queryStart < 0) {
 		return url;
@@ -175,9 +176,11 @@ struct HttpsOrigin {
 		const auto decodedName = QUrl::fromPercentEncoding(name.toUtf8());
 		if (decodedName.compare(u"acc"_q, Qt::CaseInsensitive) != 0) {
 			retained.push_back(parameter);
+		} else if (!value.isEmpty()) {
+			retained.push_back(name + u"="_q + value);
 		}
 	}
-	if (retained.size() == parameters.size()) {
+	if (retained == parameters) {
 		return url;
 	}
 	return url.left(queryStart + 1)
@@ -367,6 +370,28 @@ struct HttpsOrigin {
 
 } // namespace
 
+std::optional<QString> MoveAccountIndex(const QString &url,
+										const std::vector<int> &positions) {
+	const auto query = url.indexOf(QChar(u'?'));
+	if (query < 0) {
+		return url;
+	}
+	const auto index
+		= qthelp::url_parse_params(url.mid(query + 1),
+								   qthelp::UrlParamNameTransform::ToLower)
+			  .value(u"acc"_q)
+			  .toInt();
+	if (index <= 0 || index > int(positions.size())) {
+		return url;
+	}
+	const auto moved = positions[index - 1];
+	if (!moved) {
+		return std::nullopt;
+	}
+	return (moved == index) ? url
+							: WithAccountIndex(url, QString::number(moved));
+}
+
 std::optional<StickerSetInstallTarget>
 StickerSetInstallTargetFromLocalUrl(const QString &url) {
 	const auto match = qthelp::regex_match(
@@ -399,8 +424,8 @@ QString TryConvertUrlToLocal(
 				internalLinksDomain)) {
 			const auto local = ConvertLegacyUrlToLocal(*remapped);
 			return local.startsWith(u"tg://"_q, Qt::CaseInsensitive)
-				? WithoutAccountIndex(local)
-				: std::move(url);
+					   ? WithAccountIndex(local, QString())
+					   : std::move(url);
 		}
 	}
 	return ConvertLegacyUrlToLocal(std::move(url));

@@ -173,6 +173,42 @@ std::vector<not_null<Account*>> Domain::orderedAccounts() const {
 	return accounts;
 }
 
+std::vector<int>
+Domain::positionsWithoutRestore(not_null<const Account *> ended,
+								uint64 endedId) const {
+	const auto order = Core::App().settings().accountsOrder();
+	// orderedAccounts() as it is once every pending restore publishes.
+	const auto sorted = [&](uint64 id) {
+		auto accounts
+			= ranges::views::all(_accounts)
+			  | ranges::views::transform([](const Domain::AccountWithIndex &a) {
+					return a.account.get();
+				})
+			  | ranges::to_vector;
+		ranges::stable_sort(accounts, std::less<>(), [&](Account *account) {
+			const auto uniqueId = (account == ended.get()) ? id
+								  : account->sessionExists()
+									  ? account->session().uniqueId()
+								  : account->storedSessionRestorePending()
+									  ? account->willHaveSessionUniqueId(
+											&account->mtp().config())
+									  : uint64();
+			return ranges::find(order, uniqueId) - begin(order);
+		});
+		return accounts;
+	};
+	const auto before = sorted(endedId);
+	const auto after = sorted(0);
+	return ranges::views::all(before)
+		   | ranges::views::transform([&](Account *account) {
+				 return (account == ended.get())
+							? 0
+							: int(ranges::find(after, account) - begin(after))
+								  + 1;
+			 })
+		   | ranges::to_vector;
+}
+
 rpl::producer<> Domain::accountsChanges() const {
 	return _accountsChanges.events();
 }
