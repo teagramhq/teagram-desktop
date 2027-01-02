@@ -37,10 +37,6 @@ class TurnstileChallenge;
 enum class StackAction;
 enum class Animate;
 
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-void SetPostAuthBatchWriteForRegressionTest(Fn<void()> callback);
-#endif
-
 class Step : public Ui::RpWidget {
 public:
 	Step(

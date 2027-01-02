@@ -58,6 +58,12 @@ namespace HistoryView::Reactions {
 class CachedIconFactory;
 } // namespace HistoryView::Reactions
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+namespace Tests {
+class AccountLifecycleRegressionAccess;
+} // namespace Tests
+#endif
+
 namespace Storage {
 class DownloadManagerMtproto;
 class Uploader;
@@ -257,10 +263,8 @@ public:
 	void saveSettings();
 	void saveSettingsDelayed(crl::time delay = kDefaultSaveDelay);
 	void saveSettingsNowIfNeeded();
-#if defined(TDESKTOP_LIFECYCLE_REGRESSION)
-	[[nodiscard]] bool settingsSaveScheduledForRegressionTest() const {
-		return _saveSettingsTimer.isActive();
-	}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	friend class ::Tests::AccountLifecycleRegressionAccess;
 #endif
 
 	void addWindow(not_null<Window::SessionController*> controller);

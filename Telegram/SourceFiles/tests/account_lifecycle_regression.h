@@ -12,11 +12,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QStringList>
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>
 
 namespace Main {
+class Account;
 class Session;
 } // namespace Main
 
@@ -27,6 +29,13 @@ class SessionController;
 class PeerData;
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
+namespace Storage {
+class Account;
+namespace details {
+class FileWriteDescriptor;
+} // namespace details
+} // namespace Storage
+
 namespace MTP {
 class Instance;
 struct ResponseHandler;
@@ -239,6 +248,17 @@ SetBoostRequestCaptureForRegressionTest(
 	MTP::ResponseHandler &callbacks);
 [[nodiscard]] bool
 CapturesRequestsForRegressionTest(not_null<MTP::Instance *> instance);
+void RecordAppConfigRefreshForRegressionTest(
+	not_null<const Main::Account *> account, bool admitted);
+void FailSessionSettingsWriteForRegressionTest(
+	not_null<const Storage::Account *> account,
+	Storage::details::FileWriteDescriptor &file);
+void FailMapWriteForRegressionTest(not_null<const Storage::Account *> account,
+								   bool sync,
+								   Storage::details::FileWriteDescriptor &file);
+[[nodiscard]] std::shared_ptr<void> MarkClearIntentMapWriteForRegressionTest();
+[[nodiscard]] bool FailMtpAuthorizationClearForRegressionTest();
+void RunPostAuthBatchWriteForRegressionTest();
 #endif
 
 void RunAccountLifecycleRegression(Fn<void(int)> done);

@@ -7,6 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "main/main_app_config.h"
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "tests/account_lifecycle_regression.h"
+#endif
+
 #include "api/api_authorizations.h"
 #include "apiwrap.h"
 #include "base/call_delayed.h"
@@ -373,11 +377,8 @@ void AppConfig::refresh(bool force) {
 		refreshDelayed();
 	}).send();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	if (!_initialRefreshAttemptedForRegressionTest) {
-		_initialRefreshAttemptedForRegressionTest = true;
-		_initialRefreshAdmittedForRegressionTest
-			= _account->mtp().hasCallback(_requestId);
-	}
+	Tests::RecordAppConfigRefreshForRegressionTest(
+		_account, _account->mtp().hasCallback(_requestId));
 #endif
 }
 

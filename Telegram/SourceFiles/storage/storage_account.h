@@ -98,10 +98,6 @@ void SetMtpConfigWriteFailuresForTest(int failures);
 void SetMtpDataCommitFailuresForTest(int failures);
 void SetServerReenrollmentWriteFailuresForTest(int failures);
 #endif
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-void SetMtpAuthorizationClearFailuresForTest(int failures);
-[[nodiscard]] int MtpAuthorizationClearFailuresRemainingForTest();
-#endif
 
 struct MessageDraft {
 	FullReplyTo reply;
@@ -257,16 +253,6 @@ class Account final : public base::has_weak_ptr {
 #endif
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	[[nodiscard]] std::unique_ptr<MTP::Config> readMtpConfigForRegressionTest();
-	void failNextSessionSettingsWriteForRegressionTest() {
-		_failNextSessionSettingsWriteForRegressionTest = true;
-	}
-	void failBatchedMapWritesForRegressionTest(bool fail) {
-		_failBatchedMapWritesForRegressionTest = fail;
-	}
-	[[nodiscard]] uint64
-	postAuthPrefsAndMapDelayCountForRegressionTest() const {
-		return _postAuthPrefsAndMapDelayCountForRegressionTest;
-	}
 	[[nodiscard]] bool mtpAuthorizationDataExistsForRegressionTest() const;
 	[[nodiscard]] bool removeMtpAuthorizationDataForRegressionTest();
 	[[nodiscard]] std::optional<uint64>
@@ -613,11 +599,6 @@ private:
 	uint64 _mapWriteSerial = 0;
 	uint64 _mapWriteConfirmedSerial = 0;
 	bool _prefsChanged = false;
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	uint64 _postAuthPrefsAndMapDelayCountForRegressionTest = 0;
-	bool _failNextSessionSettingsWriteForRegressionTest = false;
-	bool _failBatchedMapWritesForRegressionTest = false;
-#endif
 	bool _locationsChanged = false;
 
 	QImage _roundPlaceholder;

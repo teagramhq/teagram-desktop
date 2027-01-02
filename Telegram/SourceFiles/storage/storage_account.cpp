@@ -1315,9 +1315,7 @@ void Account::writeSessionSettings(Main::SessionSettings *stored) {
 	FileWriteDescriptor file(_settingsKey, _basePath);
 	file.writeEncrypted(data, _localKey);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	if (std::exchange(_failNextSessionSettingsWriteForRegressionTest, false)) {
-		file.setCondition([] { return false; });
-	}
+	Tests::FailSessionSettingsWriteForRegressionTest(this, file);
 #endif
 }
 

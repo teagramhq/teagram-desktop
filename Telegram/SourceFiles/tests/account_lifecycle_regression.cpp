@@ -388,9 +388,8 @@ class AccountLifecycleRegressionAccess {
 		return account._restoredSession;
 	}
 	[[nodiscard]] static bool
-	initialRefreshAdmitted(const Main::Account &account) {
-		const auto &config = *account._appConfig;
-		return config._initialRefreshAdmittedForRegressionTest;
+	settingsSaveScheduled(const Main::Session &session) {
+		return session._saveSettingsTimer.isActive();
 	}
 	[[nodiscard]] static bool
 	endpointVerificationPending(const Main::Account &account) {
@@ -468,6 +467,13 @@ auto gCallStartRegressionSnapshot = CallStartRegressionSnapshot();
 auto gCallStartRegressionIntercept = false;
 auto gTranslationRpcCounts = TranslationRpcCountsForRegressionTest();
 BoostRequestCaptureForRegressionTest *gBoostRequestCapture = nullptr;
+auto gAppConfigFirstRefreshAdmitted
+	= base::flat_map<const Main::Account *, bool>();
+const Storage::Account *gFailSessionSettingsWriteAccount = nullptr;
+const Storage::Account *gFailBatchedMapWritesAccount = nullptr;
+auto gWritingClearIntentMap = false;
+auto gMtpAuthorizationClearFailures = 0;
+auto gPostAuthBatchWrite = Fn<void()>();
 
 enum class TranslationRpcRoleForRegressionTest {
 	None,
@@ -944,6 +950,54 @@ void RecordLifecycleWriteForRegressionTest(
 	case LifecycleWriteForRegressionTest::AuthorizationReplacementConfig:
 	case LifecycleWriteForRegressionTest::AuthorizationReplacementData:
 		break;
+	}
+}
+
+void RecordAppConfigRefreshForRegressionTest(
+	not_null<const Main::Account *> account, bool admitted) {
+	gAppConfigFirstRefreshAdmitted.emplace(account.get(), admitted);
+}
+
+void FailSessionSettingsWriteForRegressionTest(
+	not_null<const Storage::Account *> account,
+	Storage::details::FileWriteDescriptor &file) {
+	if (gFailSessionSettingsWriteAccount == account.get()) {
+		gFailSessionSettingsWriteAccount = nullptr;
+		file.setCondition([] { return false; });
+	}
+}
+
+void FailMapWriteForRegressionTest(
+	not_null<const Storage::Account *> account, bool sync,
+	Storage::details::FileWriteDescriptor &file) {
+	const auto failClearIntent
+		= !sync && gWritingClearIntentMap
+		  && qEnvironmentVariableIsSet(
+			  "TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_MAP_PERSISTENT");
+	const auto failBatched = (gFailBatchedMapWritesAccount == account.get())
+							 && Storage::details::HasActiveWriteBatch();
+	if (failClearIntent || failBatched) {
+		file.setCondition([] { return false; });
+	}
+}
+
+std::shared_ptr<void> MarkClearIntentMapWriteForRegressionTest() {
+	gWritingClearIntentMap = true;
+	return std::shared_ptr<void>(
+		nullptr, [](void *) { gWritingClearIntentMap = false; });
+}
+
+bool FailMtpAuthorizationClearForRegressionTest() {
+	if (gMtpAuthorizationClearFailures <= 0) {
+		return false;
+	}
+	--gMtpAuthorizationClearFailures;
+	return true;
+}
+
+void RunPostAuthBatchWriteForRegressionTest() {
+	if (auto callback = base::take(gPostAuthBatchWrite)) {
+		callback();
 	}
 }
 
@@ -23287,20 +23341,18 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 		}
 		auto postAuthFailureQueued = false;
 		auto postAuthSaveInitiallyInactive = false;
-		Intro::details::SetPostAuthBatchWriteForRegressionTest([&] {
+		gPostAuthBatchWrite = [&] {
 			postAuthFailureQueued = true;
 			if (failOnlyMapAfterLogin) {
-				account->local().failBatchedMapWritesForRegressionTest(true);
+				gFailBatchedMapWritesAccount = &account->local();
 			} else {
-				account->local()
-					.failNextSessionSettingsWriteForRegressionTest();
+				gFailSessionSettingsWriteAccount = &account->local();
 			}
-		});
+		};
 		const auto clearPostAuthFailureInjection = gsl::finally([&] {
-			Intro::details::SetPostAuthBatchWriteForRegressionTest({});
-			if (const auto current = accountRef.get()) {
-				current->local().failBatchedMapWritesForRegressionTest(false);
-			}
+			gPostAuthBatchWrite = nullptr;
+			gFailSessionSettingsWriteAccount = nullptr;
+			gFailBatchedMapWritesAccount = nullptr;
 		});
 		auto postAuthSessionLifetime = rpl::lifetime();
 		account->sessionValue() | rpl::filter([](Main::Session *session) {
@@ -23310,7 +23362,8 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 				[&](Main::Session *session) {
 					session->saveSettingsNowIfNeeded();
 					postAuthSaveInitiallyInactive
-						= !session->settingsSaveScheduledForRegressionTest();
+						= !AccountLifecycleRegressionAccess::
+							  settingsSaveScheduled(*session);
 				},
 				postAuthSessionLifetime);
 		if (!authenticate()
@@ -23323,8 +23376,8 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 						  && !account->local().mtpAuthorizationWriteFailed()
 						  && postAuthFailureQueued
 						  && postAuthSaveInitiallyInactive
-						  && account->session()
-								 .settingsSaveScheduledForRegressionTest()
+						  && AccountLifecycleRegressionAccess::
+							  settingsSaveScheduled(account->session())
 						  && primary->isLayerShown();
 			   })) {
 			return false;
@@ -26161,9 +26214,9 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle("could not seed the authorization failure "
 									"marker for retry coverage");
 	}
-	Storage::SetMtpAuthorizationClearFailuresForTest(1);
-	const auto resetClearFailures = gsl::finally(
-		[] { Storage::SetMtpAuthorizationClearFailuresForTest(0); });
+	gMtpAuthorizationClearFailures = 1;
+	const auto resetClearFailures
+		= gsl::finally([] { gMtpAuthorizationClearFailures = 0; });
 	Storage::details::PauseWriteSchedulingForTest();
 	auto successfulWritesPaused = true;
 	const auto resumeSuccessfulWrites = gsl::finally([&] {
@@ -26217,7 +26270,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"failed authorization marker clear was not retried");
 	}
-	if (Storage::MtpAuthorizationClearFailuresRemainingForTest() != 0) {
+	if (gMtpAuthorizationClearFailures != 0) {
 		return failAccountLifecycle(
 			"injected authorization marker clear failure did not fire");
 	}
@@ -26687,9 +26740,9 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle("could not restart for an asynchronous "
 									"stored-session restore failure");
 	}
-	Storage::SetMtpAuthorizationClearFailuresForTest(100);
-	const auto resetRestoreClearFailures = gsl::finally(
-		[] { Storage::SetMtpAuthorizationClearFailuresForTest(0); });
+	gMtpAuthorizationClearFailures = 100;
+	const auto resetRestoreClearFailures
+		= gsl::finally([] { gMtpAuthorizationClearFailures = 0; });
 	account
 		= not_null<Main::Account *>(domain.accounts().front().account.get());
 	const auto failedRestoreWindow = Core::App().activePrimaryWindow();
@@ -26720,7 +26773,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"asynchronous restore failure did not finish and reveal the intro");
 	}
-	Storage::SetMtpAuthorizationClearFailuresForTest(0);
+	gMtpAuthorizationClearFailures = 0;
 	if (!Storage::details::Sync() || !RestartDomain(domain)) {
 		return failAccountLifecycle(
 			"could not restart after a failed stored-session restore");
@@ -26889,6 +26942,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			Storage::details::ResumeWriteSchedulingForTest();
 		}
 	});
+	gAppConfigFirstRefreshAdmitted.clear();
 	if (!RestartDomain(domain, nullptr, true, &multiRestoreWritesPaused)) {
 		return failAccountLifecycle(
 			"could not restart with an unavailable active account slot");
@@ -26917,10 +26971,8 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	if (!WaitForRegressionCondition([&] {
 			return restoredSecondary->sessionExists()
 				   && restoredTertiary->sessionExists()
-				   && Tests::AccountLifecycleRegressionAccess::
-					   initialRefreshAdmitted(*restoredSecondary)
-				   && Tests::AccountLifecycleRegressionAccess::
-					   initialRefreshAdmitted(*restoredTertiary);
+				   && gAppConfigFirstRefreshAdmitted[restoredSecondary]
+				   && gAppConfigFirstRefreshAdmitted[restoredTertiary];
 		})) {
 		return failAccountLifecycle("secondary stored sessions or their first "
 									"AppConfig refresh did not "
@@ -26986,9 +27038,9 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 				}
 			},
 			nonActiveSessionChangesLifetime);
-	Storage::SetMtpAuthorizationClearFailuresForTest(100);
-	const auto resetNonActiveRestoreClearFailures = gsl::finally(
-		[] { Storage::SetMtpAuthorizationClearFailuresForTest(0); });
+	gMtpAuthorizationClearFailures = 100;
+	const auto resetNonActiveRestoreClearFailures
+		= gsl::finally([] { gMtpAuthorizationClearFailures = 0; });
 	Storage::details::ResumeWriteSchedulingForTest();
 	nonActiveRestoreWritesPaused = false;
 	if (!WaitForRegressionCondition([&] {
@@ -27004,7 +27056,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		return failAccountLifecycle(
 			"non-active stored-session restore failures did not finish");
 	}
-	Storage::SetMtpAuthorizationClearFailuresForTest(0);
+	gMtpAuthorizationClearFailures = 0;
 	QCoreApplication::processEvents();
 	const auto failedNonActiveAccount = failedAccountWeak.get();
 	const auto restoredActiveAccount = activeAccountWeak.get();

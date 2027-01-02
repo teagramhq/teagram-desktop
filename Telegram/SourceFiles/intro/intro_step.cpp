@@ -7,6 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "intro/intro_step.h"
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "tests/account_lifecycle_regression.h"
+#endif
+
 #include "intro/intro_widget.h"
 #include "intro/intro_server.h"
 #include "intro/intro_signup.h"
@@ -49,18 +53,6 @@ namespace Intro {
 namespace details {
 namespace {
 
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-Fn<void()> PostAuthBatchWriteForRegressionTest;
-
-void RunPostAuthBatchWriteForRegressionTest() {
-	auto callback = std::move(PostAuthBatchWriteForRegressionTest);
-	PostAuthBatchWriteForRegressionTest = Fn<void()>();
-	if (callback) {
-		callback();
-	}
-}
-#endif
-
 void PrepareSupportMode(not_null<Main::Session*> session) {
 	using ::Data::AutoDownload::Full;
 
@@ -75,12 +67,6 @@ void PrepareSupportMode(not_null<Main::Session*> session) {
 }
 
 } // namespace
-
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-void SetPostAuthBatchWriteForRegressionTest(Fn<void()> callback) {
-	PostAuthBatchWriteForRegressionTest = std::move(callback);
-}
-#endif
 
 Step::CoverAnimation::~CoverAnimation() = default;
 
@@ -382,7 +368,7 @@ void Step::createSession(
 			{
 				Storage::details::WriteBatchScope scope(batch, nullptr);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-				RunPostAuthBatchWriteForRegressionTest();
+				Tests::RunPostAuthBatchWriteForRegressionTest();
 #endif
 				account->local().enforceModernStorageIdBots();
 				auto &session = account->session();

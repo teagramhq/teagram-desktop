@@ -39,10 +39,6 @@ namespace {
 using namespace details;
 using Core::MacProtectedPath::Operation;
 
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-bool gFailClearBatchMapWrite = false;
-#endif
-
 [[nodiscard]] bool CheckPersistencePath(Operation operation,
 										const QString &path,
 										const char *callsite) {
@@ -192,21 +188,6 @@ Fn<void()> ServerCacheBindingRemovalHookForTest;
 	auto failures = ServerCacheBindingRollbackFailuresForTest.load();
 	while (failures > 0) {
 		if (ServerCacheBindingRollbackFailuresForTest.compare_exchange_weak(
-				failures, failures - 1)) {
-			return true;
-		}
-	}
-	return false;
-}
-#endif
-
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-std::atomic<int> MtpAuthorizationClearFailuresForTest = 0;
-
-[[nodiscard]] bool ShouldFailMtpAuthorizationClearForTest() {
-	auto failures = MtpAuthorizationClearFailuresForTest.load();
-	while (failures > 0) {
-		if (MtpAuthorizationClearFailuresForTest.compare_exchange_weak(
 				failures, failures - 1)) {
 			return true;
 		}
@@ -605,16 +586,6 @@ void SetServerReenrollmentWriteFailuresForTest(int failures) {
 }
 #endif
 
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-void SetMtpAuthorizationClearFailuresForTest(int failures) {
-	MtpAuthorizationClearFailuresForTest.store(std::max(0, failures));
-}
-
-int MtpAuthorizationClearFailuresRemainingForTest() {
-	return MtpAuthorizationClearFailuresForTest.load();
-}
-#endif
-
 #ifdef TDESKTOP_UNIT_TESTS
 
 Account::Account(
@@ -905,7 +876,8 @@ void Account::clearMtpAuthorizationFailureAsync(
 	auto mapSerial = uint64(0);
 	const auto mapSerialBefore = _mapWriteSerial;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	const auto failClearForTest = ShouldFailMtpAuthorizationClearForTest();
+	const auto failClearForTest
+		= Tests::FailMtpAuthorizationClearForRegressionTest();
 #endif
 	{
 		details::WriteBatchScope scope(batch, cancellation);
@@ -920,14 +892,12 @@ void Account::clearMtpAuthorizationFailureAsync(
 		{
 			accepted = writePrefs(false);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-			gFailClearBatchMapWrite = true;
+			const auto clearMapWrite
+				= Tests::MarkClearIntentMapWriteForRegressionTest();
 #endif
 			if (_mapChanged) {
 				accepted = writeMap(false) && accepted;
 			}
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-			gFailClearBatchMapWrite = false;
-#endif
 		}
 	}
 	if (_mapWriteSerial != mapSerialBefore) {
@@ -1928,15 +1898,7 @@ bool Account::writeMap(bool sync) {
 
 	FileWriteDescriptor map(u"map"_q, _basePath, sync);
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	if (!sync && gFailClearBatchMapWrite
-		&& qEnvironmentVariableIsSet(
-			"TDESKTOP_FAIL_MTP_AUTHORIZATION_CLEAR_MAP_PERSISTENT")) {
-		map.setCondition([] { return false; });
-	}
-	if (_failBatchedMapWritesForRegressionTest
-		&& details::HasActiveWriteBatch()) {
-		map.setCondition([] { return false; });
-	}
+	Tests::FailMapWriteForRegressionTest(this, sync, map);
 #endif
 	map.writeData(QByteArray());
 	map.writeData(QByteArray());
@@ -2300,9 +2262,6 @@ void Account::writePrefsDelayed() {
 }
 
 void Account::writePrefsAndMapDelayed() {
-#ifdef TDESKTOP_LIFECYCLE_REGRESSION
-	++_postAuthPrefsAndMapDelayCountForRegressionTest;
-#endif
 	writePrefsDelayed();
 	writeMapDelayed();
 }
