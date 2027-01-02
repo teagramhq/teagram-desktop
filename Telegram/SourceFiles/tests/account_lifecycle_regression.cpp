@@ -1833,6 +1833,17 @@ template <typename Predicate>
 											  int timeoutMs = 5000,
 											  int pollIntervalMs = 10);
 
+// Empty on timeout. The result is shared because done may still run later.
+template <typename Start>
+[[nodiscard]] std::optional<bool>
+WaitForRegressionResult(Start start, int timeoutMs = 5000) {
+	const auto result = std::make_shared<std::optional<bool>>();
+	start([=](bool value) { *result = value; });
+	(void)WaitForRegressionCondition([=] { return result->has_value(); },
+									 timeoutMs);
+	return *result;
+}
+
 [[nodiscard]] bool RunPeerPhotoRemovalLifecycleRegression(
 	not_null<Window::SessionController *> controller) {
 	auto &session = controller->session();
@@ -23094,6 +23105,17 @@ RunAiComposeApplyHandlerRegression(not_null<Window::Controller *> window,
 	return true;
 }
 
+[[nodiscard]] bool LateRegressionResultIsDiscarded() {
+	auto release = Fn<void(bool)>();
+	const auto result = WaitForRegressionResult(
+		[&](Fn<void(bool)> done) { release = std::move(done); }, 0);
+	if (result || !release) {
+		return false;
+	}
+	release(true);
+	return !result;
+}
+
 [[nodiscard]] bool
 UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 	auto &domain = Core::App().domain();
@@ -23119,34 +23141,26 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 				.userIdKnown = true,
 				.userId = userId.bare,
 			};
-			auto bindingRemoved = false;
-			auto bindingRemovalSucceeded = false;
-			current->local().rollbackServerCacheBindingAsync(
-				binding, [&](bool removed) {
-					bindingRemovalSucceeded = removed;
-					bindingRemoved = true;
-				});
-			if (!WaitForRegressionCondition([&] { return bindingRemoved; })) {
+			const auto removed = WaitForRegressionResult([&](auto done) {
+				current->local().rollbackServerCacheBindingAsync(binding, done);
+			});
+			if (!removed) {
 				fixtureCleanupDone = true;
 				return fixtureCleanupSucceeded = false;
 			}
-			auto cleared = false;
-			auto clearSucceeded = false;
-			current->local().clearMtpAuthorizationFailureAsync(
-				[&](bool result) {
-					clearSucceeded = result;
-					cleared = true;
-				});
-			if (!WaitForRegressionCondition([&] { return cleared; })) {
+			const auto cleared = WaitForRegressionResult([&](auto done) {
+				current->local().clearMtpAuthorizationFailureAsync(done);
+			});
+			if (!cleared) {
 				fixtureCleanupDone = true;
 				return fixtureCleanupSucceeded = false;
 			}
 			fixtureCleanupSucceeded
-				= bindingRemovalSucceeded
+				= *removed
 				  && current->local().checkServerCacheBinding(
 						 RegressionServerKey()->fingerprint(), userId.bare)
 						 == Storage::ServerCacheBindingStatus::None
-				  && clearSucceeded
+				  && *cleared
 				  && !current->local().mtpAuthorizationWriteFailed();
 			current->forcedLogOut();
 		} else {
@@ -23548,22 +23562,16 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 			current->setSessionUserId(UserId());
 			current->mtp().dcOptions().constructUnenrolled();
 			const auto configRestored = current->local().writeMtpConfig(true);
-			auto markerCleared = false;
-			auto markerClearSucceeded = false;
-			current->local().clearMtpAuthorizationFailureAsync(
-				[&](bool cleared) {
-					markerClearSucceeded = cleared;
-					markerCleared = true;
-				});
-			const auto markerClearFinished
-				= WaitForRegressionCondition([&] { return markerCleared; });
+			const auto markerCleared = WaitForRegressionResult([&](auto done) {
+				current->local().clearMtpAuthorizationFailureAsync(done);
+			});
 			const auto authorizationDataRemoved
 				= current->local()
 					  .removeMtpAuthorizationDataForRegressionTest();
 			Storage::details::SettleWritesForTest();
 			cleanupSucceeded
-				= resetFinished && configRestored && markerClearFinished
-				  && markerClearSucceeded && authorizationDataRemoved
+				= resetFinished && configRestored
+				  && markerCleared.value_or(false) && authorizationDataRemoved
 				  && !current->local().mtpAuthorizationWriteFailed()
 				  && !current->local()
 						  .mtpAuthorizationDataExistsForRegressionTest();
@@ -23619,14 +23627,10 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 		return false;
 	}
 	Storage::SetMtpDataCommitFailuresForTest(0);
-	auto markerCleared = false;
-	auto markerClearSucceeded = false;
-	account->local().clearMtpAuthorizationFailureAsync([&](bool cleared) {
-		markerClearSucceeded = cleared;
-		markerCleared = true;
+	const auto markerCleared = WaitForRegressionResult([&](auto done) {
+		account->local().clearMtpAuthorizationFailureAsync(done);
 	});
-	if (!WaitForRegressionCondition([&] { return markerCleared; })
-		|| !markerClearSucceeded) {
+	if (!markerCleared.value_or(false)) {
 		return false;
 	}
 	domain.removeRedundantAccounts();
@@ -23677,16 +23681,11 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 		QCoreApplication::processEvents();
 		auto siblingMarkerCleared = true;
 		if (const auto current = siblingWeak.get()) {
-			auto markerCleared = false;
-			auto markerClearSucceeded = false;
-			current->local().clearMtpAuthorizationFailureAsync(
-				[&](bool cleared) {
-					markerClearSucceeded = cleared;
-					markerCleared = true;
-				});
+			const auto markerCleared = WaitForRegressionResult([&](auto done) {
+				current->local().clearMtpAuthorizationFailureAsync(done);
+			});
 			siblingMarkerCleared
-				= WaitForRegressionCondition([&] { return markerCleared; })
-				  && markerClearSucceeded
+				= markerCleared.value_or(false)
 				  && !current->local().mtpAuthorizationWriteFailed();
 		}
 		if (domain.started()) {
@@ -23695,14 +23694,10 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 				*pending);
 			pending->mtp().dcOptions().constructUnenrolled();
 			const auto configRestored = pending->local().writeMtpConfig(true);
-			auto markerCleared = false;
-			auto markerClearSucceeded = false;
-			pending->local().clearMtpAuthorizationFailureAsync(
-				[&](bool cleared) {
-					markerClearSucceeded = cleared;
-					markerCleared = true;
-				});
-			if (!WaitForRegressionCondition([&] { return markerCleared; })) {
+			const auto markerCleared = WaitForRegressionResult([&](auto done) {
+				pending->local().clearMtpAuthorizationFailureAsync(done);
+			});
+			if (!markerCleared) {
 				cleanupDone = true;
 				return cleanupSucceeded = false;
 			}
@@ -23719,7 +23714,7 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 			QCoreApplication::processEvents();
 			domain.removeRedundantAccounts();
 			cleanupSucceeded
-				= siblingMarkerCleared && configRestored && markerClearSucceeded
+				= siblingMarkerCleared && configRestored && *markerCleared
 				  && authorizationDataRemoved
 				  && !pending->local()
 						  .mtpAuthorizationDataExistsForRegressionTest()
@@ -23811,20 +23806,15 @@ UsernameStepRetryUnlocksAfterSessionFailure(bool failOnlyMapAfterLogin) {
 		Storage::details::SettleWritesForTest();
 		QCoreApplication::processEvents();
 		if (const auto current = accountRef.get()) {
-			auto cleared = false;
-			auto clearSucceeded = false;
-			current->local().clearMtpAuthorizationFailureAsync(
-				[&](bool result) {
-					clearSucceeded = result;
-					cleared = true;
-				});
-			if (!WaitForRegressionCondition([&] { return cleared; })) {
+			const auto cleared = WaitForRegressionResult([&](auto done) {
+				current->local().clearMtpAuthorizationFailureAsync(done);
+			});
+			if (!cleared) {
 				fixtureCleanupDone = true;
 				return fixtureCleanupSucceeded = false;
 			}
 			fixtureCleanupSucceeded
-				= clearSucceeded
-				  && !current->local().mtpAuthorizationWriteFailed();
+				= *cleared && !current->local().mtpAuthorizationWriteFailed();
 		}
 		domain.removeRedundantAccounts();
 		QCoreApplication::processEvents();
@@ -24404,7 +24394,8 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 								   usernameForcedLogoutSenderPassed);
 	nativeLifecycleResults->StartCase("username-retry-unlock");
 	const auto usernameRetryUnlockPassed
-		= UsernameStepRetryUnlocksAfterSessionFailure(false)
+		= LateRegressionResultIsDiscarded()
+		  && UsernameStepRetryUnlocksAfterSessionFailure(false)
 		  && UsernameStepRetryUnlocksAfterSessionFailure(true)
 		  && !shouldInjectFailure("username-retry-unlock");
 	nativeLifecycleResults->Report("username-retry-unlock",
@@ -26556,11 +26547,10 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		.userIdKnown = true,
 		.userId = 4242,
 	};
-	auto originalBindingRemoved = false;
-	account->local().rollbackServerCacheBindingAsync(
-		originalBinding,
-		[&](bool removed) { originalBindingRemoved = removed; });
-	if (!WaitForRegressionCondition([&] { return originalBindingRemoved; })
+	const auto originalRemoved = WaitForRegressionResult([&](auto done) {
+		account->local().rollbackServerCacheBindingAsync(originalBinding, done);
+	});
+	if (!originalRemoved.value_or(false)
 		|| !account->local().ensureServerCacheBinding(mismatchedBinding)
 		|| !RestartDomain(domain)) {
 		return failAccountLifecycle(
@@ -26588,11 +26578,11 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			"immediate stored-session rejection left the startup window blank "
 			"or failed to bind the intro sender to its paused MTP instance");
 	}
-	auto mismatchBindingRemoved = false;
-	account->local().rollbackServerCacheBindingAsync(
-		mismatchedBinding,
-		[&](bool removed) { mismatchBindingRemoved = removed; });
-	if (!WaitForRegressionCondition([&] { return mismatchBindingRemoved; })
+	const auto mismatchRemoved = WaitForRegressionResult([&](auto done) {
+		account->local().rollbackServerCacheBindingAsync(mismatchedBinding,
+														 done);
+	});
+	if (!mismatchRemoved.value_or(false)
 		|| !account->local().ensureServerCacheBinding(originalBinding)
 		|| !RestartDomain(domain)) {
 		return failAccountLifecycle(
@@ -27318,17 +27308,11 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		.userIdKnown = true,
 		.userId = 4242,
 	};
-	auto ordinaryLogoutBindingRemoved = false;
-	auto ordinaryLogoutBindingRemovalSucceeded = false;
-	account->local().rollbackServerCacheBindingAsync(
-		ordinaryLogoutBinding, [&](bool removed) {
-			ordinaryLogoutBindingRemovalSucceeded = removed;
-			ordinaryLogoutBindingRemoved = true;
-		});
-	if (!WaitForRegressionCondition(
-			[&] { return ordinaryLogoutBindingRemoved; })
-		|| !ordinaryLogoutBindingRemovalSucceeded
-		|| !Storage::details::Sync()) {
+	const auto ordinaryRemoved = WaitForRegressionResult([&](auto done) {
+		account->local().rollbackServerCacheBindingAsync(ordinaryLogoutBinding,
+														 done);
+	});
+	if (!ordinaryRemoved.value_or(false) || !Storage::details::Sync()) {
 		return failAccountLifecycle(
 			"could not remove the ordinary logout cache binding");
 	}
