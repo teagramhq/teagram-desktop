@@ -63,10 +63,6 @@ Domain::Domain(const QString &dataName)
 
 Domain::~Domain() = default;
 
-bool Domain::started() const {
-	return !_accounts.empty();
-}
-
 Storage::StartResult Domain::start(const QByteArray &passcode) {
 	Expects(!started());
 

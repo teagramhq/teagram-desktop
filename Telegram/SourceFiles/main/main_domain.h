@@ -42,7 +42,7 @@ public:
 	explicit Domain(const QString &dataName);
 	~Domain();
 
-	[[nodiscard]] bool started() const;
+	[[nodiscard]] bool started() const { return !_accounts.empty(); }
 	[[nodiscard]] Storage::StartResult start(const QByteArray &passcode);
 	void resetWithForgottenPasscode();
 	void finish();
