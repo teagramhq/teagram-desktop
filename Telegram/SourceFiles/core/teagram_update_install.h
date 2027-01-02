@@ -17,6 +17,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <optional>
 #include <utility>
 
+class QObject;
+
 namespace Core {
 
 enum class TeagramUpdateInstallStage {
@@ -87,8 +89,9 @@ RecoverTeagramUpdateInstallerAtStartupForTesting(
 	const QString &previousBundlePath, const QString &runningBundlePath,
 	const std::function<bool()> &otherInstanceRunning = {});
 
-[[nodiscard]] bool ConfirmTeagramUpdateForTesting(
-	const QString &runningBundlePath,
+void ConfirmTeagramUpdateForTesting(
+	const QString &runningBundlePath, QObject *context,
+	std::function<void(bool)> done,
 	const std::function<bool()> &otherInstanceRunning, int timeoutMs);
 [[nodiscard]] bool CompleteTeagramUpdateStartupForTesting(
 	const QString &runningBundlePath,
@@ -131,10 +134,12 @@ class TeagramUpdateInstaller final {
 #endif // TDESKTOP_UNIT_TESTS
 };
 
-// Call before anything in the profile is written. False means an update can
-// still be rolled back to a build which would not read it: exit without
-// writing.
-[[nodiscard]] bool ConfirmTeagramUpdateBeforeProfileWrite();
+// Call before anything in the profile is written, and write nothing until
+// |done| runs. False means an update can still be rolled back to a build which
+// would not read it: exit without writing. |done| runs at once when there is
+// nothing to wait for, otherwise later on the thread of |context|.
+void ConfirmTeagramUpdateBeforeProfileWrite(QObject *context,
+											std::function<void(bool)> done);
 void CompleteTeagramUpdateStartup();
 
 [[nodiscard]] TeagramUpdateInstallLocation CheckTeagramUpdateInstallLocation();

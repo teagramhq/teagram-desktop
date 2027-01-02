@@ -194,6 +194,8 @@ private:
 	bool _fontDatabaseWarmupSucceeded = false;
 	bool _launchAfterFontDatabaseWarmup = false;
 	bool _applicationCreated = false;
+	bool _profileWriteRequested = false;
+	bool _profileWritable = false;
 	std::atomic_bool _fontStartupQuitObserved = false;
 	std::atomic_bool _fontEnumerationOverlapped = false;
 	std::unique_ptr<QWindow> _fontStartupWindow;

@@ -2217,6 +2217,19 @@ TEST_CASE(TeagramUpdateDowngradeKeepsNewerPreviousAndRelaunchesIt) {
 		});
 }
 
+[[nodiscard]] bool
+ConfirmTeagramUpdateAndWait(const QString &bundle,
+							const std::function<bool()> &otherInstanceRunning,
+							int timeoutMs) {
+	auto context = QObject();
+	auto writable = std::optional<bool>();
+	ConfirmTeagramUpdateForTesting(
+		bundle, &context, [&](bool value) { writable = value; },
+		otherInstanceRunning, timeoutMs);
+	CHECK(WaitUntil([&] { return writable.has_value(); }, timeoutMs + 5'000));
+	return writable.value_or(false);
+}
+
 void CheckStartupWritesNoProfileWhileRollbackIsPossible(
 	const QString &temporaryRoot) {
 	auto root = CreateUpdaterFixtureDirectory(temporaryRoot);
@@ -2263,7 +2276,7 @@ void CheckStartupWritesNoProfileWhileRollbackIsPossible(
 			*processId = 0;
 			launched.push_back(bundle);
 			if (bundle == installed
-				&& ConfirmTeagramUpdateForTesting(
+				&& ConfirmTeagramUpdateAndWait(
 					bundle, [] { return true; }, 300)) {
 				CHECK(WriteFile(keyData, QByteArrayLiteral("new server pin")));
 				CHECK(WriteFile(session, QByteArrayLiteral("new session")));
@@ -2277,25 +2290,97 @@ void CheckStartupWritesNoProfileWhileRollbackIsPossible(
 	CHECK_EQ(ReadFile(keyData), QByteArrayLiteral("old server pin"));
 	CHECK_EQ(ReadFile(session), QByteArrayLiteral("old session"));
 
+	// The caller is not held up, and hears back once the relauncher accepts.
 	CHECK(QFile::remove(started));
-	auto checks = 0;
-	CHECK(ConfirmTeagramUpdateForTesting(
-		installed,
-		[&] {
-			CHECK_EQ(ReadFile(started), QByteArrayLiteral("101\n"));
-			if (++checks == 2) {
-				CHECK(QFile::remove(pending));
-			}
-			return true;
-		},
-		5'000));
-	CHECK_EQ(checks, 3);
+	{
+		auto context = QObject();
+		auto writable = std::optional<bool>();
+		ConfirmTeagramUpdateForTesting(
+			installed, &context, [&](bool value) { writable = value; },
+			[] { return true; }, 5'000);
+		CHECK(!writable.has_value());
+		CHECK_EQ(ReadFile(started), QByteArrayLiteral("101\n"));
+		CHECK(QFile::remove(pending));
+		CHECK(WaitUntil([&] { return writable.has_value(); }, 5'000));
+		CHECK(writable.value_or(false));
+	}
 
-	writeBundle(previous, 100, AppVersionStr);
-	CHECK(QFile::remove(started));
+	// State which turns unreadable after the launch blocks every write.
+	const auto unreadable = std::vector<std::function<void()>>{
+		[&] {
+			CHECK(QFile::setPermissions(pending, QFileDevice::Permissions()));
+		},
+		[&] {
+			CHECK(WriteFile(QDir(installed).filePath(u"Contents/Info.plist"_q),
+							QByteArrayLiteral("not a property list")));
+		},
+	};
+	for (const auto &damage : unreadable) {
+		writeBundle(installed, 101, AppVersionStr);
+		CHECK(WriteTeagramUpdateMarker(root.path(), ".teagram-update-pending",
+									   101));
+		launched.clear();
+		const auto result = RelaunchTeagramUpdateAfterShutdownForTesting(
+			installed, u"data"_q,
+			[&](const QString &bundle, const QStringList &, qint64 *processId) {
+				*processId = 0;
+				launched.push_back(bundle);
+				if (bundle == installed) {
+					damage();
+					CHECK(!ConfirmTeagramUpdateAndWait(
+						bundle, [] { return true; }, 300));
+				}
+				return true;
+			},
+			[] { return false; }, {}, [] { return false; },
+			[](qint64) { return true; });
+		CHECK(result == TeagramUpdateRelaunchResult::PreviousStarted);
+		CHECK(launched == QStringList({installed, previous}));
+		CHECK_EQ(ReadFile(keyData), QByteArrayLiteral("old server pin"));
+		CHECK(QFile::remove(pending));
+	}
+
+	// A busy install lock stops the relauncher from clearing the marker. The
+	// profile stays closed until it is gone, so no later restart can go back.
+	writeBundle(installed, 101, AppVersionStr);
 	CHECK(
 		WriteTeagramUpdateMarker(root.path(), ".teagram-update-pending", 101));
-	CHECK(ConfirmTeagramUpdateForTesting(installed, [] { return true; }, 300));
+	{
+		const auto lock = TeagramUpdateInstallLock(installed);
+		CHECK(lock.acquired());
+		const auto result = RelaunchTeagramUpdateAfterShutdownForTesting(
+			installed, u"data"_q,
+			[](const QString &, const QStringList &, qint64 *processId) {
+				*processId = 0;
+				return true;
+			},
+			[] { return false; }, {}, [] { return true; },
+			[](qint64) { return true; });
+		CHECK(result == TeagramUpdateRelaunchResult::Failed);
+		CHECK(QFileInfo(pending).exists());
+		CHECK(
+			!ConfirmTeagramUpdateAndWait(installed, [] { return false; }, 300));
+		CHECK(QFileInfo(pending).exists());
+	}
+	CHECK(ConfirmTeagramUpdateAndWait(installed, [] { return false; }, 5'000));
+	CHECK(!QFileInfo(pending).exists());
+	launched.clear();
+	const auto restarted = RelaunchTeagramUpdateAfterShutdownForTesting(
+		installed, u"data"_q,
+		[&](const QString &bundle, const QStringList &, qint64 *) {
+			launched.push_back(bundle);
+			return false;
+		},
+		[] { return false; }, {}, [] { return false; },
+		[](qint64) { return true; });
+	CHECK(restarted == TeagramUpdateRelaunchResult::NotPending);
+	CHECK(launched.isEmpty());
+
+	writeBundle(previous, 100, AppVersionStr);
+	QFile::remove(started);
+	CHECK(
+		WriteTeagramUpdateMarker(root.path(), ".teagram-update-pending", 101));
+	CHECK(ConfirmTeagramUpdateAndWait(installed, [] { return true; }, 300));
 	CHECK(!QFileInfo(started).exists());
 	CHECK(HasPreviousTeagramUpdateBundleForTesting(installed));
 }

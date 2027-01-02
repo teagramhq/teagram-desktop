@@ -35,6 +35,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/main_window.h"
 #include "core/core_settings.h"
 #include "core/mac_protected_path_runtime.h"
+#if defined(TDESKTOP_TEAGRAM)
+#include "core/teagram_update_install.h"
+#include <cstdlib>
+#endif // TDESKTOP_TEAGRAM
 #if defined(TDESKTOP_MAC_PROTECTED_PATH_INTEGRATION_TEST)
 #include "tests/font_shutdown_probe.h"
 #endif
@@ -1080,6 +1084,28 @@ void Sandbox::launchApplication() {
 			fprintf(stderr, "Font database warmup regression: ready=%d\n",
 					_fontDatabaseWarmupSucceeded ? 1 : 0);
 		}
+#if defined(TDESKTOP_TEAGRAM)
+		// Application opens the profile, so it waits until an update can no
+		// longer be rolled back to a build which would not read it.
+		if (!_profileWritable) {
+			if (!_profileWriteRequested) {
+				_profileWriteRequested = true;
+				ConfirmTeagramUpdateBeforeProfileWrite(
+					this, [=](bool writable) {
+						if (!writable) {
+							LOG(("Teagram update was not acknowledged, "
+								 "leaving the profile as is."));
+							Logs::closeMain();
+							CrashReports::Finish();
+							std::_Exit(EXIT_FAILURE);
+						}
+						_profileWritable = true;
+						launchApplication();
+					});
+			}
+			return;
+		}
+#endif // TDESKTOP_TEAGRAM
 		Platform::CreateGlobalMenu();
 #endif // Q_OS_MAC
 		setupScreenScale();
