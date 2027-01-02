@@ -6483,9 +6483,18 @@ class RegressionAccountCleanup final {
 						}
 					},
 					lifetime);
+			const auto weak = base::make_weak(guarded.get());
 			guarded->forcedLogOut();
 			QCoreApplication::processEvents();
 			_forcedLogoutResetCountPassed &= (replacements == 1);
+			// A slow reset keeps the account alive and fails the removal check.
+			static_cast<void>(WaitForRegressionCondition(
+				[&] {
+					Storage::details::SettleWritesForTest();
+					const auto strong = weak.get();
+					return !strong || !strong->authorizationResetPending();
+				},
+				10'000));
 		};
 		auto cache
 			= hadSession ? account->session().data().cacheIfAllowed() : nullptr;
@@ -6533,6 +6542,11 @@ class RegressionAccountCleanup final {
 		_domain.removeRedundantAccounts();
 		QCoreApplication::processEvents();
 		_domain.removeRedundantAccounts();
+		// A refused cache shows a save error that later cases must not see.
+		if (const auto window = Core::App().activePrimaryWindow();
+			window && hadSession && !_retainSession) {
+			window->hideSettingsAndLayer(anim::type::instant);
+		}
 		// Events queued while restoring the fallback can activate another
 		// account. Make the fallback the final active account after draining
 		// those events, while keeping the synthetic session alive for shutdown.
