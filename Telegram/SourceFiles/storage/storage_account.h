@@ -96,7 +96,6 @@ void SetServerCacheBindingRollbackFailuresForTest(int failures);
 void SetServerCacheBindingRemovalHookForTest(Fn<void()> hook);
 void SetMtpConfigWriteFailuresForTest(int failures);
 void SetMtpDataCommitFailuresForTest(int failures);
-void SetServerReenrollmentWriteFailuresForTest(int failures);
 #endif
 
 struct MessageDraft {

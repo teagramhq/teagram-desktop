@@ -259,6 +259,8 @@ void FailMapWriteForRegressionTest(not_null<const Storage::Account *> account,
 [[nodiscard]] std::shared_ptr<void> MarkClearIntentMapWriteForRegressionTest();
 [[nodiscard]] bool FailMtpAuthorizationClearForRegressionTest();
 void RunPostAuthBatchWriteForRegressionTest();
+void FailServerReenrollmentWriteForRegressionTest(
+	Storage::details::FileWriteDescriptor &file);
 #endif
 
 void RunAccountLifecycleRegression(Fn<void(int)> done);

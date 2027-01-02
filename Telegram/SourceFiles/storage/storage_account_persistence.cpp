@@ -144,7 +144,6 @@ void FinishServerCacheBindingRemoval(const QString &path) {
 #if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
 std::atomic<int> MtpConfigWriteFailuresForTest = 0;
 std::atomic<int> MtpDataCommitFailuresForTest = 0;
-std::atomic<int> ServerReenrollmentWriteFailuresForTest = 0;
 
 [[nodiscard]] bool ShouldFailMtpConfigWriteForTest() {
 	auto failures = MtpConfigWriteFailuresForTest.load();
@@ -162,17 +161,6 @@ std::atomic<int> ServerReenrollmentWriteFailuresForTest = 0;
 	while (failures > 0) {
 		if (MtpDataCommitFailuresForTest.compare_exchange_weak(failures,
 															   failures - 1)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-[[nodiscard]] bool ShouldFailServerReenrollmentWriteForTest() {
-	auto failures = ServerReenrollmentWriteFailuresForTest.load();
-	while (failures > 0) {
-		if (ServerReenrollmentWriteFailuresForTest.compare_exchange_weak(
-				failures, failures - 1)) {
 			return true;
 		}
 	}
@@ -579,10 +567,6 @@ void SetMtpConfigWriteFailuresForTest(int failures) {
 
 void SetMtpDataCommitFailuresForTest(int failures) {
 	MtpDataCommitFailuresForTest.store(std::max(0, failures));
-}
-
-void SetServerReenrollmentWriteFailuresForTest(int failures) {
-	ServerReenrollmentWriteFailuresForTest.store(std::max(0, failures));
 }
 #endif
 
@@ -1555,10 +1539,8 @@ bool Account::writeServerReenrollmentTombstone(bool sync) {
 	marker.stream << quint32(2) << webviewBots << webviewOther;
 	FileWriteDescriptor file(ServerReenrollmentTombstoneName(_dataNameKey),
 							 BaseGlobalPath(), sync);
-#if defined(TDESKTOP_UNIT_TESTS) || defined(TDESKTOP_LIFECYCLE_REGRESSION)
-	if (ShouldFailServerReenrollmentWriteForTest()) {
-		file.setCondition([] { return false; });
-	}
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Tests::FailServerReenrollmentWriteForRegressionTest(file);
 #endif
 	file.writeEncrypted(marker, _localKey);
 	return file.finish();

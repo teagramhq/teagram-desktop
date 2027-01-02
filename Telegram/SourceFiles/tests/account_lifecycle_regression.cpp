@@ -474,6 +474,7 @@ const Storage::Account *gFailBatchedMapWritesAccount = nullptr;
 auto gWritingClearIntentMap = false;
 auto gMtpAuthorizationClearFailures = 0;
 auto gPostAuthBatchWrite = Fn<void()>();
+auto gFailServerReenrollmentWrite = false;
 
 enum class TranslationRpcRoleForRegressionTest {
 	None,
@@ -998,6 +999,13 @@ bool FailMtpAuthorizationClearForRegressionTest() {
 void RunPostAuthBatchWriteForRegressionTest() {
 	if (auto callback = base::take(gPostAuthBatchWrite)) {
 		callback();
+	}
+}
+
+void FailServerReenrollmentWriteForRegressionTest(
+	Storage::details::FileWriteDescriptor &file) {
+	if (std::exchange(gFailServerReenrollmentWrite, false)) {
+		file.setCondition([] { return false; });
 	}
 }
 
@@ -27765,10 +27773,9 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		Storage::details::SettleWritesForTest();
 		const auto leavingLifetime = base::make_weak(leaving.get());
 		domain.activate(leaving);
-		Storage::SetServerReenrollmentWriteFailuresForTest(failTombstone ? 1
-																		 : 0);
-		const auto clearTombstoneFailure = gsl::finally(
-			[] { Storage::SetServerReenrollmentWriteFailuresForTest(0); });
+		gFailServerReenrollmentWrite = failTombstone;
+		const auto clearTombstoneFailure
+			= gsl::finally([] { gFailServerReenrollmentWrite = false; });
 		leaving->mtp().resume();
 		if (!leaving->mtp().isServerEnrollmentNetworkAllowed()) {
 			return failAccountLifecycle(
