@@ -2386,7 +2386,7 @@ void Account::loggedOut(UserId sessionUserId,
 								 }
 							 }),
 				  _session ? ResetCaches::Held : ResetCaches::Clear,
-				  _sessionCachesCleared);
+				  base::take(_sessionCachesCleared));
 	cSetOtherOnline(0);
 }
 

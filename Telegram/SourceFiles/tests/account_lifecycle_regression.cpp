@@ -7414,6 +7414,8 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 	const auto oldErrors
 		= LabelsWithText(window, Lang::Hard::SecureSaveError());
 	guarded->forcedLogOut();
+	// An inactive signed out account is removed once its reset finishes.
+	domain.activate(guarded);
 	const auto reported = WaitForRegressionCondition(
 		[&] {
 			const auto current = Core::App().activePrimaryWindow();
@@ -7442,13 +7444,54 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 		cache.close([done = std::move(done)]() mutable { done(1); });
 	});
 	cache.sync();
-	const auto passed = reported && bindingKept && untouched && closed;
+	window->hideSettingsAndLayer(anim::type::instant);
+
+	// A logout with no live session must not reuse the refused result.
+	if (!WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			return !guarded->authorizationResetPending();
+		})) {
+		return false;
+	}
+	const auto pendingResult = std::make_shared<std::optional<bool>>();
+	guarded->createSessionAsync(
+		RegressionUser(selfId, true, QString()),
+		std::make_unique<Main::SessionSettings>(),
+		[=](bool created) { *pendingResult = created; });
+	const auto pending = guarded->sessionCreationPending();
+	guarded->forcedLogOut();
+	const auto bindingRemoved = WaitForRegressionCondition(
+		[&] {
+			Storage::details::SettleWritesForTest();
+			return pendingResult->has_value()
+				   && !guarded->authorizationResetPending()
+				   && ranges::none_of(bindingFiles, [](const QString &file) {
+						  return QFileInfo::exists(file);
+					  });
+		},
+		10'000);
+	auto cleared = Storage::Cache::Database(path, settings);
+	auto clearedKey = key;
+	const auto clearedOpened = CacheOperationSucceeded(
+		AwaitCacheCallback<Storage::Cache::Error>([&](auto done) {
+			cleared.open(std::move(clearedKey), std::move(done));
+		}));
+	const auto seedRemoved
+		= clearedOpened && !CachePayloadMatches(cleared, seedKey, payload);
+	const auto clearedClosed = AwaitCacheCallback<int>([&](auto done) {
+		cleared.close([done = std::move(done)]() mutable { done(1); });
+	});
+	cleared.sync();
+	const auto passed = reported && bindingKept && untouched && closed
+						&& pending && bindingRemoved && seedRemoved
+						&& clearedClosed;
 	if (!passed) {
 		std::fprintf(stderr,
 					 "Replaced cache logout regression failed: media=%d "
-					 "reported=%d binding_kept=%d untouched=%d path=%s.\n",
-					 mediaCache, reported, bindingKept, untouched,
-					 qPrintable(path));
+					 "reported=%d binding_kept=%d untouched=%d pending=%d "
+					 "binding_removed=%d seed_removed=%d path=%s.\n",
+					 mediaCache, reported, bindingKept, untouched, pending,
+					 bindingRemoved, seedRemoved, qPrintable(path));
 	}
 	window->hideSettingsAndLayer(anim::type::instant);
 	return passed && accountCleanup.cleanup();

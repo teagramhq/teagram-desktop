@@ -6733,6 +6733,8 @@ Fn<void(Fn<void(bool)>)> Session::clearLocalStorage() {
 	const auto clearOne = [&](bool bigFileCache) {
 #ifndef Q_OS_MAC
 		if (!(bigFileCache ? cacheBigFileIfAllowed() : cacheIfAllowed())) {
+			LOG(("App Warning: Cache clear refused: path=%1")
+					.arg(bigFileCache ? _bigFileCachePath : _cachePath));
 			finish(false);
 			return;
 		}
