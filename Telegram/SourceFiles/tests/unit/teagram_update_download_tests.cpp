@@ -1505,7 +1505,10 @@ void CheckInstallerAuthenticatedCandidateAndFallback(
 				   "string>"
 				   "<key>CFBundleExecutable</key><string>Teagram</string>"
 				   "<key>TeagramUpdateChannel</key><string>dev</string>"
-				   "<key>TeagramUpdateBuild</key><string>")
+				   "<key>CFBundleShortVersionString</key><string>")
+			   + AppVersionStr
+			   + QByteArrayLiteral(
+				   "</string><key>TeagramUpdateBuild</key><string>")
 			   + QByteArray::number(build)
 			   + QByteArrayLiteral("</string></dict></plist>");
 	};
