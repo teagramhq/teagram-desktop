@@ -263,6 +263,11 @@ class Session final : public base::has_weak_ptr {
 
 	void suggestStartExport(TimeId availableAt);
 	void clearExportSuggestion();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] TimeId exportAvailableAtForRegressionTest() const {
+		return _exportAvailableAt;
+	}
+#endif
 
 	[[nodiscard]] auto passportCredentials() const
 	-> const Passport::SavedCredentials*;
@@ -1050,7 +1055,7 @@ class Session final : public base::has_weak_ptr {
 	void addRecentJoinChat(const RecentJoinChat &data);
 	[[nodiscard]] rpl::producer<RecentJoinChat> recentJoinChat() const;
 
-	void clearLocalStorage();
+	Fn<void(Fn<void(bool)>)> clearLocalStorage();
 
 	void fillMessagePeers(PeerId peerId, const MTPMessage &message);
 	void fillMessagePeers(const MTPDupdateShortMessage &data);

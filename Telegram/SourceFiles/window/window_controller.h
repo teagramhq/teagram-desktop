@@ -147,6 +147,7 @@ public:
 	  not_null<Media::Player::FloatDelegate *> replacement);
   void restoreFloatPlayerDelegate(
 	  not_null<Media::Player::FloatDelegate *> replacement);
+  void resetFloatPlayerDelegate();
   [[nodiscard]] FloatDelegate *floatPlayerDelegate() const;
   [[nodiscard]] auto floatPlayerDelegateValue() const
 	  -> rpl::producer<FloatDelegate *>;

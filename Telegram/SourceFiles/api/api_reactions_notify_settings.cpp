@@ -40,6 +40,11 @@ ReactionsNotifySettings::ReactionsNotifySettings(not_null<ApiWrap*> api)
 , _api(&api->instance()) {
 }
 
+void ReactionsNotifySettings::reloadAfterResume() {
+	_api.request(base::take(_requestId)).cancel();
+	reload();
+}
+
 void ReactionsNotifySettings::reload(Fn<void()> callback) {
 	if (callback) {
 		_callbacks.push_back(std::move(callback));

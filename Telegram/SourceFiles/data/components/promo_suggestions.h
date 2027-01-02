@@ -89,6 +89,7 @@ private:
 	std::vector<UserId> _contactBirthdaysToday;
 
 	mtpRequestId _topPromotionRequestId = 0;
+	bool _topPromotionRequestedWhilePaused = false;
 	std::pair<QString, uint32> _topPromotionKey;
 	TimeId _topPromotionNextRequestTime = TimeId(0);
 	base::Timer _topPromotionTimer;

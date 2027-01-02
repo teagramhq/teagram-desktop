@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/toast/toast.h"
 #include "ui/emoji_config.h"
 #include "chat_helpers/emoji_sets_manager.h"
+#include "window/window_saved_windows.h"
 #include "window/window_session_controller.h"
 #include "window/themes/window_theme_editor.h"
 #include "ui/boxes/confirm_box.h"
@@ -288,52 +289,72 @@ void Controller::showAccount(
 #endif
 		} else {
 			sideBarChanged();
-			setupIntro(accountBeforeIntro.get(), std::move(oldContentCache));
+			if (account->storedSessionRestorePending()) {
+				_widget.setupRestorePlaceholder();
+			} else {
+				setupIntro(accountBeforeIntro.get(),
+						   std::move(oldContentCache));
+			}
 			_widget.updateGlobalMenu();
 		}
 
 	}, _accountLifetime);
 
-	account->mtp().pinnedServerFailure(
-	) | rpl::on_next([=](
-			std::optional<MTP::PinnedServerFailureReport> report) {
-		if (!report || !account->sessionExists()) {
-			return;
-		}
-		const auto pin = account->mtp().dcOptions().customServer();
-		if (MTP::ShouldShowPinnedServerIdentityChange(
-			*report,
-			pin.key != nullptr,
-			account->mtp().dcOptions().isAuthorized(pin.dcId))) {
-			if (_serverIdentityDialogShown) {
-				return;
-			}
-			_serverIdentityDialogShown = true;
-			const auto weak = base::make_weak(this);
-			Intro::ShowServerIdentityChange(
-				account,
-				*report,
-				uiShow(),
-				[weak] {
-					if (weak) {
-						weak->_serverIdentityDialogShown = false;
+	account->sessionRestoreFailed()
+		| rpl::on_next(
+			[=] {
+				if (account->sessionExists()) {
+					return;
+				}
+				sideBarChanged();
+				const auto oldContentCache = _widget.grabForSlideAnimation();
+				_widget.updateWindowIcon();
+				setupIntro(accountBeforeIntro.get(),
+						   std::move(oldContentCache));
+				_widget.updateGlobalMenu();
+			},
+			_accountLifetime);
+
+	account->mtpValue() | rpl::map([](not_null<MTP::Instance *> instance) {
+		return instance->pinnedServerFailure();
+	}) | rpl::flatten_latest()
+		| rpl::on_next(
+			[=](std::optional<MTP::PinnedServerFailureReport> report) {
+				if (!report || !account->sessionExists()) {
+					return;
+				}
+				const auto pin = account->mtp().dcOptions().customServer();
+				if (MTP::ShouldShowPinnedServerIdentityChange(
+						*report, pin.key != nullptr,
+						account->mtp().dcOptions().isAuthorized(pin.dcId))) {
+					if (_serverIdentityDialogShown) {
+						return;
 					}
-				},
-				[weak] {
-					if (weak) {
-						weak->showToast(
-							tr::lng_intro_server_reenrollment_failed(
-								tr::now));
-					}
-				});
-			return;
-		}
-		const auto text = (report->failure
-			== MTP::PinnedServerFailure::KeyMismatch)
-			? tr::lng_intro_server_key_mismatch(tr::now)
-			: tr::lng_intro_server_dc_mismatch(tr::now);
-		showToast(text);
-	}, _accountLifetime);
+					_serverIdentityDialogShown = true;
+					const auto weak = base::make_weak(this);
+					Intro::ShowServerIdentityChange(
+						account, *report, uiShow(),
+						[weak] {
+							if (weak) {
+								weak->_serverIdentityDialogShown = false;
+							}
+						},
+						[weak] {
+							if (weak) {
+								weak->showToast(
+									tr::lng_intro_server_reenrollment_failed(
+										tr::now));
+							}
+						});
+					return;
+				}
+				const auto text
+					= (report->failure == MTP::PinnedServerFailure::KeyMismatch)
+						  ? tr::lng_intro_server_key_mismatch(tr::now)
+						  : tr::lng_intro_server_dc_mismatch(tr::now);
+				showToast(text);
+			},
+			_accountLifetime);
 }
 
 void Controller::setupSideBar() {
@@ -530,6 +551,17 @@ void Controller::setupMain(
 }
 
 void Controller::showSettings() {
+	if (_id.account && _id.account->storedSessionRestorePending()) {
+		details::WhenSessionRestored(
+			_id.account,
+			[this] {
+				if (!locked()) {
+					_widget.showSettings();
+				}
+			},
+			_accountLifetime);
+		return;
+	}
 	_widget.showSettings();
 }
 
@@ -731,6 +763,12 @@ void Controller::restoreFloatPlayerDelegate(
 		_replacementFloatPlayerDelegate = nullptr;
 		_floatPlayerDelegate = _defaultFloatPlayerDelegate;
 	}
+}
+
+void Controller::resetFloatPlayerDelegate() {
+	_defaultFloatPlayerDelegate = nullptr;
+	_replacementFloatPlayerDelegate = nullptr;
+	_floatPlayerDelegate = nullptr;
 }
 
 auto Controller::floatPlayerDelegate() const -> FloatDelegate* {

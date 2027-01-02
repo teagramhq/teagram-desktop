@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/flat_set.h"
 #include "base/timer.h"
 #include "core/core_settings.h"
 #include "data/data_msg_id.h"
@@ -25,6 +26,7 @@ class Thread;
 } // namespace Data
 
 namespace Main {
+class Account;
 class Session;
 } // namespace Main
 
@@ -113,6 +115,86 @@ RewriteSavedWindowsOnLocalPasscodeEnable(not_null<Storage::Domain *> domain,
 			lifetime);
 }
 
+template <typename Account, typename Callback>
+void WhenSessionRestored(Account *account, Callback callback,
+						 rpl::lifetime &lifetime) {
+	rpl::merge(account->sessionRestored() | rpl::map_to(true),
+			   account->sessionRestoreFailed() | rpl::map_to(false))
+		| rpl::take(1) | rpl::filter([](bool restored) { return restored; })
+		| rpl::on_next([callback = std::move(callback)](bool) { callback(); },
+					   lifetime);
+}
+
+template <typename Host> struct SavedWindowsRestore {
+	static void Begin(Host *host) {
+		if (host->_restoring || host->quitting()) {
+			return;
+		}
+		host->hideOffer();
+		host->_restoring = true;
+		if (!host->_undecided.empty()) {
+			host->_toRestore.insert(
+				begin(host->_toRestore),
+				std::make_move_iterator(begin(host->_undecided)),
+				std::make_move_iterator(end(host->_undecided)));
+			host->_undecided.clear();
+		}
+		StartReady(host);
+
+		auto accounts = base::flat_set<decltype(host->accountFor(
+			host->_toRestore.front()))>();
+		for (const auto &data : host->_toRestore) {
+			const auto account = host->accountFor(data);
+			if (!account || !accounts.emplace(account).second) {
+				continue;
+			}
+			rpl::merge(account->sessionRestored(),
+					   account->sessionRestoreFailed())
+				| rpl::take(1)
+				| rpl::on_next(
+					[host] {
+						crl::on_main(host, [host] { StartReady(host); });
+					},
+					host->_lifetime);
+		}
+	}
+
+	static void StartReady(Host *host) {
+		if (host->quitting()) {
+			return;
+		} else if (host->passcodeLocked()) {
+			StartWhenUnlocked(host);
+			return;
+		}
+		auto waiting = std::vector<SavedWindow>();
+		auto list = host->_toRestore;
+		for (auto &data : list) {
+			const auto account = host->accountFor(data);
+			if (account && account->storedSessionRestorePending()) {
+				waiting.push_back(std::move(data));
+			} else {
+				host->startStep(std::move(data));
+			}
+		}
+		host->_toRestore = std::move(waiting);
+		host->checkRestoreFinished();
+	}
+
+	static void StartWhenUnlocked(Host *host) {
+		if (std::exchange(host->_waitingForUnlock, true)) {
+			return;
+		}
+		host->passcodeLockValue()
+			| rpl::filter([](bool locked) { return !locked; }) | rpl::take(1)
+			| rpl::on_next(
+				[host](bool) {
+					host->_waitingForUnlock = false;
+					crl::on_main(host, [host] { StartReady(host); });
+				},
+				host->_lifetime);
+	}
+};
+
 } // namespace details
 
 class SavedWindows final : public base::has_weak_ptr {
@@ -151,6 +233,10 @@ private:
 	[[nodiscard]] bool worthOffering() const;
 	void markAsked(bool restore);
 	void beginRestore();
+	friend struct details::SavedWindowsRestore<SavedWindows>;
+	[[nodiscard]] bool quitting() const;
+	[[nodiscard]] bool passcodeLocked() const;
+	[[nodiscard]] rpl::producer<bool> passcodeLockValue() const;
 	void discardRestore();
 	void stashUndecided();
 	void startStep(SavedWindow &&data);
@@ -183,6 +269,7 @@ private:
 		PeerId peerId,
 		Fn<void(PeerData*)> done);
 
+	[[nodiscard]] Main::Account *accountFor(const SavedWindow &data) const;
 	[[nodiscard]] Main::Session *sessionFor(const SavedWindow &data) const;
 	[[nodiscard]] not_null<BatchResolve*> ensureBatchResolve(
 		not_null<Main::Session*> session);
@@ -216,6 +303,7 @@ private:
 	bool _deferUntilActivated = false;
 	bool _restoring = false;
 	bool _restoreFinished = false;
+	bool _waitingForUnlock = false;
 
 	rpl::lifetime _lifetime;
 

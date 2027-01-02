@@ -135,6 +135,9 @@ enum class QuitReason {
 
 extern const char kOptionSkipUrlSchemeRegister[];
 
+// Follows MoveAccountIndex() for every start link not yet opened.
+void MoveStartLinkAccounts(const std::vector<int> &positions);
+
 class Application final : public QObject {
 public:
 	struct ProxyChange {
@@ -146,6 +149,8 @@ public:
 	Application(const Application &other) = delete;
 	Application &operator=(const Application &other) = delete;
 	~Application();
+
+	friend void MoveStartLinkAccounts(const std::vector<int> &positions);
 
 	void run();
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
@@ -185,6 +190,15 @@ public:
 	[[nodiscard]] Window::Controller *activeWindow() const;
 	[[nodiscard]] Window::Controller *activePrimaryWindow() const;
 	void setActivePrimaryWindow(not_null<Window::Controller*> window);
+	void showSecureSaveError();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	void dropActivePrimaryWindowForRegressionTest() {
+		_lastActivePrimaryWindow = nullptr;
+	}
+	[[nodiscard]] bool secureSaveErrorPendingForRegressionTest() const {
+		return _secureSaveErrorPending;
+	}
+#endif
 	[[nodiscard]] Window::Controller *separateWindowFor(
 		Window::SeparateId id) const;
 	not_null<Window::Controller*> ensureSeparateWindowFor(
@@ -463,6 +477,7 @@ private:
 	std::vector<not_null<Window::Controller*>> _windowStack;
 	Window::Controller *_lastActiveWindow = nullptr;
 	Window::Controller *_lastActivePrimaryWindow = nullptr;
+	bool _secureSaveErrorPending = false;
 	Window::Controller *_windowInSettings = nullptr;
 	std::unique_ptr<Window::SavedWindows> _savedWindows;
 	bool _lastMouseIgnored = false;
@@ -479,6 +494,8 @@ private:
 	const std::unique_ptr<Tray> _tray;
 
 	std::unique_ptr<Media::Player::FloatController> _floatPlayers;
+	rpl::event_stream<FullMsgId> _floatPlayerCloses;
+	rpl::lifetime _floatPlayerClosesLifetime;
 	rpl::lifetime _floatPlayerDelegateLifetime;
 	bool _floatPlayerGifsPaused = false;
 

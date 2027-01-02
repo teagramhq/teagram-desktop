@@ -223,7 +223,7 @@ public:
 								const CustomServer &candidate);
 	[[nodiscard]] bool markAuthorized(DcId dcId);
 	[[nodiscard]] bool isAuthorized(DcId dcId) const;
-	[[nodiscard]] bool clearAuthorized();
+	bool clearAuthorized();
 	[[nodiscard]] CustomServer customServer() const;
 	[[nodiscard]] bool hasCustomServer() const;
 	[[nodiscard]] bool usesPermanentAuthKey(ShiftedDcId dcWithShift) const;

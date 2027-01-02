@@ -96,10 +96,7 @@ QSize LargeEmojiImage::Size() {
 	return SingleSize();
 }
 
-EmojiPack::EmojiPack(not_null<Main::Session*> session)
-: _session(session) {
-	refresh();
-
+EmojiPack::EmojiPack(not_null<Main::Session *> session) : _session(session) {
 	session->data().viewRemoved(
 	) | rpl::filter([](not_null<const ViewElement*> view) {
 		return view->isIsolatedEmoji() || view->isOnlyCustomEmoji();

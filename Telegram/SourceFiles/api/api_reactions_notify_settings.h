@@ -28,6 +28,7 @@ public:
 	explicit ReactionsNotifySettings(not_null<ApiWrap*> api);
 
 	void reload(Fn<void()> callback = nullptr);
+	void reloadAfterResume();
 
 	void updateMessagesFrom(ReactionsNotifyFrom value);
 	void updatePollVotesFrom(ReactionsNotifyFrom value);

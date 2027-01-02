@@ -102,6 +102,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/sections/settings_premium.h"
 #include "storage/storage_user_photos.h"
 #include "support/support_helper.h"
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "tests/account_lifecycle_regression.h"
+#endif
 #include "styles/style_dialogs.h"
 #include "styles/style_chat.h"
 #include "styles/style_window.h"
@@ -3326,6 +3329,9 @@ void MainWidget::handleStartFiles(QStringList paths) {
 }
 
 void MainWidget::handleStartFiles(QStringList interprets, QStringList paths) {
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	Tests::RecordStartFilesForRegressionTest(&session(), paths);
+#endif
 	auto guardedPaths = QStringList();
 	for (const auto &path : paths) {
 		if (Core::MacProtectedPath::CheckExternalPath(

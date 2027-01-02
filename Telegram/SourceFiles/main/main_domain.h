@@ -52,6 +52,9 @@ public:
 	[[nodiscard]] auto accounts() const
 		-> const std::vector<AccountWithIndex> &;
 	[[nodiscard]] std::vector<not_null<Account*>> orderedAccounts() const;
+	// Moves the start links. `uniqueId` is the session's, or would have been.
+	void accountSessionEnded(not_null<const Account *> account,
+							 uint64 uniqueId);
 	[[nodiscard]] rpl::producer<Account*> activeValue() const;
 	[[nodiscard]] rpl::producer<> accountsChanges() const;
 	[[nodiscard]] Account *maybeLastOrSomeAuthedAccount();
@@ -76,9 +79,10 @@ public:
 					  QString signupInviteSecret = {},
 					  QString signupInviteOrigin = {});
 
-	// Drops session-less accounts that have no window open for them,
-	// except for the active account.
 	void removeRedundantAccounts();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	bool removePendingAccountForRegressionTest(not_null<Account *> account);
+#endif
 
 	// Interface for Storage::Domain.
 	void accountAddedInStorage(AccountWithIndex accountWithIndex);
@@ -86,7 +90,15 @@ public:
 	[[nodiscard]] int activeForStorage() const;
 
 private:
+  struct EndedSession {
+	  const Account *account = nullptr;
+	  uint64 uniqueId = 0;
+  };
+
 	void activateAfterStarting();
+	void moveEndedSessionStartLinks();
+	// For MoveAccountIndex(), one position for each account.
+	[[nodiscard]] std::vector<int> positionsWithoutEndedSessions() const;
 	void closeAccountWindows(not_null<Main::Account*> account);
 	bool removePasscodeIfEmpty();
 	void watchSession(not_null<Account*> account);
@@ -94,12 +106,12 @@ private:
 	void checkForLastProductionConfig(not_null<Main::Account*> account);
 	void updateUnreadBadge();
 	void scheduleUpdateUnreadBadge();
-	void suggestExportIfNeeded();
 
 	const QString _dataName;
 	const std::unique_ptr<Storage::Domain> _local;
 
 	std::vector<AccountWithIndex> _accounts;
+	std::vector<EndedSession> _endedSessions;
 	rpl::event_stream<> _accountsChanges;
 	rpl::variable<Account*> _active = nullptr;
 	int _accountToActivate = -1;

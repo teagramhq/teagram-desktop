@@ -130,6 +130,11 @@ public:
 	bool showTurnstileChallenge(TurnstileChallenge challenge,
 								Fn<void(QString)> token, Fn<void()> failed,
 								Fn<void(QString)> unavailable);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] QString errorTextForRegressionTest() {
+		return _errorText.current();
+	}
+#endif
 	void hideError() {
 		showError(rpl::single(QString()));
 	}
@@ -152,6 +157,9 @@ protected:
 	}
 	void finish(const MTPauth_Authorization &auth, QImage &&photo = {});
 	void finish(const MTPUser &user, QImage &&photo = {});
+	virtual void sessionCreationFailed() {}
+	[[nodiscard]] bool returnToSavedServerIfPaused();
+	[[nodiscard]] bool yieldToAccountOfUser(UserId userId, Fn<void()> retry);
 	void createSession(
 		const MTPUser &user,
 		QImage photo,
@@ -235,6 +243,7 @@ private:
 	mutable std::optional<MTP::Sender> _api;
 
 	bool _hasCover = false;
+	bool _mtpReplaced = false;
 	Fn<void(Step *step, StackAction action, Animate animate)> _goCallback;
 	Fn<Step*()> _stepBelowCallback;
 	Fn<void()> _showTermsCallback;

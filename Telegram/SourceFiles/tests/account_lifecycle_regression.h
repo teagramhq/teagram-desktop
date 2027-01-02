@@ -9,12 +9,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/basic_types.h"
 
+#include <QtCore/QStringList>
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace Main {
+class Account;
 class Session;
 } // namespace Main
 
@@ -25,6 +29,13 @@ class SessionController;
 class PeerData;
 
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
+namespace Storage {
+class Account;
+namespace details {
+class FileWriteDescriptor;
+} // namespace details
+} // namespace Storage
+
 namespace MTP {
 class Instance;
 struct ResponseHandler;
@@ -110,6 +121,13 @@ struct SettingsDeepLinkRequestCaptureForRegressionTest {
 	SettingsDeepLinkRequestCountsForRegressionTest counts;
 };
 
+struct StartupUrlResolveRequestCaptureForRegressionTest {
+	int requests = 0;
+	std::vector<MTP::Instance *> instances;
+	bool allRequestsAdmitted = true;
+	std::vector<std::pair<const Main::Session *, QString>> files;
+};
+
 enum class SettingsDeepLinkRouteForRegressionTest {
 	MyProfile,
 	StarsTopUp,
@@ -132,17 +150,34 @@ SetSettingsDeepLinkRequestCaptureForRegressionTest(
 void RecordSettingsDeepLinkRequestForRegressionTest(
 	not_null<MTP::Instance *> instance,
 	const MTP::details::SerializedRequest &request);
+[[nodiscard]] StartupUrlResolveRequestCaptureForRegressionTest *
+SetStartupUrlResolveRequestCaptureForRegressionTest(
+	StartupUrlResolveRequestCaptureForRegressionTest *capture);
+void RecordStartupUrlResolveRequestForRegressionTest(
+	not_null<MTP::Instance *> instance,
+	const MTP::details::SerializedRequest &request);
+void RecordStartFilesForRegressionTest(not_null<const Main::Session *> session,
+									   const QStringList &paths);
 
 enum class LifecycleWriteForRegressionTest {
 	AuthorizationSnapshot,
+	AuthorizationFailureFixtureConfig,
 	AuthorizationFailureMarker,
 	CustomServerBlockMarker,
+	AuthorizationReplacementConfig,
+	AuthorizationReplacementData,
 };
 
 struct LifecycleWriteCountsForRegressionTest {
 	int authorizationSnapshot = 0;
+	int authorizationFailureFixtureConfig = 0;
 	int authorizationFailureMarker = 0;
 	int customServerBlockMarker = 0;
+};
+
+struct LifecycleAuthorizationReplacementCommitForRegressionTest {
+	bool failureMarkerPresentBeforeConfigCommit = false;
+	std::optional<uint64> userId;
 };
 
 enum class AiComposeApplyRegressionEvent {
@@ -185,6 +220,13 @@ void RecordLifecycleWriteForRegressionTest(
 void ResetLifecycleWriteCountsForRegressionTest();
 [[nodiscard]] LifecycleWriteCountsForRegressionTest
 GetLifecycleWriteCountsForRegressionTest();
+[[nodiscard]] std::vector<LifecycleWriteForRegressionTest>
+GetLifecycleWriteOrderForRegressionTest();
+void RecordLifecycleAuthorizationReplacementCommitForRegressionTest(
+	bool failureMarkerPresentBeforeConfigCommit, std::optional<uint64> userId);
+[[nodiscard]] std::vector<
+	LifecycleAuthorizationReplacementCommitForRegressionTest>
+GetLifecycleAuthorizationReplacementCommitsForRegressionTest();
 void RecordAiComposeApplyRegressionEvent(AiComposeApplyRegressionEvent event);
 void ResetAiComposeApplyRegressionCounts();
 [[nodiscard]] AiComposeApplyRegressionCounts
@@ -204,6 +246,21 @@ SetBoostRequestCaptureForRegressionTest(
 	not_null<MTP::Instance *> instance, int32 requestId,
 	const MTP::details::SerializedRequest &request,
 	MTP::ResponseHandler &callbacks);
+[[nodiscard]] bool
+CapturesRequestsForRegressionTest(not_null<MTP::Instance *> instance);
+void RecordAppConfigRefreshForRegressionTest(
+	not_null<const Main::Account *> account, bool admitted);
+void FailSessionSettingsWriteForRegressionTest(
+	not_null<const Storage::Account *> account,
+	Storage::details::FileWriteDescriptor &file);
+void FailMapWriteForRegressionTest(not_null<const Storage::Account *> account,
+								   bool sync,
+								   Storage::details::FileWriteDescriptor &file);
+[[nodiscard]] std::shared_ptr<void> MarkClearIntentMapWriteForRegressionTest();
+[[nodiscard]] bool FailMtpAuthorizationClearForRegressionTest();
+void RunPostAuthBatchWriteForRegressionTest();
+void FailServerReenrollmentWriteForRegressionTest(
+	Storage::details::FileWriteDescriptor &file);
 #endif
 
 void RunAccountLifecycleRegression(Fn<void(int)> done);

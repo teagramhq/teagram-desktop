@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_domain.h"
 
 #include <QtCore/QDir>
+#include <QtCore/QFile>
 #include <QtCore/QTimer>
 
 namespace MTP {
@@ -103,6 +104,7 @@ std::unique_ptr<MTP::Config> Account::prepareToStart(
 	if (_local->serverReenrollmentPending()) {
 		return _local->startServerReenrollmentForTest(std::move(localKey));
 	}
+	_local->readMtpAuthorizationFailureMarkerForTest(std::move(localKey));
 	return std::make_unique<MTP::Config>(MTP::Environment::Production);
 }
 
@@ -115,7 +117,9 @@ void Account::start(std::unique_ptr<MTP::Config> config) {
 }
 
 uint64 Account::willHaveSessionUniqueId(MTP::Config *) const {
-	return (_testIndex == 0) ? uint64(42) : uint64(0);
+	const auto sharedUser
+		= QFile::exists(QDir::currentPath() + u"/tdata/shared_user_for_test"_q);
+	return (sharedUser || _testIndex == 0) ? uint64(42) : uint64(0);
 }
 
 bool Account::startedUnenrolledForTest() const {

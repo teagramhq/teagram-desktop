@@ -58,6 +58,12 @@ namespace HistoryView::Reactions {
 class CachedIconFactory;
 } // namespace HistoryView::Reactions
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+namespace Tests {
+class AccountLifecycleRegressionAccess;
+} // namespace Tests
+#endif
+
 namespace Storage {
 class DownloadManagerMtproto;
 class Uploader;
@@ -257,6 +263,9 @@ public:
 	void saveSettings();
 	void saveSettingsDelayed(crl::time delay = kDefaultSaveDelay);
 	void saveSettingsNowIfNeeded();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	friend class ::Tests::AccountLifecycleRegressionAccess;
+#endif
 
 	void addWindow(not_null<Window::SessionController*> controller);
 	[[nodiscard]] auto windows() const
@@ -292,8 +301,8 @@ public:
 	void setTmpPassword(const QByteArray &password, TimeId validUntil);
 	[[nodiscard]] QByteArray validTmpPassword() const;
 
-	// Can be called only right before ~Session.
-	void finishLogout();
+	// Call only right before ~Session, the result reports both cache clears.
+	Fn<void(Fn<void(bool)>)> finishLogout();
 
 	// Uploads cancel with confirmation.
 	[[nodiscard]] bool uploadsInProgress() const;

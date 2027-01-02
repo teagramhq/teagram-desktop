@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
+#include "mtproto/mtp_instance.h"
 
 namespace Data {
 namespace {
@@ -49,10 +50,8 @@ PromoSuggestions::PromoSuggestions(
 : _session(session)
 , _topPromotionTimer([=] { refreshTopPromotion(); })
 , _firstPromoLoaded(std::move(firstPromoLoaded)) {
-	Core::App().settings().proxy().connectionTypeValue(
-	) | rpl::on_next([=] {
-		refreshTopPromotion();
-	}, _lifetime);
+	Core::App().settings().proxy().connectionTypeChanges()
+		| rpl::on_next([=] { refreshTopPromotion(); }, _lifetime);
 }
 
 PromoSuggestions::~PromoSuggestions() = default;
@@ -84,6 +83,18 @@ void PromoSuggestions::refreshTopPromotion() {
 	}();
 	if (_topPromotionKey == key && now < next) {
 		topPromotionDelayed(now, next);
+		return;
+	}
+	if (_session->api().pausedMtpRefusesRequests()) {
+		if (!std::exchange(_topPromotionRequestedWhilePaused, true)) {
+			_session->mtp().resumed() | rpl::take(1)
+				| rpl::on_next(
+					[=] {
+						_topPromotionRequestedWhilePaused = false;
+						refreshTopPromotion();
+					},
+					_lifetime);
+		}
 		return;
 	}
 	_topPromotionKey = key;

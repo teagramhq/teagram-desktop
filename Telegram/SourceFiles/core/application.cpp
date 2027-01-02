@@ -33,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/shortcuts.h"
 #include "core/sandbox.h"
 #include "core/deep_links/deep_links_router.h"
+#include "core/local_url_conversion.h"
 #include "core/local_url_handlers.h"
 #include "core/launcher.h"
 #include "core/proxy_rotation_manager.h"
@@ -134,6 +135,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Core {
 namespace {
+
+[[nodiscard]] bool HasAccountIndex(const QString &localUrl) {
+	const auto query = localUrl.indexOf(u'?');
+	return (query >= 0)
+		   && qthelp::url_parse_params(localUrl.mid(query + 1),
+									   qthelp::UrlParamNameTransform::ToLower)
+				  .contains(u"acc"_q);
+}
 
 constexpr auto kQuitPreventTimeoutMs = crl::time(1500);
 constexpr auto kAutoLockTimeoutLateMs = crl::time(3000);
@@ -1213,9 +1222,7 @@ void Application::floatPlayerToggleGifsPaused(bool paused) {
 }
 
 rpl::producer<FullMsgId> Application::floatPlayerClosed() const {
-	Expects(_floatPlayers != nullptr);
-
-	return _floatPlayers->closeEvents();
+	return _floatPlayerCloses.events();
 }
 
 void Application::logout(Main::Account *account) {
@@ -1424,40 +1431,96 @@ bool Application::canApplyLangPackWithoutRestart() const {
 	return true;
 }
 
+void MoveStartLinkAccounts(const std::vector<int> &positions) {
+	const auto move = [&](QList<QUrl> &urls) {
+		auto kept = QList<QUrl>();
+		for (const auto &url : base::take(urls)) {
+			const auto text = url.toString(QUrl::FullyEncoded);
+			if (!HasAccountIndex(TryConvertUrlToLocal(text))) {
+				kept.push_back(url);
+			} else if (const auto moved = MoveAccountIndex(text, positions)) {
+				kept.push_back((*moved == text) ? url : QUrl(*moved));
+			} else {
+				LOG(("App Warning: dropped a start link for an account whose "
+					 "restore ended without a session."));
+				if (!IsAppLaunched()) {
+					continue;
+				}
+				// WHY: a toast shown now ends up under the replaced screen.
+				crl::on_main(&App(), [account = AccountIndexParam(text)] {
+					if (const auto window = App().activePrimaryWindow()) {
+						window->showToast(
+							u"Could not activate account %1."_q.arg(account));
+					}
+				});
+			}
+		}
+		urls = std::move(kept);
+	};
+	move(cRefStartUrls());
+	if (IsAppLaunched()) {
+		move(App()._urlsToOpen);
+		// The links that stay may have waited for this restore alone.
+		if (!cRefStartUrls().isEmpty()) {
+			crl::on_main(&App(), [] { App().checkStartUrls(); });
+		}
+	}
+}
+
 void Application::checkStartUrls() {
 	if (_setupEmailLock.current()) {
 		return;
 	}
-	if (!Core::App().passcodeLocked()) {
-		cRefStartUrls()
-			= ranges::views::all(cRefStartUrls())
-			  | ranges::views::filter([&](const QUrl &url) {
-					if (url.scheme() == u"file"_q && !url.isLocalFile()
-						&& MacProtectedPath::IsActive()) {
-						return false;
-					}
-					if (url.isLocalFile()
-						&& !MacProtectedPath::CheckExternalPath(
-							MacProtectedPath::Operation::Open,
-							url.toLocalFile(), "application.start-url")) {
-						return false;
-					}
-					if (url.scheme() == u"tonsite"_q) {
-						iv().showTonSite(url.toString(), {});
-						return false;
-					} else if (_lastActivePrimaryWindow) {
-						const auto local = TryConvertUrlToLocal(url.toString());
-						return !openLocalUrl(local, {});
-					}
-					return true;
-				})
-			  | ranges::to<QList<QUrl>>;
+	if (_lastActivePrimaryWindow && _lastActivePrimaryWindow->id().account
+		&& _lastActivePrimaryWindow->account().storedSessionRestorePending()) {
+		return;
 	}
-	if (!cRefStartUrls().isEmpty()
-		&& _lastActivePrimaryWindow
-		&& !_lastActivePrimaryWindow->locked()) {
-		auto interprets = QStringList();
-		auto paths = QStringList();
+	auto held = QList<QUrl>();
+	if (!Core::App().passcodeLocked()) {
+		const auto orderPending = ranges::any_of(
+			_domain->accounts(),
+			[](const Main::Domain::AccountWithIndex &entry) {
+				return entry.account->storedSessionRestorePending();
+			});
+		auto waiting = false;
+		const auto keep = [&](const QUrl &url) {
+			if (url.scheme() == u"file"_q && !url.isLocalFile()
+				&& MacProtectedPath::IsActive()) {
+				return false;
+			}
+			if (url.isLocalFile()
+				&& !MacProtectedPath::CheckExternalPath(
+					MacProtectedPath::Operation::Open, url.toLocalFile(),
+					"application.start-url")) {
+				return false;
+			}
+			if (waiting) {
+				return true;
+			}
+			if (url.scheme() == u"tonsite"_q) {
+				iv().showTonSite(url.toString(), {});
+				return false;
+			} else if (_lastActivePrimaryWindow) {
+				const auto local = TryConvertUrlToLocal(url.toString());
+				waiting = orderPending && HasAccountIndex(local);
+				return waiting || !openLocalUrl(local, {});
+			}
+			return true;
+		};
+		auto kept = QList<QUrl>();
+		for (const auto &url : base::take(cRefStartUrls())) {
+			if (keep(url)) {
+				(waiting ? held : kept).push_back(url);
+			}
+		}
+		if (waiting) {
+			held += base::take(cRefStartUrls());
+		}
+		cRefStartUrls() = kept + cRefStartUrls();
+	}
+	auto interprets = QStringList();
+	auto paths = QStringList();
+	if (_lastActivePrimaryWindow && !_lastActivePrimaryWindow->locked()) {
 		cRefStartUrls() = ranges::views::all(
 			cRefStartUrls()
 		) | ranges::views::filter([&](const QUrl &url) {
@@ -1476,10 +1539,11 @@ void Application::checkStartUrls() {
 			}
 			return true;
 		}) | ranges::to<QList<QUrl>>;
-		if (!interprets.isEmpty() || !paths.isEmpty()) {
-			_lastActivePrimaryWindow->widget()->handleStartFiles(
-				std::move(interprets), std::move(paths));
-		}
+	}
+	cRefStartUrls() += held;
+	if (!interprets.isEmpty() || !paths.isEmpty()) {
+		_lastActivePrimaryWindow->widget()->handleStartFiles(
+			std::move(interprets), std::move(paths));
 	}
 }
 
@@ -1723,6 +1787,15 @@ void Application::setActivePrimaryWindow(
 	}
 }
 
+void Application::showSecureSaveError() {
+	if (const auto window = activePrimaryWindow()) {
+		window->showBox(Ui::MakeInformBox(Lang::Hard::SecureSaveError()),
+						Ui::LayerOption::KeepOther, anim::type::normal);
+	} else {
+		_secureSaveErrorPending = true;
+	}
+}
+
 Window::Controller *Application::separateWindowFor(
 		Window::SeparateId id) const {
 	for (const auto &[existingId, window] : _windows) {
@@ -1890,6 +1963,10 @@ void Application::setLastActiveWindow(Window::Controller *window) {
 		} else if (value) {
 			_floatPlayers = std::make_unique<Media::Player::FloatController>(
 				value);
+			_floatPlayerClosesLifetime.destroy();
+			_floatPlayers->closeEvents()
+				| rpl::start_to_stream(_floatPlayerCloses,
+									   _floatPlayerClosesLifetime);
 		}
 		if (value && _floatPlayerGifsPaused) {
 			value->floatPlayerToggleGifsPaused(true);
@@ -1994,6 +2071,9 @@ void Application::windowActivated(not_null<Window::Controller*> window) {
 
 	if (window->isPrimary()) {
 		_lastActivePrimaryWindow = window;
+		if (base::take(_secureSaveErrorPending)) {
+			crl::on_main(this, [=] { showSecureSaveError(); });
+		}
 	}
 	window->widget()->updateGlobalMenu();
 

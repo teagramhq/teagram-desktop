@@ -109,6 +109,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/download_manager_mtproto.h"
 #include "storage/file_upload.h"
 #include "storage/storage_account.h"
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "tests/account_lifecycle_regression.h"
+#endif
 
 namespace {
 
@@ -1019,6 +1022,18 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 		return;
 	}
 
+	if (pausedMtpRefusesRequests()) {
+		if (!std::exchange(state->requestedWhilePaused, true)) {
+			onMtpResumed([this, folder] {
+				if (const auto state = dialogsLoadState(folder)) {
+					state->requestedWhilePaused = false;
+					requestMoreDialogs(folder);
+				}
+			});
+		}
+		return;
+	}
+
 	const auto firstLoad = !state->offsetDate;
 	const auto loadCount = firstLoad ? kDialogsFirstLoad : kDialogsPerPage;
 	const auto flags = MTPmessages_GetDialogs::Flag::f_exclude_pinned
@@ -1081,6 +1096,20 @@ void ApiWrap::requestMoreDialogs(Data::Folder *folder) {
 	if (!folder) {
 		refreshDialogsLoadBlocked();
 	}
+}
+
+bool ApiWrap::pausedMtpRefusesRequests() const {
+	auto refused = !_session->mtp().isServerEnrollmentNetworkAllowed();
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	refused = refused
+			  && !Tests::CapturesRequestsForRegressionTest(&_session->mtp());
+#endif
+	return refused;
+}
+
+void ApiWrap::onMtpResumed(Fn<void()> retry) {
+	_session->mtp().resumed() | rpl::take(1)
+		| rpl::on_next(std::move(retry), _session->lifetime());
 }
 
 void ApiWrap::refreshDialogsLoadBlocked() {
@@ -1195,6 +1224,16 @@ void ApiWrap::requestPinnedDialogs(Data::Folder *folder) {
 	const auto state = dialogsLoadState(folder);
 	if (!state || state->pinnedReceived || state->pinnedRequestId) {
 		return;
+	} else if (pausedMtpRefusesRequests()) {
+		if (!std::exchange(state->pinnedRequestedWhilePaused, true)) {
+			onMtpResumed([this, folder] {
+				if (const auto state = dialogsLoadState(folder)) {
+					state->pinnedRequestedWhilePaused = false;
+					requestPinnedDialogs(folder);
+				}
+			});
+		}
+		return;
 	}
 
 	state->pinnedRequestId = sendPinnedDialogsRequest(folder, [=] {
@@ -1208,6 +1247,12 @@ void ApiWrap::requestPinnedDialogs(Data::Folder *folder) {
 
 void ApiWrap::reloadPinnedDialogs(Data::Folder *folder) {
 	if (!_pinnedDialogsReloads.emplace(folder).second) {
+		return;
+	} else if (pausedMtpRefusesRequests()) {
+		onMtpResumed([this, folder] {
+			_pinnedDialogsReloads.remove(folder);
+			reloadPinnedDialogs(folder);
+		});
 		return;
 	}
 	sendPinnedDialogsRequest(folder, [=] {

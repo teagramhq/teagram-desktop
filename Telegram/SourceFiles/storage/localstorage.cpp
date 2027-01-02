@@ -366,7 +366,9 @@ bool _readOldMtpData(bool remove, ReadSettingsContext &context) {
 } // namespace
 
 void sync() {
-	Storage::details::Sync();
+	if (!Storage::details::Sync()) {
+		LOG(("Local Storage Error: could not flush pending storage writes."));
+	}
 }
 
 void finish() {

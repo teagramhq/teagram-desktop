@@ -157,6 +157,7 @@ public:
 
 	void load();
 	void reload();
+	void loadAfterResume();
 	void apply(const MTPUpdate &update);
 	void set(ChatFilter filter);
 	void remove(FilterId id);

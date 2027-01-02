@@ -29,6 +29,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Main {
 
+namespace {
+
+// WHY: accounts without a session, `uniqueId` zero, sort last, so that
+// removing a signed out one moves no acc=N position of the others.
+[[nodiscard]] int OrderPosition(const std::vector<uint64> &order,
+								uint64 uniqueId) {
+	return uniqueId ? int(ranges::find(order, uniqueId) - begin(order))
+					: int(order.size()) + 1;
+}
+
+} // namespace
+
 Domain::Domain(const QString &dataName)
 : _dataName(dataName)
 , _local(std::make_unique<Storage::Domain>(this, dataName)) {
@@ -70,7 +82,6 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 	const auto result = _local->start(passcode);
 	if (result == Storage::StartResult::Success) {
 		activateAfterStarting();
-		crl::on_main(&Core::App(), [=] { suggestExportIfNeeded(); });
 	} else {
 		Assert(!started());
 	}
@@ -80,20 +91,8 @@ Storage::StartResult Domain::start(const QByteArray &passcode) {
 void Domain::finish() {
 	_accountToActivate = -1;
 	_active.reset(nullptr);
+	_endedSessions.clear();
 	base::take(_accounts);
-}
-
-void Domain::suggestExportIfNeeded() {
-	Expects(started());
-
-	for (const auto &[index, account] : _accounts) {
-		if (const auto session = account->maybeSession()) {
-			const auto settings = session->local().readExportSettings();
-			if (const auto availableAt = settings.availableAt) {
-				session->data().suggestStartExport(availableAt);
-			}
-		}
-	}
 }
 
 void Domain::accountAddedInStorage(AccountWithIndex accountWithIndex) {
@@ -104,7 +103,28 @@ void Domain::accountAddedInStorage(AccountWithIndex accountWithIndex) {
 			Unexpected("Repeated account index.");
 		}
 	}
+	const auto account = accountWithIndex.account.get();
 	_accounts.push_back(std::move(accountWithIndex));
+	account->sessionRestored() | rpl::take(1)
+		| rpl::on_next(
+			[=] {
+				const auto session = account->maybeSession();
+				if (!session) {
+					return;
+				}
+				const auto settings = session->local().readExportSettings();
+				if (const auto availableAt = settings.availableAt) {
+					session->data().suggestStartExport(availableAt);
+				}
+			},
+			_lifetime);
+	account->sessionRestoreFailed()
+		| rpl::on_next(
+			[] {
+				crl::on_main(&Core::App(),
+							 [] { Core::App().checkStartUrls(); });
+			},
+			_lifetime);
 }
 
 void Domain::activateFromStorage(int index) {
@@ -152,18 +172,75 @@ std::vector<not_null<Account*>> Domain::orderedAccounts() const {
 	) | ranges::views::transform([](const Domain::AccountWithIndex &a) {
 		return not_null{ a.account.get() };
 	}) | ranges::to_vector;
-	ranges::stable_sort(accounts, [&](
-			not_null<Account*> a,
-			not_null<Account*> b) {
-		const auto aIt = a->sessionExists()
-			? ranges::find(order, a->session().uniqueId())
-			: end(order);
-		const auto bIt = b->sessionExists()
-			? ranges::find(order, b->session().uniqueId())
-			: end(order);
-		return aIt < bIt;
-	});
+	ranges::stable_sort(
+		accounts, std::less<>(), [&](not_null<Account *> account) {
+			return OrderPosition(order, account->sessionExists()
+											? account->session().uniqueId()
+											: uint64());
+		});
 	return accounts;
+}
+
+void Domain::accountSessionEnded(not_null<const Account *> account,
+								 uint64 uniqueId) {
+	_endedSessions.push_back({account.get(), uniqueId});
+	// A session can end inside start(), before every account is listed.
+	const auto listed = ranges::contains(
+		_accounts, account.get(),
+		[](const AccountWithIndex &entry) { return entry.account.get(); });
+	if (listed) {
+		moveEndedSessionStartLinks();
+	} else {
+		crl::on_main(this, [=] { moveEndedSessionStartLinks(); });
+	}
+}
+
+void Domain::moveEndedSessionStartLinks() {
+	if (_endedSessions.empty()) {
+		return;
+	}
+	const auto positions = positionsWithoutEndedSessions();
+	_endedSessions.clear();
+	Core::MoveStartLinkAccounts(positions);
+}
+
+std::vector<int> Domain::positionsWithoutEndedSessions() const {
+	const auto order = Core::App().settings().accountsOrder();
+	const auto findEnded = [&](const Account *account) {
+		return ranges::find(_endedSessions, account, &EndedSession::account);
+	};
+	// orderedAccounts() as it is once every pending restore publishes.
+	const auto sorted = [&](bool withEnded) {
+		auto accounts
+			= ranges::views::all(_accounts)
+			  | ranges::views::transform([](const Domain::AccountWithIndex &a) {
+					return a.account.get();
+				})
+			  | ranges::to_vector;
+		ranges::stable_sort(accounts, std::less<>(), [&](Account *account) {
+			const auto ended = findEnded(account);
+			const auto uniqueId = (ended != end(_endedSessions))
+									  ? (withEnded ? ended->uniqueId : uint64())
+								  : account->sessionExists()
+									  ? account->session().uniqueId()
+								  : account->storedSessionRestorePending()
+									  ? account->willHaveSessionUniqueId(
+											&account->mtp().config())
+									  : uint64();
+			return OrderPosition(order, uniqueId);
+		});
+		return accounts;
+	};
+	const auto before = sorted(true);
+	const auto after = sorted(false);
+	return ranges::views::all(before)
+		   | ranges::views::transform([&](Account *account) {
+				 return (findEnded(account) != end(_endedSessions))
+							? 0
+							: int(ranges::find(after, account) - begin(after))
+								  + 1;
+			 })
+		   | ranges::to_vector;
 }
 
 rpl::producer<> Domain::accountsChanges() const {
@@ -367,8 +444,11 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 		return true;
 	} else if (signupInviteSecret.isEmpty()) {
 		for (auto &[index, account] : accounts()) {
-			if (!account->sessionExists()
-				&& account->mtp().environment() == environment) {
+			if (details::CanReuseAccountForAdding(
+					account->sessionExists(), account->sessionPending(),
+					account->serverWipeExpected(),
+					account->mtp().environment() == environment,
+					account->mtp().dcOptions().blocked())) {
 				added(account.get());
 				return true;
 			}
@@ -383,6 +463,8 @@ bool Domain::addActivated(MTP::Environment environment, bool newWindow,
 			const auto pin = config.customServer();
 			slots.push_back({
 				.hasSession = account->sessionExists(),
+				.sessionPending = account->sessionPending(),
+				.wipeExpected = account->serverWipeExpected(),
 				.sameEnvironment = account->mtp().environment() == environment,
 				.defaultServer = MTP::IsDefaultTeagramServer(pin),
 				.blocked = config.blocked(),
@@ -452,7 +534,17 @@ void Domain::closeAccountWindows(not_null<Main::Account*> account) {
 }
 
 bool Domain::removePasscodeIfEmpty() {
-	if (_accounts.size() != 1 || _active.current()->sessionExists()) {
+	if (_accounts.size() != 1) {
+		return false;
+	}
+	const auto account = _active.current();
+	if (!account || account->sessionExists()
+		|| account->sessionCreationPending()
+		|| account->authorizationResetPending()
+		|| account->serverReenrollmentQueued()
+		|| account->willHaveSessionUniqueId(nullptr) != 0
+		|| account->unclosedUserId()
+		|| account->local().mtpAuthorizationWriteFailed()) {
 		return false;
 	}
 	Local::reset();
@@ -492,7 +584,14 @@ void Domain::removeRedundantAccounts() {
 		// headless regression, but dropping it invalidates _active.
 		if (i->account.get() == _active.current()
 			|| Core::App().separateWindowFor(not_null(i->account.get()))
-			|| i->account->sessionExists()) {
+			|| i->account->sessionExists()
+			|| i->account->willHaveSessionUniqueId(nullptr) != 0
+			|| i->account->unclosedUserId()
+			|| i->account->local().mtpAuthorizationWriteFailed()
+			|| i->account->sessionCreationPending()
+			|| i->account->storedSessionRestorePending()
+			|| i->account->authorizationResetPending()
+			|| i->account->serverReenrollmentQueued()) {
 			++i;
 			continue;
 		}
@@ -505,6 +604,27 @@ void Domain::removeRedundantAccounts() {
 		_accountsChanges.fire({});
 	}
 }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+bool Domain::removePendingAccountForRegressionTest(
+	not_null<Account *> account) {
+	if (account.get() == _active.current()
+		|| !account->sessionCreationPending()) {
+		return false;
+	}
+	const auto i = ranges::find(
+		_accounts, account.get(),
+		[](const AccountWithIndex &entry) { return entry.account.get(); });
+	if (i == end(_accounts)) {
+		return false;
+	}
+	checkForLastProductionConfig(i->account.get());
+	_accounts.erase(i);
+	scheduleWriteAccounts();
+	_accountsChanges.fire({});
+	return true;
+}
+#endif
 
 void Domain::checkForLastProductionConfig(
 		not_null<Main::Account*> account) {
@@ -568,6 +688,7 @@ void Domain::activate(not_null<Main::Account*> account) {
 		} else {
 			crl::on_main(&Core::App(), [=] {
 				removeRedundantAccounts();
+				scheduleWriteAccounts();
 			});
 		}
 	}

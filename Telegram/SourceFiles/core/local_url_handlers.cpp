@@ -212,6 +212,9 @@ Window::SessionController *ApplyAccountIndex(
 		return nullptr;
 	}
 	const auto account = list[accountIndex - 1];
+	if (!account->sessionExists()) {
+		return nullptr;
+	}
 	if (account == &controller->session().account()) {
 		return controller;
 	} else if (const auto window = Core::App().windowFor({ account })) {
@@ -626,7 +629,8 @@ bool ResolveUsernameOrPhone(
 		} else {
 			controller->showToast(u"Could not activate account %1."_q.arg(
 				params.value(u"acc"_q)));
-			return false;
+			// Consumed, or it would run for whoever signs into that slot next.
+			return true;
 		}
 	}
 
@@ -1808,9 +1812,10 @@ bool TryOpenFragmentLinkV1(const QString &url, const QVariant &context) {
 	if (decoded->type == FragmentLinkV1::Type::SignUpInvite) {
 		const auto secret = QString::fromLatin1(decoded->secret.toHex());
 		const auto origin = MTP::DefaultTeagramServerDiscoveryOrigin();
-		const auto account
-			= controller ? &controller->session().account()
-						 : Core::App().domain().maybeLastOrSomeAuthedAccount();
+		const auto account = Main::details::SelectSignupInviteAccount(
+			controller ? &controller->session().account() : nullptr,
+			[] { return Core::App().domain().maybeLastOrSomeAuthedAccount(); },
+			[&] { return primary ? &primary->account() : nullptr; });
 		if (account) {
 			if (!Core::App().domain().addActivated(account->mtp().environment(),
 												   false, secret, origin)) {

@@ -200,6 +200,7 @@ public:
 	void requestContacts();
 	void requestDialogs(Data::Folder *folder = nullptr);
 	void requestPinnedDialogs(Data::Folder *folder = nullptr);
+	[[nodiscard]] bool pausedMtpRefusesRequests() const;
 	void reloadPinnedDialogs(Data::Folder *folder = nullptr);
 	void requestMoreBlockedByDateDialogs();
 	void requestMoreDialogsIfNeeded();
@@ -512,13 +513,16 @@ private:
 		MsgId offsetId = 0;
 		PeerData *offsetPeer = nullptr;
 		mtpRequestId requestId = 0;
+		bool requestedWhilePaused = false;
 		bool listReceived = false;
 
 		mtpRequestId pinnedRequestId = 0;
+		bool pinnedRequestedWhilePaused = false;
 		bool pinnedReceived = false;
 	};
 
 	void setupSupportMode();
+	void onMtpResumed(Fn<void()> retry);
 	void refreshDialogsLoadBlocked();
 	void updateDialogsOffset(
 		Data::Folder *folder,

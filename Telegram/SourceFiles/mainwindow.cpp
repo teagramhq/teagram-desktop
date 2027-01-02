@@ -252,7 +252,10 @@ void MainWindow::clearSetupEmailLock() {
 }
 
 void MainWindow::clearPasscodeLock() {
-	Expects(_intro || _main);
+	if (!_intro && !_main) {
+		_passcodeLock.destroy();
+		return;
+	}
 
 	if (!_passcodeLock) {
 		return;
@@ -323,6 +326,22 @@ bool MainWindow::setSignupInviteSecret(const QString &secret,
 }
 
 bool MainWindow::hasIntro() const { return _intro != nullptr; }
+
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+bool MainWindow::submitPasscodeForRegressionTest(const QString &passcode) {
+	if (!_passcodeLock) {
+		return false;
+	}
+	_passcodeLock->submitForRegressionTest(passcode);
+	return !_passcodeLock && !Core::App().passcodeLocked();
+}
+#endif
+
+void MainWindow::setupRestorePlaceholder() {
+	destroyLayer();
+	controller().resetFloatPlayerDelegate();
+	clearWidgets();
+}
 
 void MainWindow::setupMain(
 		MsgId singlePeerShowAtMsgId,

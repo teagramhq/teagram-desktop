@@ -20,15 +20,17 @@ constexpr auto kRequestEach = 3600 * crl::time(1000);
 
 } // namespace
 
-PeerColors::PeerColors(not_null<ApiWrap*> api)
-: _api(&api->instance())
-, _timer([=] { request(); requestProfile(); }) {
-	request();
-	requestProfile();
+PeerColors::PeerColors(not_null<ApiWrap *> api)
+	: _api(&api->instance()), _timer([=] { refresh(); }) {
 	_timer.callEach(kRequestEach);
 }
 
 PeerColors::~PeerColors() = default;
+
+void PeerColors::refresh() {
+	request();
+	requestProfile();
+}
 
 void PeerColors::request() {
 	if (_requestId) {

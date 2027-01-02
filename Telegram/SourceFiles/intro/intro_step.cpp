@@ -7,10 +7,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "intro/intro_step.h"
 
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+#include "tests/account_lifecycle_regression.h"
+#endif
+
 #include "intro/intro_widget.h"
+#include "intro/intro_server.h"
 #include "intro/intro_signup.h"
 #include "intro/intro_turnstile.h"
 #include "intro/intro_turnstile_panel.h"
+#include "storage/details/storage_file_utilities.h"
 #include "storage/localstorage.h"
 #include "storage/storage_account.h"
 #include "lang/lang_keys.h"
@@ -81,6 +87,14 @@ Step::Step(
 		_hasCover
 			? st::introCoverDescription
 			: st::introDescription)) {
+	_account->mtpValue() | rpl::skip(1)
+		| rpl::on_next(
+			[=](not_null<MTP::Instance *>) {
+				_mtpReplaced = true;
+				apiClear();
+			},
+			lifetime());
+
 	hide();
 	style::PaletteChanged(
 	) | rpl::on_next([=] {
@@ -177,6 +191,20 @@ rpl::producer<> Step::nextButtonFocusRequests() const {
 	return rpl::never();
 }
 
+bool Step::returnToSavedServerIfPaused() {
+	if (!_mtpReplaced || _account->mtp().isServerEnrollmentNetworkAllowed()) {
+		return false;
+	}
+	crl::on_main(this, [=] {
+		if (dynamic_cast<ServerWidget *>(stepBelow())) {
+			goBack();
+		} else {
+			goReplace<ServerWidget>(Animate::Back);
+		}
+	});
+	return true;
+}
+
 void Step::goBack() {
 	if (_goCallback) {
 		_goCallback(nullptr, StackAction::Back, Animate::Back);
@@ -230,29 +258,51 @@ void Step::finish(const MTPUser &user, QImage &&photo) {
 		return;
 	}
 
-	// Check if such account is authorized already.
+	if (yieldToAccountOfUser(
+			UserId(user.c_user().vid()),
+			[=, photo = photo]() mutable { finish(user, std::move(photo)); })) {
+		return;
+	}
+
+	api()
+		.request(MTPmessages_GetDialogFilters())
+		.done([=](const MTPmessages_DialogFilters &result) {
+			const auto &d = result.data();
+			createSession(user, photo, d.vfilters().v, d.is_tags_enabled());
+		})
+		.fail([=] {
+			createSession(user, photo, QVector<MTPDialogFilter>(), false);
+		})
+		.send();
+}
+
+bool Step::yieldToAccountOfUser(UserId userId, Fn<void()> retry) {
+	const auto environment = _account->mtp().environment();
 	for (const auto &[index, existing] : Core::App().domain().accounts()) {
 		const auto raw = existing.get();
+		if (raw == _account || raw->mtp().environment() != environment) {
+			continue;
+		}
 		if (const auto session = raw->maybeSession()) {
-			if (raw->mtp().environment() == _account->mtp().environment()
-				&& UserId(user.c_user().vid()) == session->userId()) {
+			if (session->userId() == userId) {
 				_account->logOut();
 				crl::on_main(raw, [=] {
 					Core::App().domain().activate(raw);
 					Local::sync();
 				});
-				return;
+				return true;
 			}
+		} else if (raw->pendingSessionUserId() == userId) {
+			raw->pendingSessionCleared() | rpl::take(1)
+				| rpl::on_next([=] { crl::on_main(this, retry); }, lifetime());
+			return true;
+		} else if (raw->unclosedUserId() == userId) {
+			sessionCreationFailed();
+			showError(rpl::single(Lang::Hard::ServerError()));
+			return true;
 		}
 	}
-
-	api().request(MTPmessages_GetDialogFilters(
-	)).done([=](const MTPmessages_DialogFilters &result) {
-		const auto &d = result.data();
-		createSession(user, photo, d.vfilters().v, d.is_tags_enabled());
-	}).fail([=] {
-		createSession(user, photo, QVector<MTPDialogFilter>(), false);
-	}).send();
+	return false;
 }
 
 void Step::createSession(
@@ -260,6 +310,12 @@ void Step::createSession(
 		QImage photo,
 		const QVector<MTPDialogFilter> &filters,
 		bool tagsEnabled) {
+	if (yieldToAccountOfUser(UserId(user.c_user().vid()), [=] {
+			createSession(user, photo, filters, tagsEnabled);
+		})) {
+		return;
+	}
+
 	// Save the default language if we've suggested some other and user ignored it.
 	const auto currentId = Lang::Id();
 	const auto defaultId = Lang::DefaultLanguageId();
@@ -277,31 +333,75 @@ void Step::createSession(
 	settings->setDialogsFiltersEnabled(hasFilters);
 
 	const auto account = _account;
-	if (!account->createSession(user, std::move(settings))) {
-		if (!account->serverCacheBindingMismatchPending()) {
+	const auto weakAccount = base::make_weak(account);
+	const auto showSessionError = crl::guard(this, [=] {
+		sessionCreationFailed();
+		const auto strong = weakAccount.get();
+		if (!strong || !strong->sessionExists()) {
 			showError(rpl::single(Lang::Hard::ServerError()));
 		}
+	});
+	if (account->pendingSessionUserId()) {
+		LOG(("MTP Info: refused a sign-in while another session creation "
+			 "is pending."));
+		account->pendingSessionCleared() | rpl::take(1)
+			| rpl::on_next(
+				[=] {
+					crl::on_main(this, [=] {
+						const auto strong = weakAccount.get();
+						if (!strong || !strong->sessionExists()) {
+							showSessionError();
+						}
+					});
+				},
+				lifetime());
 		return;
 	}
-
-	// "this" is already deleted here by creating the main widget.
-	account->local().enforceModernStorageIdBots();
-	auto &session = account->session();
-	session.data().chatsFilters().setPreloaded(filters, tagsEnabled);
-	if (hasFilters) {
-		session.saveSettingsDelayed();
-	}
-	if (!photo.isNull()) {
-		session.api().peerPhoto().upload(
-			session.user(),
-			{ std::move(photo) });
-	}
-	account->appConfig().start();
-	account->appConfig().refresh();
-	if (session.supportMode()) {
-		PrepareSupportMode(&session);
-	}
-	Local::sync();
+	account->createSessionAsync(
+		user, std::move(settings),
+		[=, photo = std::move(photo)](bool created) mutable {
+			if (!created) {
+				showSessionError();
+				return;
+			}
+			auto batch = std::make_shared<Storage::details::WriteBatch>();
+			{
+				Storage::details::WriteBatchScope scope(batch, nullptr);
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+				Tests::RunPostAuthBatchWriteForRegressionTest();
+#endif
+				account->local().enforceModernStorageIdBots();
+				auto &session = account->session();
+				session.data().chatsFilters().setPreloaded(filters,
+														   tagsEnabled);
+				if (!photo.isNull()) {
+					session.api().peerPhoto().upload(session.user(),
+													 {std::move(photo)});
+				}
+				account->appConfig().start();
+				account->appConfig().refresh();
+				if (session.supportMode()) {
+					PrepareSupportMode(&session);
+				}
+				session.saveSettingsDelayed();
+				session.saveSettingsNowIfNeeded();
+			}
+			const auto dataName = account->local().dataName();
+			const auto weak = base::make_weak(&account->session());
+			batch->finish(true, [dataName, weak](bool written) {
+				if (!written) {
+					LOG(("Local Storage Error: could not flush post-auth "
+						 "state for account '%1'.")
+							.arg(dataName));
+					if (const auto session = weak.get()) {
+						session->saveSettingsDelayed();
+						session->local().writeSelf();
+						Ui::show(
+							Ui::MakeInformBox(Lang::Hard::SecureSaveError()));
+					}
+				}
+			});
+		});
 }
 
 void Step::paintEvent(QPaintEvent *e) {

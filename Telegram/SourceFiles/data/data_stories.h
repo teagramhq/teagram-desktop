@@ -172,6 +172,7 @@ public:
 		not_null<Data::Story*> dependency);
 
 	void loadMore(StorySourcesList list);
+	void loadAfterResume();
 	void apply(const MTPDupdateStory &data);
 	void apply(const MTPDupdateReadStories &data);
 	void apply(const MTPStoriesStealthMode &stealthMode);

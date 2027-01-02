@@ -374,8 +374,6 @@ Reactions::Reactions(not_null<Session *> owner)
 	: _owner(owner), _topRefreshTimer([=] { refreshTop(); }),
 	  _repaintTimer([=] { repaintCollected(); }),
 	  _sendPaidTimer([=] { sendPaid(); }) {
-	refreshDefault();
-
 	_myTags.emplace(nullptr);
 
 	base::timer_each(

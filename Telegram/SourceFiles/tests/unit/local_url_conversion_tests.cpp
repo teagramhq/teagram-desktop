@@ -252,4 +252,25 @@ TEST_CASE(LegacyTelegramLinksKeepInAppConversions) {
 	}
 }
 
+TEST_CASE(StartLinkFollowsItsAccountWhenAnotherLeaves) {
+	const auto positions = std::vector<int>{0, 1};
+	const auto move = [&](const QString &url) {
+		return Core::MoveAccountIndex(url, positions);
+	};
+	CHECK(!move(u"tg://resolve?domain=example&acc=1"_q).has_value());
+	CHECK_EQ(
+		move(u"tg://resolve?domain=example&acc=2&post=3"_q).value_or(QString()),
+		u"tg://resolve?domain=example&acc=1&post=3"_q);
+	CHECK_EQ(move(u"tg://resolve?domain=example&acc=3"_q).value_or(QString()),
+			 u"tg://resolve?domain=example&acc=3"_q);
+	CHECK_EQ(move(u"tg://resolve?domain=example"_q).value_or(QString()),
+			 u"tg://resolve?domain=example"_q);
+	CHECK_EQ(move(u"tg://resolve?domain=example&acc=0"_q).value_or(QString()),
+			 u"tg://resolve?domain=example&acc=0"_q);
+	CHECK_EQ(
+		Core::MoveAccountIndex(u"tg://resolve?domain=example&acc=2"_q, {0, 2})
+			.value_or(QString()),
+		u"tg://resolve?domain=example&acc=2"_q);
+}
+
 } // namespace

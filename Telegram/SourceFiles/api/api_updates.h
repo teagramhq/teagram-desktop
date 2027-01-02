@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -423,6 +424,8 @@ private:
 		base::flat_map<PeerId, crl::time>> _pendingSpeakingCallParticipants;
 
 	mtpRequestId _onlineRequest = 0;
+	std::optional<crl::time> _pendingOnlineUpdate;
+	bool _pendingOtherOffline = false;
 #ifdef TDESKTOP_LIFECYCLE_REGRESSION
 	OnlineUpdateCountsForRegressionTest _onlineUpdateCountsForRegressionTest;
 	DeferredOnlineUpdateDispatchCountsForRegressionTest
@@ -438,6 +441,7 @@ private:
 
 };
 
+[[nodiscard]] bool HasForceLogoutNotification(const MTPUpdates &updates);
 [[nodiscard]] bool IsWithdrawalNotification(
 	const MTPDupdateServiceNotification &);
 

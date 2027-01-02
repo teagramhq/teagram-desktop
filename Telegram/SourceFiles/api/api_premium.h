@@ -79,6 +79,7 @@ public:
 	explicit Premium(not_null<ApiWrap*> api);
 
 	void reload();
+	void reloadAfterResume();
 	[[nodiscard]] rpl::producer<TextWithEntities> statusTextValue() const;
 
 	[[nodiscard]] auto videos() const

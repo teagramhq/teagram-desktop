@@ -164,6 +164,17 @@ void Premium::reload() {
 	reloadStickers();
 }
 
+void Premium::reloadAfterResume() {
+	for (const auto requestId :
+		 {&_promoRequestId, &_stickersRequestId, &_cloudSetRequestId}) {
+		_api.request(base::take(*requestId)).cancel();
+	}
+	reload();
+	if (_session->premium()) {
+		reloadCloudSet();
+	}
+}
+
 void Premium::reloadPromo() {
 	if (_promoRequestId) {
 		return;

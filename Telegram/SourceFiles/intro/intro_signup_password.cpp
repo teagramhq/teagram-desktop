@@ -154,7 +154,8 @@ void SignUpPasswordWidget::showFormError(const QString &text) {
 }
 
 void SignUpPasswordWidget::submit() {
-	if (_sentRequest || _termsPromptPending || _turnstilePending) {
+	if (_sentRequest || _termsPromptPending || _turnstilePending
+		|| returnToSavedServerIfPaused()) {
 		return;
 	}
 

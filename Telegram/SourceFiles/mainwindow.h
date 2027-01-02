@@ -63,9 +63,13 @@ public:
 		Main::Account *accountBeforeIntro,
 		QPixmap oldContentCache);
 	[[nodiscard]] bool hasIntro() const;
+#ifdef TDESKTOP_LIFECYCLE_REGRESSION
+	[[nodiscard]] bool submitPasscodeForRegressionTest(const QString &passcode);
+#endif
 	[[nodiscard]] bool setSignupInviteSecret(const QString &secret,
 											 const QString &discoveryOrigin);
 	void setupMain(MsgId singlePeerShowAtMsgId, QPixmap oldContentCache);
+	void setupRestorePlaceholder();
 
 	void showSettings();
 

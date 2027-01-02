@@ -205,6 +205,8 @@ bool IsForceLogoutNotification(const MTPDupdateServiceNotification &data) {
 	return qs(data.vtype()).startsWith(u"AUTH_KEY_DROP_"_q);
 }
 
+} // namespace
+
 bool HasForceLogoutNotification(const MTPUpdates &updates) {
 	const auto checkUpdate = [](const MTPUpdate &update) {
 		if (update.type() != mtpc_updateServiceNotification) {
@@ -231,8 +233,6 @@ bool HasForceLogoutNotification(const MTPUpdates &updates) {
 	}
 	return false;
 }
-
-} // namespace
 
 namespace details {
 
@@ -290,6 +290,12 @@ Updates::Updates(not_null<Main::Session *> session)
 	session->account().mtp().resumed(
 	) | rpl::on_next([=] {
 		recoverAfterEnrollment();
+		if (const auto lastNonIdleTime = base::take(_pendingOnlineUpdate)) {
+			updateOnline(*lastNonIdleTime,
+						 base::take(_pendingOtherOffline)
+							 ? UpdateOnlineReason::OtherOffline
+							 : UpdateOnlineReason::Regular);
+		}
 	}, _lifetime);
 
 	requestState();
@@ -1287,12 +1293,16 @@ void Updates::recordDeferredOnlineUpdateExecutedForRegressionTest(
 
 void Updates::updateOnlineImpl(crl::time lastNonIdleTime,
 							   UpdateOnlineReason reason) {
-	if (!lastNonIdleTime) {
-		lastNonIdleTime = Core::App().lastNonIdleTime();
+	const auto idleSince
+		= lastNonIdleTime ? lastNonIdleTime : Core::App().lastNonIdleTime();
+	crl::on_main(&session(), [=] { Core::App().checkAutoLock(idleSince); });
+	if (!session().mtp().isServerEnrollmentNetworkAllowed()) {
+		_pendingOnlineUpdate = lastNonIdleTime;
+		_pendingOtherOffline = _pendingOtherOffline
+							   || (reason == UpdateOnlineReason::OtherOffline);
+		return;
 	}
-	crl::on_main(&session(), [=] {
-		Core::App().checkAutoLock(lastNonIdleTime);
-	});
+	lastNonIdleTime = idleSince;
 
 	const auto &config = _session->serverConfig();
 	bool isOnline = Core::App().hasActiveWindow(&session());
@@ -1393,7 +1403,8 @@ Updates::deferredOnlineUpdateDispatchCountsForRegressionTest() const {
 #endif
 
 bool Updates::isQuitPrevent() {
-	if (!_lastWasOnline) {
+	if (!_lastWasOnline
+		|| !session().mtp().isServerEnrollmentNetworkAllowed()) {
 		return false;
 	}
 	LOG(("Api::Updates prevents quit, sending offline status..."));

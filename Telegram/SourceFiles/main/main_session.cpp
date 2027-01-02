@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "apiwrap.h"
 #include "api/api_peer_colors.h"
+#include "api/api_reactions_notify_settings.h"
+#include "api/api_premium.h"
 #include "api/api_updates.h"
 #include "api/api_user_privacy.h"
 #include "main/main_account.h"
@@ -47,7 +49,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_faq_suggestions.h"
 #include "settings/settings_recent_searches.h"
 #include "data/data_session.h"
+#include "data/data_emoji_statuses.h"
+#include "data/data_message_reactions.h"
 #include "data/data_changes.h"
+#include "data/data_stories.h"
+#include "data/data_chat_filters.h"
 #include "data/data_user.h"
 #include "data/stickers/data_stickers.h"
 #include "window/window_session_controller.h"
@@ -195,9 +201,6 @@ Session::Session(
 			},
 			_lifetime);
 
-	_api->requestTermsUpdate();
-	_api->requestFullPeer(_user);
-
 	_api->instance().setUserPhone(_user->phone());
 
 	// Load current userpic and keep it loaded.
@@ -275,9 +278,33 @@ Session::Session(
 	Spellchecker::Start(this);
 #endif // TDESKTOP_DISABLE_SPELLCHECK
 
-	_api->requestNotifySettings(MTP_inputNotifyUsers());
-	_api->requestNotifySettings(MTP_inputNotifyChats());
-	_api->requestNotifySettings(MTP_inputNotifyBroadcasts());
+	const auto requestInitialData = [this] {
+		_api->requestTermsUpdate();
+		_api->requestFullPeer(_user);
+		_api->requestNotifySettings(MTP_inputNotifyUsers());
+		_api->requestNotifySettings(MTP_inputNotifyChats());
+		_api->requestNotifySettings(MTP_inputNotifyBroadcasts());
+		data().reactions().refreshDefault();
+		data().emojiStatuses().refreshDefault();
+		data().emojiStatuses().refreshColored();
+		_promoSuggestions->refreshTopPromotion();
+		_api->peerColors().refresh();
+		_emojiStickersPack->refresh();
+	};
+	if (mtp().isServerEnrollmentNetworkAllowed()) {
+		requestInitialData();
+	} else {
+		mtp().resumed() | rpl::take(1)
+			| rpl::on_next(
+				[this, requestInitialData] {
+					requestInitialData();
+					data().chatsFilters().loadAfterResume();
+					data().stories().loadAfterResume();
+					_api->reactionsNotifySettings().reloadAfterResume();
+					_api->premium().reloadAfterResume();
+				},
+				_lifetime);
+	}
 
 	appConfig().value(
 	) | rpl::on_next([=] {
@@ -320,10 +347,10 @@ QByteArray Session::validTmpPassword() const {
 }
 
 // Can be called only right before ~Session.
-void Session::finishLogout() {
+Fn<void(Fn<void(bool)>)> Session::finishLogout() {
 	unlockTerms();
 	data().clear();
-	data().clearLocalStorage();
+	return data().clearLocalStorage();
 }
 
 Session::~Session() {
