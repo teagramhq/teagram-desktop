@@ -4377,6 +4377,19 @@ RestartDomain(Main::Domain &domain,
 	return domain.accounts().size() == 1;
 }
 
+[[nodiscard]] bool
+ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
+	account->local().reset();
+	const auto cleared = std::make_shared<std::optional<bool>>();
+	account->local().clearMtpAuthorizationFailureAsync(
+		[=](bool result) { *cleared = result; });
+	return WaitForRegressionCondition([&] {
+			   Storage::details::SettleWritesForTest();
+			   return cleared->has_value();
+		   })
+		   && **cleared;
+}
+
 [[nodiscard]] bool EndedRestoreKeepsOtherAccountsStartLinks() {
 	auto &app = Core::App();
 	auto &domain = app.domain();
@@ -4510,6 +4523,10 @@ RestartDomain(Main::Domain &domain,
 		window->hideSettingsAndLayer(anim::type::instant);
 	}
 
+	if (const auto account = weakFirst.get();
+		account && !ResetClosedSlotForCleanup(account)) {
+		return failed("could not reopen the cancelled slot.");
+	}
 	// Leaving the signed out account may already have removed it.
 	for (const auto &weak : {weakFirst, weakSecond}) {
 		const auto account = weak.get();
@@ -4530,6 +4547,162 @@ RestartDomain(Main::Domain &domain,
 	domain.activate(clean);
 	QCoreApplication::processEvents();
 	domain.removeRedundantAccounts();
+	for (const auto &path : paths) {
+		QDir(path).removeRecursively();
+	}
+	return domain.accounts().size() == 1;
+}
+
+[[nodiscard]] bool FailedRestoresAtStartKeepOtherAccountsStartLinks() {
+	auto &app = Core::App();
+	auto &domain = app.domain();
+	if (!domain.started() || domain.accounts().size() != 1
+		|| domain.accounts().front().account->sessionExists()) {
+		return false;
+	}
+	const auto failed = [](const char *step) {
+		std::fprintf(stderr, "Failed restores start link regression: %s\n",
+					 step);
+		return false;
+	};
+	const auto accountAt = [&](int index) -> Main::Account * {
+		for (const auto &entry : domain.accounts()) {
+			if (entry.index == index) {
+				return entry.account.get();
+			}
+		}
+		return nullptr;
+	};
+
+	auto indices = std::array<int, 4>();
+	for (auto i = 0; i != 4; ++i) {
+		const auto account = domain.add(MTP::Environment::Production);
+		indices[i] = domain.accounts().back().index;
+		account->mtp().stopForServerEnrollment();
+		if (!ConfigurePinnedServer(account, RegressionServerKey())) {
+			return failed("could not pin a server.");
+		}
+		account->mtp().dcPersistentKeyChanged(2, RegressionAuthKey(0x64 + i));
+		const auto userId = UserId(54578 + i);
+		account->setSessionUserId(userId);
+		if (!account->createSession(
+				RegressionUser(userId, true, QString()),
+				std::make_unique<Main::SessionSettings>())) {
+			return failed("could not create a session.");
+		}
+	}
+	domain.activate(accountAt(indices[2]));
+	QCoreApplication::processEvents();
+
+	// The first two restores are refused inside start().
+	for (auto i = 0; i != 2; ++i) {
+		const auto account = accountAt(indices[i]);
+		for (const auto &name :
+			 account->local().serverCacheBindingFilesForRegressionTest()) {
+			QFile::remove(name);
+		}
+		const auto userId = uint64(54578 + i);
+		if (!account->local().ensureServerCacheBinding(
+				Storage::ServerCacheBinding{
+					.fingerprintKnown = true,
+					.fingerprint = RegressionServerKey()->fingerprint() + 1,
+					.userIdKnown = true,
+					.userId = userId,
+				})) {
+			return failed("could not mismatch a cache binding.");
+		}
+	}
+
+	const auto previousStartUrls = cRefStartUrls();
+	const auto restoreStartUrls
+		= gsl::finally([&] { cRefStartUrls() = previousStartUrls; });
+	const auto previousOrder = app.settings().accountsOrder();
+	const auto restoreOrder
+		= gsl::finally([&] { app.settings().setAccountsOrder(previousOrder); });
+	// Stored as A, B, C, D and shown as B, C, A, D.
+	app.settings().setAccountsOrder({54579, 54580, 54578, 54581});
+	const auto link = [](const char *name, int number) {
+		return QUrl(u"tg://resolve?domain=lifecycle_%1&acc=%2"_q
+						.arg(QString::fromLatin1(name))
+						.arg(number));
+	};
+	cRefStartUrls().clear();
+	cRefStartUrls() << link("b", 1) << link("c", 2) << link("a", 3)
+					<< link("d", 4);
+
+	auto writesPaused = false;
+	const auto resumeWrites = gsl::finally([&] {
+		if (writesPaused) {
+			Storage::details::ResumeWriteSchedulingForTest();
+		}
+	});
+	if (!RestartDomain(domain, nullptr, true, &writesPaused)) {
+		return failed("could not restart.");
+	}
+	QCoreApplication::processEvents();
+	auto accounts = std::array<Main::Account *, 4>();
+	for (auto i = 0; i != 4; ++i) {
+		accounts[i] = accountAt(indices[i]);
+		if (!accounts[i]) {
+			return failed("an account was not restored from storage.");
+		}
+	}
+	if (!accounts[0]->serverCacheBindingMismatchPending()
+		|| !accounts[1]->serverCacheBindingMismatchPending()
+		|| !accounts[2]->storedSessionRestorePending()
+		|| !accounts[3]->storedSessionRestorePending()
+		|| &domain.active() != accounts[2]) {
+		return failed("two restores should be refused and two pending.");
+	}
+	if (cRefStartUrls() != QList<QUrl>{link("c", 1), link("d", 2)}) {
+		return failed("the other links did not follow their accounts.");
+	}
+	cRefStartUrls().clear();
+
+	Storage::details::ResumeWriteSchedulingForTest();
+	writesPaused = false;
+	if (!WaitForRegressionCondition([&] {
+			Storage::details::SettleWritesForTest();
+			return accounts[2]->sessionExists() && accounts[3]->sessionExists();
+		})) {
+		return failed("the other restores did not finish.");
+	}
+	if (const auto window = app.activePrimaryWindow()) {
+		window->hideSettingsAndLayer(anim::type::instant);
+	}
+
+	auto paths = QStringList();
+	for (const auto account : accounts) {
+		paths.push_back(account->local().basePath());
+	}
+	for (auto i = 0; i != 2; ++i) {
+		AccountLifecycleRegressionAccess::forgetStoredUser(*accounts[i]);
+		accounts[i]->local().reset();
+	}
+	// Leaving a signed out account may already have removed it.
+	for (const auto &weak :
+		 {base::make_weak(accounts[2]), base::make_weak(accounts[3])}) {
+		const auto account = weak.get();
+		if (!account) {
+			continue;
+		}
+		account->forcedLogOut();
+		if (!WaitForRegressionCondition([&] {
+				const auto strong = weak.get();
+				return !strong || !strong->authorizationResetPending();
+			})) {
+			return failed("could not log out.");
+		}
+	}
+	Storage::details::SettleWritesForTest();
+	QCoreApplication::processEvents();
+	const auto clean = domain.add(MTP::Environment::Production);
+	domain.activate(clean);
+	QCoreApplication::processEvents();
+	domain.removeRedundantAccounts();
+	if (const auto window = app.activePrimaryWindow()) {
+		window->hideLayer(anim::type::instant);
+	}
 	for (const auto &path : paths) {
 		QDir(path).removeRecursively();
 	}
@@ -5101,19 +5274,6 @@ ResetDuringRestoreDropsIndexedStartLink(bool duringPublication) {
 	}
 	Storage::details::SettleWritesForTest();
 	return domain.accounts().size() == 1;
-}
-
-[[nodiscard]] bool
-ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
-	account->local().reset();
-	const auto cleared = std::make_shared<std::optional<bool>>();
-	account->local().clearMtpAuthorizationFailureAsync(
-		[=](bool result) { *cleared = result; });
-	return WaitForRegressionCondition([&] {
-			   Storage::details::SettleWritesForTest();
-			   return cleared->has_value();
-		   })
-		   && **cleared;
 }
 
 [[nodiscard]] bool LaterLoginSurvivesFailedRestore(bool failCacheBinding,
@@ -24543,17 +24703,14 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	}
 	qunsetenv(failCleanupVariable.constData());
 
-	auto retried = false;
-	auto retrySucceeded = false;
-	account->local().ensureServerCacheBindingAsync(
-		binding, std::make_shared<Storage::details::WriteCancellation>(),
-		[&](bool written) {
-			retrySucceeded = written;
-			retried = true;
-		});
-	return Storage::details::Sync(account->local().basePath())
-		   && WaitForRegressionCondition([&] { return retried; })
-		   && retrySucceeded
+	auto synced = false;
+	const auto retried = WaitForRegressionResult([&](auto done) {
+		account->local().ensureServerCacheBindingAsync(
+			binding, std::make_shared<Storage::details::WriteCancellation>(),
+			done);
+		synced = Storage::details::Sync(account->local().basePath());
+	});
+	return synced && retried.value_or(false)
 		   && Storage::details::HasWriteFailure(account->local().basePath());
 }
 
@@ -24664,6 +24821,7 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 	const auto signupInviteRestorePassed
 		= IndexedStartLinkWaitsForEveryRestore()
 		  && EndedRestoreKeepsOtherAccountsStartLinks()
+		  && FailedRestoresAtStartKeepOtherAccountsStartLinks()
 		  && ResetDuringRestoreDropsIndexedStartLink(true)
 		  && ResetDuringRestoreDropsIndexedStartLink(false)
 		  && SignupInviteSkipsRestoringAccount()
@@ -24899,11 +25057,9 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 			account->local().peekLegacyLocalKey());
 		const auto otherBasePath = account->local().basePath();
 
-		auto previousSyncCompleted = false;
-		Storage::details::SyncAsync(
-			[&](bool) { previousSyncCompleted = true; });
-		if (!WaitForRegressionCondition([&] { return previousSyncCompleted; },
-										10'000)) {
+		const auto previousSync = WaitForRegressionResult(
+			[](auto done) { Storage::details::SyncAsync(done); }, 10'000);
+		if (!previousSync) {
 			return false;
 		}
 		const auto oldBinding = Storage::ServerCacheBinding{
@@ -24944,32 +25100,26 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		auto laterLogin = std::make_unique<Main::Account>(
 			&domain, u"lifecycle-reset-failure-scope"_q, 0);
 		laterLogin->prepareToStartAdded(account->local().peekLegacyLocalKey());
-		auto bindingWriteCompleted = false;
-		auto bindingWriteSucceeded = false;
-		laterLogin->local().ensureServerCacheBindingAsync(
-			newBinding, std::make_shared<Storage::details::WriteCancellation>(),
-			[&](bool written) {
-				bindingWriteSucceeded = written;
-				bindingWriteCompleted = true;
-			});
-		const auto resetSyncResult = Storage::details::Sync();
-		const auto bindingWriteFinished = WaitForRegressionCondition(
-			[&] { return bindingWriteCompleted; }, 10'000);
+		auto resetSyncResult = false;
+		const auto bindingWrite = WaitForRegressionResult(
+			[&](auto done) {
+				laterLogin->local().ensureServerCacheBindingAsync(
+					newBinding,
+					std::make_shared<Storage::details::WriteCancellation>(),
+					done);
+				resetSyncResult = Storage::details::Sync();
+			},
+			10'000);
 		const auto newBindingMatches
 			= laterLogin->local().checkServerCacheBinding(
 				  newBinding.fingerprint, newBinding.userId)
 			  == Storage::ServerCacheBindingStatus::Match;
 
-		auto otherSyncCompleted = false;
-		auto otherSyncResult = true;
-		Storage::details::SyncAsync(
-			[&](bool written) {
-				otherSyncResult = written;
-				otherSyncCompleted = true;
+		const auto otherSync = WaitForRegressionResult(
+			[&](auto done) {
+				Storage::details::SyncAsync(done, otherBasePath);
 			},
-			otherBasePath);
-		const auto unrelatedSyncCompleted = WaitForRegressionCondition(
-			[&] { return otherSyncCompleted; }, 10'000);
+			10'000);
 		const auto failureStillVisible
 			= Storage::details::HasWriteFailure(otherBasePath);
 		Storage::details::FileWriteDescriptor retry(u"reset-probe"_q,
@@ -24978,8 +25128,8 @@ LogoutCleanupFailureShowsLocalSaveError(bool withoutPrimaryWindow) {
 		const auto retryAccepted = retry.finish();
 		const auto retrySucceeded
 			= retryAccepted && Storage::details::Sync(otherBasePath);
-		return resetSyncResult && bindingWriteFinished && bindingWriteSucceeded
-			   && newBindingMatches && unrelatedSyncCompleted && otherSyncResult
+		return resetSyncResult && bindingWrite.value_or(false)
+			   && newBindingMatches && otherSync.value_or(false)
 			   && failureStillVisible && retrySucceeded;
 	}();
 	if (!resetFlushKeepsOtherFailures) {
