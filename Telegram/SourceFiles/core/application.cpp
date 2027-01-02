@@ -1441,8 +1441,18 @@ void MoveStartLinkAccounts(const std::vector<int> &positions) {
 			} else if (const auto moved = MoveAccountIndex(text, positions)) {
 				kept.push_back((*moved == text) ? url : QUrl(*moved));
 			} else {
-				LOG(("App Info: dropped a start link for an account whose "
+				LOG(("App Warning: dropped a start link for an account whose "
 					 "restore ended without a session."));
+				if (!IsAppLaunched()) {
+					continue;
+				}
+				// WHY: a toast shown now ends up under the replaced screen.
+				crl::on_main(&App(), [account = AccountIndexParam(text)] {
+					if (const auto window = App().activePrimaryWindow()) {
+						window->showToast(
+							u"Could not activate account %1."_q.arg(account));
+					}
+				});
 			}
 		}
 		urls = std::move(kept);

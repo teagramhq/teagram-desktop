@@ -370,17 +370,18 @@ struct HttpsOrigin {
 
 } // namespace
 
+QString AccountIndexParam(const QString &url) {
+	const auto query = url.indexOf(QChar(u'?'));
+	return (query < 0)
+			   ? QString()
+			   : qthelp::url_parse_params(
+					 url.mid(query + 1), qthelp::UrlParamNameTransform::ToLower)
+					 .value(u"acc"_q);
+}
+
 std::optional<QString> MoveAccountIndex(const QString &url,
 										const std::vector<int> &positions) {
-	const auto query = url.indexOf(QChar(u'?'));
-	if (query < 0) {
-		return url;
-	}
-	const auto index
-		= qthelp::url_parse_params(url.mid(query + 1),
-								   qthelp::UrlParamNameTransform::ToLower)
-			  .value(u"acc"_q)
-			  .toInt();
+	const auto index = AccountIndexParam(url).toInt();
 	if (index <= 0 || index > int(positions.size())) {
 		return url;
 	}

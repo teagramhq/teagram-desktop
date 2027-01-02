@@ -27,6 +27,8 @@ struct StickerSetInstallTarget {
 										   bool hasPinnedServer);
 [[nodiscard]] std::optional<StickerSetInstallTarget>
 StickerSetInstallTargetFromLocalUrl(const QString &url);
+// The value of the acc= parameter, empty when there is none.
+[[nodiscard]] QString AccountIndexParam(const QString &url);
 // positions[N - 1] is where the account of acc=N is now, or zero when
 // it left. Empty when the link named such an account.
 [[nodiscard]] std::optional<QString>

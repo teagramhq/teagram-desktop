@@ -2878,7 +2878,13 @@ void Account::resetAuthorizationKeys(UserId sessionUserId) {
 		destroySession(DestroyReason::LoggedOut);
 		// A logout that calls this reset keeps the result it already holds.
 		if (hadSession) {
-			_sessionCachesCleared = nullptr;
+			if (const auto cleared = base::take(_sessionCachesCleared)) {
+				cleared(crl::guard(&Core::App(), [](bool ok) {
+					if (!ok) {
+						Core::App().showSecureSaveError();
+					}
+				}));
+			}
 		}
 	}
 	cancelServerEndpointRefresh();

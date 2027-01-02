@@ -4429,6 +4429,13 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 			return failed("could not create a session.");
 		}
 	}
+	// The signed out account is listed first and has to sort last.
+	const auto ordered = domain.orderedAccounts();
+	if (int(ordered.size()) != count + 1
+		|| domain.accounts().front().account->sessionExists()
+		|| ordered.back() != domain.accounts().front().account.get()) {
+		return failed("a signed out account did not sort last.");
+	}
 	domain.activate(accountAt(indices[0]));
 	QCoreApplication::processEvents();
 
@@ -4530,9 +4537,23 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 	if (cRefStartUrls() != QList<QUrl>{link(1), link(2)}) {
 		return failed("the links did not wait for the held restore.");
 	}
+	const auto window = app.activePrimaryWindow();
+	if (!window) {
+		return failed("no primary window for the dropped link.");
+	}
+	const auto refusal = u"Could not activate account 1."_q;
+	const auto oldToasts = LabelsWithText(window, refusal);
 	first->forcedLogOut();
 	if (cRefStartUrls() != QList<QUrl>{link(1)}) {
 		return failed("only the other account's link should have stayed.");
+	}
+	if (!WaitForRegressionCondition([&] {
+			return ranges::any_of(
+				LabelsWithText(window, refusal), [&](QWidget *label) {
+					return !ranges::contains(oldToasts, label);
+				});
+		})) {
+		return failed("the dropped link was not reported.");
 	}
 	for (auto i = 0; i != count; ++i) {
 		release(i);
@@ -4553,9 +4574,7 @@ ResetClosedSlotForCleanup(not_null<Main::Account *> account) {
 		|| !cRefStartUrls().isEmpty()) {
 		return failed("the link did not reach its own account once.");
 	}
-	if (const auto window = app.activePrimaryWindow()) {
-		window->hideSettingsAndLayer(anim::type::instant);
-	}
+	window->hideSettingsAndLayer(anim::type::instant);
 
 	if (const auto account = weakFirst.get();
 		account && !ResetClosedSlotForCleanup(account)) {
@@ -7420,24 +7439,17 @@ RunLogoutBeforeCacheInitializationRegression(Main::Domain &domain,
 	}
 	// An inactive signed out account is removed once its reset finishes.
 	domain.activate(guarded);
-	// A key reset has no one waiting for the clear, so drain it instead.
-	if (resetKeys) {
-		Core::App().databases().get(path, settings)->sync();
-	}
-	const auto reported
-		= resetKeys
-		  || WaitForRegressionCondition(
-			  [&] {
-				  const auto current = Core::App().activePrimaryWindow();
-				  return current
-						 && ranges::any_of(
-							 LabelsWithText(current,
-											Lang::Hard::SecureSaveError()),
-							 [&](QWidget *label) {
-								 return !ranges::contains(oldErrors, label);
-							 });
-			  },
-			  10'000);
+	const auto reported = WaitForRegressionCondition(
+		[&] {
+			const auto current = Core::App().activePrimaryWindow();
+			return current
+				   && ranges::any_of(
+					   LabelsWithText(current, Lang::Hard::SecureSaveError()),
+					   [&](QWidget *label) {
+						   return !ranges::contains(oldErrors, label);
+					   });
+		},
+		10'000);
 	Storage::details::SettleWritesForTest();
 	const auto bindingKept
 		= ranges::any_of(bindingFiles, [](const QString &file) {
